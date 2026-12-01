@@ -863,14 +863,14 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] update user_message: "broker turn [fixture:wait]"
    [+  5s] update state_update: state=running
    [+  5s] update state_update: state=idle stopReason=error
-   [+  5s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
+   Error: The MQTT broker connection was lost.
+   [+  5s] session/prompt 1: FAILED code= message="ACP connection closed"
    [+  5s] summary: permissionRequests=0 failed=true elapsedSeconds=5
    prompts.log lines before and after: <n> / <n+1>
    ```
 
-   The client reports the same `providerOffline` failure as for a killed Node A,
-   although Node A never stopped (the client's view is the one it has: its own
-   connection to the broker ended). It gets no sign that the Turn may still run.
+   The ACP subprocess reports broker loss and closes the client's connection.
+   Node A can still complete the admitted Turn.
    Allow the Turn to finish. Check both Node logs for broker loss and recovery,
    then inspect discovery and the Timeline:
 
