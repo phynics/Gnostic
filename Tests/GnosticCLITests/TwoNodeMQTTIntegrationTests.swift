@@ -39,7 +39,7 @@ struct TwoNodeMQTTIntegrationTests {
             return process
         }
         var broker = try startBroker()
-        defer { if broker.isRunning { _ = kill(broker.processIdentifier, SIGKILL); broker.waitUntilExit() } }
+        defer { if broker.isRunning { _ = kill(broker.processIdentifier, SIGKILL) } }
         // Probe the broker with MQTT, rather than assuming process launch means ready.
         func awaitBroker() async throws {
             let deadline = ContinuousClock.now + .seconds(5)
@@ -49,21 +49,33 @@ struct TwoNodeMQTTIntegrationTests {
                 probe.arguments = ["mosquitto_pub", "-h", "127.0.0.1", "-p", String(port), "-t", "ready", "-m", "ready"]
                 probe.standardOutput = FileHandle.nullDevice
                 probe.standardError = FileHandle.nullDevice
-                try probe.run(); probe.waitUntilExit()
+                try probe.run()
+                guard await waitForProcessExit(probe, timeout: .seconds(1)) else {
+                    if probe.isRunning { _ = kill(probe.processIdentifier, SIGKILL) }
+                    try Task.checkCancellation()
+                    continue
+                }
                 if probe.terminationStatus == 0 { return }
                 try await Task.sleep(for: .milliseconds(100))
             }
             throw TwoNodeIntegrationError.nodeFailedToStart("broker")
         }
-        try await awaitBroker()
-        let workspaceID = UUID()
-        let workspace = try await launchWorkspaceNode(namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: "workspace://rejoin-\(workspaceID.uuidString.lowercased())", serveBinary: serveBinary, agentFixture: agentFixture, brokerPort: port)
-        let first = try await launchNode(name: "first", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, timelineID: UUID(), brokerPort: port)
-        let promptStarted = scratch.appendingPathComponent("prompt-started")
-        let second = try await launchNode(name: "second", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, fixtureEnvironment: ["GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": promptStarted.path], brokerPort: port)
-        let extra = longOutage ? try await launchNode(name: "shutdown", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, brokerPort: port) : nil
-        let session = try GnosticConsumerSession(broker: .init(host: "127.0.0.1", port: port, namespace: namespace), connectTimeout: .seconds(3), discoverTimeout: .seconds(2))
+        var runningNodes: [NodeProcess] = []
+        var consumer: GnosticConsumerSession?
         do {
+            try await awaitBroker()
+            let workspaceID = UUID()
+            let workspace = try await launchWorkspaceNode(namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: "workspace://rejoin-\(workspaceID.uuidString.lowercased())", serveBinary: serveBinary, agentFixture: agentFixture, brokerPort: port)
+            runningNodes.append(workspace.process)
+            let first = try await launchNode(name: "first", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, timelineID: UUID(), brokerPort: port)
+            runningNodes.append(first)
+            let promptStarted = scratch.appendingPathComponent("prompt-started")
+            let second = try await launchNode(name: "second", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, fixtureEnvironment: ["GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": promptStarted.path], brokerPort: port)
+            runningNodes.append(second)
+            let extra = longOutage ? try await launchNode(name: "shutdown", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, brokerPort: port) : nil
+            if let extra { runningNodes.append(extra) }
+            let session = try GnosticConsumerSession(broker: .init(host: "127.0.0.1", port: port, namespace: namespace), connectTimeout: .seconds(3), discoverTimeout: .seconds(2))
+            consumer = session
             try await session.start()
             try await session.discover(timeout: .seconds(2))
             let originalRouter = try #require(await providerID(for: first.timelineID, session: session))
@@ -80,7 +92,8 @@ struct TwoNodeMQTTIntegrationTests {
                 active = Task { _ = try? await client.runRouted(message: "[fixture:wait]", timelineID: second.timelineID, clientTurnID: activeID, routerID: originalRouter) }
                 try await waitForFile(promptStarted, timeout: .seconds(5))
             }
-            _ = kill(broker.processIdentifier, SIGKILL); broker.waitUntilExit()
+            _ = kill(broker.processIdentifier, SIGKILL)
+            try #require(await waitForProcessExit(broker, timeout: .seconds(5)), "Broker did not exit")
             if longOutage {
                 let logURL = scratch.appendingPathComponent("first/serve.log")
                 // Count attempts that began, not attempts that failed. A refused
@@ -117,6 +130,7 @@ struct TwoNodeMQTTIntegrationTests {
                 if let extra {
                     let before = ContinuousClock.now
                     await extra.shutdown()
+                    runningNodes.removeLast()
                     #expect(ContinuousClock.now - before < .seconds(3), "Shutdown stalled during backoff")
                 }
             }
@@ -163,14 +177,13 @@ struct TwoNodeMQTTIntegrationTests {
             let log = try String(contentsOf: scratch.appendingPathComponent("first/serve.log"), encoding: .utf8)
             #expect(log.contains("broker connection lost"))
             #expect(log.contains("broker connection regained"))
-            await session.stop()
         } catch {
-            await session.stop()
-            if let extra, extra.process.isRunning { await extra.shutdown() }
-            await second.shutdown(); await first.shutdown(); await workspace.process.shutdown()
+            await consumer?.stop()
+            for node in runningNodes.reversed() { await node.shutdown() }
             throw error
         }
-        await second.shutdown(); await first.shutdown(); await workspace.process.shutdown()
+        await consumer?.stop()
+        for node in runningNodes.reversed() { await node.shutdown() }
     }
 
     @Test("consumer runs Turns against two live Timeline owner processes")
@@ -705,7 +718,7 @@ struct TwoNodeMQTTIntegrationTests {
             let clock = ContinuousClock()
             let started = clock.now
             _ = kill(owner.process.processIdentifier, SIGKILL)
-            owner.process.waitUntilExit()
+            try #require(await waitForProcessExit(owner.process, timeout: .seconds(5)), "Owner did not exit")
             if let fixturePIDURL = owner.fixturePIDURL {
                 await stopFixtureProcess(at: fixturePIDURL)
             }
@@ -822,7 +835,7 @@ struct TwoNodeMQTTIntegrationTests {
                 let response = await wire.response(id: promptID, timeout: .seconds(30))
                 return (response, clock.now - started)
             }
-            owner.process.waitUntilExit()
+            try #require(await waitForProcessExit(owner.process, timeout: .seconds(5)), "Owner did not exit")
             if let fixturePIDURL = owner.fixturePIDURL {
                 await stopFixtureProcess(at: fixturePIDURL)
             }
@@ -984,6 +997,227 @@ struct TwoNodeMQTTIntegrationTests {
         await owner.shutdown()
         await workspaceNode.process.shutdown()
         completed = true
+    }
+
+    /// How the Workspace Node stands when Node A comes back with the session's journal.
+    enum RecoveryScenario: CustomStringConvertible, Sendable {
+        case workspaceNodeStaysUp
+        case workspaceNodeReturnsLater
+        case ownerRevokedWhileNodeADown
+
+        var description: String {
+            switch self {
+            case .workspaceNodeStaysUp: "Workspace Node stays up"
+            case .workspaceNodeReturnsLater: "Workspace Node returns later"
+            case .ownerRevokedWhileNodeADown: "owner revoked the Workspace while Node A was down"
+            }
+        }
+    }
+
+    // #739: attachment intent survived a restart, but the resumed Session had no
+    // Workspace tools until the Workspace was attached again.
+    @Test("a resumed session keeps its attached Workspace tools after Node A restarts", arguments: [
+        RecoveryScenario.workspaceNodeStaysUp,
+        .workspaceNodeReturnsLater,
+        .ownerRevokedWhileNodeADown,
+    ])
+    @MainActor
+    func resumedSessionKeepsAttachedWorkspaceTools(scenario: RecoveryScenario) async throws {
+        let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "recovered-workspace-\(UUID().uuidString.lowercased())"
+        let workspaceID = UUID()
+        let workspaceURI = "workspace://recovered-workspace-\(workspaceID.uuidString.lowercased())"
+        let timelineID = UUID()
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-recovered-workspace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        var workspaceNode: WorkspaceNodeProcess? = try await launchWorkspaceNode(
+            namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: workspaceURI,
+            serveBinary: serveBinary, agentFixture: agentFixture
+        )
+        var owner: NodeProcess?
+        var session: GnosticConsumerSession?
+        func stopAll() async {
+            await session?.stop()
+            await owner?.shutdown()
+            await workspaceNode?.process.shutdown()
+        }
+        do {
+            owner = try await launchNode(
+                name: "runtime-owner", namespace: namespace, serveBinary: serveBinary,
+                agentFixture: agentFixture, scratch: scratch, timelineID: timelineID
+            )
+            let consumer = try GnosticConsumerSession(
+                broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+                connectTimeout: .seconds(3),
+                discoverTimeout: .seconds(3)
+            )
+            session = consumer
+            try await consumer.start()
+            var providerID = try await timelineProviderID(timelineID, in: consumer)
+            let client = try consumer.turnClient(timeout: .seconds(3), promptTimeout: .seconds(8))
+            try await consumer.workspaceClient(timeout: .seconds(5)).attach(
+                workspaceID: workspaceID, to: timelineID, approved: true, providerID: providerID
+            )
+
+            // Before the restart the attached tool works.
+            let baseline = await attemptWorkspaceToolTurn(
+                client: client, timelineID: timelineID, providerID: providerID, clientTurnID: "recovered-baseline"
+            )
+            #expect(try baseline.get().contains("remote workspace result: fixture"))
+            #expect(try workspaceNode?.invocationCount() == 1)
+
+            // Node A restarts. Its journal keeps the attachment; Node B may stay up,
+            // be gone, or have revoked the Workspace in the meantime.
+            await owner?.shutdown()
+            owner = nil
+            switch scenario {
+            case .workspaceNodeStaysUp: break
+            case .workspaceNodeReturnsLater:
+                await workspaceNode?.process.shutdown()
+                workspaceNode = nil
+            case .ownerRevokedWhileNodeADown: try workspaceNode?.revoke()
+            }
+            owner = try await launchNode(
+                name: "runtime-owner", namespace: namespace, serveBinary: serveBinary,
+                agentFixture: agentFixture, scratch: scratch, timelineID: timelineID, restarting: true
+            )
+            providerID = try await timelineProviderID(timelineID, in: consumer)
+
+            switch scenario {
+            case .workspaceNodeStaysUp:
+                // No second attach: the resumed Session reaches the tool once
+                // Node A has resolved the recovered Workspace.
+                let attempts = try await pollForWorkspaceToolResult(
+                    client: client, timelineID: timelineID, providerID: providerID, label: "up"
+                )
+                print("Recovered Workspace tool answered on attempt \(attempts) (\(scenario)).")
+                #expect(try workspaceNode?.invocationCount() == 2)
+
+            case .workspaceNodeReturnsLater:
+                // Node A resumed the Session before Node B was discoverable. The
+                // Runtime sees no tool, and the Turn fails instead of hanging.
+                let early = await attemptWorkspaceToolTurn(
+                    client: client, timelineID: timelineID, providerID: providerID, clientTurnID: "recovered-early"
+                )
+                #expect(throws: (any Error).self) { try early.get() }
+                workspaceNode = try await launchWorkspaceNode(
+                    namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: workspaceURI,
+                    serveBinary: serveBinary, agentFixture: agentFixture, restarting: true
+                )
+                // The same live Session, with no new attach, reaches the tool once it resolves.
+                let attempts = try await pollForWorkspaceToolResult(
+                    client: client, timelineID: timelineID, providerID: providerID, label: "late"
+                )
+                print("Recovered Workspace tool answered on attempt \(attempts) (\(scenario)).")
+                #expect(try workspaceNode?.invocationCount() == 2)
+
+            case .ownerRevokedWhileNodeADown:
+                // A revoked Workspace stays unavailable after recovery. Node B
+                // latches a revocation in its registry, so it does not return.
+                let clock = ContinuousClock()
+                let until = clock.now + .seconds(8)
+                var attempt = 0
+                while clock.now < until {
+                    attempt += 1
+                    let outcome = await attemptWorkspaceToolTurn(
+                        client: client, timelineID: timelineID, providerID: providerID,
+                        clientTurnID: "recovered-revoked-\(attempt)"
+                    )
+                    #expect(throws: (any Error).self) { try outcome.get() }
+                }
+                #expect(try workspaceNode?.invocationCount() == 1)
+            }
+        } catch {
+            await stopAll()
+            throw error
+        }
+        await stopAll()
+    }
+
+    /// Waits, within a bound, until discovery shows Node A's Timeline, and returns its provider.
+    @MainActor
+    private func timelineProviderID(_ timelineID: UUID, in session: GnosticConsumerSession) async throws -> String {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(30)
+        while clock.now < deadline {
+            try await session.discover(timeout: .milliseconds(500))
+            if let providerID = await session.networkObjects().first(where: {
+                $0.objectType == GnosticObjectType.timeline && $0.objectID == timelineID
+            })?.providerID { return providerID }
+        }
+        throw TwoNodeIntegrationError.nodeFailedToStart("timeline \(timelineID.uuidString.lowercased())")
+    }
+
+    /// Runs one Turn that calls the attached Workspace tool and approves its permission request.
+    @MainActor
+    private func attemptWorkspaceToolTurn(
+        client: GnosticTurnClient,
+        timelineID: UUID,
+        providerID: String,
+        clientTurnID: String
+    ) async -> Result<String, any Error> {
+        do {
+            let updates = try await client.updates(for: clientTurnID, timelineID: timelineID, providerID: providerID)
+            let responder = Task { @MainActor in
+                do {
+                    for try await update in updates {
+                        guard let permission = update.permissionState, permission.status == "pending" else { continue }
+                        try client.respond(
+                            to: TurnPermissionResponse(
+                                correlationID: permission.correlationID,
+                                timelineID: timelineID,
+                                clientTurnID: clientTurnID,
+                                approved: true
+                            ),
+                            providerID: providerID
+                        )
+                    }
+                } catch {
+                    // The Turn's own result reports a lost stream.
+                }
+            }
+            defer { responder.cancel() }
+            let result = try await client.run(
+                message: "[fixture:workspace-tool]",
+                timelineID: timelineID,
+                clientTurnID: clientTurnID,
+                providerID: providerID
+            )
+            return .success(result.text)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Repeats the Workspace tool Turn until it succeeds or 40 seconds pass.
+    /// Returns the number of attempts.
+    @MainActor
+    private func pollForWorkspaceToolResult(
+        client: GnosticTurnClient,
+        timelineID: UUID,
+        providerID: String,
+        label: String
+    ) async throws -> Int {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(40)
+        var attempts = 0
+        var last: Result<String, any Error>?
+        while clock.now < deadline {
+            attempts += 1
+            let outcome = await attemptWorkspaceToolTurn(
+                client: client, timelineID: timelineID, providerID: providerID,
+                clientTurnID: "recovered-\(label)-\(attempts)"
+            )
+            last = outcome
+            if case let .success(text) = outcome, text.contains("remote workspace result: fixture") { return attempts }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        Issue.record(Comment(rawValue: "The attached Workspace tool never answered after \(attempts) attempts. Last outcome: \(String(describing: last))"))
+        throw TwoNodeIntegrationError.nodeFailedToStart("resolved Workspace tool")
     }
 
     // Each ACP Runtime holds threads in blocking reads of its stdout and stderr
@@ -1604,12 +1838,14 @@ struct TwoNodeMQTTIntegrationTests {
         workspaceKind: String = "test-revocable-peer",
         serveBinary: String,
         agentFixture: String,
-        brokerPort: Int = 1883
+        brokerPort: Int = 1883,
+        restarting: Bool = false
     ) async throws -> WorkspaceNodeProcess {
         let configDirectory = scratch.appendingPathComponent("workspace-owner", isDirectory: true)
         try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
         let store = CLIConfigurationStore(baseDirectory: configDirectory, environment: [:])
-        _ = try store.initializeManifest()
+        // A Workspace Node started again keeps its manifest, health, and invocation count.
+        if !restarting { _ = try store.initializeManifest() }
         try store.mutateManifest { manifest in
             let fixtureState = configDirectory.appendingPathComponent("fixture-sessions.json")
             let fixturePID = configDirectory.appendingPathComponent("fixture-process.pid")
@@ -1630,8 +1866,10 @@ struct TwoNodeMQTTIntegrationTests {
 
         let healthURL = configDirectory.appendingPathComponent("workspace-health.txt")
         let invocationURL = configDirectory.appendingPathComponent("workspace-invocations.txt")
-        try "available".write(to: healthURL, atomically: true, encoding: .utf8)
-        try "0".write(to: invocationURL, atomically: true, encoding: .utf8)
+        if !restarting {
+            try "available".write(to: healthURL, atomically: true, encoding: .utf8)
+            try "0".write(to: invocationURL, atomically: true, encoding: .utf8)
+        }
         let logURL = configDirectory.appendingPathComponent("serve.log")
         #expect(FileManager.default.createFile(atPath: logURL.path, contents: nil))
         let log = try FileHandle(forWritingTo: logURL)
@@ -1693,6 +1931,15 @@ struct TwoNodeMQTTIntegrationTests {
 }
 
 @MainActor
+private func waitForProcessExit(_ process: Process, timeout: Duration) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while process.isRunning, ContinuousClock.now < deadline, !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return !process.isRunning
+}
+
+@MainActor
 private struct NodeProcess {
     let name: String
     let timelineID: UUID
@@ -1714,7 +1961,7 @@ private struct NodeProcess {
                 _ = kill(process.processIdentifier, SIGKILL)
             }
         }
-        process.waitUntilExit()
+        #expect(await waitForProcessExit(process, timeout: .seconds(5)), "Node \(name) did not exit")
         if let fixturePIDURL { await stopFixtureProcess(at: fixturePIDURL) }
         try? log.close()
     }
@@ -1950,7 +2197,7 @@ private final class ACPClientProcess {
             }
             if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
         }
-        process.waitUntilExit()
+        #expect(await waitForProcessExit(process, timeout: .seconds(5)), "ACP client did not exit")
         try? log.close()
     }
 }

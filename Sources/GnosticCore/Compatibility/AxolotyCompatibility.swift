@@ -462,26 +462,10 @@ public final class CommunicationManager {
     private var eventTasks: [Task<Void, Never>] = []
     private static let reconnectInitialDelay: Duration = .milliseconds(250)
     private static let reconnectMaximumDelay: Duration = .seconds(10)
-    /// The longest the transport closer runs. Axoloty's own timeouts are 10 s,
-    /// so an attempt still running after this is stuck.
-    private static let closerHardLimit: Duration = .seconds(60)
     private var supervisionTask: Task<Void, Never>?
     /// True from the moment the supervisor commits to a recovery until it has
-    /// returned. Shutdown joins on this flag because Axoloty's `reconnect()`
-    /// ignores cancellation (see `settleReconnectAttempt`).
+    /// returned. Shutdown waits for the cancelled attempt to finish cleanup.
     private var recoveryActive = false
-    /// True while shutdown keeps closing the transport under a reconnect attempt.
-    private var closingTransport = false
-    /// Shutdown keeps closing the transport until this instant. It is set when
-    /// a reconnect attempt returns during shutdown (see `recoverConnection`).
-    private var closeTransportUntil: ContinuousClock.Instant?
-    /// How long shutdown keeps closing the transport after an attempt it
-    /// overlapped has returned. MQTTNIO assigns its connection only once the
-    /// TCP connect completes, so a `disconnect()` that lands earlier throws
-    /// `noConnection` and the connect later finishes unowned. A repeated
-    /// `stop()` closes it once it exists. A connect slower than this window
-    /// is not covered.
-    var reconnectLinger: Duration = .seconds(1)
     /// How long shutdown waits for an in-flight reconnect attempt to return.
     var reconnectSettleTimeout: Duration = .seconds(5)
     /// How long `stopAndWait()` waits for the whole teardown. Every call it
@@ -604,7 +588,9 @@ public final class CommunicationManager {
         startTask = Task { @MainActor [self] in
             do {
                 let diagnostics = await runtime.diagnostics()
+                guard self.isStarted, !Task.isCancelled else { throw CancellationError() }
                 try await runtime.start()
+                guard self.isStarted, !Task.isCancelled else { throw CancellationError() }
                 self.isRuntimeReady = true
                 self.emitState(.online)
                 self.startEventPumps()
@@ -627,7 +613,7 @@ public final class CommunicationManager {
     private func recoverConnection() async {
         recoveryActive = true
         defer { recoveryActive = false }
-        guard isStarted, await runtime.state() == .reconnecting else { return }
+        guard await runtime.state() == .reconnecting, isStarted, !Task.isCancelled else { return }
         isRuntimeReady = false
         emitState(.offline)
         ServeLogging.warn("broker connection lost", component: "transport")
@@ -644,18 +630,17 @@ public final class CommunicationManager {
                 runtimeHasStopped: { await runtime.state() == .stopped }
             ))
             guard isStarted && !Task.isCancelled else {
-                // Shutdown overtook the attempt. Axoloty's `reconnect()` can
-                // resume after the runtime stopped and open the transport,
-                // then return on its epoch check without closing it. Close
-                // it here, once the attempt has returned, and keep closing
-                // for `reconnectLinger` for a connect still in flight.
-                closeTransportUntil = ContinuousClock.now + reconnectLinger
+                // Shutdown overtook the attempt. MQTTBinding.stop() joins an
+                // in-flight connect before releasing the connection.
                 await transport.stop()
                 return
             }
-            if await runtime.state() == .running {
+            let state = await runtime.state()
+            guard isStarted, !Task.isCancelled else { return }
+            if state == .running {
                 isRuntimeReady = true
                 await flushPendingAdvertisements()
+                guard isStarted, !Task.isCancelled else { return }
                 emitState(.online)
                 ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker connection regained")
                 return
@@ -758,23 +743,6 @@ public final class CommunicationManager {
             phase("first transport stop begin")
             await transport.stop()
             phase("first transport stop end")
-            // Axoloty's `reconnect()` ignores cancellation and can reach
-            // `transport.start()` after `runtime.stop()` has returned. Keep
-            // closing the transport until the attempt has returned, so that
-            // a late start fails at once instead of waiting out the broker
-            // handshake. If the attempt outlives the settle bound, this task
-            // outlives the drain and ends `reconnectLinger` after the attempt.
-            closingTransport = true
-            // A hard limit stops the closer if an attempt never returns.
-            let closerLimit = ContinuousClock.now + Self.closerHardLimit
-            let closer = Task { @MainActor [weak self] in
-                while let self, ContinuousClock.now < closerLimit,
-                      self.closingTransport || self.recoveryActive
-                        || self.closeTransportUntil.map({ ContinuousClock.now < $0 }) == true {
-                    await self.transport.stop()
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
-            }
             phase("runtime stop begin")
             await drainHookForTesting?()
             await runtime.stop()
@@ -782,14 +750,8 @@ public final class CommunicationManager {
             phase("waiting for the reconnect attempt begin")
             await settleReconnectAttempt()
             phase("waiting for the reconnect attempt end (recoveryActive \(recoveryActive))")
-            closingTransport = false
-            // Join the closer unless the attempt outlived the bound; then it
-            // ends by itself after the attempt returns.
-            phase("joining the transport closer begin")
-            if !recoveryActive { await closer.value }
-            phase("joining the transport closer end")
         }
-        // Final cleanup: no connection outlives shutdown.
+        // The MQTT close barrier drains an in-flight connect.
         phase("final transport stop begin")
         await transport.stop()
         phase("final transport stop end")
@@ -930,6 +892,7 @@ public final class CommunicationManager {
     private func flushPendingAdvertisements() async {
         let advertisements = currentAdvertisements
         for (id, payload) in advertisements {
+            guard isStarted, isRuntimeReady, !Task.isCancelled else { return }
             // A withdrawal or replacement may have occurred while another
             // publication was suspended on the runtime actor.
             guard currentAdvertisements[id] == payload else { continue }

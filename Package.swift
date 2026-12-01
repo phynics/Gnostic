@@ -25,12 +25,13 @@ let package = Package(
         .executable(name: "gnostic-runner", targets: ["GnosticRunner"]),
         .executable(name: "gnostic-acp-live-smoke", targets: ["GnosticACPLiveSmoke"]),
         .executable(name: "gnostic-soak-driver", targets: ["GnosticSoakDriver"]),
+        .executable(name: "gnostic-workspace-attach", targets: ["GnosticWorkspaceAttach"]),
         .executable(name: "gnostic", targets: ["GnosticCLI"]),
         .executable(name: "gnostic-experiment", targets: ["GnosticExperimentCLI"]),
         .executable(name: "gnostic-pk-runtime", targets: ["GnosticPositronicRuntime"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/phynics/Axoloty.git", exact: "1.0.1"),
+        .package(url: "https://github.com/phynics/Axoloty.git", exact: "1.1.0"),
         .package(url: "https://github.com/phynics/PositronicKit.git", exact: "7.0.0-rc.2"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
@@ -276,6 +277,7 @@ let package = Package(
                 .product(name: "PositronicKit", package: "PositronicKit"),
                 .product(name: "PKContracts", package: "PositronicKit"),
                 .product(name: "PKOpenAIProvider", package: "PositronicKit"),
+                .product(name: "PKOpenRouterProvider", package: "PositronicKit"),
             ]
         ),
         .executableTarget(
@@ -283,6 +285,14 @@ let package = Package(
             dependencies: [
                 "GnosticClient",
                 "GnosticCore",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]
+        ),
+        .executableTarget(
+            name: "GnosticWorkspaceAttach",
+            dependencies: [
+                "GnosticClient",
+                "GnosticProtocol",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

@@ -12,9 +12,8 @@ import Darwin
 
 /// Shutdown while the broker connection is being re-established.
 ///
-/// Axoloty's `reconnect()` ignores task cancellation and suspends several
-/// times before it opens the transport. These tests prove that `stopAndWait()`
-/// joins that attempt and leaves no broker connection behind.
+/// These tests exercise a stalled MQTT handshake and check that shutdown
+/// remains bounded even if an injected reconnect ignores cancellation.
 ///
 /// Every scenario runs under a `Watchdog` and prints `TRACE` lines, because a
 /// stall on macOS CI (#738) has held the job for 30 minutes with no cause in
@@ -281,8 +280,8 @@ private func scenarioJoinsAttemptResumingAfterStop() async throws {
             let attempt = AttemptProbe()
             manager.reconnectAttempt = { controls in
                 attempt.begin(controls)
-                // Like Axoloty's `reconnect()`: ignore cancellation, then open
-                // the transport whatever happened in the meantime.
+                // Simulate an attempt that ignores cancellation and still
+                // reaches the transport after shutdown starts.
                 await attempt.gate.wait()
                 await controls.openTransport()
                 attempt.end()
@@ -292,8 +291,8 @@ private func scenarioJoinsAttemptResumingAfterStop() async throws {
             try await poll("reconnect attempt began") { attempt.began }
 
             // Shutdown starts while the attempt is suspended. Release the attempt
-            // only once the runtime has finished stopping: the window in which
-            // Axoloty's attempt resumes and reaches `transport.start()`.
+            // only once the runtime has finished stopping, to exercise late
+            // cleanup independently of Axoloty's cancellation checks.
             let stopper = Task { @MainActor in
                 await manager.stopAndWait()
                 return attempt.active
