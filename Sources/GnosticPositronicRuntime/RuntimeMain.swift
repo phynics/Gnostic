@@ -661,6 +661,10 @@ private actor ACPAgentServer {
                 code: ACPv2Protocol.ErrorCode.internalError,
                 message: reason
             ))
+            @unknown default: .error(ACPJSONRPCError(
+                code: ACPv2Protocol.ErrorCode.internalError,
+                message: "Unsupported Runtime Turn outcome."
+            ))
             }
             // Release the prompt before announcing idle: a client may prompt as soon as it reads idle.
             await session.endPrompt()
