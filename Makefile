@@ -32,10 +32,10 @@ DEV_BROKER_PORT ?= 1884
 DEV_STACK_ENV = CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" GNOSTIC_IMAGE="$(IMAGE)" GNOSTIC_BUILD_ROOT="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" DEV_BROKER_PORT="$(DEV_BROKER_PORT)"
 CONTAINER_RUN_ENV = BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV)" IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)"
 
-.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build test test-one test-one-repeat benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
+.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
 
 help:
-	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
+	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
 
 image:
 	@CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" IMAGE="$(IMAGE)" ./.devcontainer/build-image.sh "$(CONTAINER_RUNTIME)" "$(IMAGE)" .
@@ -72,6 +72,11 @@ test-one: require-package require-build-configuration require-filter require-tes
 
 test-one-repeat: require-package require-build-configuration require-filter require-repeat-count require-test-timeout image
 	@FILTER="$(FILTER)" N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
+
+# Focused two-Node MQTT integration suite; the container runner starts the
+# deterministic broker and the focused test script rejects an empty selection.
+two-node-smoke: require-package require-build-configuration require-repeat-count require-test-timeout image
+	@FILTER=TwoNodeMQTTIntegrationTests N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
 
 benchmark: require-package require-build-configuration image
 	@mkdir -p Documentation/Experiments
