@@ -443,6 +443,9 @@ process and is needed only for a Node that advertises no identity.
 
 ## Develop and validate
 
+For NixOS host tooling, a reusable Node image, and systemd deployment,
+see [Test and deploy Gnostic on NixOS](Documentation/Deployment/NixOS.md).
+
 Use the repository container for package development and validation:
 
 ```sh

@@ -32,7 +32,7 @@ DEV_BROKER_PORT ?= 1884
 DEV_STACK_ENV = CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" GNOSTIC_IMAGE="$(IMAGE)" GNOSTIC_BUILD_ROOT="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" DEV_BROKER_PORT="$(DEV_BROKER_PORT)"
 CONTAINER_RUN_ENV = BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV)" IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)"
 
-.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
+.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
 
 help:
 	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
@@ -62,6 +62,9 @@ worktree-bootstrap: resolve
 
 build: require-package require-build-configuration image
 	@GNOSTIC_BUILD_REVISION="$$(git rev-parse HEAD)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'set -e; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic; bin_dir=$$(swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --show-bin-path); case "$$bin_dir" in /workspace/.build/*) ;; *) echo "Unexpected SwiftPM executable directory: $$bin_dir" >&2; exit 1 ;; esac; printf "%s\n" "$$bin_dir/gnostic" > .build/gnostic-bin-path; printf "%s\n" "$${GNOSTIC_BUILD_REVISION:?}" > .build/gnostic-build-revision'
+
+node-image-products: require-package require-build-configuration image
+	@$(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e GNOSTIC_NODE_IMAGE_STAGE" ./.devcontainer/run.sh bash /workspace/nix/stage-node-products.sh $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)
 
 test: build
 	@mkdir -p .testing

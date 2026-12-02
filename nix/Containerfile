@@ -1,0 +1,10 @@
+ARG GNOSTIC_BASE_IMAGE
+FROM ${GNOSTIC_BASE_IMAGE}
+
+COPY gnostic gnostic-pk-runtime gnostic-workspace-attach /usr/local/bin/
+ENV HOME=/var/lib/gnostic \
+    GNOSTIC_STATE_HOME=/var/lib/gnostic
+WORKDIR /var/lib/gnostic
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/gnostic"]
+CMD ["serve", "--config", "/etc/gnostic/config.json"]
