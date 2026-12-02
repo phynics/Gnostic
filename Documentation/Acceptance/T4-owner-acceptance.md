@@ -863,47 +863,30 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] update user_message: "broker turn [fixture:wait]"
    [+  5s] update state_update: state=running
    [+  5s] update state_update: state=idle stopReason=error
-   [+  5s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
+   Error: The MQTT broker connection was lost.
+   [+  5s] session/prompt 1: FAILED code= message="ACP connection closed"
    [+  5s] summary: permissionRequests=0 failed=true elapsedSeconds=5
    prompts.log lines before and after: <n> / <n+1>
    ```
 
-   The client reports the same `providerOffline` failure as for a killed Node A,
-   although Node A never stopped (the client's view is the one it has: its own
-   connection to the broker ended). It gets no sign that the Turn may still run.
-   Wait 25 seconds, then look at the Timeline and at discovery:
+   The ACP subprocess reports broker loss and closes the client's connection.
+   Node A can still complete the admitted Turn.
+   Allow the Turn to finish. Check both Node logs for broker loss and recovery,
+   then inspect discovery and the Timeline:
 
    ```sh
    sleep 25
+   grep -E 'broker connection (lost|regained)' "$T4_WORK/logs/a.log" "$T4_WORK/logs/b.log"
    t4_journal_summary "$(t4_session_timeline "$T4_WORK/session.json")" | tail -5
    "$T4_BIN/gnostic" inspect list --config "$T4_WORK/node-a.json"
-   pgrep -fa "gnostic serve" | wc -l
    ```
 
-   Expected output:
-
-   ```text
-    43 seq=43 turnAdmitted
-    44 seq=44 acpUpdate user_message
-    45 seq=45 acpUpdate state_update
-    46 seq=46 acpUpdate state_update
-    47 seq=47 turnCompleted completed
-   (no advertised objects)
-   2
-   ```
-
-   Node A ran the Turn to `completed` and journaled it, although the client was told
-   it failed. Both Nodes are still running, and neither has rejoined the restarted
-   broker: discovery lists nothing and the logs hold no line about the broker. The
-   Nodes did not rejoin in the three and a half minutes the proof run watched, and a
-   two-second broker outage had the same result (finding 8, [#738](https://github.com/phynics/Gnostic/issues/738)). A retry of `broker-1`
-   now fails with `Runtime instance ... was not discovered`. Restart both Nodes and
-   retry:
+   Each Node should log `broker connection lost` and `broker connection regained`.
+   Discovery should list Node A's Runtime and Node B's Workspace again. Node A
+   should journal `turnCompleted completed` even though the client lost its
+   observation. Retry with the same Turn ID while both original Nodes are running:
 
    ```sh
-   t4_node_stop a; t4_node_stop b
-   t4_node_start b "$T4_WORK/node-b.json" "$T4_WORK/state-b"
-   t4_node_start a "$T4_WORK/node-a.json" "$T4_WORK/state-a"
    t4_client --resume "$T4_WORK/session.json" --prompt 'broker turn [fixture:wait]' --client-turn-id broker-1 --timeout-ms 60000 --no-close
    echo "prompts.log lines: $(wc -l < "$T4_WORK/fixture/prompts.log" | tr -d ' ')"
    ```
