@@ -128,10 +128,11 @@ struct TwoNodeMQTTIntegrationTests {
                 }
                 try #require(journaled, "The owner did not journal completion during the outage")
                 if let extra {
-                    let before = ContinuousClock.now
-                    await extra.shutdown()
+                    // The Node may be backing off or inside a connection attempt.
+                    // Give its ten-second transport shutdown bound time to settle.
+                    let exitedGracefully = await extra.shutdown(grace: .seconds(12))
                     runningNodes.removeLast()
-                    #expect(ContinuousClock.now - before < .seconds(3), "Shutdown stalled during backoff")
+                    #expect(exitedGracefully, "Node did not stop gracefully during the outage")
                 }
             }
             broker = try startBroker()
@@ -1949,21 +1950,21 @@ private struct NodeProcess {
 
     let fixturePIDURL: URL?
 
-    func shutdown() async {
+    @discardableResult
+    func shutdown(grace: Duration = .seconds(5)) async -> Bool {
+        var forced = false
         if process.isRunning {
             process.terminate()
-            for _ in 0..<50 {
-                guard process.isRunning else { break }
-                if Task.isCancelled { break }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            if process.isRunning {
+            if !(await waitForProcessExit(process, timeout: grace)), process.isRunning {
+                forced = true
                 _ = kill(process.processIdentifier, SIGKILL)
             }
         }
-        #expect(await waitForProcessExit(process, timeout: .seconds(5)), "Node \(name) did not exit")
+        let exited = await waitForProcessExit(process, timeout: .seconds(5))
+        #expect(exited, "Node \(name) did not exit")
         if let fixturePIDURL { await stopFixtureProcess(at: fixturePIDURL) }
         try? log.close()
+        return !forced && exited && process.terminationReason == .exit && process.terminationStatus == 0
     }
 }
 

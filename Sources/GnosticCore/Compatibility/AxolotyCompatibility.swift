@@ -485,8 +485,6 @@ public final class CommunicationManager {
     struct ReconnectAttemptControls {
         /// Axoloty's `reconnect()`.
         var reconnect: @MainActor () async -> Void
-        /// What `reconnect()` does when it finally reaches the transport.
-        var openTransport: @MainActor () async -> Void
         /// Whether the runtime has finished stopping.
         var runtimeHasStopped: @MainActor () async -> Bool
     }
@@ -626,7 +624,6 @@ public final class CommunicationManager {
             let transport = self.transport
             await reconnectAttempt(.init(
                 reconnect: { await runtime.reconnect() },
-                openTransport: { try? await transport.start(receive: { _ in }, lastWill: nil) },
                 runtimeHasStopped: { await runtime.state() == .stopped }
             ))
             guard isStarted && !Task.isCancelled else {

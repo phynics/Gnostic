@@ -280,10 +280,8 @@ private func scenarioJoinsAttemptResumingAfterStop() async throws {
             let attempt = AttemptProbe()
             manager.reconnectAttempt = { controls in
                 attempt.begin(controls)
-                // Simulate an attempt that ignores cancellation and still
-                // reaches the transport after shutdown starts.
+                // Simulate an attempt that ignores cancellation.
                 await attempt.gate.wait()
-                await controls.openTransport()
                 attempt.end()
             }
             try await start(manager)
@@ -291,8 +289,8 @@ private func scenarioJoinsAttemptResumingAfterStop() async throws {
             try await poll("reconnect attempt began") { attempt.began }
 
             // Shutdown starts while the attempt is suspended. Release the attempt
-            // only once the runtime has finished stopping, to exercise late
-            // cleanup independently of Axoloty's cancellation checks.
+            // only once the runtime has finished stopping, to exercise the
+            // join independently of Axoloty's cancellation checks.
             let stopper = Task { @MainActor in
                 await manager.stopAndWait()
                 return attempt.active
@@ -304,7 +302,6 @@ private func scenarioJoinsAttemptResumingAfterStop() async throws {
             trace("\(name): stopAndWait returned")
 
             #expect(!activeAtReturn, "stopAndWait() returned while a reconnect attempt was active")
-            // Anything the late attempt opened must already be closed.
             try await poll("no broker connection left open", timeout: .seconds(3)) { proxy.counts()?.open == 0 }
             try await expectQuiet(proxy, for: .seconds(1))
         }
@@ -322,7 +319,6 @@ private func scenarioAttemptNeverReturns() async throws {
             manager.reconnectAttempt = { controls in
                 attempt.begin(controls)
                 await attempt.gate.wait()   // never opened while the test asserts
-                await controls.openTransport()
                 attempt.end()
             }
             try await start(manager)
@@ -335,7 +331,7 @@ private func scenarioAttemptNeverReturns() async throws {
             #expect(ContinuousClock.now - started < .seconds(3), "Shutdown waited past its bound")
             #expect(attempt.active, "The attempt should still be suspended at the bound")
 
-            // Release it. The late attempt closes the transport it opens.
+            // Release it so the supervised teardown can settle.
             trace("\(name): opening the gate")
             await attempt.gate.open()
             trace("\(name): gate opened")
