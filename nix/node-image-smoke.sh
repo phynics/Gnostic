@@ -6,19 +6,32 @@ if (( $# != 1 )); then
 fi
 
 runtime=${CONTAINER_RUNTIME:-podman}
+config=$(mktemp)
+trap 'rm -f -- "$config"' EXIT
+"$runtime" run --rm -i --pull=never --network=none --read-only \
+    --tmpfs /tmp:rw,mode=1777 --entrypoint /bin/bash "$1" -s > "$config" <<'CONFIG'
+set -euo pipefail
+cfg=/tmp/config.json
+gnostic config init --config "$cfg" >&2
+runtime_id=$(node -p 'require("/tmp/config.json").runtimeInstances[0].id')
+gnostic config backend set "$runtime_id" command /usr/local/bin/gnostic-pk-runtime --config "$cfg" >&2
+gnostic config backend set "$runtime_id" env '{"GNOSTIC_PK_SCRIPTED":"1","GNOSTIC_PK_STATE_DIR":"/var/lib/gnostic/reference-runtime"}' --config "$cfg" >&2
+cat "$cfg"
+CONFIG
+# The fixture has no secrets. The container's mapped UID must be able to read it.
+chmod 0644 "$config"
 "$runtime" run --rm -i --pull=never --network=none --read-only \
     --cap-drop=all --security-opt=no-new-privileges \
     --tmpfs /tmp:rw,mode=1777 \
     --tmpfs /var/lib/gnostic:rw,mode=1777 \
+    --tmpfs=/etc/gnostic:rw,nosuid,nodev,mode=1777 \
+    -v "$config:/etc/gnostic/config.json:ro" \
     --entrypoint /bin/bash "$1" -s <<'SMOKE'
 set -euo pipefail
 gnostic --version
 test "$(id -u)" -eq 65532
-cfg=/var/lib/gnostic/config.json
-gnostic config init --config "$cfg"
-runtime_id=$(node -p 'require("/var/lib/gnostic/config.json").runtimeInstances[0].id')
-gnostic config backend set "$runtime_id" command /usr/local/bin/gnostic-pk-runtime --config "$cfg"
-gnostic config backend set "$runtime_id" env '{"GNOSTIC_PK_SCRIPTED":"1","GNOSTIC_PK_STATE_DIR":"/var/lib/gnostic/reference-runtime"}' --config "$cfg"
+cfg=/etc/gnostic/config.json
+test ! -w "$cfg"
 gnostic config validate --config "$cfg"
 printf '%s\n' 'listener 1883 127.0.0.1' 'allow_anonymous true' 'persistence false' > /tmp/broker.conf
 mosquitto -c /tmp/broker.conf > /tmp/broker.log 2>&1 &

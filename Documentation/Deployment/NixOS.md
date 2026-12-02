@@ -87,6 +87,21 @@ directory. Use Gnostic's Runtime secret settings for provider credentials.
 Podman's `environmentFiles` configure the Node process. The ACP supervisor
 forwards only its allowlist and the Runtime's configured environment.
 
+### Module options
+
+| Option under `services.gnostic` | Default | Purpose |
+| --- | --- | --- |
+| `enable` | `false` | Start the configured Nodes. |
+| `broker.enable` | `false` | Start a loopback Mosquitto test broker. |
+| `broker.port` | `1884` | Set the test broker port. Set the same port in each manifest. |
+| `nodes.<name>.image` | Required | Select the OCI image. |
+| `nodes.<name>.configFile` | Required | Bind-mount an absolute host manifest path read-only. |
+| `nodes.<name>.pull` | `"never"` | Use the local image store, or set `"missing"` to allow a registry pull. |
+| `nodes.<name>.stateDirectory` | `/var/lib/gnostic/<name>` | Persist this Node's state separately. |
+| `nodes.<name>.environmentFiles` | `[]` | Supply environment files for the Node process. |
+| `nodes.<name>.volumes` | `[]` | Add mounts such as read-only Workspace directories. |
+| `nodes.<name>.uid`, `nodes.<name>.gid` | `65532` each | Set the container user and state directory ownership. |
+
 After enabling the module on a test host, inspect the Node with
 `systemctl status podman-gnostic-a` and
 `journalctl -u podman-gnostic-a`. Use the

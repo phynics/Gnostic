@@ -52,6 +52,7 @@ assert a.user == "65532:65532" && a.pull == "never";
 assert a.environmentFiles == [ "/run/secrets/provider.env" ];
 assert a.environment.GNOSTIC_STATE_HOME == "/var/lib/gnostic";
 assert builtins.elem "/etc/gnostic/node.json:/etc/gnostic/config.json:ro" a.volumes;
+assert builtins.elem "--tmpfs=/etc/gnostic:rw,nosuid,nodev,mode=1777" a.extraOptions;
 assert builtins.elem "/var/lib/gnostic/a:/var/lib/gnostic:rw" a.volumes;
 assert builtins.elem "/var/lib/gnostic/b:/var/lib/gnostic:rw" b.volumes;
 assert config.systemd.tmpfiles.settings."10-gnostic"."/var/lib/gnostic/a".d.mode == "0700";

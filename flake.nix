@@ -33,6 +33,7 @@
           };
           node-image-smoke = pkgs.writeShellApplication {
             name = "node-image-smoke";
+            runtimeInputs = [ pkgs.coreutils ];
             text = builtins.readFile ./nix/node-image-smoke.sh;
           };
         }

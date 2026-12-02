@@ -119,6 +119,8 @@ in
             "--network=host"
             "--read-only"
             "--tmpfs=/tmp:rw,nosuid,nodev,mode=1777"
+            # The CLI creates a sibling lock even when reading the bind-mounted manifest.
+            "--tmpfs=/etc/gnostic:rw,nosuid,nodev,mode=1777"
             "--cap-drop=all"
             "--security-opt=no-new-privileges"
           ];
