@@ -23,6 +23,12 @@ let
   };
   empty = evaluate { };
   config = evaluate {
+    services.mosquitto = {
+      # Run the generated broker and its pre-start step in the build directory.
+      dataDir = "/proc/self/cwd";
+      persistence = false;
+      logDest = [ "stderr" ];
+    };
     services.gnostic = {
       enable = true;
       broker.enable = true;
@@ -36,6 +42,7 @@ let
   a = containers.gnostic-a;
   b = containers.gnostic-b;
   broker = builtins.head config.services.mosquitto.listeners;
+  brokerService = config.systemd.services.mosquitto;
   bad = evaluate {
     services.gnostic = {
       enable = true;
@@ -61,4 +68,28 @@ assert builtins.elem "mosquitto.service" config.systemd.services.podman-gnostic-
 assert builtins.any (
   entry: !entry.assertion && entry.message == "Gnostic Nodes must have distinct, non-overlapping state directories."
 ) bad.assertions;
-pkgs.runCommand "gnostic-nixos-module-check" { } "touch $out"
+pkgs.runCommand "gnostic-nixos-module-check" {
+  nativeBuildInputs = [ config.services.mosquitto.package ];
+} ''
+  ${brokerService.preStart}
+  ${brokerService.serviceConfig.ExecStart} > broker.log 2>&1 &
+  broker_pid=$!
+  cleanup() {
+    status=$?
+    kill "$broker_pid" 2>/dev/null || true
+    wait "$broker_pid" 2>/dev/null || true
+    if [ "$status" -ne 0 ]; then cat broker.log >&2; fi
+  }
+  trap cleanup EXIT
+
+  topic=coaty/3/gnostic-module-check/ready
+  for attempt in $(seq 1 50); do
+    if mosquitto_pub -h ${broker.address} -p ${toString broker.port} -q 1 -r -t "$topic" -m ready 2>/dev/null; then
+      break
+    fi
+    kill -0 "$broker_pid"
+    sleep 0.1
+  done
+  test "$(mosquitto_sub -h ${broker.address} -p ${toString broker.port} -q 1 -t "$topic" -C 1 -W 5)" = ready
+  touch "$out"
+''

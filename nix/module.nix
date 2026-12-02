@@ -145,7 +145,8 @@ in
             address = "127.0.0.1";
             port = cfg.broker.port;
             omitPasswordAuth = true;
-            settings.allow_anonymous = true;
+            settings.listener_allow_anonymous = true;
+            acl = [ "pattern readwrite coaty/3/#" ];
           }
         ];
       };

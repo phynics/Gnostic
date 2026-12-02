@@ -1,7 +1,7 @@
 {
   description = "Gnostic Linux deployment and container test tools";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/9aa1957a97793db1ac0df0b9f6a9d1da286a24f9";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/26.05";
 
   outputs =
     { nixpkgs, ... }:

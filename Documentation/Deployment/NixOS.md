@@ -71,7 +71,8 @@ NixOS configuration. For example:
 Prepare the Node manifests as private host files outside the Nix store.
 Each Node must have its own identity and must use the same MQTT namespace
 to discover the other Node. If you enable the test broker, set each
-manifest's broker to `127.0.0.1:1884`. The broker listens on loopback.
+manifest's broker to `127.0.0.1:1884`. The broker listens on loopback and
+allows reads and writes under `coaty/3/` without authentication.
 For a shared or remote broker, configure it separately and leave
 `broker.enable` at its default.
 
