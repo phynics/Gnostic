@@ -293,6 +293,15 @@ public struct GnosticRawWireEvent : Swift::Codable, Swift::Sendable, Swift::Equa
   public func encode(to encoder: any Swift::Encoder) throws
   public init(from decoder: any Swift::Decoder) throws
 }
+public enum GnosticTransport : Swift::String, Swift::Codable, Swift::Sendable {
+  case mqtt
+  case zenoh
+  @inlinable public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    @inlinable get
+  }
+}
 public enum GnosticWirePayload {
   @_hasInitialValue public static let maximumBytes: Swift::Int
   @_hasInitialValue public static let maximumTopicBytes: Swift::Int
@@ -738,6 +747,9 @@ extension GnosticProtocol::DiagnosticsTimelineJournalState : Swift::RawRepresent
 extension GnosticProtocol::Project.GnosticProtocol::Kind : Swift::RawRepresentable {}
 extension GnosticProtocol::GnosticRawWireEventKind : Swift::Hashable {}
 extension GnosticProtocol::GnosticRawWireEventKind : Swift::RawRepresentable {}
+extension GnosticProtocol::GnosticTransport : Swift::Equatable {}
+extension GnosticProtocol::GnosticTransport : Swift::Hashable {}
+extension GnosticProtocol::GnosticTransport : Swift::RawRepresentable {}
 extension GnosticProtocol::GnosticWorkspaceTrustLevel : Swift::Hashable {}
 extension GnosticProtocol::GnosticWorkspaceTrustLevel : Swift::RawRepresentable {}
 extension GnosticProtocol::GnosticWorkspaceStatus : Swift::Hashable {}

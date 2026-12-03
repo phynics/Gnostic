@@ -40,6 +40,10 @@ document is historical and is not an accepted architecture decision. [ADR 0007
 records the `ARCHIVE` outcome. The accepted ADR 0006 is the runtime effect and
 terminal observation decision listed above.
 
+## Proposed decisions
+
+- [ADR 0022 — Opt-in Zenoh transport](ADRs/0022-opt-in-zenoh-transport.md)
+
 ## Historical and disposition records
 
 - [ADR 0007 — Timeline-bound backend session contract disposition](ADRs/0007-timeline-bound-backend-session-contract-disposition.md)

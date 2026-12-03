@@ -40,6 +40,7 @@ public final class RemoteTurnClient: Sendable {
     public let username: String?
     public let password: String?
     private let session: GnosticConsumerSession
+    var transport: GnosticTransport { session.broker.transport }
     private let timeout: Duration
     private let promptTimeout: Duration
     private var turns: GnosticTurnClient?
@@ -57,6 +58,7 @@ public final class RemoteTurnClient: Sendable {
         host: String,
         port: Int,
         namespace: String,
+        transport: GnosticTransport = .mqtt,
         username: String? = nil,
         password: String? = nil,
         timeout: Duration = .seconds(5),
@@ -66,6 +68,7 @@ public final class RemoteTurnClient: Sendable {
             host: host,
             port: port,
             namespace: namespace,
+            transport: transport,
             username: username,
             password: password
         )

@@ -1,7 +1,13 @@
 set -euo pipefail
 
+zenoh=false
+if [[ ${1:-} == --zenoh ]]; then
+    zenoh=true
+    shift
+fi
+
 if (( $# < 1 || $# > 2 )) || [[ $1 != localhost/*:* ]]; then
-    echo "Usage: build-node-image localhost/gnostic:<tag> [output.tar]" >&2
+    echo "Usage: build-node-image [--zenoh] localhost/gnostic:<tag> [output.tar]" >&2
     exit 2
 fi
 ref=$1
@@ -31,7 +37,11 @@ trap cleanup EXIT
 
 base=gnostic-dev:$(./.devcontainer/image-fingerprint.sh .)
 export GNOSTIC_NODE_IMAGE_STAGE="/workspace/$stage"
+if [[ "$zenoh" == true ]]; then
+    python3 Scripts/prepare-zenoh-artifacts.py --sdk-only "$stage"
+fi
 make node-image-products "CONTAINER_RUNTIME=$runtime" "IMAGE=$base"
+rm -rf -- "$stage/zenoh-c"
 revision=$(git rev-parse HEAD)
 "$runtime" build --pull=never --network=none --tag "$ref" \
     --label "org.opencontainers.image.revision=$revision" \
@@ -41,7 +51,9 @@ revision=$(git rev-parse HEAD)
 
 if [[ -n "$archive" ]]; then
     tmp_archive=$(mktemp -- "${archive}.XXXXXXXX")
-    "$runtime" save --format docker-archive -o "$tmp_archive" "$ref"
+    archive_format=docker-archive
+    if [[ "$zenoh" == true ]]; then archive_format=oci-archive; fi
+    "$runtime" save --format "$archive_format" -o "$tmp_archive" "$ref"
     mv -T --no-clobber -- "$tmp_archive" "$archive"
     test ! -e "$tmp_archive"
     echo "Image archive: $archive"

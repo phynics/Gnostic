@@ -47,6 +47,9 @@ public struct RunnerConfiguration: Sendable {
     public let namespace: String
     public let configPath: String?
     public let stateHome: URL?
+    private let hostOverride: Bool
+    private let portOverride: Bool
+    private let namespaceOverride: Bool
 
     /// Resolves flags (highest priority), then environment, then defaults.
     ///
@@ -92,7 +95,10 @@ public struct RunnerConfiguration: Sendable {
             port: port,
             namespace: namespace,
             configPath: configPath,
-            stateHome: stateHome
+            stateHome: stateHome,
+            hostOverride: flags.host != nil || environment["GNOSTIC_HOST"] != nil,
+            portOverride: flags.port != nil || environment["GNOSTIC_PORT"] != nil,
+            namespaceOverride: flags.namespace != nil || environment["GNOSTIC_NAMESPACE"] != nil
         )
     }
 
@@ -102,6 +108,8 @@ public struct RunnerConfiguration: Sendable {
     /// runner hosts the default resource graph. The resolved broker always wins
     /// over the manifest's broker, so `--host`, `--port`, and `--namespace`
     /// steer the hosted Node exactly as they steer the process log line.
+    /// Zenoh manifests keep their router address unless a flag or environment
+    /// value explicitly overrides it.
     ///
     /// - Returns: A validated manifest ready for `compileLaunchPlan()`.
     /// - Throws: ``RunnerParsingError`` when the file is missing or malformed.
@@ -126,7 +134,13 @@ public struct RunnerConfiguration: Sendable {
         } catch {
             throw RunnerParsingError.malformedManifest(url.path)
         }
-        manifest.broker = broker
+        if manifest.broker.transport == .zenoh {
+            if hostOverride { manifest.broker.host = host }
+            if portOverride { manifest.broker.port = port }
+            if namespaceOverride { manifest.broker.namespace = namespace }
+        } else {
+            manifest.broker = broker
+        }
         do {
             try manifest.validate()
         } catch {

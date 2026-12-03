@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticProtocol
 
 /// Runs one ACP agent process over LF-delimited JSON-RPC stdio.
 @MainActor
@@ -68,7 +69,7 @@ public struct ACPServer: Sendable {
                     await requestBroker.finish()
                     await session.finish()
                     await client.stop()
-                    throw ACPServerError.brokerLost
+                    throw ACPServerError.brokerLost(client.transport)
                 case .eof:
                     await requestBroker.finish()
                     await session.finish()
@@ -126,11 +127,12 @@ public struct ACPServer: Sendable {
 }
 
 enum ACPServerError: Error, LocalizedError, Sendable {
-    case brokerLost
+    case brokerLost(GnosticTransport)
 
     var errorDescription: String? {
         switch self {
-        case .brokerLost: "The MQTT broker connection was lost."
+        case .brokerLost(.mqtt): "The MQTT broker connection was lost."
+        case .brokerLost(.zenoh): "The Zenoh router connection was lost."
         }
     }
 }

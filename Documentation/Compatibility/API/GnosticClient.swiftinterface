@@ -14,7 +14,9 @@ public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   public let namespace: Swift::String
   public let username: Swift::String?
   public let password: Swift::String?
+  public let transport: GnosticProtocol::GnosticTransport
   public init(host: Swift::String, port: Swift::Int, namespace: Swift::String, username: Swift::String? = nil, password: Swift::String? = nil)
+  public init(host: Swift::String, port: Swift::Int, namespace: Swift::String, transport: GnosticProtocol::GnosticTransport, username: Swift::String? = nil, password: Swift::String? = nil)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticBrokerSettings, _ b: GnosticClient::GnosticBrokerSettings) -> Swift::Bool
 }
 public enum GnosticConsumerSessionError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {

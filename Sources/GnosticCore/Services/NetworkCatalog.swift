@@ -16,6 +16,17 @@ public actor NetworkCatalog {
         GnosticObjectType.workspaceTool: ["protocolMajor", "workspaceID", "toolID", "toolName", "toolDescription", "parametersSchema", "usageExample", "requiresPermission", "page"],
     ]
 
+    private struct PresenceKey: Hashable {
+        let objectID: UUID
+        let providerID: String
+    }
+
+    private enum ZenohPresence {
+        case advertised
+        case resolved(until: ContinuousClock.Instant)
+    }
+
+    private var zenohPresence: [PresenceKey: ZenohPresence] = [:]
     private var entries: [UUID: [String: NetworkCatalogEntry]] = [:]
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
@@ -83,7 +94,13 @@ public actor NetworkCatalog {
         ingestAdvertisement(event, isLiveAdvertisement: true)
     }
 
-    private func ingestAdvertisement(_ event: AdvertiseEventSnapshot, isLiveAdvertisement: Bool) {
+    func ingestLeasedAdvertisement(_ event: AdvertiseEventSnapshot) {
+        ingestAdvertisement(event, isLiveAdvertisement: true, presence: .advertised)
+    }
+
+    private func ingestAdvertisement(
+        _ event: AdvertiseEventSnapshot, isLiveAdvertisement: Bool, presence: ZenohPresence? = nil
+    ) {
         let snapshot = event.object
         guard GnosticObjectType.isSupported(snapshot.objectType),
               let objectID = UUID(uuidString: snapshot.objectId) else {
@@ -91,6 +108,16 @@ public actor NetworkCatalog {
         }
 
         let providerID = event.sourceId ?? Self.anonymousProviderID
+        if let presence {
+            let key = PresenceKey(objectID: objectID, providerID: providerID)
+            switch (zenohPresence[key], presence) {
+            case (.advertised?, .resolved):
+                // Axoloty owns expiry once it has seen a leased advertisement.
+                break
+            default:
+                zenohPresence[key] = presence
+            }
+        }
         if Self.isMetadataOnly(snapshot),
            entries[objectID]?[providerID]?.isProtocolCompatible == true {
             // Axoloty may deliver a metadata-only advertisement before or
@@ -98,9 +125,16 @@ public actor NetworkCatalog {
             // projection evict a provider-scoped, protocol-valid object.
             return
         }
+        let knownProperties = knownProperties(from: snapshot)
+        let dynamicProperties = dynamicProperties(from: snapshot)
         if snapshot.objectType == GnosticObjectType.workspace {
             if isLiveAdvertisement {
                 advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
+            }
+            if presence != nil, let existing = entries[objectID]?[providerID],
+               existing.name == snapshot.name,
+               existing.knownProperties == knownProperties, existing.dynamicProperties == dynamicProperties {
+                return // Refresh presence without discarding independently queried tools.
             }
             advanceWorkspaceToolCatalogGeneration(workspaceID: objectID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
@@ -111,8 +145,6 @@ public actor NetworkCatalog {
         }
         let protocolMajor = Self.protocolMajor(from: snapshot)
         let isProtocolCompatible = GnosticProtocol.isCompatible(protocolMajor)
-        let knownProperties = knownProperties(from: snapshot)
-        let dynamicProperties = dynamicProperties(from: snapshot)
         let toolObject = workspaceToolObject(from: snapshot)
         let workspaceTool = toolObject?.tool
         if let toolObject, let workspaceTool {
@@ -169,7 +201,8 @@ public actor NetworkCatalog {
     /// that provider arrived after the correlated sweep started.
     func ingestResolutionResponse(
         _ event: ResponseEventSnapshot,
-        startedAt snapshot: [UUID: [String: UInt64]]
+        startedAt snapshot: [UUID: [String: UInt64]],
+        trackZenohPresence: Bool = false
     ) {
         let providerID = event.sourceId ?? Self.anonymousProviderID
         let providerKey = providerID.lowercased()
@@ -182,7 +215,14 @@ public actor NetworkCatalog {
                 let currentGeneration = workspaceAdvertisementGenerations[workspaceID]?[providerKey] ?? 0
                 guard startedGeneration == currentGeneration else { continue }
             }
-            ingestAdvertisement(AdvertiseEventSnapshot(sourceId: providerID, object: object), isLiveAdvertisement: false)
+            let presence: ZenohPresence? = trackZenohPresence
+                ? .resolved(until: ContinuousClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
+                : nil
+            ingestAdvertisement(
+                AdvertiseEventSnapshot(sourceId: providerID, object: object),
+                isLiveAdvertisement: false,
+                presence: presence
+            )
         }
     }
 
@@ -241,6 +281,7 @@ public actor NetworkCatalog {
             // aren't UUIDs, unknown objects, and repeats. Only what this source
             // still owns changes anything.
             guard let objectID = UUID(uuidString: rawID) else { continue }
+            zenohPresence[PresenceKey(objectID: objectID, providerID: providerID)] = nil
             let wasOwned = entries[objectID]?[providerID] != nil
             if entries[objectID]?[providerID]?.objectType == GnosticObjectType.workspace {
                 advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
@@ -274,6 +315,25 @@ public actor NetworkCatalog {
         }
     }
 
+    /// Removes provisional Resolve records that never received a leased Advertise.
+    func expireZenohResolutions(now: ContinuousClock.Instant = .now) {
+        let expired = zenohPresence.keys.filter { key in
+            guard case let .resolved(deadline)? = zenohPresence[key] else { return false }
+            return deadline <= now
+        }
+        for (providerID, records) in Dictionary(grouping: expired, by: \.providerID) {
+            let expiredIDs = Set(records.map(\.objectID))
+            let hasOtherEntries = entries.contains { objectID, providers in
+                providers[providerID] != nil && !expiredIDs.contains(objectID)
+            }
+            if hasOtherEntries {
+                ingest(.init(sourceId: providerID, objectIds: expiredIDs.map(\.uuidString)))
+            } else {
+                evictProvider(providerID)
+            }
+        }
+    }
+
     // Transport loss invalidates all peer presence, including tool pages.
     func invalidateRemotePresence() {
         let providers = Set(entries.values.flatMap { $0.keys })
@@ -283,6 +343,9 @@ public actor NetworkCatalog {
 
     /// Removes every record owned by one provider and notifies observers.
     private func evictProvider(_ providerID: String) {
+        for key in zenohPresence.keys.filter({ $0.providerID == providerID }) {
+            zenohPresence[key] = nil
+        }
         for (workspaceID, providers) in Array(entries) where providers[providerID]?.objectType == GnosticObjectType.workspace {
             advanceWorkspaceAdvertisementGeneration(workspaceID: workspaceID, providerID: providerID)
             advanceWorkspaceToolCatalogGeneration(workspaceID: workspaceID, providerID: providerID)

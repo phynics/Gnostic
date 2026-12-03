@@ -94,7 +94,9 @@ forwards only its allowlist and the Runtime's configured environment.
 | --- | --- | --- |
 | `enable` | `false` | Start the configured Nodes. |
 | `broker.enable` | `false` | Start a loopback Mosquitto test broker. |
-| `broker.port` | `1884` | Set the test broker port. Set the same port in each manifest. |
+| `broker.port` | `1884` | Set the MQTT test broker port. |
+| `zenoh.enable` | `false` | Start a loopback Zenoh test router. |
+| `zenoh.port` | `7447` | Set the Zenoh test router TCP port. |
 | `nodes.<name>.image` | Required | Select the OCI image. |
 | `nodes.<name>.configFile` | Required | Bind-mount an absolute host manifest path read-only. |
 | `nodes.<name>.pull` | `"never"` | Use the local image store, or set `"missing"` to allow a registry pull. |
@@ -108,3 +110,53 @@ After enabling the module on a test host, inspect the Node with
 `journalctl -u podman-gnostic-a`. Use the
 [T4 runbook](../Acceptance/T4-owner-acceptance.md) to exercise discovery,
 remote Workspace calls, permissions, and recovery.
+
+## Test a Zenoh deployment
+
+The flake provides the pinned Zenoh 1.10.0 router and C SDK for
+`x86_64-linux` and `aarch64-linux`. Run the router with
+`nix run .#zenoh-router -- -l tcp/127.0.0.1:7447`. Build the C SDK with
+`nix build .#zenoh-sdk`.
+
+`make zenoh-smoke` uses Python 3.11 or later to fetch and verify the same release archives.
+It builds Gnostic with the SwiftPM `Zenoh` trait and runs the native tests
+against a disposable loopback router inside the pinned development container.
+Run `nix run .#zenoh-smoke` to use the flake's Python package.
+See [ADR 0022](../Architecture/ADRs/0022-opt-in-zenoh-transport.md) for the
+transport decision and qualification scope.
+
+To build a Node image with the Zenoh adapter and run it on a disposable
+NixOS VM, run these commands from the checkout root.
+
+```sh
+nix run .#build-node-image -- --zenoh localhost/gnostic:zenoh-test .testing/gnostic-zenoh-test.tar
+nix run .#zenoh-nixos-smoke -- .testing/gnostic-zenoh-test.tar localhost/gnostic:zenoh-test
+```
+
+The Zenoh image builder saves a compressed OCI archive.
+The VM test requires a Nix builder with the `kvm` system feature. It loads
+the archive into system Podman, starts two Gnostic services, and checks
+that each Node's Timeline is discoverable before and after restarting the
+router. It checks that both containers stay running through router recovery.
+
+To use the managed test router on a NixOS host, enable
+`services.gnostic.zenoh.enable` and set each Zenoh Node's `image` to the
+image built with `--zenoh`. Use this `broker` object in each Node's manifest.
+
+```json
+{
+  "transport": "zenoh",
+  "host": "127.0.0.1",
+  "port": 7447,
+  "namespace": "gnostic-test"
+}
+```
+
+If you set `services.gnostic.zenoh.port`, use that port in the manifest.
+The managed router accepts connections on loopback and disables
+multicast scouting. To use an external router, leave the managed router
+disabled and set the router host and port in each manifest. Nodes that
+need to communicate use the same transport and namespace. A Zenoh Node
+can advertise up to 63 objects. Axoloty's shared 64-slot presence table
+includes local and peer leases, including Node identities. Inspect the managed router with
+`journalctl -u gnostic-zenohd`.

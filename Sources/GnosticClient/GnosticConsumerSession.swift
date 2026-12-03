@@ -25,6 +25,9 @@ public struct GnosticBrokerSettings: Sendable, Equatable {
     /// The broker password, or `nil` for anonymous access.
     public let password: String?
 
+    /// The carrier shared with the serving Node.
+    public let transport: GnosticTransport
+
     /// Creates broker settings, clearing empty credential strings.
     ///
     /// - Parameters:
@@ -40,7 +43,20 @@ public struct GnosticBrokerSettings: Sendable, Equatable {
         username: String? = nil,
         password: String? = nil
     ) {
+        self.init(host: host, port: port, namespace: namespace, transport: .mqtt, username: username, password: password)
+    }
+
+    /// Creates settings for an explicit carrier.
+    public init(
+        host: String,
+        port: Int,
+        namespace: String,
+        transport: GnosticTransport,
+        username: String? = nil,
+        password: String? = nil
+    ) {
         self.host = host
+        self.transport = transport
         self.port = port
         self.namespace = namespace
         self.username = username.flatMap { $0.isEmpty ? nil : $0 }
@@ -171,23 +187,34 @@ public final class GnosticConsumerSession {
         self.connectTimeout = connectTimeout
         self.discoverTimeout = discoverTimeout
         catalog = NetworkCatalog()
-        manager = try CommunicationManager(
-            identity: Identity(name: identityName),
-            communicationOptions: CommunicationOptions(
+        if broker.transport == .zenoh {
+            guard broker.username == nil, broker.password == nil else {
+                throw GnosticConsumerSessionError.connectionFailed("Zenoh does not use MQTT credentials.")
+            }
+            manager = try CommunicationManager(
+                identity: Identity(name: identityName),
                 namespace: broker.namespace,
-                shouldEnableCrossNamespacing: false,
-                mqttClientOptions: MQTTClientOptions(
-                    host: broker.host,
-                    port: UInt16(clamping: broker.port),
-                    shouldTryMDNSDiscovery: false,
-                    username: broker.username,
-                    password: broker.password,
-                    autoReconnect: false
+                zenohEndpoint: GnosticTransport.zenohEndpoint(host: broker.host, port: broker.port)
+            )
+        } else {
+            manager = try CommunicationManager(
+                identity: Identity(name: identityName),
+                communicationOptions: CommunicationOptions(
+                    namespace: broker.namespace,
+                    shouldEnableCrossNamespacing: false,
+                    mqttClientOptions: MQTTClientOptions(
+                        host: broker.host,
+                        port: UInt16(clamping: broker.port),
+                        shouldTryMDNSDiscovery: false,
+                        username: broker.username,
+                        password: broker.password,
+                        autoReconnect: false
+                    ),
+                    shouldAutoStart: false
                 ),
-                shouldAutoStart: false
-            ),
-            commonOptions: nil
-        )
+                commonOptions: nil
+            )
+        }
         subscription = GnosticSubscription(catalog: catalog, communicationManager: manager)
     }
 
@@ -217,6 +244,9 @@ public final class GnosticConsumerSession {
             let stateStream = await manager.observeCommunicationStateStream()
             try manager.start()
             guard await firstOnline(in: stateStream, timeout: connectTimeout) else {
+                if broker.transport == .zenoh {
+                    throw GnosticConsumerSessionError.connectionFailed("The Zenoh router did not come online within \(connectTimeout).")
+                }
                 throw GnosticConsumerSessionError.brokerUnreachable("did not come online within \(connectTimeout)")
             }
             try await subscription.start()

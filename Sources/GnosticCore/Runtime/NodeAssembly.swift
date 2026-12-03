@@ -81,6 +81,14 @@ struct NodeAssembly {
         products: WorkspaceProducts,
         adapters: NodeRuntimeAdapters
     ) throws -> Infrastructure {
+        let communicationOptions = CommunicationOptions(namespace: plan.broker.namespace)
+        if plan.broker.transport == .zenoh {
+            communicationOptions.zenohEndpoint = try GnosticTransport.zenohEndpoint(
+                host: plan.broker.host, port: plan.broker.port
+            )
+        } else {
+            communicationOptions.mqttClientOptions = mqttOptions(for: plan.broker)
+        }
         let resolvedContainer = try Container.resolve(
             components: Components(
                 controllers: ["ObjectLifecycleController": ObjectLifecycleController.self],
@@ -88,12 +96,7 @@ struct NodeAssembly {
             ),
             configuration: Configuration(
                 common: CommonOptions(agentIdentity: ["name": "gnostic-node-\(plan.nodeID.uuidString.lowercased())"]),
-                communication: CommunicationOptions(
-                    namespace: plan.broker.namespace,
-                    shouldEnableCrossNamespacing: false,
-                    mqttClientOptions: mqttOptions(for: plan.broker),
-                    shouldAutoStart: false
-                )
+                communication: communicationOptions
             )
         )
         guard let communication = resolvedContainer.communicationManager,

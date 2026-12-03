@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 let
@@ -12,6 +13,7 @@ let
     && !(lib.hasInfix ":" path)
     && lib.all (part: !(builtins.elem part [ "" "." ".." ])) (lib.splitString "/" (lib.removePrefix "/" path))
   );
+  zenohRouter = (import ./zenoh.nix { inherit pkgs; }).zenoh-router;
   containerName = name: "gnostic-${name}";
   serviceName = name: "podman-${containerName name}";
   stateDirs = lib.mapAttrsToList (_: node: node.stateDirectory) cfg.nodes;
@@ -29,6 +31,15 @@ in
         type = types.port;
         default = 1884;
         description = "Loopback port for the test broker. Set the same port in each Node manifest.";
+      };
+    };
+
+    zenoh = {
+      enable = mkEnableOption "a loopback Zenoh router for Gnostic testing";
+      port = mkOption {
+        type = types.ints.between 1 65535;
+        default = 7447;
+        description = "TCP loopback port for the test router. Set the same port in each Zenoh Node manifest.";
       };
     };
 
@@ -97,6 +108,10 @@ in
           assertion = lib.length stateDirs == lib.length (lib.unique stateDirs) && !stateDirsOverlap;
           message = "Gnostic Nodes must have distinct, non-overlapping state directories.";
         }
+        {
+          assertion = !(cfg.broker.enable && cfg.zenoh.enable && cfg.broker.port == cfg.zenoh.port);
+          message = "The Gnostic Mosquitto broker and Zenoh router need distinct TCP ports.";
+        }
       ];
 
       virtualisation.podman.enable = lib.mkDefault true;
@@ -155,6 +170,26 @@ in
         lib.nameValuePair (serviceName name) {
           after = [ "mosquitto.service" ];
           wants = [ "mosquitto.service" ];
+        }
+      ) cfg.nodes;
+    })
+    (mkIf cfg.zenoh.enable {
+      systemd.services = {
+        gnostic-zenohd = {
+          description = "Loopback Zenoh router for Gnostic";
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            DynamicUser = true;
+            ExecStart = "${zenohRouter}/bin/zenohd --no-multicast-scouting -l tcp/127.0.0.1:${toString cfg.zenoh.port}";
+            Restart = "on-failure";
+          };
+        };
+      }
+      // lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair (serviceName name) {
+          after = [ "gnostic-zenohd.service" ];
+          wants = [ "gnostic-zenohd.service" ];
         }
       ) cfg.nodes;
     })
