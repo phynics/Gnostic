@@ -1,0 +1,13 @@
+{
+  "version": "1.10.0",
+  "linux": {
+    "x86_64": {
+      "zenoh": "sha256-Q94Jc4Lj20+VkDy6279HKiH76lPWoxk2Bq4SsDSiCIE=",
+      "zenoh-c": "sha256-EWiz3/p/T0j/q/1kCjh47AUnwKYSzoJapvk+LNBXYtE="
+    },
+    "aarch64": {
+      "zenoh": "sha256-EXahGKxgnrXWgs5atahFvLpRB4nk7Zx14I8k7WqgkI4=",
+      "zenoh-c": "sha256-3Ka2/4/hrBiYS92IcUVZ32SHH/0C9asQhpKz8w1/t3w="
+    }
+  }
+}

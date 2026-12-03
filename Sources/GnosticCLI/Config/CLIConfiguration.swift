@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticProtocol
 
 /// The effective configuration for the `gnostic` CLI.
 ///
@@ -29,6 +30,7 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
     public var llmFastModel: String?
     /// LLM API key (secret).
     public var llmAPIKey: String?
+    var transport: GnosticTransport? = nil
 
     /// The bundled defaults used when no file or environment supplies a value.
     public static let defaults = CLIConfiguration(

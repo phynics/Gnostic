@@ -42,6 +42,7 @@ final class InspectSession {
             host: values.host ?? stored.mqttHost,
             port: values.port ?? stored.mqttPort,
             namespace: values.namespace ?? stored.mqttNamespace,
+            transport: stored.transport ?? .mqtt,
             username: stored.mqttUsername,
             password: stored.mqttPassword
         )

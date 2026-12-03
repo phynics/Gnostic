@@ -48,7 +48,8 @@ struct GnosticRunner: AsyncParsableCommand {
             await runtime.shutdown()
             throw error
         }
-        print("gnostic-runner online at \(configuration.host):\(configuration.port) namespace \(configuration.namespace)")
+        let broker = runtime.runtime.plan.broker
+        print("gnostic-runner online at \(broker.host):\(broker.port) namespace \(broker.namespace)")
         await termination.wait()
         await runtime.shutdown()
     }

@@ -7,6 +7,15 @@ case "$stage" in
     *) echo "Unexpected image staging directory: $stage" >&2; exit 2 ;;
 esac
 test -d "$stage"
+mkdir -p "$stage/runtime-libs"
+if [[ -d "$stage/zenoh-c" ]]; then
+    sdk="$stage/zenoh-c"
+    export PKG_CONFIG_PATH="$sdk/lib/pkgconfig"
+    export LD_LIBRARY_PATH="$sdk/lib"${LD_LIBRARY_PATH:+":$LD_LIBRARY_PATH"}
+    pkg-config --exists zenohc
+    set -- "$@" --traits Zenoh
+    install -m 0644 "$sdk/lib/libzenohc.so" "$stage/runtime-libs/libzenohc.so"
+fi
 
 products=(gnostic gnostic-pk-runtime gnostic-workspace-attach)
 for product in "${products[@]}"; do

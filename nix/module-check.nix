@@ -43,6 +43,13 @@ let
   b = containers.gnostic-b;
   broker = builtins.head config.services.mosquitto.listeners;
   brokerService = config.systemd.services.mosquitto;
+  zenoh = evaluate {
+    services.gnostic = {
+      enable = true;
+      zenoh = { enable = true; port = 17447; };
+      nodes.a = node;
+    };
+  };
   bad = evaluate {
     services.gnostic = {
       enable = true;
@@ -52,6 +59,13 @@ let
   };
 in
 assert empty.virtualisation.oci-containers.containers == { };
+assert !(config.systemd.services ? gnostic-zenohd);
+assert !(zenoh.systemd.services ? mosquitto);
+assert builtins.all (entry: entry.assertion) zenoh.assertions;
+assert builtins.elem "gnostic-zenohd.service" zenoh.systemd.services.podman-gnostic-a.after;
+assert pkgs.lib.hasSuffix
+  " --no-multicast-scouting -l tcp/127.0.0.1:17447"
+  zenoh.systemd.services.gnostic-zenohd.serviceConfig.ExecStart;
 assert builtins.all (entry: entry.assertion) config.assertions;
 assert config.virtualisation.oci-containers.backend == "podman";
 assert a.cmd == [ "serve" "--config" "/etc/gnostic/config.json" ];

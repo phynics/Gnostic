@@ -30,8 +30,15 @@ let package = Package(
         .executable(name: "gnostic-experiment", targets: ["GnosticExperimentCLI"]),
         .executable(name: "gnostic-pk-runtime", targets: ["GnosticPositronicRuntime"]),
     ],
+    traits: [
+        .trait(name: "Zenoh", description: "Enable the experimental Zenoh transport."),
+    ],
     dependencies: [
-        .package(url: "https://github.com/phynics/Axoloty.git", exact: "1.2.0"),
+        .package(
+            url: "https://github.com/phynics/Axoloty.git",
+            exact: "1.2.0",
+            traits: [.defaults, .trait(name: "Zenoh", condition: .when(traits: ["Zenoh"]))]
+        ),
         .package(url: "https://github.com/phynics/PositronicKit.git", exact: "7.0.0-rc.2"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
@@ -56,6 +63,7 @@ let package = Package(
                 "GnosticProtocol",
                 .product(name: "Axoloty", package: "Axoloty"),
                 .product(name: "AxolotyMQTT", package: "Axoloty"),
+                .product(name: "AxolotyZenoh", package: "Axoloty", condition: .when(traits: ["Zenoh"])),
                 .product(name: "Logging", package: "swift-log"),
             ]
         ),

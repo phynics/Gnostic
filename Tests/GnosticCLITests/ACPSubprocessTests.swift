@@ -47,6 +47,14 @@ struct ACPSubprocessTests {
         #expect(profiles.count == 1)
         #expect(profiles[0].args.contains("--runtime"))
         #expect(!profiles[0].args.contains("--ascendant"))
+        let mqtt = try ACPCommand.parse(Array(profiles[0].args.dropFirst()))
+        #expect(mqtt.transport == "mqtt")
+        let zenoh = try #require(ACPCommand.profiles(
+            from: [runtime], host: "127.0.0.1", port: 7447, namespace: "fixture", transport: .zenoh
+        ).first)
+        let command = try ACPCommand.parse(Array(zenoh.args.dropFirst()))
+        #expect(command.transport == "zenoh")
+        #expect(command.port == 7447)
     }
 
     @Test("explicit Node selection requires a known matching Node ID")

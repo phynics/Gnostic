@@ -58,6 +58,32 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().map(\.objectID) == [timelineID])
     }
 
+    @Test func anUnchangedZenohResolvePreservesTheWorkspaceToolGeneration() async throws {
+        let catalog = NetworkCatalog()
+        let workspaceID = UUID()
+        let name = "Remote workspace"
+        let snapshot = CoatyObjectSnapshot(
+            objectId: workspaceID.uuidString, coreType: .coatyObject,
+            objectType: GnosticObjectType.workspace, name: name,
+            payload: #"{"protocolMajor":3,"uri":"workspace://fixture"}"#
+        )
+        await catalog.ingestLeasedAdvertisement(.init(sourceId: owner, object: snapshot))
+        let generations = await catalog.workspaceToolCatalogGenerations(id: workspaceID)
+        let generation = try #require(generations[owner])
+        let startingAds = await catalog.workspaceAdvertisementSnapshot()
+        await catalog.ingestResolutionResponse(
+            .init(eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: snapshot, objects: nil),
+            startedAt: startingAds,
+            trackZenohPresence: true
+        )
+        let page = ResponseEventSnapshot(
+            eventType: "RTV", sourceId: owner, correlationId: nil, payload: "{}", object: nil, objects: []
+        )
+        #expect(await catalog.ingestWorkspaceToolQueryResponse(
+            page, workspaceID: workspaceID, providerID: owner, generation: generation
+        ))
+    }
+
     @Test("a source can't remove another source's object")
     func anotherSourceCannotRemoveAnObject() async {
         let catalog = NetworkCatalog()

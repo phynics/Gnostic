@@ -123,21 +123,31 @@ public final class GnosticSubscription {
         let observeDeadvertise = self.observeDeadvertise
         let catalog = self.catalog
         let communicationManager = self.communicationManager
+        let usesZenoh = communicationManager?.usesZenoh == true
         return try await scope.withAcquisition { [self] owner in
             var acquired: [RuntimeEffectHandle] = []
             let runtimeInstance = try await observe(GnosticObjectType.runtimeInstance)
             acquired.append(try await owner.task(label: "observe-runtime-instance") {
-                for await event in runtimeInstance { await catalog.ingest(event) }
+                for await event in runtimeInstance {
+                    if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
+                    else { await catalog.ingest(event) }
+                }
             })
 
             let timeline = try await observe(GnosticObjectType.timeline)
             acquired.append(try await owner.task(label: "observe-timeline") {
-                for await event in timeline { await catalog.ingest(event) }
+                for await event in timeline {
+                    if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
+                    else { await catalog.ingest(event) }
+                }
             })
 
             let workspace = try await observe(GnosticObjectType.workspace)
             acquired.append(try await owner.task(label: "observe-workspace") {
-                for await event in workspace { await catalog.ingest(event) }
+                for await event in workspace {
+                    if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
+                    else { await catalog.ingest(event) }
+                }
             })
 
             let deadvertise = await observeDeadvertise()
@@ -147,17 +157,39 @@ public final class GnosticSubscription {
             if let communicationManager {
                 let states = await communicationManager.observeCommunicationStateStream()
                 acquired.append(try await owner.task(label: "observe-transport-state") { [weak self] in
+                    var refresh = usesZenoh ? self?.repeatDiscovery(using: communicationManager) : nil
                     for await state in states {
                         switch state {
                         case .offline:
+                            refresh?.cancel()
+                            await refresh?.value
+                            refresh = nil
                             await catalog.invalidateRemotePresence()
                         case .online:
-                            await self?.discover(using: communicationManager, timeout: .seconds(3))
+                            if usesZenoh {
+                                if refresh == nil { refresh = self?.repeatDiscovery(using: communicationManager) }
+                            } else {
+                                await self?.discover(using: communicationManager, timeout: .seconds(3))
+                            }
                         }
                     }
+                    refresh?.cancel()
+                    await refresh?.value
                 })
             }
             return acquired
+        }
+    }
+
+    /// A peer may finish recovering after our first Discover. Axoloty
+    /// suppresses unchanged lease refresh delivery, so retry while online.
+    private nonisolated func repeatDiscovery(using manager: CommunicationManager) -> Task<Void, Never> {
+        Task { @MainActor [weak self, catalog] in
+            while self != nil, !Task.isCancelled {
+                await self?.discover(using: manager, timeout: .seconds(3))
+                await catalog.expireZenohResolutions()
+                do { try await Task.sleep(for: .seconds(7)) } catch { return }
+            }
         }
     }
 
@@ -182,14 +214,21 @@ public final class GnosticSubscription {
         deadline: ContinuousClock.Instant
     ) async {
         let advertisementSnapshot = await catalog.workspaceAdvertisementSnapshot()
-        let stream = await communicationManager.publishDiscover(
-            DiscoverEvent.with(objectTypes: Self.objectTypes)
-        )
         guard let remaining = Self.remaining(until: deadline) else { return }
+        let usesZenoh = communicationManager.usesZenoh
+        let timeoutMS = usesZenoh
+            ? UInt32(clamping: min(remaining.components.seconds, 300) * 1_000
+                + remaining.components.attoseconds / 1_000_000_000_000_000 + 1)
+            : nil
+        let stream = await communicationManager.publishDiscover(
+            DiscoverEvent.with(objectTypes: Self.objectTypes), timeoutMS: timeoutMS
+        )
         await withTaskGroup(of: Void.self) { group in
             group.addTask { [catalog] in
                 for await response in stream {
-                    await catalog.ingestResolutionResponse(response, startedAt: advertisementSnapshot)
+                    await catalog.ingestResolutionResponse(
+                        response, startedAt: advertisementSnapshot, trackZenohPresence: usesZenoh
+                    )
                 }
             }
             group.addTask {
@@ -211,6 +250,7 @@ public final class GnosticSubscription {
         deadline: ContinuousClock.Instant
     ) async {
         let advertisementSnapshot = await catalog.workspaceAdvertisementSnapshot()
+        let usesZenoh = communicationManager.usesZenoh
         let stream = await communicationManager.publishDiscover(
             DiscoverEvent.with(objectTypes: [GnosticObjectType.workspace])
         )
@@ -218,7 +258,9 @@ public final class GnosticSubscription {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { [catalog] in
                 for await response in stream {
-                    await catalog.ingestResolutionResponse(response, startedAt: advertisementSnapshot)
+                    await catalog.ingestResolutionResponse(
+                        response, startedAt: advertisementSnapshot, trackZenohPresence: usesZenoh
+                    )
                     if case .ambiguous = await catalog.workspaceAttachmentStatus(id: workspaceID) { return }
                 }
             }
