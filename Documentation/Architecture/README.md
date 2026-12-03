@@ -89,8 +89,8 @@ host executable.
 `GnosticACPWire` contains the Gnostic-owned ACP v2 wire types and depends only
 on Foundation. The standalone reference Runtime uses this target without
 linking Axoloty. `GnosticACPAscendant` adapts a supervised stdio ACP process to
-the host's Runtime coordination. `GnosticHost`, `GnosticRunner`, and
-`GnosticCLI` compose this adapter. PositronicKit appears only in the standalone
+the host's Runtime coordination. `GnosticHost` composes this adapter for
+`GnosticCLI`. PositronicKit appears only in the standalone
 `GnosticPositronicRuntime` executable; no host or test target depends on it.
 
 `GnosticClient` is the consumer SDK above the kernel. It exposes typed Turn,

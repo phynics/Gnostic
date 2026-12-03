@@ -641,28 +641,16 @@ Stack state lives in `~/.gnostic/dev/stack`. The generated profile runs
 profile survives a server restart; sessions created at runtime do not, because
 their Timelines are not durable yet.
 
-## Run the standalone runner
+## Smoke-test the Node
 
-`gnostic-runner` is a development smoke-test executable. It hosts a Gnostic
-Node through the same composition root as `gnostic serve`, advertises generic
-Gnostic objects, and stays online until you stop it. The development container
-provides an anonymous Mosquitto listener at `127.0.0.1:1883`. This path needs no
-repository, LLM, or broker credentials.
+Run `make runner-smoke` to start `gnostic serve` with a fixture ACP Runtime,
+complete a Turn, and check that the Runtime process exits with the Node. The
+development container supplies a local Mosquitto broker. The test needs no
+provider or broker credentials.
 
-Build and exercise the runner:
+To start a development Node yourself, use a Node manifest and a writable state
+directory:
 
 ```sh
-make resolve
-make runner-smoke
+GNOSTIC_STATE_HOME="$HOME/.local/state/gnostic" gnostic serve --config ./node.json
 ```
-
-The runner accepts `--host`, `--port`, and `--namespace`. Each missing option
-falls back to `GNOSTIC_HOST`, `GNOSTIC_PORT`, or `GNOSTIC_NAMESPACE`, then to
-`127.0.0.1`, `1883`, or `gnostic`. `--config` selects a Node manifest and falls
-back to `GNOSTIC_CONFIG`; without either, the runner hosts the default graph.
-The resolved broker always overrides the manifest's broker.
-
-The runner starts an online Axoloty host when invoked without `--help`. It does
-not ship the former fixture scenario. `make test` verifies test-only consumer
-discovery, approved attachment, tool invocation, and Timeline readvertisement
-against the same Mosquitto service.
