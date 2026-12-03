@@ -42,6 +42,9 @@ struct ACPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Node UUID to pin for this ACP process.")
     var node: String?
 
+    @Flag(name: .customLong("omit-client-mcp-servers"), help: "Allow ACP sessions to start without their client-supplied MCP servers.")
+    var omitClientMCPServers = false
+
     /// The same manifest selection `serve --config` uses.
     @OptionGroup var configOptions: ConfigPathOptions
 
@@ -63,6 +66,9 @@ struct ACPCommand: AsyncParsableCommand {
                 throw ValidationError("unknown acp operation: \(operation)")
             }
             guard json else { throw ValidationError("profiles requires --json") }
+            guard !omitClientMCPServers else {
+                throw ValidationError("--omit-client-mcp-servers applies to an ACP session, not profiles")
+            }
             try await printProfiles(using: stored, transport: carrier, refresh: refresh)
             return
         }
@@ -96,7 +102,8 @@ struct ACPCommand: AsyncParsableCommand {
             runtimeID: runtimeID,
             providerID: provider,
             nodeID: nodeID,
-            registry: ACPSessionRegistry()
+            registry: ACPSessionRegistry(),
+            omitClientMCPServers: omitClientMCPServers
         ).run()
     }
 
