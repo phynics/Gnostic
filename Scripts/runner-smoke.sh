@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 
-# Smoke-tests the runner's clean, process-independent composition.
-#
-# Invoked by `make runner-smoke`, which supplies the container and build
-# environment. The runner must not link PositronicKit; the reference Runtime
-# owns that dependency behind the ACP stdio boundary.
+# Exercise gnostic serve and its supervised ACP Runtime through the CLI.
+# make runner-smoke supplies the container and build environment.
 
 set -euo pipefail
 
@@ -17,37 +14,16 @@ case ${BUILD_CONFIGURATION:-debug} in
     *) echo "BUILD_CONFIGURATION must be debug or release, got: ${BUILD_CONFIGURATION}" >&2; exit 2 ;;
 esac
 
-test ! -e Sources/GnosticRunner/FixtureScenario.swift
-
-package=$(swift package dump-package "${swift_flags[@]}")
-printf '%s\n' "$package" | node -e '
-let data = "";
-process.stdin.on("data", (chunk) => { data += chunk; });
-process.stdin.on("end", () => {
-    const targets = JSON.parse(data).targets;
-    const target = targets.find(({ name }) => name === "GnosticRunner");
-    const dependencies = JSON.stringify(target?.dependencies ?? []);
-    if (!target || /PositronicKit|PKContracts|GnosticPositronic|GnosticLegacy|GnosticLetta/.test(dependencies)) process.exit(1);
-});
-'
-
-# --show-bin-path prints a path without building. Build both products here so
-# that the smoke never runs an older binary from a restored build cache.
-swift build "${swift_flags[@]}" --product gnostic-runner
+# Build before resolving the executable path so a restored cache cannot supply
+# an older binary.
 swift build "${swift_flags[@]}" --product gnostic
-bin=$(swift build "${swift_flags[@]}" --product gnostic-runner --show-bin-path)/gnostic-runner
-cli_bin=$(swift build "${swift_flags[@]}" --product gnostic --show-bin-path)/gnostic
-help=$("$bin" --help 2>&1)
-status=$?
-printf '%s\n' "$help"
-test "$status" -eq 0
-! printf '%s\n' "$help" | grep -F -- "--scenario"
+bin=$(swift build "${swift_flags[@]}" --product gnostic --show-bin-path)/gnostic
 
 scratch=$(mktemp -d)
 mosquitto_log="$scratch/mosquitto.log"
 mosquitto_config="$scratch/mosquitto.conf"
 mosquitto_pid=
-runner_pid=
+serve_pid=
 fixture_pid=
 cleanup() {
     local status=$?
@@ -55,19 +31,19 @@ cleanup() {
     if [ "$status" -ne 0 ]; then
         local diagnostics="/workspace/.testing/runner-smoke-failure-$(date +%s)-$$"
         mkdir -p "$diagnostics" || true
-        for name in runner.log mosquitto.log client.stderr fixture-initialize fixture-new-session fixture-prompt fixture-permission fixture-pid; do
+        for name in serve.log mosquitto.log client.stderr fixture-initialize fixture-new-session fixture-prompt fixture-permission fixture-pid; do
             if [ -f "$scratch/$name" ]; then cp "$scratch/$name" "$diagnostics/$name" || true; fi
         done
         printf 'Runner smoke diagnostics saved to %s\n' "$diagnostics" >&2
     fi
-    if [ -n "$runner_pid" ] && kill -0 "$runner_pid" 2>/dev/null; then
-        kill -TERM "$runner_pid" 2>/dev/null || true
+    if [ -n "$serve_pid" ] && kill -0 "$serve_pid" 2>/dev/null; then
+        kill -TERM "$serve_pid" 2>/dev/null || true
         for _ in $(seq 1 50); do
-            if ! kill -0 "$runner_pid" 2>/dev/null; then break; fi
+            if ! kill -0 "$serve_pid" 2>/dev/null; then break; fi
             sleep 0.1
         done
-        kill -KILL "$runner_pid" 2>/dev/null || true
-        wait "$runner_pid" 2>/dev/null || true
+        kill -KILL "$serve_pid" 2>/dev/null || true
+        wait "$serve_pid" 2>/dev/null || true
     fi
     if [ -z "$fixture_pid" ] && [ -s "$scratch/fixture-pid" ]; then
         fixture_pid=$(head -n1 "$scratch/fixture-pid")
@@ -121,30 +97,30 @@ if [ "$broker_ready" -ne 1 ]; then
     exit 1
 fi
 
-runner_log="$scratch/runner.log"
+serve_log="$scratch/serve.log"
 
 run_until_online() {
     local label=$1
     shift
-    : > "$runner_log"
-    stdbuf -oL "$@" >"$runner_log" 2>&1 &
-    runner_pid=$!
+    : > "$serve_log"
+    stdbuf -oL "$@" >"$serve_log" 2>&1 &
+    serve_pid=$!
     local ready=1
     for _ in $(seq 1 30); do
-        if grep -F "gnostic-runner online at" "$runner_log" >/dev/null 2>&1; then
+        if grep -F "gnostic serve online at" "$serve_log" >/dev/null 2>&1; then
             ready=0
             break
         fi
-        if ! kill -0 "$runner_pid" 2>/dev/null; then
+        if ! kill -0 "$serve_pid" 2>/dev/null; then
             break
         fi
         sleep 1
     done
-    cat "$runner_log"
+    cat "$serve_log"
     if [ "$ready" -ne 0 ]; then
-        kill "$runner_pid" 2>/dev/null || true
-        wait "$runner_pid" 2>/dev/null || true
-        echo "runner did not come online for: $label" >&2
+        kill "$serve_pid" 2>/dev/null || true
+        wait "$serve_pid" 2>/dev/null || true
+        echo "gnostic serve did not come online for: $label" >&2
         return 1
     fi
 }
@@ -202,9 +178,10 @@ mkdir -p "$scratch/client-state"
 
 run_until_online "ACP backend" \
     env GNOSTIC_STATE_HOME="$scratch/state" \
-    "$bin" --host 127.0.0.1 --port 1883 --namespace gnostic-smoke-acp --config "$scratch/acp.json"
+    "$bin" serve --host 127.0.0.1 --port 1883 --namespace gnostic-smoke-acp --config "$scratch/acp.json"
 
-GNOSTIC_ACP_CLIENT_BINARY="$cli_bin" \
+GNOSTIC_STATE_HOME="$scratch/client-state" \
+GNOSTIC_ACP_CLIENT_BINARY="$bin" \
 GNOSTIC_ACP_CLIENT_CONFIG="$scratch/acp.json" \
 GNOSTIC_ACP_CLIENT_NAMESPACE=gnostic-smoke-acp \
 GNOSTIC_ACP_CLIENT_STATE="$scratch/client-state" \
@@ -215,11 +192,11 @@ test -s "$scratch/fixture-initialize"
 test -s "$scratch/fixture-new-session"
 test -s "$scratch/fixture-prompt"
 
-kill -TERM "$runner_pid"
-wait "$runner_pid" || runner_status=$?
-runner_status=${runner_status:-0}
-test "$runner_status" -eq 0
-runner_pid=
+kill -TERM "$serve_pid"
+wait "$serve_pid" || serve_status=$?
+serve_status=${serve_status:-0}
+test "$serve_status" -eq 0
+serve_pid=
 fixture_pid=$(head -n1 "$scratch/fixture-pid")
 for _ in $(seq 1 50); do
     if ! kill -0 "$fixture_pid" 2>/dev/null; then break; fi
@@ -227,4 +204,4 @@ for _ in $(seq 1 50); do
 done
 ! kill -0 "$fixture_pid" 2>/dev/null
 
-echo "Gnostic runner smoke passed"
+echo "Gnostic serve smoke passed"

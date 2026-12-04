@@ -5,12 +5,7 @@ import GnosticKit
 import GnosticRLM
 import GnosticRLMChibi
 import GnosticRLMGuile
-import GnosticRLMProcessWorker
 import GnosticRLMWorkerSupport
-
-#if os(Linux)
-import Glibc
-#endif
 
 /// Stage 0 of the #354 evidence gate.
 ///
@@ -251,7 +246,7 @@ struct Stage0Harness {
         let clock = ContinuousClock()
         let started = clock.now
         let result = await engine.run(question: question.question, workspaceID: "stage0-workspace", source: source)
-        let elapsed = Self.milliseconds(started.duration(to: .now))
+        let elapsed = RLMWorkerMeasurement.milliseconds(started.duration(to: .now))
         return ArmMeasurement(
             runtime: "scripted-engine",
             status: "measured",
@@ -300,7 +295,7 @@ struct Stage0Harness {
             await evaluator.shutdown()
             return .unavailable(runtime: runtime, reason: String(describing: error))
         }
-        let startup = Self.milliseconds(startupClock.duration(to: .now))
+        let startup = RLMWorkerMeasurement.milliseconds(startupClock.duration(to: .now))
         let processID = await handle.processIdentifier
         let before = RLMWorkerProcessSample.read(processID)
 
@@ -316,7 +311,7 @@ struct Stage0Harness {
         )
         let evaluationClock = clock.now
         let result = await engine.run(question: question.question, workspaceID: "stage0-workspace", source: source)
-        let elapsed = Self.milliseconds(evaluationClock.duration(to: .now))
+        let elapsed = RLMWorkerMeasurement.milliseconds(evaluationClock.duration(to: .now))
         let after = RLMWorkerProcessSample.read(processID)
         let cancellation = await measureCancellation(selection: selection)
         await evaluator.shutdown()
@@ -366,7 +361,7 @@ struct Stage0Harness {
         let started = clock.now
         await driver.cancel()
         _ = await evaluation.value
-        let latency = Self.milliseconds(started.duration(to: .now))
+        let latency = RLMWorkerMeasurement.milliseconds(started.duration(to: .now))
         await driver.shutdown()
         return RLMCancellationMeasurement(latencyMilliseconds: latency, outcome: "cancelled")
     }
@@ -465,10 +460,6 @@ struct Stage0Harness {
         ExperimentScenarioCaseSet.hashNormalizedText(value)
     }
 
-    private static func milliseconds(_ duration: Duration) -> Double {
-        RLMWorkerMeasurement.milliseconds(duration)
-    }
-
     private func rate(repairs: Int, rootIterations: Int) -> Double? {
         guard rootIterations > 0 else { return nil }
         return Double(repairs) / Double(rootIterations)
@@ -492,9 +483,7 @@ actor Stage0TimedWorkerDriver: RLMWorkerDriver {
     func evaluate(source: String) async -> RLMWorkerEvaluation {
         let started = ContinuousClock.now
         let result = await base.evaluate(source: source)
-        let components = started.duration(to: .now).components
-        accumulatedEvaluationMilliseconds += Double(components.seconds) * 1_000
-            + Double(components.attoseconds) / 1_000_000_000_000_000
+        accumulatedEvaluationMilliseconds += RLMWorkerMeasurement.milliseconds(started.duration(to: .now))
         return result
     }
 
@@ -581,9 +570,7 @@ struct Stage0BudgetDescription: Codable, Sendable {
     let cellRepairs: Int
 
     init(_ budget: RLMRunBudget) {
-        let duration = budget.maxWallDuration.components
-        wallDurationMilliseconds = Double(duration.seconds) * 1_000
-            + Double(duration.attoseconds) / 1_000_000_000_000_000
+        wallDurationMilliseconds = RLMWorkerMeasurement.milliseconds(budget.maxWallDuration)
         rootIterations = budget.maxRootIterations
         leafModelCalls = budget.maxLeafModelCalls
         estimatedModelTokens = budget.maxEstimatedModelTokens

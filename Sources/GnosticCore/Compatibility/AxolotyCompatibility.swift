@@ -15,7 +15,7 @@ import GnosticProtocol
 // by Axoloty 1.0's bounded runtime and wire values.
 //
 // Nothing here is part of Gnostic's intended API. These declarations are
-// `public` only because GnosticCLI, GnosticRunner, and the test targets
+// `public` only because GnosticCLI and the test targets
 // consume them across the module boundary, and because the Gnostic*Object
 // types inherit CoatyObject. Retiring the Coaty object model is recorded as
 // an architecture exception in Documentation/Architecture/exceptions.json

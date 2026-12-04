@@ -2,19 +2,18 @@
 
 import Foundation
 import GnosticCore
+import GnosticHost
 import Testing
 
-@testable import GnosticRunner
-
-@Suite("Online runner runtime")
-struct OnlineRunnerTests {
-    @Test("runner rejects removed in-process backend kinds") @MainActor
+@Suite("Host backend composition")
+struct BackendCompositionTests {
+    @Test("production host rejects removed in-process backend kinds") @MainActor
     func rejectsRemovedBackendKinds() async throws {
         for kind in ["positronic", "letta"] {
             let ascendantID = UUID()
             let timelineID = UUID()
             let manifest = NodeManifest(
-                broker: .init(host: "127.0.0.1", port: 1883, namespace: "runner-removed-\(kind)"),
+                broker: .init(host: "127.0.0.1", port: 1883, namespace: "host-removed-\(kind)"),
                 node: .init(id: UUID()),
                 ascendants: [.init(
                     id: ascendantID,
@@ -27,12 +26,14 @@ struct OnlineRunnerTests {
             )
 
             do {
-                _ = try await RunnerRuntime(
-                    plan: manifest.compileLaunchPlan(),
+                let plan = try manifest.compileLaunchPlan()
+                _ = try await NodeRuntime(
+                    plan: plan,
+                    adapters: BackendComposition.default.makeAdapters(for: plan.ascendants),
                     timelineJournalDirectory: FileManager.default.temporaryDirectory
                         .appendingPathComponent(UUID().uuidString, isDirectory: true)
                 )
-                Issue.record("runner accepted removed backend kind '\(kind)'")
+                Issue.record("production host accepted removed backend kind '\(kind)'")
             } catch let error as NodeRuntimeError {
                 #expect(error.reasonCode == "unsupportedAscendantKind")
                 #expect(error.errorDescription?.contains(kind) == true)
