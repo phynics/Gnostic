@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk/experimental/v2";
 
@@ -9,14 +10,18 @@ const binary = process.env.GNOSTIC_ACP_CLIENT_BINARY;
 const config = process.env.GNOSTIC_ACP_CLIENT_CONFIG;
 const namespace = process.env.GNOSTIC_ACP_CLIENT_NAMESPACE;
 const stderrFile = process.env.GNOSTIC_ACP_CLIENT_STDERR_FILE;
-assert(binary && config && namespace && stderrFile, "runner smoke client configuration is required");
+const state = process.env.GNOSTIC_ACP_CLIENT_STATE;
+assert(binary && config && namespace && stderrFile && state, "runner smoke client configuration is required");
 
 const child = spawn(binary, [
-  "acp", "--config", config,
+  "acp", "--config", config, "--omit-client-mcp-servers",
   "--host", "127.0.0.1", "--port", "1883", "--namespace", namespace,
   "--runtime", "e51d0000-0000-4000-8000-000000000002",
   "--node", "e51d0000-0000-4000-8000-000000000001",
-], { stdio: ["pipe", "pipe", "pipe"] });
+], {
+  env: { ...process.env, GNOSTIC_STATE_HOME: state },
+  stdio: ["pipe", "pipe", "pipe"],
+});
 const clientStderr = [];
 child.stderr.on("data", (chunk) => clientStderr.push(chunk));
 const stream = acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
@@ -40,11 +45,12 @@ try {
       assert(initialized.capabilities.session);
 
       const created = await ctx.request(acp.methods.agent.session.new, {
-        cwd: process.env.GNOSTIC_ACP_CLIENT_STATE ?? "/tmp/gnostic-runner-smoke",
-        mcpServers: [],
+        cwd: state,
+        mcpServers: [{ name: "client-fixture", command: "/nonexistent", args: [], env: [] }],
       });
       assert(created.sessionId);
       assert.equal(typeof created._meta?.gnosticTimelineID, "string");
+      assert.equal(created._meta?.gnosticOmittedMCPServerCount, 1);
 
       const start = updates.length;
       const prompted = await ctx.request(acp.methods.agent.session.prompt, {
@@ -54,6 +60,9 @@ try {
       assert(prompted.messageId);
       await waitForIdle(updates, start);
       assert(JSON.stringify(updates.slice(start)).includes("reply: runner smoke turn"));
+      assert(!JSON.stringify(updates).includes("client-fixture"));
+      const registry = await readFile(join(state, "acp-sessions-v1.json"), "utf8");
+      assert(!registry.includes("client-fixture"));
       assert.equal(permissionRequests, 1, "the client must receive the Runtime's permission request");
 
       await ctx.request(acp.methods.agent.session.close, { sessionId: created.sessionId });

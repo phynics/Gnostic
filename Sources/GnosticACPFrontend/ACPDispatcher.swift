@@ -43,6 +43,7 @@ final class ACPDispatcher: Sendable {
     private let requestedRuntimeID: UUID?
     private let requestedProviderID: String?
     private let requestedNodeID: UUID?
+    private let omitClientMCPServers: Bool
     private let publish: @Sendable (String, GnosticJSONValue) -> Void
     private let requestPermission: @Sendable (GnosticJSONValue) async throws -> GnosticJSONValue
     private var runtime: RuntimeInstance?
@@ -60,6 +61,7 @@ final class ACPDispatcher: Sendable {
         requestedRuntimeID: UUID?,
         requestedProviderID: String? = nil,
         requestedNodeID: UUID? = nil,
+        omitClientMCPServers: Bool = false,
         publish: @escaping @Sendable (String, GnosticJSONValue) -> Void,
         requestPermission: @escaping @Sendable (GnosticJSONValue) async throws -> GnosticJSONValue
     ) {
@@ -68,6 +70,7 @@ final class ACPDispatcher: Sendable {
         self.requestedRuntimeID = requestedRuntimeID
         self.requestedProviderID = requestedProviderID
         self.requestedNodeID = requestedNodeID
+        self.omitClientMCPServers = omitClientMCPServers
         self.publish = publish
         self.requestPermission = requestPermission
     }
@@ -123,7 +126,7 @@ final class ACPDispatcher: Sendable {
     private func newSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPSessionParameters = try decode(params)
         let cwd = try canonicalCWD(input.cwd)
-        try rejectMCP(input.mcpServers)
+        let omittedCount = try omittedMCPServerCount(input.mcpServers)
         let selected = try await currentRuntime()
         let status = try await client.createTimeline(
             title: "ACP \(URL(fileURLWithPath: cwd).lastPathComponent)",
@@ -138,9 +141,10 @@ final class ACPDispatcher: Sendable {
             title: status.title,
             nodeID: selected.nodeID
         )
+        let metadata = sessionMetadata(cwd: cwd, status: status, omittedMCPServerCount: omittedCount)
         return .dictionary([
             "sessionId": .string(record.id),
-            "_meta": .dictionary(sessionMetadata(cwd: cwd, status: status).merging([
+            "_meta": .dictionary(metadata.merging([
                 "gnosticRuntimeID": .string(selected.runtimeID.uuidString.lowercased()),
                 "gnosticTimelineID": .string(record.timelineID.uuidString.lowercased()),
             ]) { _, new in new }),
@@ -150,13 +154,17 @@ final class ACPDispatcher: Sendable {
     private func resumeSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPResumeParameters = try decode(params)
         let cwd = try canonicalCWD(input.cwd)
-        try rejectMCP(input.mcpServers)
+        let omittedCount = try omittedMCPServerCount(input.mcpServers)
         let record = try await knownSession(id: input.sessionID, cwd: cwd)
         do {
             try await requireBinding(of: record)
             let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: try await boundProviderID(for: record))
             try await registry.touch(id: record.id)
-            return .dictionary(["_meta": .dictionary(sessionMetadata(cwd: record.cwd, status: status))])
+            return .dictionary([
+                "_meta": .dictionary(sessionMetadata(
+                    cwd: record.cwd, status: status, omittedMCPServerCount: omittedCount
+                )),
+            ])
         } catch {
             throw await orphanAwareError(error, for: record)
         }
@@ -871,8 +879,10 @@ final class ACPDispatcher: Sendable {
     /// inspect. Report it alongside the timeline's actual attachment state so
     /// clients can distinguish an attached runtime Workspace from their local
     /// filesystem workspace.
-    private func sessionMetadata(cwd: String, status: TimelineStatus) -> [String: GnosticJSONValue] {
-        [
+    private func sessionMetadata(
+        cwd: String, status: TimelineStatus, omittedMCPServerCount: Int = 0
+    ) -> [String: GnosticJSONValue] {
+        var metadata: [String: GnosticJSONValue] = [
             "gnosticCWD": .string(cwd),
             "gnosticWorkspaceAttachmentState": .string(
                 status.attachedWorkspaceIDs.isEmpty ? "none" : "attached"
@@ -881,11 +891,18 @@ final class ACPDispatcher: Sendable {
                 status.attachedWorkspaceIDs.map { .string($0.uuidString.lowercased()) }
             ),
         ]
+        if omittedMCPServerCount > 0 {
+            metadata["gnosticOmittedMCPServerCount"] = .integer(Int64(omittedMCPServerCount))
+        }
+        return metadata
     }
 
-    private func rejectMCP(_ servers: [GnosticJSONValue]?) throws {
-        guard let servers, !servers.isEmpty else { return }
-        throw JSONRPCMethodError.invalidParams("client-supplied MCP servers are not supported by gnostic acp yet")
+    private func omittedMCPServerCount(_ servers: [GnosticJSONValue]?) throws -> Int {
+        let count = servers?.count ?? 0
+        guard count == 0 || omitClientMCPServers else {
+            throw JSONRPCMethodError.invalidParams("client-supplied MCP servers are not supported by gnostic acp yet")
+        }
+        return count
     }
 
     private func decode<T: Decodable>(_ params: GnosticJSONValue?) throws -> T {
