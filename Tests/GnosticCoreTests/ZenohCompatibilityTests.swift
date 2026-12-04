@@ -144,9 +144,10 @@ struct ZenohCompatibilityTests {
             _ = try await start(manifest(title: "First", timelineID: firstID))
             let second = try await start(secondManifest)
             try await client.start()
-            try await client.discover(timeout: .seconds(3))
             let turns = try client.turnClient()
+            _ = try await discoverRoute(to: firstID, using: client)
             let firstResult = try await turns.run(message: "東京", timelineID: firstID, clientTurnID: "zenoh-first")
+            let originalProvider = try await discoverRoute(to: secondID, using: client)
             let secondResult = try await turns.run(message: "世界", timelineID: secondID, clientTurnID: "zenoh-replay")
             #expect(firstResult.text == "echo: 東京")
             #expect(secondResult.text == "echo: 世界")
@@ -154,7 +155,7 @@ struct ZenohCompatibilityTests {
             await second.shutdown()
             _ = nodes.popLast()
             _ = try await start(secondManifest)
-            try await client.discover(timeout: .seconds(3))
+            _ = try await discoverRoute(to: secondID, replacing: originalProvider, using: client)
             let replay = try await turns.run(message: "世界", timelineID: secondID, clientTurnID: "zenoh-replay")
             #expect(replay.replayed)
             #expect(replay.text == secondResult.text)
@@ -165,6 +166,36 @@ struct ZenohCompatibilityTests {
         }
         await client.stop()
         for node in nodes.reversed() { await node.shutdown() }
+    }
+
+    /// Discover collects a bounded window of responses. A single sweep can
+    /// leave the Timeline and Runtime projections out of sync in the catalog.
+    private func discoverRoute(
+        to timelineID: UUID, replacing previousProvider: String? = nil, using client: GnosticConsumerSession
+    ) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(12)
+        while true {
+            let entries = await client.networkObjects()
+            let owners = entries.filter { $0.objectID == timelineID && $0.timeline != nil }
+            if owners.count == 1, let owner = owners.first,
+               owner.providerID != previousProvider, let runtimeID = owner.timeline?.runtimeInstanceID,
+               entries.contains(where: { $0.objectID == runtimeID && $0.providerID == owner.providerID && $0.runtimeInstance != nil }) {
+                return owner.providerID
+            }
+
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else {
+                let routes = entries.map { "\($0.objectType) \($0.objectID) from \($0.providerID)" }
+                throw RouteDiscoveryTimeout(timelineID: timelineID, previousProvider: previousProvider, catalog: routes)
+            }
+            try await client.discover(timeout: min(.seconds(2), remaining))
+        }
+    }
+
+    private struct RouteDiscoveryTimeout: Error {
+        let timelineID: UUID
+        let previousProvider: String?
+        let catalog: [String]
     }
 
     @Test func clientsResumeCallsAfterRouterRestart() async throws {
