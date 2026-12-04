@@ -286,7 +286,7 @@ struct ZenohCompatibilityTests {
         await owner.stopAndWait()
     }
 
-    @Test func catalogEvictsAnAbruptlyLostProvider() async throws {
+    @Test func catalogClearsExpiredPresenceForEarlyAndLateClients() async throws {
         let executable = try #require(ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOH_SERVE"])
         let port = try routerPort()
         let namespace = "gnostic-expiry-\(UUID().uuidString.lowercased())"
@@ -336,16 +336,29 @@ struct ZenohCompatibilityTests {
             try await lateSession.start()
             let lateChanges = await lateSession.catalogUpdates()
             try await lateSession.discover(timeout: .seconds(1))
-            try #require(await lateSession.networkObjects().contains { $0.objectID == timelineID })
+            let providerID = entry.providerID
+            try #require(await lateSession.networkObjects().contains {
+                $0.objectID == timelineID && $0.providerID == providerID
+            })
             killOwner()
 
-            let providerID = entry.providerID
-            let isRemoval: @Sendable (NetworkCatalogChange) -> Bool = {
-                if case let .providerEvicted(provider) = $0 { return provider == providerID }
+            // The early client sees the provider's identity lease. The late
+            // client can discover the Timeline before seeing that identity.
+            // Its Timeline lease can expire independently.
+            async let earlyRemoval = first(in: changes, timeout: .seconds(55)) { change in
+                if case let .providerEvicted(provider) = change { return provider == providerID }
                 return false
             }
-            async let earlyRemoval = first(in: changes, timeout: .seconds(55), matching: isRemoval)
-            async let lateRemoval = first(in: lateChanges, timeout: .seconds(65), matching: isRemoval)
+            async let lateRemoval = first(in: lateChanges, timeout: .seconds(65)) { change in
+                switch change {
+                case let .providerEvicted(provider):
+                    return provider == providerID
+                case let .deadvertised(id, provider):
+                    return id == timelineID && provider == providerID
+                case .advertised:
+                    return false
+                }
+            }
             let removals = await (earlyRemoval, lateRemoval)
             #expect(removals.0 != nil)
             #expect(removals.1 != nil)
