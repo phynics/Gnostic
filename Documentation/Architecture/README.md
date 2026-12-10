@@ -40,6 +40,18 @@ document is historical and is not an accepted architecture decision. [ADR 0007
 records the `ARCHIVE` outcome. The accepted ADR 0006 is the runtime effect and
 terminal observation decision listed above.
 
+## Distribution responsibility
+
+Gnostic owns Timeline identity, admission and durable observations. Axoloty
+owns discovery, routing and transport frame enforcement. MQTT is the default
+carrier. The opt-in Zenoh implementation landed in
+[#765](https://github.com/phynics/Gnostic/pull/765) under ADR 0022.
+Both use the current bounded application envelopes. The proposed Axoloty
+hosted configuration and its evidence are tracked in
+[#751](https://github.com/phynics/Gnostic/issues/751). The bindings need
+independent qualification. An Axoloty presence record has no authority over
+a Gnostic Timeline.
+
 ## Proposed decisions
 
 - [ADR 0022 — Opt-in Zenoh transport](ADRs/0022-opt-in-zenoh-transport.md)
