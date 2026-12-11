@@ -32,7 +32,8 @@ final class ACPFrontendHarness {
     /// - Returns: `nil`, after recording an issue, when no session could be opened.
     static func start(
         environment extra: [String: String] = [:],
-        promptTimeout: Duration? = nil
+        promptTimeout: Duration? = nil,
+        omitClientMCPServers: Bool = false
     ) async throws -> ACPFrontendHarness? {
         let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
         let scratch = FileManager.default.temporaryDirectory
@@ -88,6 +89,7 @@ final class ACPFrontendHarness {
             client: client,
             registry: registry,
             requestedRuntimeID: runtimeID,
+            omitClientMCPServers: omitClientMCPServers,
             publish: { method, params in wire.record(notification: method, params: params) },
             requestPermission: { _ in throw CancellationError() }
         )

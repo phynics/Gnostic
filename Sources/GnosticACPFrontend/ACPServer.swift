@@ -20,6 +20,23 @@ public struct ACPServer: Sendable {
         FileHandle.standardOutput.write(data)
         }
     ) {
+        self.init(
+            client: client, runtimeID: runtimeID, providerID: providerID, nodeID: nodeID,
+            registry: registry, omitClientMCPServers: false, output: output
+        )
+    }
+
+    package init(
+        client: RemoteTurnClient,
+        runtimeID: UUID?,
+        providerID: String? = nil,
+        nodeID: UUID?,
+        registry: ACPSessionRegistry,
+        omitClientMCPServers: Bool,
+        output: @escaping JSONRPCSession.Output = { data in
+        FileHandle.standardOutput.write(data)
+        }
+    ) {
         self.client = client
         let requestBroker = ACPClientRequestBroker(output: output)
         self.requestBroker = requestBroker
@@ -29,6 +46,7 @@ public struct ACPServer: Sendable {
             requestedRuntimeID: runtimeID,
             requestedProviderID: providerID,
             requestedNodeID: nodeID,
+            omitClientMCPServers: omitClientMCPServers,
             publish: { method, params in
                 let request = JSONRPCRequest(id: nil, method: method, params: params)
                 guard let data = try? JSONEncoder().encode(request) else { return }
