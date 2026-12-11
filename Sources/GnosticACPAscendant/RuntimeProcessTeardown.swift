@@ -14,51 +14,18 @@ enum ProcessGroupSignalability: Equatable {
     case failed
 }
 
-final class ProcessExitWaiter: @unchecked Sendable { // SAFETY: `continuation` and `result` are only accessed while holding `lock`.
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Bool, Never>?
-    private var result: Bool?
-
-    func wait(timeoutNanoseconds: UInt64) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let immediateResult = withLock { () -> Bool? in
-                if let result { return result }
-                self.continuation = continuation
-                return nil
-            }
-            if let immediateResult {
-                continuation.resume(returning: immediateResult)
-                return
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-                complete(false)
-            }
-        }
-    }
-
-    func complete(_ result: Bool) {
-        let continuation = withLock { () -> CheckedContinuation<Bool, Never>? in
-            guard self.result == nil else { return nil }
-            self.result = result
-            let continuation = self.continuation
-            self.continuation = nil
-            return continuation
-        }
-        continuation?.resume(returning: result)
-    }
-
-    private func withLock<T>(_ operation: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return operation()
-    }
-}
-
 struct RuntimeProcessTeardownOutcome: Equatable {
-    var leaderExited = true
-    var groupGone = true
-    var incompleteDescription: String? { nil }
+    let leaderExited: Bool
+    let groupGone: Bool
+
+    var incompleteDescription: String? {
+        switch (leaderExited, groupGone) {
+        case (true, true): nil
+        case (false, true): "Runtime leader exit was not confirmed"
+        case (true, false): "Runtime process group exit was not confirmed"
+        case (false, false): "Runtime leader and process group exits were not confirmed"
+        }
+    }
 }
 
 struct RuntimeProcessTeardownBounds {
@@ -90,61 +57,53 @@ final class RuntimeProcessTeardown {
     }
 
     func stop(bounds: RuntimeProcessTeardownBounds = .init()) async -> RuntimeProcessTeardownOutcome {
-        await stopLegacy()
-        return .init()
+        signal(SIGTERM)
+        let graceful = await waitForExit(timeoutNanoseconds: bounds.termGraceNanoseconds)
+        if graceful.leaderExited && graceful.groupGone { return graceful }
+
+        signal(SIGKILL)
+        let forced = await waitForExit(timeoutNanoseconds: bounds.killGraceNanoseconds)
+        if forced.groupGone { return forced }
+        return await waitForExit(timeoutNanoseconds: bounds.groupExitNanoseconds)
     }
 
-    private func stopLegacy() async {
-        guard let processGroupID, processGroupID > 1 else {
-            if isLeaderRunning { process.terminate() }
-            if !leaderWasReaped { process.waitUntilExit() }
-            return
-        }
-
-        let leaderIsRunning = isLeaderRunning
-        guard processGroupSignalability(processGroupID) == .available else {
-            if leaderIsRunning,
-               getpgid(process.processIdentifier) == processGroupID {
-                process.terminate()
-                if !leaderWasReaped { process.waitUntilExit() }
-            } else if !leaderWasReaped {
-                process.waitUntilExit()
+    private func signal(_ signal: Int32) {
+        if let processGroupID, processGroupID > 1 {
+            if processGroupSignalability(processGroupID) == .available,
+               kill(-processGroupID, signal) == 0 {
+                return
             }
-            return
-        }
 
-        let gracefulExit = ProcessExitWaiter()
-        if leaderIsRunning {
-            process.terminationHandler = { _ in gracefulExit.complete(true) }
-        }
-        _ = signalProcessGroup(processGroupID, SIGTERM)
-
-        guard leaderIsRunning else {
-            if !leaderWasReaped { process.waitUntilExit() }
-            if await waitForProcessGroupExit(processGroupID, timeoutNanoseconds: 1_000_000_000) { return }
-            _ = signalProcessGroup(processGroupID, SIGKILL)
-            _ = await waitForProcessGroupExit(processGroupID, timeoutNanoseconds: 1_000_000_000)
-            return
-        }
-
-        if await gracefulExit.wait(timeoutNanoseconds: 1_000_000_000) {
-            if !leaderWasReaped { process.waitUntilExit() }
-            if await waitForProcessGroupExit(processGroupID, timeoutNanoseconds: 1_000_000_000) { return }
-        }
-
-        let forcedExit = ProcessExitWaiter()
-        let leaderStillRunning = isLeaderRunning
-        if leaderStillRunning {
-            process.terminationHandler = { _ in forcedExit.complete(true) }
-        }
-        _ = signalProcessGroup(processGroupID, SIGKILL)
-        if !leaderStillRunning || processGroupSignalability(processGroupID) == .gone {
-            forcedExit.complete(true)
+            // A Runtime that no longer belongs to the recorded group is
+            // outside the group shutdown's scope.
+            guard isLeaderRunning, getpgid(process.processIdentifier) == processGroupID else { return }
         } else {
-            _ = await forcedExit.wait(timeoutNanoseconds: 1_000_000_000)
+            guard isLeaderRunning else { return }
         }
-        if !leaderWasReaped { process.waitUntilExit() }
-        _ = await waitForProcessGroupExit(processGroupID, timeoutNanoseconds: 1_000_000_000)
+
+        let pid = process.processIdentifier
+        if pid > 1 { _ = kill(pid, signal) }
+    }
+
+    private func waitForExit(timeoutNanoseconds: UInt64) async -> RuntimeProcessTeardownOutcome {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .nanoseconds(timeoutNanoseconds)
+
+        while true {
+            let leaderExited = !isLeaderRunning
+            let groupSignalability = processGroupID.flatMap { $0 > 1 ? processGroupSignalability($0) : nil } ?? .gone
+            let outcome = RuntimeProcessTeardownOutcome(leaderExited: leaderExited, groupGone: groupSignalability == .gone)
+            if leaderExited && groupSignalability != .available { return outcome }
+            if clock.now >= deadline { return outcome }
+
+            // Cleanup must remain bounded when the caller is cancelled.
+            // A cancelled Task.sleep would turn the poll into a busy loop.
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(10)) {
+                    continuation.resume()
+                }
+            }
+        }
     }
 
     private func processGroupSignalability(_ processGroupID: pid_t) -> ProcessGroupSignalability {
@@ -153,27 +112,6 @@ final class RuntimeProcessTeardown {
         case ESRCH: return .gone
         case EPERM: return .inaccessible
         default: return .failed
-        }
-    }
-
-    private func signalProcessGroup(_ processGroupID: pid_t, _ signal: Int32) -> Bool {
-        guard processGroupSignalability(processGroupID) == .available else { return false }
-        return kill(-processGroupID, signal) == 0
-    }
-
-    private func waitForProcessGroupExit(_ processGroupID: pid_t, timeoutNanoseconds: UInt64) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds &+ timeoutNanoseconds
-        while true {
-            switch processGroupSignalability(processGroupID) {
-            case .gone:
-                return true
-            case .inaccessible, .failed:
-                return false
-            case .available:
-                break
-            }
-            guard DispatchTime.now().uptimeNanoseconds < deadline else { return false }
-            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 }

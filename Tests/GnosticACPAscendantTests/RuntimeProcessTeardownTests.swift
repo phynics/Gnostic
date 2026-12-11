@@ -50,7 +50,7 @@ struct RuntimeProcessTeardownTests {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("teardown-ready-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
         let child = try SpawnedChild.spawn(
-            script: "trap '' TERM; : > '\(marker.path)'; while :; do sleep 1; done",
+            script: "trap '' TERM; : > '\(marker.path)'; exec sleep 60",
             ownGroup: true
         )
         defer { child.cleanup() }
@@ -93,7 +93,7 @@ struct RuntimeProcessTeardownTests {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("teardown-ready-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
         let child = try SpawnedChild.spawn(
-            script: "trap '' TERM; : > '\(marker.path)'; while :; do sleep 1; done",
+            script: "trap '' TERM; : > '\(marker.path)'; exec sleep 60",
             ownGroup: false
         )
         defer { child.cleanup() }
@@ -180,13 +180,6 @@ private final class ForeignLeaderProcess: Process, @unchecked Sendable {
 
     override var processIdentifier: Int32 { pid }
     override var isRunning: Bool { true }
-    override var terminationHandler: (@Sendable (Process) -> Void)? {
-        get { nil }
-        set { _ = newValue }
-    }
-
-    override func terminate() { _ = kill(pid, SIGTERM) }
-
     override func waitUntilExit() {
         lock.lock()
         calls += 1
