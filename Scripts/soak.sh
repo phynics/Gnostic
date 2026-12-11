@@ -108,9 +108,7 @@ if ! pgrep mosquitto >/dev/null 2>&1; then
 fi
 
 agent="$repo_root/Tests/Fixtures/ACPAgent/agent.mjs"
-if [ ! -d "$repo_root/Tests/Fixtures/ACPAgent/node_modules" ]; then
-    npm ci --prefix "$repo_root/Tests/Fixtures/ACPAgent" --cache "$scratch/npm-cache" >&2
-fi
+bash "$repo_root/Scripts/ensure-acp-agent-fixture.sh" "$scratch/npm-cache" >&2
 
 timeline_id=$(node -e 'process.stdout.write(crypto.randomUUID())')
 ascendant_id=$(node -e 'process.stdout.write(crypto.randomUUID())')

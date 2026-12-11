@@ -8,6 +8,7 @@ build_path="$root_dir/Scripts/gnostic-build-path.sh"
 lock_script="$root_dir/.devcontainer/lock.sh"
 image_script="$root_dir/.devcontainer/build-image.sh"
 focused_script="$root_dir/Scripts/run-focused-tests.sh"
+ensure_script="$root_dir/Scripts/ensure-acp-agent-fixture.sh"
 
 cleanup() {
     rm -rf "$fixture_dir"
@@ -359,6 +360,62 @@ test_clean_preserves_shared_cache_and_test_logs() {
     [ ! -e "$clean_build/marker" ] || fail "clean removes the locked worktree build directory"
 }
 
+test_acp_agent_fixture_gates_npm_ci_on_lockfile() {
+    work="$fixture_dir/acp-fixture-work"
+    bin="$fixture_dir/acp-fixture-bin"
+    npm_log="$fixture_dir/acp-fixture-npm.log"
+    mkdir -p "$work/Tests/Fixtures/ACPAgent" "$bin"
+    cat > "$work/Tests/Fixtures/ACPAgent/package-lock.json" <<'JSON'
+{
+  "name": "gnostic-acp-agent-fixture",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "gnostic-acp-agent-fixture",
+      "dependencies": {
+        "@agentclientprotocol/sdk": "2.0.0"
+      }
+    },
+    "node_modules/@agentclientprotocol/sdk": {
+      "version": "2.0.0"
+    }
+  }
+}
+JSON
+    cat > "$bin/npm" <<'NPM'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_NPM_LOG"
+mkdir -p Tests/Fixtures/ACPAgent/node_modules
+node - Tests/Fixtures/ACPAgent/package-lock.json Tests/Fixtures/ACPAgent/node_modules/.package-lock.json <<'NODE'
+const fs = require("node:fs");
+const [src, dst] = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(src, "utf8"));
+if (data.packages) delete data.packages[""];
+fs.writeFileSync(dst, JSON.stringify(data, null, 2));
+NODE
+NPM
+    chmod +x "$bin/npm"
+
+    run_capture "$fixture_dir/acp-fixture-1.log" env PATH="$bin:$PATH" FAKE_NPM_LOG="$npm_log" \
+        bash -c 'cd "$1" && "$2"' sh "$work" "$ensure_script"
+    assert_status 0 "$run_status" "initial ensure-acp-agent-fixture installs dependencies"
+    [ "$(wc -l < "$npm_log" | tr -d ' ')" = 1 ] || fail "initial ensure runs npm ci once"
+
+    run_capture "$fixture_dir/acp-fixture-2.log" env PATH="$bin:$PATH" FAKE_NPM_LOG="$npm_log" \
+        bash -c 'cd "$1" && "$2"' sh "$work" "$ensure_script"
+    assert_status 0 "$run_status" "matching lockfile skips ensure-acp-agent-fixture"
+    [ "$(wc -l < "$npm_log" | tr -d ' ')" = 1 ] || fail "matching lockfile skips npm ci"
+
+    sed 's/2\.0\.0/2.0.1/g' "$work/Tests/Fixtures/ACPAgent/package-lock.json" > "$work/Tests/Fixtures/ACPAgent/package-lock.json.tmp"
+    mv "$work/Tests/Fixtures/ACPAgent/package-lock.json.tmp" "$work/Tests/Fixtures/ACPAgent/package-lock.json"
+
+    run_capture "$fixture_dir/acp-fixture-3.log" env PATH="$bin:$PATH" FAKE_NPM_LOG="$npm_log" \
+        bash -c 'cd "$1" && "$2"' sh "$work" "$ensure_script"
+    assert_status 0 "$run_status" "changed lockfile re-runs ensure-acp-agent-fixture"
+    [ "$(wc -l < "$npm_log" | tr -d ' ')" = 2 ] || fail "changed lockfile re-runs npm ci"
+}
+
 test_build_paths_use_stable_canonical_worktree_ids
 test_concurrent_build_path_resolution_is_deterministic
 test_build_locks_serialize_shared_and_allow_distinct_directories
@@ -367,10 +424,11 @@ test_image_fingerprint_reuses_and_invalidates_builds
 test_focused_runner_bounds_selection_and_preserves_failures
 test_container_timeout_stops_and_removes_the_container
 test_clean_preserves_shared_cache_and_test_logs
+test_acp_agent_fixture_gates_npm_ci_on_lockfile
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures build-isolation test(s) failed" >&2
     exit 1
 fi
 
-echo "8 build isolation tests passed"
+echo "9 build isolation tests passed"

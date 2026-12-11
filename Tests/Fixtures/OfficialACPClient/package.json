@@ -1,9 +1,0 @@
-{
-  "name": "gnostic-official-acp-client-fixture",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "@agentclientprotocol/sdk": "2.0.0",
-    "zod": "4.1.12"
-  }
-}
