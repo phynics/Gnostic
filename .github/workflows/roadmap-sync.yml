@@ -1,0 +1,38 @@
+name: roadmap sync
+
+# Keeps the user-owned `Gnostic Roadmap` project (owner: phynics, project #6)
+# aligned with issue and pull request lifecycle events.
+#
+# Security: uses `pull_request` (never `pull_request_target`) with minimal
+# read-only `GITHUB_TOKEN` permissions and passes event data via `GITHUB_EVENT_PATH`
+# instead of shell-interpolated workflow expressions. Because GitHub does not
+# expose `secrets.ROADMAP_PROJECT_TOKEN` to fork pull requests—or when the secret
+# is not yet configured—the script logs a clear skip notice and exits 0.
+on:
+  issues:
+    types: [opened, closed, reopened]
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+
+concurrency:
+  group: roadmap-sync-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  sync:
+    name: sync Gnostic Roadmap status
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sync Roadmap item status
+        env:
+          ROADMAP_PROJECT_TOKEN: ${{ secrets.ROADMAP_PROJECT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node Scripts/roadmap-sync.mjs
