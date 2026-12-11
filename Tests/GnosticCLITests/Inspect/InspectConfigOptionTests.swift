@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticCore
 import Testing
 
 @testable import GnosticCLI
@@ -73,6 +74,20 @@ struct InspectConfigOptionTests {
         #expect(settings.host == "10.0.0.7")
         #expect(settings.port == 2999)
         #expect(settings.namespace == "manifest-ns")
+    }
+
+    @Test("inspect uses the Zenoh carrier selected by its manifest")
+    func inspectResolvesZenohFromManifest() throws {
+        let folder = try TemporaryFolder()
+        let url = folder.url.appendingPathComponent("node.json")
+        let manifest = NodeManifest.empty(
+            broker: .init(host: "127.0.0.1", port: 7447, namespace: "zenoh-ns", transport: .zenoh)
+        )
+        try JSONEncoder().encode(manifest).write(to: url)
+        let values = try InspectCommand.Node.parse(["--config", url.path]).connection.values()
+        let settings = try InspectSession.brokerSettings(values: values)
+        #expect(settings.transport == .zenoh)
+        #expect(settings.port == 7447)
     }
 
     @Test("explicit inspect broker flags still override the --config manifest")

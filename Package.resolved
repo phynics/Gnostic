@@ -1,13 +1,13 @@
 {
-  "originHash" : "79fa786f5ef644466c468f771a2c519ad11b2fc9254b42673ccae05e0740fa18",
+  "originHash" : "61a9bbe021b9b3c2c56e7b5247d43982738d901e7bcfd27954051840757592e1",
   "pins" : [
     {
       "identity" : "axoloty",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/phynics/Axoloty.git",
       "state" : {
-        "revision" : "78f485fcfdc0c8490c75066725bcd27100262128",
-        "version" : "1.0.1"
+        "revision" : "058b093f1435c029a6bbced15c712dd4fec5cbc0",
+        "version" : "1.2.0"
       }
     },
     {
@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/phynics/PositronicKit.git",
       "state" : {
-        "revision" : "c1d36700d538b5ab4ba6d156f0053ba0801d680a",
-        "version" : "7.0.0-rc.2"
+        "revision" : "fd86e73f3938269942004a53f486fee333c51d14",
+        "version" : "7.0.0-rc.3"
       }
     },
     {

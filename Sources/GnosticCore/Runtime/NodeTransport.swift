@@ -242,7 +242,8 @@ public final class NodeTransport {
     }
 
     func registerDiscoverResponder() async throws {
-        guard let communication else { return }
+        // Zenoh resolves directly from successfully leased projections.
+        guard let communication, !communication.usesZenoh else { return }
         try await adoptComponentScopes()
         do {
             try hooks.beforeDiscoverResponder()

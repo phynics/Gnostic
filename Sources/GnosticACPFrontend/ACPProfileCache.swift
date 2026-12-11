@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticProtocol
 
 /// The broker identity is part of the cache key so a profile cannot leak from
 /// one local Gnostic namespace into another.
@@ -8,17 +9,19 @@ public struct ACPProfileCacheKey: Codable, Equatable, Sendable {
     public let host: String
     public let port: Int
     public let namespace: String
+    public let transport: GnosticTransport
 
-    public init(host: String, port: Int, namespace: String) {
+    public init(host: String, port: Int, namespace: String, transport: GnosticTransport = .mqtt) {
         self.host = host
         self.port = port
         self.namespace = namespace
+        self.transport = transport
     }
 }
 
 /// A short-lived cache for dynamic ACP profile sources. Profile discovery is
 /// metadata, not a live-session operation, so a bounded cache avoids opening a
-/// new MQTT connection for every Pi startup/configuration evaluation.
+/// new transport connection for every Pi startup/configuration evaluation.
 public struct ACPProfileCache: Sendable {
     public static let maxAge: TimeInterval = 30
 

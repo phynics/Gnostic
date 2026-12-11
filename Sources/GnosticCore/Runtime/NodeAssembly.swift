@@ -3,6 +3,7 @@
 import Axoloty
 import Foundation
 import GnosticProtocol
+import Logging
 
 /// Builds the immutable host resources needed by a NodeRuntime. The runtime
 /// facade consumes these products and owns only public delegation and service
@@ -80,6 +81,14 @@ struct NodeAssembly {
         products: WorkspaceProducts,
         adapters: NodeRuntimeAdapters
     ) throws -> Infrastructure {
+        let communicationOptions = CommunicationOptions(namespace: plan.broker.namespace)
+        if plan.broker.transport == .zenoh {
+            communicationOptions.zenohEndpoint = try GnosticTransport.zenohEndpoint(
+                host: plan.broker.host, port: plan.broker.port
+            )
+        } else {
+            communicationOptions.mqttClientOptions = mqttOptions(for: plan.broker)
+        }
         let resolvedContainer = try Container.resolve(
             components: Components(
                 controllers: ["ObjectLifecycleController": ObjectLifecycleController.self],
@@ -87,12 +96,7 @@ struct NodeAssembly {
             ),
             configuration: Configuration(
                 common: CommonOptions(agentIdentity: ["name": "gnostic-node-\(plan.nodeID.uuidString.lowercased())"]),
-                communication: CommunicationOptions(
-                    namespace: plan.broker.namespace,
-                    shouldEnableCrossNamespacing: false,
-                    mqttClientOptions: mqttOptions(for: plan.broker),
-                    shouldAutoStart: false
-                )
+                communication: communicationOptions
             )
         )
         guard let communication = resolvedContainer.communicationManager,
@@ -129,7 +133,8 @@ struct NodeAssembly {
         projectionRelay: NodeProjectionRelay,
         retirementSupervisor: BackendRetirementSupervisor,
         runtimeTimelineDirectory: URL? = nil,
-        timelineJournals: TimelineJournalStore? = nil
+        timelineJournals: TimelineJournalStore? = nil,
+        logger: Logger = ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).workspace")
     ) async throws -> BackendProducts {
         var operatedTimelines: [AscendantRuntimeTimeline] = []
         var identities: [RuntimeInstanceIdentity] = []
@@ -238,6 +243,12 @@ struct NodeAssembly {
                 timelineJournals: timelineJournals,
                 timelineJournalProjections: journalProjections
             )
+            for conflict in await registry.recoveredAttachmentConflicts() {
+                logger.warning("\(conflict.warning)")
+            }
+            infrastructure.backendWorkspaceService.attachmentConflict = { [registry] timelineID, workspaceID in
+                await registry.attachmentConflict(timelineID: timelineID, workspaceID: workspaceID)
+            }
             let supervisor = AscendantBackendSupervisor(
                 plan: plan,
                 adapters: adapters,

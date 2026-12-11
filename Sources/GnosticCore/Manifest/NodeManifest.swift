@@ -48,10 +48,14 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         public var namespace: String
         public var username: String?
         public var password: String?
+        public var transport: GnosticTransport?
 
-        public init(host: String, port: Int, namespace: String, username: String? = nil, password: String? = nil) {
+        public init(
+            host: String, port: Int, namespace: String, username: String? = nil,
+            password: String? = nil, transport: GnosticTransport? = nil
+        ) {
             self.host = host; self.port = port; self.namespace = namespace
-            self.username = username; self.password = password
+            self.username = username; self.password = password; self.transport = transport
         }
 
         /// Returns a copy with empty credential strings cleared to `nil`.
@@ -305,6 +309,11 @@ public struct NodeManifest: Codable, Equatable, Sendable {
     /// connects.
     public func validateBrokerCredentials() throws {
         let broker = broker.normalized()
+        if broker.transport == .zenoh {
+            guard broker.username == nil, broker.password == nil else { throw NodeManifestError.invalidBroker }
+            _ = try GnosticTransport.zenohEndpoint(host: broker.host, port: broker.port)
+            return
+        }
         guard broker.password != nil else { return }
         guard broker.username != nil else { throw NodeManifestError.passwordWithoutUsername }
     }

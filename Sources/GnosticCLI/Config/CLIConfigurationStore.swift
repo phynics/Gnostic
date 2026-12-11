@@ -279,6 +279,7 @@ public struct CLIConfigurationStore: Sendable {
             llmFastModel: nil,
             llmAPIKey: nil
         )
+        result.transport = broker.transport
         if let ascendant = manifest.ascendants.first(where: { $0.backend.kind == "positronic" }) {
             let configuration = ProviderBackendConfiguration(backend: ascendant.backend)
             result.llmProvider = configuration.provider
@@ -293,7 +294,7 @@ public struct CLIConfigurationStore: Sendable {
 
     private func manifestApplying(_ configuration: CLIConfiguration, to manifest: NodeManifest) throws -> NodeManifest {
         var result = manifest
-        result.broker = .init(host: configuration.mqttHost, port: configuration.mqttPort, namespace: configuration.mqttNamespace, username: configuration.mqttUsername, password: configuration.mqttPassword).normalized()
+        result.broker = .init(host: configuration.mqttHost, port: configuration.mqttPort, namespace: configuration.mqttNamespace, username: configuration.mqttUsername, password: configuration.mqttPassword, transport: configuration.transport).normalized()
         return result
     }
 }

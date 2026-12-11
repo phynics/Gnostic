@@ -2,7 +2,6 @@
 
 import Foundation
 import GnosticRLM
-import GnosticRLMProcessWorker
 import GnosticRLMWorkerSupport
 
 @main
@@ -94,7 +93,7 @@ private struct RLMRuntimeBenchmark {
             workspaceID: Self.workspaceID,
             source: Self.corpusSource()
         )
-        let elapsed = milliseconds(started.duration(to: .now))
+        let elapsed = RLMWorkerMeasurement.milliseconds(started.duration(to: .now))
         let outcome = outcomeDescription(result.outcome)
         let digest = semanticDigest(result.outcome)
         return RuntimeMeasurement(
@@ -134,13 +133,13 @@ private struct RLMRuntimeBenchmark {
             await driver.shutdown()
             return .unavailable(runtime: runtime, reason: String(describing: error))
         }
-        let startupMilliseconds = milliseconds(startupClock.duration(to: .now))
+        let startupMilliseconds = RLMWorkerMeasurement.milliseconds(startupClock.duration(to: .now))
         let processID = await driver.processIdentifier
         let before = RLMWorkerProcessSample.read(processID)
 
         let evaluationClock = ContinuousClock.now
         let evaluation = await driver.evaluate(source: Self.schemeSource)
-        let evaluationMilliseconds = milliseconds(evaluationClock.duration(to: .now))
+        let evaluationMilliseconds = RLMWorkerMeasurement.milliseconds(evaluationClock.duration(to: .now))
         let after = RLMWorkerProcessSample.read(processID)
         await driver.shutdown()
 
@@ -186,7 +185,7 @@ private struct RLMRuntimeBenchmark {
         let cancellationClock = ContinuousClock.now
         await driver.cancel()
         let result = await evaluation.value
-        let latency = milliseconds(cancellationClock.duration(to: .now))
+        let latency = RLMWorkerMeasurement.milliseconds(cancellationClock.duration(to: .now))
         await driver.shutdown()
         return RLMCancellationMeasurement(latencyMilliseconds: latency, outcome: result.outcome)
     }
@@ -216,10 +215,6 @@ private struct RLMRuntimeBenchmark {
 
     private static func timestamp() -> String {
         ISO8601DateFormatter().string(from: Date())
-    }
-
-    private func milliseconds(_ duration: Duration) -> Double {
-        RLMWorkerMeasurement.milliseconds(duration)
     }
 
     private func outcomeDescription(_ outcome: RLMRunResult.Outcome) -> String {

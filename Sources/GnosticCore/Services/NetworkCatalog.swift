@@ -16,7 +16,66 @@ public actor NetworkCatalog {
         GnosticObjectType.workspaceTool: ["protocolMajor", "workspaceID", "toolID", "toolName", "toolDescription", "parametersSchema", "usageExample", "requiresPermission", "page"],
     ]
 
-    private var entries: [UUID: [String: NetworkCatalogEntry]] = [:]
+    private enum PresenceObservation {
+        case untracked
+        case provisional(until: ContinuousClock.Instant)
+        case leased
+
+        var tracksLease: Bool {
+            switch self {
+            case .untracked: false
+            case .provisional, .leased: true
+            }
+        }
+    }
+
+    private enum ObjectPresence<Entry, Instant: Comparable> {
+        case brokerTracked(Entry)
+        case provisional(Entry, until: Instant)
+        case leased(Entry)
+
+        var entry: Entry {
+            switch self {
+            case let .brokerTracked(entry), let .provisional(entry, _), let .leased(entry):
+                entry
+            }
+        }
+
+        // Untracked updates replace the payload while retaining earlier lease
+        // evidence. Resolve cannot take expiry authority back from Axoloty.
+        func observing(_ next: Self) -> Self {
+            switch next {
+            case .leased:
+                next
+            case let .provisional(entry, _):
+                switch self {
+                case .leased: .leased(entry)
+                case .brokerTracked, .provisional: next
+                }
+            case let .brokerTracked(entry):
+                switch self {
+                case .leased: .leased(entry)
+                case let .provisional(_, deadline): .provisional(entry, until: deadline)
+                case .brokerTracked: next
+                }
+            }
+        }
+
+        func provisionalExpired(at now: Instant) -> Bool {
+            guard case let .provisional(_, until: deadline) = self else { return false }
+            return deadline <= now
+        }
+    }
+
+    private enum PresenceLoss {
+        case objectsWithdrawn(providerID: String, objectIDs: [UUID])
+        case providerIdentityLost(String)
+        case provisionalDeadline(ContinuousClock.Instant)
+        case transportLost
+    }
+
+    private typealias Presence = ObjectPresence<NetworkCatalogEntry, ContinuousClock.Instant>
+    private var records: [UUID: [String: Presence]] = [:]
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -83,7 +142,13 @@ public actor NetworkCatalog {
         ingestAdvertisement(event, isLiveAdvertisement: true)
     }
 
-    private func ingestAdvertisement(_ event: AdvertiseEventSnapshot, isLiveAdvertisement: Bool) {
+    func ingestLeasedAdvertisement(_ event: AdvertiseEventSnapshot) {
+        ingestAdvertisement(event, isLiveAdvertisement: true, observation: .leased)
+    }
+
+    private func ingestAdvertisement(
+        _ event: AdvertiseEventSnapshot, isLiveAdvertisement: Bool, observation: PresenceObservation = .untracked
+    ) {
         let snapshot = event.object
         guard GnosticObjectType.isSupported(snapshot.objectType),
               let objectID = UUID(uuidString: snapshot.objectId) else {
@@ -91,16 +156,24 @@ public actor NetworkCatalog {
         }
 
         let providerID = event.sourceId ?? Self.anonymousProviderID
-        if Self.isMetadataOnly(snapshot),
-           entries[objectID]?[providerID]?.isProtocolCompatible == true {
-            // Axoloty may deliver a metadata-only advertisement before or
-            // after a full resolve response. Never let that transport
-            // projection evict a provider-scoped, protocol-valid object.
+        if let existing = records[objectID]?[providerID]?.entry,
+           Self.isMetadataOnly(snapshot), existing.isProtocolCompatible {
+            // Keep the full projection while still accepting lease evidence
+            // from a metadata-only advertisement.
+            retain(existing, observedAs: observation)
             return
         }
+        let knownProperties = knownProperties(from: snapshot)
+        let dynamicProperties = dynamicProperties(from: snapshot)
         if snapshot.objectType == GnosticObjectType.workspace {
             if isLiveAdvertisement {
                 advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
+            }
+            if observation.tracksLease, let existing = records[objectID]?[providerID]?.entry,
+               existing.name == snapshot.name,
+               existing.knownProperties == knownProperties, existing.dynamicProperties == dynamicProperties {
+                retain(existing, observedAs: observation)
+                return // Refresh presence without discarding independently queried tools.
             }
             advanceWorkspaceToolCatalogGeneration(workspaceID: objectID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
@@ -111,8 +184,6 @@ public actor NetworkCatalog {
         }
         let protocolMajor = Self.protocolMajor(from: snapshot)
         let isProtocolCompatible = GnosticProtocol.isCompatible(protocolMajor)
-        let knownProperties = knownProperties(from: snapshot)
-        let dynamicProperties = dynamicProperties(from: snapshot)
         let toolObject = workspaceToolObject(from: snapshot)
         let workspaceTool = toolObject?.tool
         if let toolObject, let workspaceTool {
@@ -140,8 +211,18 @@ public actor NetworkCatalog {
             timeline: timelineObject(from: snapshot)?.snapshot,
             workspaceToolSnapshot: toolObject?.snapshot
         )
-        entries[objectID, default: [:]][providerID] = entry
+        retain(entry, observedAs: observation)
         emitChange(.advertised(entry))
+    }
+
+    private func retain(_ entry: NetworkCatalogEntry, observedAs observation: PresenceObservation) {
+        let next: Presence = switch observation {
+        case .untracked: .brokerTracked(entry)
+        case let .provisional(deadline): .provisional(entry, until: deadline)
+        case .leased: .leased(entry)
+        }
+        let previous = records[entry.objectID]?[entry.providerID]
+        records[entry.objectID, default: [:]][entry.providerID] = previous?.observing(next) ?? next
     }
 
     /// Ingests a resolved object returned by an active discover request.
@@ -169,7 +250,8 @@ public actor NetworkCatalog {
     /// that provider arrived after the correlated sweep started.
     func ingestResolutionResponse(
         _ event: ResponseEventSnapshot,
-        startedAt snapshot: [UUID: [String: UInt64]]
+        startedAt snapshot: [UUID: [String: UInt64]],
+        trackZenohPresence: Bool = false
     ) {
         let providerID = event.sourceId ?? Self.anonymousProviderID
         let providerKey = providerID.lowercased()
@@ -182,15 +264,22 @@ public actor NetworkCatalog {
                 let currentGeneration = workspaceAdvertisementGenerations[workspaceID]?[providerKey] ?? 0
                 guard startedGeneration == currentGeneration else { continue }
             }
-            ingestAdvertisement(AdvertiseEventSnapshot(sourceId: providerID, object: object), isLiveAdvertisement: false)
+            let observation: PresenceObservation = trackZenohPresence
+                ? .provisional(until: ContinuousClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
+                : .untracked
+            ingestAdvertisement(
+                AdvertiseEventSnapshot(sourceId: providerID, object: object),
+                isLiveAdvertisement: false,
+                observation: observation
+            )
         }
     }
 
     func workspaceToolCatalogGenerations(id: UUID) -> [String: UInt64] {
-        guard let providers = entries[id] else { return [:] }
+        guard let providers = records[id] else { return [:] }
         var generations: [String: UInt64] = [:]
-        for entry in providers.values where entry.objectType == GnosticObjectType.workspace {
-            let key = entry.providerID.lowercased()
+        for record in providers.values where record.entry.objectType == GnosticObjectType.workspace {
+            let key = record.entry.providerID.lowercased()
             generations[key] = workspaceToolCatalogEpochs[id]?[key] ?? 0
         }
         return generations
@@ -204,7 +293,7 @@ public actor NetworkCatalog {
     ) -> Bool {
         let providerKey = providerID.lowercased()
         guard (workspaceToolCatalogEpochs[workspaceID]?[providerKey] ?? 0) == generation,
-              entries[workspaceID]?[providerID]?.objectType == GnosticObjectType.workspace,
+              records[workspaceID]?[providerID]?.entry.objectType == GnosticObjectType.workspace,
               event.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame else { return false }
         let snapshots = event.objects ?? event.object.map { [$0] } ?? []
         let hydrated = snapshots.map { Self.hydrateResponseObject($0, from: event.payload) }
@@ -233,16 +322,17 @@ public actor NetworkCatalog {
     public func ingest(_ event: DeadvertiseEventSnapshot) {
         let providerID = event.sourceId ?? Self.anonymousProviderID
         if event.objectIds.contains(where: { $0.caseInsensitiveCompare(providerID) == .orderedSame }) {
-            evictProvider(providerID)
-            return
+            apply(.providerIdentityLost(providerID))
+        } else {
+            let objectIDs = event.objectIds.compactMap(UUID.init(uuidString:))
+            apply(.objectsWithdrawn(providerID: providerID, objectIDs: objectIDs))
         }
-        for rawID in event.objectIds {
-            // Axoloty delivers any well-formed deadvertisement, including IDs that
-            // aren't UUIDs, unknown objects, and repeats. Only what this source
-            // still owns changes anything.
-            guard let objectID = UUID(uuidString: rawID) else { continue }
-            let wasOwned = entries[objectID]?[providerID] != nil
-            if entries[objectID]?[providerID]?.objectType == GnosticObjectType.workspace {
+    }
+
+    private func withdrawObjects(_ objectIDs: [UUID], from providerID: String) {
+        for objectID in objectIDs {
+            let wasOwned = records[objectID]?[providerID] != nil
+            if records[objectID]?[providerID]?.entry.objectType == GnosticObjectType.workspace {
                 advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
                 advanceWorkspaceToolCatalogGeneration(workspaceID: objectID, providerID: providerID)
                 removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
@@ -266,25 +356,72 @@ public actor NetworkCatalog {
                     workspaceTools[owner.workspaceID] = nil
                 }
             }
-            entries[objectID]?[providerID] = nil
-            if entries[objectID]?.isEmpty == true {
-                entries[objectID] = nil
+            records[objectID]?[providerID] = nil
+            if records[objectID]?.isEmpty == true {
+                records[objectID] = nil
             }
             if wasOwned { emitChange(.deadvertised(objectID: objectID, providerID: providerID)) }
         }
     }
 
+    /// Removes provisional Resolve records that never received a leased Advertise.
+    func expireZenohResolutions(now: ContinuousClock.Instant = .now) {
+        apply(.provisionalDeadline(now))
+    }
+
+    // Transport loss invalidates all peer presence, including tool pages.
+    func invalidateRemotePresence() {
+        apply(.transportLost)
+    }
+
+    private func apply(_ loss: PresenceLoss) {
+        switch loss {
+        case let .objectsWithdrawn(providerID, objectIDs):
+            withdrawObjects(objectIDs, from: providerID)
+        case let .providerIdentityLost(providerID):
+            evictProvider(providerID)
+        case let .provisionalDeadline(now):
+            expireProvisionalRecords(at: now)
+        case .transportLost:
+            let providers = Set(records.values.flatMap { $0.keys })
+                .union(workspaceToolOwners.values.map(\.providerID))
+            for provider in providers { evictProvider(provider) }
+        }
+    }
+
+    private func expireProvisionalRecords(at now: ContinuousClock.Instant) {
+        var expiredByProvider: [String: [UUID]] = [:]
+        for (objectID, providers) in records {
+            for (providerID, record) in providers where record.provisionalExpired(at: now) {
+                expiredByProvider[providerID, default: []].append(objectID)
+            }
+        }
+        for (providerID, objectIDs) in expiredByProvider {
+            let expiredIDs = Set(objectIDs)
+            let hasOtherEntries = records.contains { objectID, providers in
+                providers[providerID] != nil && !expiredIDs.contains(objectID)
+            }
+            if hasOtherEntries {
+                withdrawObjects(objectIDs, from: providerID)
+            } else {
+                // Preserve the public eviction signal when all the remaining
+                // evidence for this provider expires together.
+                evictProvider(providerID)
+            }
+        }
+    }
+
     /// Removes every record owned by one provider and notifies observers.
     private func evictProvider(_ providerID: String) {
-        for (workspaceID, providers) in Array(entries) where providers[providerID]?.objectType == GnosticObjectType.workspace {
+        for (workspaceID, providers) in Array(records) where providers[providerID]?.entry.objectType == GnosticObjectType.workspace {
             advanceWorkspaceAdvertisementGeneration(workspaceID: workspaceID, providerID: providerID)
             advanceWorkspaceToolCatalogGeneration(workspaceID: workspaceID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: workspaceID, providerID: providerID)
         }
-        for objectID in Array(entries.keys) where entries[objectID]?[providerID] != nil {
-            entries[objectID]?[providerID] = nil
-            if entries[objectID]?.isEmpty == true {
-                entries[objectID] = nil
+        for objectID in Array(records.keys) where records[objectID]?[providerID] != nil {
+            records[objectID]?[providerID] = nil
+            if records[objectID]?.isEmpty == true {
+                records[objectID] = nil
             }
         }
         for workspaceID in Array(workspaceTools.keys) where workspaceTools[workspaceID]?[providerID] != nil {
@@ -315,15 +452,15 @@ public actor NetworkCatalog {
     ///   - providerID: The provider identity.
     /// - Returns: The retained object record, if present.
     public func object(id: UUID, providerID: String) -> NetworkCatalogEntry? {
-        guard let entry = entries[id]?[providerID] else { return nil }
+        guard let entry = records[id]?[providerID]?.entry else { return nil }
         return mergedWorkspaceEntry(entry)
     }
 
     /// Returns every currently advertised object, preserving provider scope for inspection.
     public func networkObjects(includeIncompatible: Bool = false) -> [NetworkCatalogEntry] {
-        entries.values
+        records.values
             .flatMap { $0.values }
-            .map(mergedWorkspaceEntry)
+            .map { mergedWorkspaceEntry($0.entry) }
             .filter { includeIncompatible || $0.isProtocolCompatible }
             .sorted {
                 ($0.objectID.uuidString, $0.providerID) < ($1.objectID.uuidString, $1.providerID)
@@ -333,7 +470,7 @@ public actor NetworkCatalog {
     /// Returns a workspace descriptor with query-only tools merged into its
     /// compact advertised summary.
     public func workspaceDescriptor(id: UUID, providerID: String) -> NetworkWorkspaceDescriptor? {
-        entries[id]?[providerID]?.workspace.map { descriptor in
+        records[id]?[providerID]?.entry.workspace.map { descriptor in
             mergedWorkspaceDescriptor(descriptor, id: id, providerID: providerID)
         }
     }
@@ -341,7 +478,7 @@ public actor NetworkCatalog {
     /// Records the provider's explicit terminal empty page for its tool query.
     func markWorkspaceToolCatalogComplete(id: UUID, providerID: String, generation: UInt64) -> Bool {
         let providerKey = providerID.lowercased()
-        guard entries[id]?[providerID]?.workspace != nil,
+        guard records[id]?[providerID]?.entry.workspace != nil,
               (workspaceToolCatalogEpochs[id]?[providerKey] ?? 0) == generation else { return false }
         completeWorkspaceToolCatalogs[id, default: []].insert(providerID)
         return true
@@ -364,8 +501,8 @@ public actor NetworkCatalog {
             where workspaceToolOwners[objectID]?.workspaceID == workspaceID
                 && workspaceToolOwners[objectID]?.providerID == providerID {
             workspaceToolOwners[objectID] = nil
-            entries[objectID]?[providerID] = nil
-            if entries[objectID]?.isEmpty == true { entries[objectID] = nil }
+            records[objectID]?[providerID] = nil
+            if records[objectID]?.isEmpty == true { records[objectID] = nil }
         }
     }
 
@@ -374,7 +511,7 @@ public actor NetworkCatalog {
     /// - Parameter id: The workspace identifier.
     /// - Returns: The workspace attachment status.
     public func workspaceAttachmentStatus(id: UUID) -> WorkspaceAttachmentStatus {
-        let workspaceEntries = entries[id]?.values.filter { $0.objectType == GnosticObjectType.workspace } ?? []
+        let workspaceEntries = records[id]?.values.map(\.entry).filter { $0.objectType == GnosticObjectType.workspace } ?? []
         guard !workspaceEntries.isEmpty else { return .unavailable }
         let compatibleEntries = workspaceEntries.filter(\.isProtocolCompatible)
         guard !compatibleEntries.isEmpty else {
@@ -434,8 +571,8 @@ public actor NetworkCatalog {
 
     /// The sole compatible, non-archived current advertisement for a Timeline.
     private func currentTimelineOwner(id: UUID) -> NetworkCatalogEntry? {
-        guard let candidates = entries[id] else { return nil }
-        let owners = candidates.values.filter { $0.objectType == GnosticObjectType.timeline }
+        guard let candidates = records[id] else { return nil }
+        let owners = candidates.values.map(\.entry).filter { $0.objectType == GnosticObjectType.timeline }
         guard owners.count == 1, let owner = owners.first, owner.isProtocolCompatible else { return nil }
         if case .bool(true)? = owner.knownProperties["isArchived"] { return nil }
         return owner

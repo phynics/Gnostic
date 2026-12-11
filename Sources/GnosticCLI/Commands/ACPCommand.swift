@@ -30,6 +30,9 @@ struct ACPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "MQTT namespace (overrides config).")
     var namespace: String?
 
+    @Option(name: .long, help: "Network transport: mqtt or zenoh (overrides config).")
+    var transport: String?
+
     @Option(name: .long, help: "Runtime instance UUID to pin for this ACP process.")
     var runtime: String?
 
@@ -46,12 +49,21 @@ struct ACPCommand: AsyncParsableCommand {
     func run() async throws {
         let store = configOptions.store()
         let stored = try store.load()
+        let carrier: GnosticTransport
+        if let transport {
+            guard let selection = GnosticTransport(rawValue: transport) else {
+                throw ValidationError("--transport must be mqtt or zenoh")
+            }
+            carrier = selection
+        } else {
+            carrier = stored.transport ?? .mqtt
+        }
         if let operation {
             guard operation == "profiles" else {
                 throw ValidationError("unknown acp operation: \(operation)")
             }
             guard json else { throw ValidationError("profiles requires --json") }
-            try await printProfiles(using: stored, refresh: refresh)
+            try await printProfiles(using: stored, transport: carrier, refresh: refresh)
             return
         }
         guard !json else { throw ValidationError("--json requires the profiles operation") }
@@ -71,6 +83,7 @@ struct ACPCommand: AsyncParsableCommand {
             host: host ?? stored.mqttHost,
             port: port ?? stored.mqttPort,
             namespace: namespace ?? stored.mqttNamespace,
+            transport: carrier,
             username: stored.mqttUsername,
             password: stored.mqttPassword,
             // ACP prompts may wait on an interactive permission decision.
@@ -88,11 +101,12 @@ struct ACPCommand: AsyncParsableCommand {
     }
 
     @MainActor
-    private func printProfiles(using stored: CLIConfiguration, refresh: Bool) async throws {
+    private func printProfiles(using stored: CLIConfiguration, transport: GnosticTransport, refresh: Bool) async throws {
         let brokerKey = ACPProfileCacheKey(
             host: host ?? stored.mqttHost,
             port: port ?? stored.mqttPort,
-            namespace: namespace ?? stored.mqttNamespace
+            namespace: namespace ?? stored.mqttNamespace,
+            transport: transport
         )
         let cache = ACPProfileCache()
         if !refresh,
@@ -106,6 +120,7 @@ struct ACPCommand: AsyncParsableCommand {
             host: brokerKey.host,
             port: brokerKey.port,
             namespace: brokerKey.namespace,
+            transport: transport,
             username: stored.mqttUsername,
             password: stored.mqttPassword
         )
@@ -119,7 +134,8 @@ struct ACPCommand: AsyncParsableCommand {
                 from: entries,
                 host: host ?? stored.mqttHost,
                 port: port ?? stored.mqttPort,
-                namespace: namespace ?? stored.mqttNamespace
+                namespace: namespace ?? stored.mqttNamespace,
+                transport: transport
             )
             // Dynamic profile sources may emit only their executable profiles;
             // profile selection remains owned by pi-acp-client's trusted config.
@@ -148,7 +164,8 @@ struct ACPCommand: AsyncParsableCommand {
         from entries: [NetworkCatalogEntry],
         host: String,
         port: Int,
-        namespace: String
+        namespace: String,
+        transport: GnosticTransport = .mqtt
     ) -> [ACPProfile] {
         var profiles: [ACPProfile] = []
         let runtimes = entries.filter { $0.objectType == GnosticObjectType.runtimeInstance }
@@ -167,6 +184,7 @@ struct ACPCommand: AsyncParsableCommand {
                     "--host", host,
                     "--port", String(port),
                     "--namespace", namespace,
+                    "--transport", transport.rawValue,
                     "--runtime", runtimeID.uuidString.lowercased(),
                 ]
                 if needsSelector {

@@ -6,8 +6,7 @@ ADR 0021 §5 defines the journal's role and recovery guarantees.
 ## File location
 
 `gnostic serve` requires `GNOSTIC_STATE_HOME` or `--turn-log`. An explicit
-`--turn-log` path uses its parent as the state home. `gnostic-runner` requires
-`GNOSTIC_STATE_HOME` or `--state-home`. Gnostic stores each Node's journals under:
+`--turn-log` path uses its parent as the state home. Gnostic stores each Node's journals under:
 
 ```text
 <state-home>/timeline-journals/<node-id>/timeline-<timeline-id>-v1.jsonl

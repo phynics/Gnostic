@@ -4,6 +4,9 @@ import Axoloty
 import AxolotyMQTT
 import AxolotyProtocol
 import AxolotyWire
+#if Zenoh
+import AxolotyZenoh
+#endif
 import Foundation
 import GnosticProtocol
 
@@ -12,7 +15,7 @@ import GnosticProtocol
 // by Axoloty 1.0's bounded runtime and wire values.
 //
 // Nothing here is part of Gnostic's intended API. These declarations are
-// `public` only because GnosticCLI, GnosticRunner, and the test targets
+// `public` only because GnosticCLI and the test targets
 // consume them across the module boundary, and because the Gnostic*Object
 // types inherit CoatyObject. Retiring the Coaty object model is recorded as
 // an architecture exception in Documentation/Architecture/exceptions.json
@@ -147,6 +150,7 @@ public final class CommunicationOptions {
     public var namespace: String?
     public var shouldEnableCrossNamespacing: Bool
     public var mqttClientOptions: MQTTClientOptions?
+    package var zenohEndpoint: String?
     public var shouldAutoStart: Bool
     public init(namespace: String? = nil, shouldEnableCrossNamespacing: Bool = false, mqttClientOptions: MQTTClientOptions? = nil, shouldAutoStart: Bool = false) {
         self.namespace = namespace; self.shouldEnableCrossNamespacing = shouldEnableCrossNamespacing; self.mqttClientOptions = mqttClientOptions; self.shouldAutoStart = shouldAutoStart
@@ -259,11 +263,6 @@ private func uuid16(_ uuid: UUID) -> UUID16 {
 
 private func uuid(_ value: UUID16) -> UUID { UUID(uuid: value.bytes) }
 
-private func jsonObject(_ value: Any) throws -> [UInt8] {
-    let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
-    try GnosticWirePayload.validateEvent(data, context: "Axoloty event payload")
-    return Array(data)
-}
 private func jsonRaw(_ object: CoatyObject) throws -> [UInt8] { Array(try JSONEncoder().encode(object)) }
 private func rawString(_ value: Any?) -> String? {
     guard let value else { return nil }
@@ -297,11 +296,14 @@ private actor CompatibilityDispatch {
         let handler: @Sendable (CallEventSnapshot) async throws -> CallHandlerResult
     }
 
+    private let codec: AxolotyPayloadCodec
     private var runtime: AxolotyRuntime?
     private var callHandlers: [UUID: CallHandler] = [:]
     private var discoverHandlers: [UUID: @Sendable (DiscoverResponderRequest) async throws -> Void] = [:]
     private var queryHandlers: [UUID: @Sendable (QueryResponderRequest) async throws -> Void] = [:]
-    private var advertisedObjects: [String: CoatyObject] = [:]
+    private var advertisedObjects: [String: [UInt8]] = [:]
+
+    init(codec: AxolotyPayloadCodec) { self.codec = codec }
 
     func attach(runtime: AxolotyRuntime) { self.runtime = runtime }
 
@@ -317,8 +319,8 @@ private actor CompatibilityDispatch {
 
     func removeDiscoverHandler(id: UUID) { discoverHandlers[id] = nil }
 
-    func storeAdvertisedObject(_ object: CoatyObject) {
-        advertisedObjects[object.objectId.string] = object
+    func storeAdvertisedObject(id: String, payload: [UInt8]) {
+        advertisedObjects[id] = payload
     }
 
     func removeAdvertisedObject(id: String) {
@@ -337,7 +339,7 @@ private actor CompatibilityDispatch {
               let correlationID = delivery.routingKey.correlationID else {
             return .noResponse
         }
-        let json = (try? JSONSerialization.jsonObject(with: Data(delivery.payload))) as? [String: Any] ?? [:]
+        let json = try codec.object(delivery.payload, family: .call)
         let parameters = json["parameters"].flatMap(rawString)
         let filter = json["filter"].flatMap(rawString)
         let snapshot = CallEventSnapshot(
@@ -354,7 +356,7 @@ private actor CompatibilityDispatch {
                 case let .success(result, executionInfo):
                     var response: [String: Any] = ["result": (try JSONSerialization.jsonObject(with: Data(result.utf8)))]
                     if let executionInfo { response["executionInfo"] = try JSONSerialization.jsonObject(with: Data(executionInfo.utf8)) }
-                    return .response(try jsonObject(response))
+                    return .response(try codec.encode(response, family: .returnEvent))
                 case let .failure(code, message, _):
                     return .remoteError(code: UInt16(clamping: code), message: message)
                 }
@@ -387,7 +389,7 @@ private actor CompatibilityDispatch {
         guard case let .deliver(delivery) = invocation.action,
               let correlationID = delivery.routingKey.correlationID,
               let runtime else { return .noResponse }
-        let json = (try? JSONSerialization.jsonObject(with: Data(delivery.payload))) as? [String: Any] ?? [:]
+        let json = try codec.object(delivery.payload, family: .discover)
         let snapshot = DiscoverEventSnapshot(
             sourceId: uuid(delivery.routingKey.sourceID).uuidString.lowercased(),
             correlationId: uuid(correlationID).uuidString.lowercased(),
@@ -396,15 +398,17 @@ private actor CompatibilityDispatch {
             objectTypes: json["objectTypes"] as? [String]
         )
         for handler in discoverHandlers.values {
-            let request = DiscoverResponderRequest(snapshot: snapshot) { object in
-                let objectPayload = try jsonObject(["object": JSONSerialization.jsonObject(with: Data(jsonRaw(object)))])
+            let request = DiscoverResponderRequest(snapshot: snapshot) { [codec] object in
+                let objectPayload = try codec.encode(["object": JSONSerialization.jsonObject(with: Data(jsonRaw(object)))], family: .resolve)
                 Task { _ = await runtime.respond(.resolve(correlationID: correlationID, payload: objectPayload)) }
             }
             try await handler(request)
         }
-        for object in advertisedObjects.values {
-            guard snapshot.objectTypes?.contains(object.objectType) != false else { continue }
-            let objectPayload = try jsonObject(["object": JSONSerialization.jsonObject(with: Data(jsonRaw(object)))])
+        for payload in advertisedObjects.values {
+            guard let object = try codec.object(payload, family: .advertise)["object"] as? [String: Any],
+                  let objectType = object["objectType"] as? String,
+                  snapshot.objectTypes?.contains(objectType) != false else { continue }
+            let objectPayload = try codec.encode(["object": object], family: .resolve)
             _ = await runtime.respond(.resolve(correlationID: correlationID, payload: objectPayload))
         }
         return .noResponse
@@ -413,7 +417,7 @@ private actor CompatibilityDispatch {
     func handleQuery(_ invocation: RuntimeInvocation) async throws -> RuntimeHandlerResult {
         guard case let .deliver(delivery) = invocation.action,
               let correlationID = delivery.routingKey.correlationID else { return .noResponse }
-        let json = (try? JSONSerialization.jsonObject(with: Data(delivery.payload))) as? [String: Any] ?? [:]
+        let json = try codec.object(delivery.payload, family: .query)
         let snapshot = QueryEventSnapshot(
             sourceId: uuid(delivery.routingKey.sourceID).uuidString.lowercased(),
             correlationId: uuid(correlationID).uuidString.lowercased(),
@@ -438,9 +442,9 @@ private actor CompatibilityDispatch {
                 continue
             }
             let rawObjects = try retrievedObjects.map { try JSONSerialization.jsonObject(with: Data(jsonRaw($0))) }
-            return .response(try jsonObject(["objects": rawObjects]))
+            return .response(try codec.encode(["objects": rawObjects], family: .retrieve))
         }
-        return answeredEmpty ? .response(try jsonObject(["objects": [Any]()])) : .noResponse
+        return answeredEmpty ? .response(try codec.encode(["objects": [Any]()], family: .retrieve)) : .noResponse
     }
 }
 
@@ -449,7 +453,8 @@ public final class CommunicationManager {
     public let namespace: String
     public let identity: Identity
     private let runtime: AxolotyRuntime
-    private let transport: MQTTBinding
+    private let transport: any AxolotyRuntimeTransport
+    private let codec: AxolotyPayloadCodec
     private var startTask: Task<Void, Error>?
     private var stopTask: Task<Void, Never>?
     private var stateContinuations: [UUID: AsyncStream<CommunicationState>.Continuation] = [:]
@@ -460,7 +465,43 @@ public final class CommunicationManager {
     private var rawEventContinuations: [UUID: AsyncStream<GnosticRawWireEvent>.Continuation] = [:]
     private let dispatch: CompatibilityDispatch
     private var eventTasks: [Task<Void, Never>] = []
-    private var pendingAdvertisements: [String: [UInt8]] = [:]
+    private static let reconnectInitialDelay: Duration = .milliseconds(250)
+    private static let reconnectMaximumDelay: Duration = .seconds(10)
+    private var supervisionTask: Task<Void, Never>?
+    /// True from the moment the supervisor commits to a recovery until it has
+    /// returned. Shutdown waits for the cancelled attempt to finish cleanup.
+    private var recoveryActive = false
+    /// How long shutdown waits for an in-flight reconnect attempt to return.
+    var reconnectSettleTimeout: Duration = .seconds(5)
+    /// How long `stopAndWait()` waits for the whole teardown. Every call it
+    /// makes into Axoloty and MQTT (`transport.stop()`, `runtime.stop()`) can
+    /// in principle suspend without end, so this bound does not depend on
+    /// them returning. At the bound, `stopAndWait()` logs the phase that was
+    /// running and returns; the teardown keeps running unowned.
+    var shutdownTimeout: Duration = .seconds(10)
+    /// The teardown phase that is running, for the log when the bound trips.
+    private var drainPhase = "not started"
+    private func phase(_ name: String) { drainPhase = name }
+    /// Runs inside the teardown, where Axoloty's `runtime.stop()` runs. A test
+    /// uses it to stand in for a call that never returns.
+    var drainHookForTesting: (@MainActor () async -> Void)?
+    /// The operations of one reconnect attempt, so a test can stand in for
+    /// Axoloty's `reconnect()` and replay its suspensions deterministically.
+    struct ReconnectAttemptControls {
+        /// Axoloty's `reconnect()`.
+        var reconnect: @MainActor () async -> Void
+        /// Whether the runtime has finished stopping.
+        var runtimeHasStopped: @MainActor () async -> Bool
+    }
+    var reconnectAttempt: @MainActor (ReconnectAttemptControls) async -> Void = { await $0.reconnect() }
+    private var currentAdvertisements: [String: [UInt8]] = [:]
+    private var leasedAdvertisements: [String: [UInt8]] = [:]
+    private var presencePublications: Task<Void, Never>?
+    private var pendingPresenceIDs: Set<String> = []
+    private var deferredPresenceIDs: Set<String> = []
+    private var presenceCapacityGeneration = 0
+    nonisolated static let zenohLeaseMS: UInt32 = 45_000
+    private let zenohProjectionCapacity: Int
     private var isRuntimeReady = false
     private var isStarted = false
 
@@ -491,13 +532,31 @@ public final class CommunicationManager {
     ]
 
     public convenience init(identity: Identity, communicationOptions: CommunicationOptions, commonOptions: CommonOptions?) throws {
+        if let endpoint = communicationOptions.zenohEndpoint {
+            try self.init(identity: identity, namespace: communicationOptions.namespace ?? "-", zenohEndpoint: endpoint)
+            return
+        }
         guard let mqtt = communicationOptions.mqttClientOptions else { throw AxolotyError.invalidArgument(argument: "mqttClientOptions", reason: "is required") }
-        try self.init(identity: identity, namespace: communicationOptions.namespace ?? "-", mqtt: mqtt)
+        let transport = try MQTTBinding(configuration: .init(
+            host: mqtt.host, port: mqtt.port, usesTLS: mqtt.enableSSL, username: mqtt.username, password: mqtt.password
+        ))
+        try self.init(identity: identity, namespace: communicationOptions.namespace ?? "-", transport: transport)
     }
 
-    private init(identity: Identity, namespace: String, mqtt: MQTTClientOptions) throws {
+    package convenience init(identity: Identity, namespace: String, zenohEndpoint: String) throws {
+        #if Zenoh
+        let transport = try ZenohBinding(connectEndpoint: zenohEndpoint)
+        try self.init(identity: identity, namespace: namespace, transport: transport)
+        #else
+        throw AxolotyError.invalidConfiguration(option: "transport", reason: "Zenoh requires a build with the Zenoh trait")
+        #endif
+    }
+
+    private init(identity: Identity, namespace: String, transport: any AxolotyRuntimeTransport) throws {
         self.identity = identity; self.namespace = namespace
-        let dispatch = CompatibilityDispatch()
+        let codec = AxolotyPayloadCodec(profile: transport.wireProfile)
+        self.codec = codec
+        let dispatch = CompatibilityDispatch(codec: codec)
         self.dispatch = dispatch
         guard let objectUUID = UUID(uuidString: identity.objectId.string) else {
             throw AxolotyError.invalidArgument(argument: "identity", reason: "objectId is not a UUID")
@@ -507,7 +566,17 @@ public final class CommunicationManager {
             protocolMaximumPayloadBytes: GnosticWirePayload.maximumBytes,
             protocolMaximumTopicBytes: GnosticWirePayload.maximumTopicBytes
         )
-        var builder = try RuntimeBuilder(identity: runtimeIdentity, namespace: namespace, capacities: capacities)
+        // The runtime uses one presence slot for its own identity.
+        zenohProjectionCapacity = capacities.protocolMaximumObjects - 1
+        var builder: RuntimeBuilder
+        if codec.profile == .axoloty1CBOR {
+            builder = try RuntimeBuilder(
+                identity: runtimeIdentity, namespace: namespace, capacities: capacities,
+                presence: RuntimePresenceConfiguration(leaseMS: Self.zenohLeaseMS)
+            )
+        } else {
+            builder = try RuntimeBuilder(identity: runtimeIdentity, namespace: namespace, capacities: capacities)
+        }
         for operation in Self.registeredCallOperations {
             try builder.respond(to: .call(operation: operation), maximumConcurrentInvocations: 16) { invocation in
                 try await dispatch.handleCall(invocation)
@@ -537,7 +606,6 @@ public final class CommunicationManager {
         let updates = try builder.events(matching: .family(.update), buffering: .dropOldest(capacity: 64))
         let completes = try builder.events(matching: .family(.complete), buffering: .dropOldest(capacity: 64))
         let allChannels = try builder.events(matching: .family(.channel), buffering: .dropOldest(capacity: 64))
-        let transport = try MQTTBinding(configuration: .init(host: mqtt.host, port: mqtt.port, usesTLS: mqtt.enableSSL, username: mqtt.username, password: mqtt.password))
         self.transport = transport
         self.runtime = AxolotyRuntime(definition: try builder.finish(), transport: transport)
         // The named channels follow the six leading families, in the order of
@@ -545,7 +613,6 @@ public final class CommunicationManager {
         self.eventStreams = [advertise, deadvertise, resolve, retrieves, returns, calls]
             + namedChannels
             + [discovers, queries, updates, completes, allChannels]
-        Task { await dispatch.attach(runtime: self.runtime) }
     }
 
     private var eventStreams: [RuntimeEventStream]
@@ -554,17 +621,83 @@ public final class CommunicationManager {
         guard !isStarted else { return }
         isStarted = true
         let runtime = self.runtime
-        startTask = Task { @MainActor in
+        startTask = Task { @MainActor [self] in
             do {
+                let diagnostics = await runtime.diagnostics()
+                guard self.isStarted, !Task.isCancelled else { throw CancellationError() }
+                await dispatch.attach(runtime: runtime)
                 try await runtime.start()
+                guard self.isStarted, !Task.isCancelled else { throw CancellationError() }
                 self.isRuntimeReady = true
                 self.emitState(.online)
                 self.startEventPumps()
+                if self.codec.profile == .axoloty1CBOR { self.observePresenceExpiries() }
                 await self.flushPendingAdvertisements()
+                guard self.isStarted else { return }
+                self.supervisionTask = Task { @MainActor [weak self] in
+                    for await diagnostic in diagnostics {
+                        guard let self, !Task.isCancelled else { return }
+                        guard self.isStarted else { continue }
+                        if self.transport.capabilities.contains(.recoveryNotifications) {
+                            switch diagnostic.kind {
+                            case .transportFailed where self.isRuntimeReady:
+                                self.isRuntimeReady = false
+                                self.emitState(.offline)
+                            case .reconnected where !self.isRuntimeReady:
+                                self.isRuntimeReady = true
+                                await self.flushPendingAdvertisements()
+                                guard self.isStarted, !Task.isCancelled else { return }
+                                self.emitState(.online)
+                            default: break
+                            }
+                        } else if diagnostic.kind == .transportFailed {
+                            await self.recoverConnection()
+                        }
+                    }
+                }
             } catch {
                 self.emitState(.offline)
                 throw error
             }
+        }
+    }
+
+    private func recoverConnection() async {
+        recoveryActive = true
+        defer { recoveryActive = false }
+        guard await runtime.state() == .reconnecting, isStarted, !Task.isCancelled else { return }
+        isRuntimeReady = false
+        emitState(.offline)
+        ServeLogging.warn("broker connection lost", component: "transport")
+        var delay = Self.reconnectInitialDelay
+        while isStarted && !Task.isCancelled {
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard isStarted && !Task.isCancelled else { return }
+            ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker reconnect attempt started")
+            let runtime = self.runtime
+            let transport = self.transport
+            await reconnectAttempt(.init(
+                reconnect: { await runtime.reconnect() },
+                runtimeHasStopped: { await runtime.state() == .stopped }
+            ))
+            guard isStarted && !Task.isCancelled else {
+                // Shutdown overtook the attempt. MQTTBinding.stop() joins an
+                // in-flight connect before releasing the connection.
+                await transport.stop()
+                return
+            }
+            let state = await runtime.state()
+            guard isStarted, !Task.isCancelled else { return }
+            if state == .running {
+                isRuntimeReady = true
+                await flushPendingAdvertisements()
+                guard isStarted, !Task.isCancelled else { return }
+                emitState(.online)
+                ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker connection regained")
+                return
+            }
+            ServeLogging.warn("broker reconnect attempt failed", component: "transport")
+            delay = min(delay * 2, Self.reconnectMaximumDelay)
         }
     }
 
@@ -597,11 +730,27 @@ public final class CommunicationManager {
         }
     }
 
+    private func observePresenceExpiries() {
+        let runtime = self.runtime
+        eventTasks.append(Task { @MainActor [weak self] in
+            for await expiry in await runtime.presenceExpiries() {
+                guard let self, !Task.isCancelled else { return }
+                let event = DeadvertiseEventSnapshot(
+                    sourceId: uuid(expiry.sourceID).uuidString.lowercased(),
+                    objectIds: [uuid(expiry.objectID).uuidString.lowercased()]
+                )
+                self.emitDeadvertise(event)
+            }
+        })
+    }
+
     public func startAndWaitUntilReady() async throws { try start(); try await startTask?.value }
     public func stop() {
         let runtimeWasReady = isRuntimeReady
         isRuntimeReady = false
         isStarted = false
+        supervisionTask?.cancel()
+        supervisionTask = nil
         emitState(.offline)
         // Coaty-era compatibility entry point: it must stay synchronous, so
         // it cannot await. The teardown handle is stored on `stopTask` instead
@@ -615,8 +764,18 @@ public final class CommunicationManager {
         let runtimeWasReady = isRuntimeReady
         isRuntimeReady = false
         isStarted = false
+        supervisionTask?.cancel()
+        supervisionTask = nil
         emitState(.offline)
-        await beginStop(runtimeWasReady: runtimeWasReady).value
+        let teardown = beginStop(runtimeWasReady: runtimeWasReady)
+        let finished = await BoundedWait.run(timeout: shutdownTimeout) { () -> Bool in
+            await teardown.value
+            return true
+        }
+        if finished == nil {
+            let phase = drainPhase
+            ServeLogging.warn("shutdown did not finish within \(shutdownTimeout); abandoning it while in phase \"\(phase)\"", component: "transport")
+        }
     }
 
     /// Starts one shared teardown or joins the in-flight one. The handle is
@@ -633,20 +792,58 @@ public final class CommunicationManager {
     }
 
     private func drain(runtimeWasReady: Bool) async {
-        // A ready runtime owns shutdown ordering: it must drain its
-        // deadvertisements before the transport disconnects. A pending start
-        // has no runtime lifecycle to drain, so cancel its transport first to
-        // release the start continuation. MQTTBinding fails that continuation
-        // before it awaits socket teardown, so a broker handshake cannot hold
-        // the lifecycle owner until its deadline.
-        if runtimeWasReady {
+        // A ready runtime with no reconnect in flight owns shutdown ordering:
+        // it must drain its deadvertisements before the transport
+        // disconnects. Otherwise the runtime has no lifecycle to drain, so
+        // close the transport first to release a pending start. MQTTBinding
+        // fails that continuation before it awaits socket teardown, so a
+        // broker handshake cannot hold the lifecycle owner until its
+        // deadline.
+        if runtimeWasReady && !recoveryActive {
+            phase("runtime stop begin")
+            await drainHookForTesting?()
             await runtime.stop()
+            phase("runtime stop end")
         } else {
+            phase("first transport stop begin")
             await transport.stop()
+            phase("first transport stop end")
+            phase("runtime stop begin")
+            await drainHookForTesting?()
             await runtime.stop()
+            phase("runtime stop end")
+            phase("waiting for the reconnect attempt begin")
+            await settleReconnectAttempt()
+            phase("waiting for the reconnect attempt end (recoveryActive \(recoveryActive))")
         }
+        // The MQTT close barrier drains an in-flight connect.
+        phase("final transport stop begin")
+        await transport.stop()
+        phase("final transport stop end")
+        phase("finished")
+        presencePublications?.cancel()
+        pendingPresenceIDs.removeAll()
+        leasedAdvertisements.removeAll()
+        deferredPresenceIDs.removeAll()
         eventTasks.forEach { $0.cancel() }
         eventTasks.removeAll()
+    }
+
+    /// Waits for the supervisor to leave `recoverConnection()`.
+    ///
+    /// The wait is bounded by `reconnectSettleTimeout`. At the bound,
+    /// shutdown logs a warning and returns; the attempt then closes the
+    /// transport itself when it returns, because `recoverConnection()` sees
+    /// that shutdown began.
+    private func settleReconnectAttempt() async {
+        let deadline = ContinuousClock.now + reconnectSettleTimeout
+        while recoveryActive {
+            guard ContinuousClock.now < deadline else {
+                ServeLogging.warn("reconnect attempt still running at shutdown; it closes the transport when it returns", component: "transport")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     public func observeCommunicationStateStream() async -> AsyncStream<CommunicationState> {
@@ -675,16 +872,26 @@ public final class CommunicationManager {
         return pair.stream
     }
 
+    var usesZenoh: Bool { codec.profile == .axoloty1CBOR }
+
     public func publishDiscover(_ event: DiscoverEvent) async -> AsyncStream<ResponseEventSnapshot> {
+        await publishDiscover(event, timeoutMS: nil)
+    }
+
+    func publishDiscover(_ event: DiscoverEvent, timeoutMS: UInt32?) async -> AsyncStream<ResponseEventSnapshot> {
         let id = UUID(); let responseStream = subscribeResponse(correlationID: id.uuidString.lowercased())
-        _ = await runtime.request(.discover(correlationID: uuid16(id), payload: event.payload, timeoutMS: nil))
+        if let payload = try? codec.encode(Data(event.payload), family: .discover) {
+            _ = await runtime.request(.discover(correlationID: uuid16(id), payload: payload, timeoutMS: timeoutMS))
+        }
         return responseStream
     }
 
     public func publishQuery(_ event: QueryEvent, timeout: Duration = .seconds(5)) async -> AsyncStream<ResponseEventSnapshot> {
         let id = UUID(); let responseStream = subscribeResponse(correlationID: id.uuidString.lowercased())
         let timeoutMS = UInt32(max(1, timeout.components.seconds * 1000 + Int64(timeout.components.attoseconds / 1_000_000_000_000_000)))
-        _ = await runtime.request(.query(correlationID: uuid16(id), payload: event.payload, timeoutMS: timeoutMS))
+        if let payload = try? codec.encode(Data(event.payload), family: .query) {
+            _ = await runtime.request(.query(correlationID: uuid16(id), payload: payload, timeoutMS: timeoutMS))
+        }
         return responseStream
     }
 
@@ -694,7 +901,7 @@ public final class CommunicationManager {
         if let parameters { payload["parameters"] = try JSONSerialization.jsonObject(with: Data(parameters.utf8)) }
         if let context { payload["filter"] = try filterObject(context) }
         let timeoutMS = UInt32(max(1, timeout.components.seconds * 1000 + Int64(timeout.components.attoseconds / 1_000_000_000_000_000)))
-        _ = await runtime.request(.call(correlationID: uuid16(id), operation: operation, payload: try jsonObject(payload), timeoutMS: timeoutMS))
+        _ = await runtime.request(.call(correlationID: uuid16(id), operation: operation, payload: try codec.encode(payload, family: .call), timeoutMS: timeoutMS))
         let response = try await firstResponse(from: stream, timeout: timeout)
         guard let envelope = response.decodePayload(ReturnEnvelope.self) else {
             return UnaryCallResult(result: response.payload, executionInfo: nil, sourceId: response.sourceId)
@@ -710,36 +917,75 @@ public final class CommunicationManager {
     }
 
     public func publishAdvertise(_ object: CoatyObject) {
-        guard let data = try? jsonRaw(object), let raw = try? JSONSerialization.jsonObject(with: Data(data)) else { return }
-        guard let payload = try? jsonObject(["object": raw]) else { return }
-        pendingAdvertisements[object.objectId.string] = payload
-        Task { await dispatch.storeAdvertisedObject(object) }
-        guard isRuntimeReady else { return }
-        Task { _ = await runtime.publish(.advertise(payload)) }
+        guard let payload = stageAdvertisement(object) else { return }
+        if usesZenoh {
+            guard isRuntimeReady else { return }
+            _ = schedulePresence(for: [object.objectId.string])
+        } else {
+            Task { [isRuntimeReady] in
+                await dispatch.storeAdvertisedObject(id: object.objectId.string, payload: payload)
+                if isRuntimeReady { _ = await runtime.publish(.advertise(payload)) }
+            }
+        }
     }
 
-    fileprivate func readvertiseDiscoverableObjectAndWait(_ object: CoatyObject) async {
-        guard let data = try? jsonRaw(object), let raw = try? JSONSerialization.jsonObject(with: Data(data)) else { return }
-        guard let payload = try? jsonObject(["object": raw]) else { return }
-        pendingAdvertisements[object.objectId.string] = payload
-        await dispatch.storeAdvertisedObject(object)
-        guard isRuntimeReady else { return }
-        _ = await runtime.publish(.advertise(payload))
+    func readvertiseDiscoverableObjectAndWait(_ object: CoatyObject) async {
+        guard let payload = stageAdvertisement(object) else { return }
+        if usesZenoh {
+            guard isRuntimeReady else { return }
+            await waitForPresence(schedulePresence(for: [object.objectId.string]))
+        } else {
+            await dispatch.storeAdvertisedObject(id: object.objectId.string, payload: payload)
+            if isRuntimeReady { _ = await runtime.publish(.advertise(payload)) }
+        }
     }
+    private func stageAdvertisement(_ object: CoatyObject) -> [UInt8]? {
+        let id = object.objectId.string
+        if usesZenoh, currentAdvertisements[id] == nil, currentAdvertisements.count >= zenohProjectionCapacity {
+            ServeLogging.warn("Zenoh projection limit (\(zenohProjectionCapacity)) reached for \(id)", component: "transport")
+            return nil
+        }
+        do {
+            let raw = try JSONSerialization.jsonObject(with: Data(jsonRaw(object)))
+            var envelope = ["object": raw]
+            if usesZenoh {
+                // Reserve the largest owner epoch encoding before replacing a valid lease.
+                envelope["leaseMS"] = Self.zenohLeaseMS
+                envelope["ownerEpoch"] = Int.max
+            }
+            let payload = try codec.encode(envelope, family: .advertise)
+            currentAdvertisements[id] = payload
+            return payload
+        } catch {
+            if usesZenoh {
+                ServeLogging.warn("Zenoh projection \(id) could not be encoded: \(error)", component: "transport")
+            }
+            return nil
+        }
+    }
+
     fileprivate func publishDeadvertise(_ object: CoatyObject) {
-        pendingAdvertisements[object.objectId.string] = nil
+        currentAdvertisements[object.objectId.string] = nil
         Task { await dispatch.removeAdvertisedObject(id: object.objectId.string) }
-        guard let payload = try? jsonObject(["objectIds": [object.objectId.string] as [String]]) else { return }
+        if codec.profile == .axoloty1CBOR {
+            _ = schedulePresence(for: [object.objectId.string])
+            return
+        }
+        guard let payload = try? codec.encode(["objectIds": [object.objectId.string]], family: .deadvertise) else { return }
         Task { _ = await runtime.publish(.deadvertise(payload)) }
     }
 
     fileprivate func publishDeadvertiseAndWait(_ object: CoatyObject) async {
-        pendingAdvertisements[object.objectId.string] = nil
+        currentAdvertisements[object.objectId.string] = nil
         await dispatch.removeAdvertisedObject(id: object.objectId.string)
-        guard let payload = try? jsonObject(["objectIds": [object.objectId.string] as [String]]) else { return }
+        if codec.profile == .axoloty1CBOR {
+            await waitForPresence(schedulePresence(for: [object.objectId.string]))
+            return
+        }
+        guard let payload = try? codec.encode(["objectIds": [object.objectId.string]], family: .deadvertise) else { return }
         _ = await runtime.publish(.deadvertise(payload))
     }
-    public func publishChannel(_ event: ChannelEvent) { guard let payload = try? channelPayload(event) else { return }; Task { _ = await runtime.publish(.channel(identifier: event.channelId, payload: payload)) } }
+    public func publishChannel(_ event: ChannelEvent) { guard let payload = try? channelPayload(event, codec: codec) else { return }; Task { _ = await runtime.publish(.channel(identifier: event.channelId, payload: payload)) } }
 
     public func registerCallHandler(operation: String, context: CoatyObject? = nil, handler: @escaping @Sendable (CallEventSnapshot) async throws -> CallHandlerResult) async throws -> CallHandlerRegistration {
         let id = UUID()
@@ -762,11 +1008,116 @@ public final class CommunicationManager {
     private func emitState(_ state: CommunicationState) { stateContinuations.values.forEach { _ = $0.yield(state) } }
 
     private func flushPendingAdvertisements() async {
-        let payloads = pendingAdvertisements.values
-        pendingAdvertisements.removeAll()
-        for payload in payloads {
+        if codec.profile == .axoloty1CBOR {
+            let ids = Set(currentAdvertisements.keys).union(leasedAdvertisements.keys)
+            await waitForPresence(schedulePresence(for: ids))
+            return
+        }
+        let advertisements = currentAdvertisements
+        for (id, payload) in advertisements {
+            guard isStarted, isRuntimeReady, !Task.isCancelled else { return }
+            // A withdrawal or replacement may have occurred while another
+            // publication was suspended on the runtime actor.
+            guard currentAdvertisements[id] == payload else { continue }
             _ = await runtime.publish(.advertise(payload))
         }
+    }
+
+    private func schedulePresence(for ids: Set<String>) -> Task<Void, Never> {
+        pendingPresenceIDs.formUnion(ids)
+        deferredPresenceIDs.subtract(ids)
+        if let presencePublications { return presencePublications }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.drainPresence()
+        }
+        presencePublications = task
+        return task
+    }
+
+    private func waitForPresence(_ task: Task<Void, Never>) async {
+        _ = await BoundedWait.run(timeout: .seconds(1)) { await task.value }
+    }
+
+    private func drainPresence() async {
+        defer { presencePublications = nil }
+        while isRuntimeReady, !Task.isCancelled, !pendingPresenceIDs.isEmpty {
+            let pending = pendingPresenceIDs
+            pendingPresenceIDs.removeAll()
+            var retry = false
+            for id in pending {
+                guard isRuntimeReady, !Task.isCancelled else {
+                    pendingPresenceIDs.formUnion(pending)
+                    return
+                }
+                if await reconcilePresence(for: id) {
+                    pendingPresenceIDs.insert(id)
+                    retry = true
+                }
+            }
+            if retry { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+    }
+
+    /// A changed projection withdraws its old lease before publishing the new
+    /// bytes. Queue saturation is transient. Keep the desired ID pending until
+    /// Axoloty accepts it or the binding goes offline.
+    private func reconcilePresence(for id: String) async -> Bool {
+        guard let objectID = UUID(uuidString: id) else { return false }
+        let desired = currentAdvertisements[id]
+        let published = leasedAdvertisements[id]
+        guard desired != published else { return false }
+        if published != nil {
+            guard let withdrawal = try? codec.encode(["objectIds": [id]], family: .deadvertise) else { return false }
+            let receipt = await runtime.publish(.deadvertise(withdrawal))
+            guard receipt == .accepted else { return await retryPresence(receipt) }
+            guard !Task.isCancelled else { return false }
+            leasedAdvertisements[id] = nil
+            await dispatch.removeAdvertisedObject(id: id)
+            presenceCapacityFreed()
+        }
+        guard isRuntimeReady, currentAdvertisements[id] == desired, !Task.isCancelled,
+              let desired, let object = codec.advertisedObject(in: desired) else { return false }
+        // A queued withdrawal may still own a slot while a new object waits.
+        guard leasedAdvertisements.count < zenohProjectionCapacity else { return true }
+        let receipt = await runtime.advertise(objectID: uuid16(objectID), object: object, leaseMS: Self.zenohLeaseMS)
+        guard receipt == .accepted else { return await retryPresence(receipt, rejectedAdvertisementID: id) }
+        if !Task.isCancelled {
+            leasedAdvertisements[id] = desired
+            if currentAdvertisements[id] == desired {
+                await dispatch.storeAdvertisedObject(id: id, payload: desired)
+            }
+        }
+        return false
+    }
+
+    private func retryPresence(_ receipt: RuntimeReceipt, rejectedAdvertisementID: String? = nil) async -> Bool {
+        if receipt == .rejected(.capacityExceeded) {
+            // A withdrawal does not reserve an object slot.
+            guard let id = rejectedAdvertisementID else { return true }
+            let generation = presenceCapacityGeneration
+            let active = await runtime.diagnosticsSnapshot().activeObjects
+            if active >= zenohProjectionCapacity + 1, generation == presenceCapacityGeneration {
+                deferredPresenceIDs.insert(id)
+                ServeLogging.warn("Zenoh presence table is full for projection \(id)", component: "transport")
+                return false
+            }
+            return true
+        }
+        if case .rejected(.notRunning) = receipt { return true }
+        ServeLogging.warn("Zenoh projection reconciliation rejected: \(receipt)", component: "transport")
+        return false
+    }
+
+    private func presenceCapacityFreed() {
+        presenceCapacityGeneration &+= 1
+        guard isRuntimeReady, !deferredPresenceIDs.isEmpty else { return }
+        _ = schedulePresence(for: deferredPresenceIDs)
+    }
+
+    private func emitDeadvertise(_ event: DeadvertiseEventSnapshot) {
+        if usesZenoh { presenceCapacityFreed() }
+        for continuation in deadvertiseContinuations.values { _ = continuation.yield(event) }
     }
 
     private func subscribeAdvertise(objectType: String?) -> AsyncStream<AdvertiseEventSnapshot> {
@@ -810,7 +1161,7 @@ public final class CommunicationManager {
         case .advertise:
             if let event = convertAdvertise(value) { advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } } }
         case .deadvertise:
-            if let event = convertDeadvertise(value) { deadvertiseContinuations.values.forEach { _ = $0.yield(event) } }
+            if let event = convertDeadvertise(value) { emitDeadvertise(event) }
         case .resolve, .retrieve, .returnEvent:
             if let event = convertResponse(value, family: family) {
                 responseContinuations.values.forEach { if $0.correlationID == event.correlationId { _ = $0.continuation.yield(event) } }
@@ -831,7 +1182,7 @@ public final class CommunicationManager {
     }
 
     private func rawEvent(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String?) -> GnosticRawWireEvent? {
-        guard let kind = GnosticRawWireEventKind(family: family) else { return nil }
+        guard let kind = GnosticRawWireEventKind(family: family), let payload = try? codec.json(value.value, family: family) else { return nil }
         let sourceId = uuid(value.context.sourceID).uuidString.lowercased()
         let correlationId = value.context.correlationID.map { uuid($0).uuidString.lowercased() }
         let channel = value.context.channelIdentifier ?? channelID
@@ -866,7 +1217,7 @@ public final class CommunicationManager {
             objectType: objectType,
             targetObjectId: targetObjectId,
             channelId: channel,
-            payload: String(decoding: value.value, as: UTF8.self)
+            payload: String(decoding: payload, as: UTF8.self)
         )
     }
 
@@ -888,23 +1239,24 @@ public final class CommunicationManager {
     }
 
     private func convertAdvertise(_ value: RuntimeEventValue) -> AdvertiseEventSnapshot? { guard let object = objectSnapshot(value.value) else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), object: object) }
-    private func convertDeadvertise(_ value: RuntimeEventValue) -> DeadvertiseEventSnapshot? { guard let json = try? JSONSerialization.jsonObject(with: Data(value.value)) as? [String: Any], let ids = json["objectIds"] as? [String] else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), objectIds: ids) }
+    private func convertDeadvertise(_ value: RuntimeEventValue) -> DeadvertiseEventSnapshot? { guard let json = try? codec.object(value.value, family: .deadvertise), let ids = json["objectIds"] as? [String] else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), objectIds: ids) }
     private func convertResponse(_ value: RuntimeEventValue, family: RuntimeEventFamily) -> ResponseEventSnapshot? {
-        let payload = String(decoding: value.value, as: UTF8.self)
-        let json = (try? JSONSerialization.jsonObject(with: Data(value.value))) as? [String: Any]
+        guard let data = try? codec.json(value.value, family: family) else { return nil }
+        let payload = String(decoding: data, as: UTF8.self)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let objects = (json?["objects"] as? [[String: Any]])?.compactMap(snapshotObject)
         let eventType: String = switch family { case .resolve: "RSV"; case .retrieve: "RTV"; default: "RTN" }
-        return .init(eventType: eventType, sourceId: uuid(value.context.sourceID).uuidString.lowercased(), correlationId: value.context.correlationID.map { uuid($0).uuidString.lowercased() }, payload: payload, object: objectSnapshot(value.value), objects: objects)
+        return .init(eventType: eventType, sourceId: uuid(value.context.sourceID).uuidString.lowercased(), correlationId: value.context.correlationID.map { uuid($0).uuidString.lowercased() }, payload: payload, object: snapshotObject(json?["object"]), objects: objects)
     }
-    private func convertCall(_ value: RuntimeEventValue) -> CallEventSnapshot? { guard let json = try? JSONSerialization.jsonObject(with: Data(value.value)) as? [String: Any] else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), correlationId: value.context.correlationID.map { uuid($0).uuidString.lowercased() }, operation: "", parameters: rawString(json["parameters"]), filter: rawString(json["filter"])) }
+    private func convertCall(_ value: RuntimeEventValue) -> CallEventSnapshot? { guard let json = try? codec.object(value.value, family: .call) else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), correlationId: value.context.correlationID.map { uuid($0).uuidString.lowercased() }, operation: "", parameters: rawString(json["parameters"]), filter: rawString(json["filter"])) }
     private func convertChannel(_ value: RuntimeEventValue, channelID: String) -> ChannelEventSnapshot? {
-        guard let json = try? JSONSerialization.jsonObject(with: Data(value.value)) as? [String: Any] else { return nil }
+        guard let json = try? codec.object(value.value, family: .channel) else { return nil }
         let object = snapshotObject(json["object"])
         let objects = (json["objects"] as? [[String: Any]])?.compactMap(snapshotObject)
         let privateData = json["privateData"].flatMap(rawString)
         return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), object: object, objects: objects, channelId: channelID, eventTypeFilter: channelID, privateData: privateData)
     }
-    private func objectSnapshot(_ bytes: [UInt8]) -> CoatyObjectSnapshot? { guard let envelope = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any], let raw = envelope["object"] else { return nil }; return snapshotObject(raw) }
+    private func objectSnapshot(_ bytes: [UInt8]) -> CoatyObjectSnapshot? { guard let envelope = try? codec.object(bytes, family: .advertise), let raw = envelope["object"] else { return nil }; return snapshotObject(raw) }
     private func snapshotObject(_ raw: Any?) -> CoatyObjectSnapshot? {
         guard let raw, let data = try? JSONSerialization.data(withJSONObject: raw), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = json["objectId"] as? String, let type = json["objectType"] as? String, let name = json["name"] as? String else { return nil }
         return .init(objectId: id, coreType: CoreType(rawValue: json["coreType"] as? String ?? "CoatyObject") ?? .coatyObject, objectType: type, name: name, externalId: json["externalId"] as? String, parentObjectId: json["parentObjectId"] as? String, locationId: json["locationId"] as? String, isDeactivated: json["isDeactivated"] as? Bool, payload: String(decoding: data, as: UTF8.self))
@@ -964,12 +1316,12 @@ private func firstResponse(from stream: AsyncStream<ResponseEventSnapshot>, time
     }
 }
 
-private func channelPayload(_ event: ChannelEvent) throws -> [UInt8] {
+private func channelPayload(_ event: ChannelEvent, codec: AxolotyPayloadCodec) throws -> [UInt8] {
     var value: [String: Any] = [:]
     if let object = event.object { value["object"] = try JSONSerialization.jsonObject(with: Data(jsonRaw(object))) }
     if let objects = event.objects { value["objects"] = try objects.map { try JSONSerialization.jsonObject(with: Data(jsonRaw($0))) } }
     if let privateData = event.privateData { value["privateData"] = privateData }
-    return try jsonObject(value)
+    return try codec.encode(value, family: .channel)
 }
 
 public struct ObjectFilter: Sendable {
