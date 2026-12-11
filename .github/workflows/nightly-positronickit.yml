@@ -20,11 +20,14 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
+  issues: write
 
 jobs:
   positronickit-main:
     name: standalone Runtime smoke against PositronicKit main
-    runs-on: ubuntu-latest
+    # Match the Noble development image instead of following OS migrations.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -48,7 +51,7 @@ jobs:
       - name: make image
         run: make image
 
-      # Records which upstream commit was tested. make verify then uses locked
+      # Records which upstream commit was tested. make acp-smoke then uses locked
       # resolution against the Package.resolved this produces.
       - name: Resolve against PositronicKit head
         run: |
@@ -69,3 +72,150 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Alert on consecutive failures
+        if: failure() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ISSUE_NUMBER: "680"
+          FAILURE_THRESHOLD: "2"
+        run: |
+          node - <<'EOF'
+          const { execFileSync } = require("node:child_process");
+
+          function ghApi(endpoint, extraArgs = [], body = undefined) {
+            const args = ["api", endpoint, ...extraArgs];
+            const options = {
+              encoding: "utf8",
+              stdio: [body === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+            };
+            if (body !== undefined) {
+              args.push("--input", "-");
+              options.input = JSON.stringify(body);
+            }
+            const stdout = execFileSync("gh", args, options);
+            return stdout.trim() ? JSON.parse(stdout) : null;
+          }
+
+          function hasAlertComment(comments, marker, runId, runUrl, todayUtc) {
+            for (const comment of Array.isArray(comments) ? comments : []) {
+              const body = comment?.body || "";
+              const createdDay = String(comment?.created_at || "").slice(0, 10);
+              const sameRun =
+                (runUrl && body.includes(runUrl)) ||
+                (body.includes(marker) && body.includes(`run=${runId} `));
+              const sameDay =
+                body.includes(marker) &&
+                (body.includes(`date=${todayUtc} `) || createdDay === todayUtc);
+              if (sameRun || sameDay) return true;
+            }
+            return false;
+          }
+
+          try {
+            const repo = process.env.GITHUB_REPOSITORY;
+            const runId = String(process.env.GITHUB_RUN_ID || "");
+            const sha = process.env.GITHUB_SHA || "unknown";
+            const runUrl = process.env.RUN_URL || "";
+            const issueNumber = process.env.ISSUE_NUMBER || "680";
+            const threshold = Number.parseInt(process.env.FAILURE_THRESHOLD || "2", 10);
+            const pkRevision = process.env.POSITRONICKIT_REVISION || "unknown";
+            const todayUtc = new Date().toISOString().slice(0, 10);
+
+            if (!repo || !runId) {
+              console.error("::warning::Missing GITHUB_REPOSITORY or GITHUB_RUN_ID; skipping nightly failure alert.");
+              process.exit(0);
+            }
+
+            const runsResp = ghApi(
+              `repos/${repo}/actions/workflows/nightly-positronickit.yml/runs?event=schedule&per_page=50`
+            );
+            const runs = Array.isArray(runsResp?.workflow_runs) ? runsResp.workflow_runs : [];
+            const sortedRuns = [...runs].sort((a, b) => (b.run_number || 0) - (a.run_number || 0));
+            const currentRun = sortedRuns.find((r) => String(r.id) === runId);
+
+            const failedConclusions = new Set([
+              "failure",
+              "timed_out",
+              "startup_failure",
+              "action_required",
+            ]);
+
+            let streak = 1; // Current run failed (`if: failure()`).
+            for (const run of sortedRuns) {
+              if (String(run.id) === runId) continue;
+              if (currentRun && (run.run_number || 0) >= (currentRun.run_number || 0)) continue;
+              if (run.status !== "completed") continue;
+              if (run.conclusion === "cancelled" || run.conclusion === "skipped") continue;
+              if (failedConclusions.has(run.conclusion)) {
+                streak += 1;
+              } else {
+                break;
+              }
+            }
+
+            const issue = ghApi(`repos/${repo}/issues/${issueNumber}`);
+            const isClosed = issue?.state === "closed";
+
+            if (streak < threshold && !isClosed) {
+              console.log(
+                `Nightly failure streak is ${streak} (threshold ${threshold}) and #${issueNumber} is open; skipping alert.`
+              );
+              process.exit(0);
+            }
+
+            if (isClosed) {
+              ghApi(`repos/${repo}/issues/${issueNumber}`, ["--method", "PATCH"], {
+                state: "open",
+              });
+              console.log(`Reopened tracking issue #${issueNumber}.`);
+            }
+
+            const totalComments = Number(issue?.comments || 0);
+            const marker = "<!-- nightly-positronickit-alert";
+            let alreadyCommented = false;
+            if (totalComments > 0) {
+              const lastPage = Math.max(1, Math.ceil(totalComments / 100));
+              const latestComments = ghApi(
+                `repos/${repo}/issues/${issueNumber}/comments?per_page=100&page=${lastPage}`
+              );
+              alreadyCommented = hasAlertComment(latestComments, marker, runId, runUrl, todayUtc);
+              if (!alreadyCommented && lastPage > 1) {
+                const prevComments = ghApi(
+                  `repos/${repo}/issues/${issueNumber}/comments?per_page=100&page=${lastPage - 1}`
+                );
+                alreadyCommented = hasAlertComment(prevComments, marker, runId, runUrl, todayUtc);
+              }
+            }
+
+            if (alreadyCommented) {
+              console.log(
+                `Alert already posted on #${issueNumber} for run ${runId} or UTC date ${todayUtc}; skipping comment.`
+              );
+              process.exit(0);
+            }
+
+            const plural = streak === 1 ? "failure" : "failures";
+            const commentBody = [
+              `<!-- nightly-positronickit-alert date=${todayUtc} run=${runId} -->`,
+              `Nightly \`nightly-positronickit.yml\` scheduled check failed (**${streak}** consecutive scheduled ${plural}).`,
+              "",
+              `- **Run:** ${runUrl}`,
+              `- **Commit:** \`${sha}\``,
+              `- **PositronicKit revision:** \`${pkRevision}\``,
+            ].join("\n");
+
+            ghApi(`repos/${repo}/issues/${issueNumber}/comments`, ["--method", "POST"], {
+              body: commentBody,
+            });
+            console.log(`Posted failure alert to #${issueNumber} (streak=${streak}).`);
+          } catch (err) {
+            const detail = (err && (err.stderr || err.message)) || String(err);
+            console.error(
+              `::warning::Nightly failure alerting skipped due to API error: ${String(detail).replace(/\s+/g, " ").trim()}`
+            );
+            process.exit(0);
+          }
+          EOF
