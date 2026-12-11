@@ -22,7 +22,6 @@ let package = Package(
         .library(name: "GnosticRLMChibi", targets: ["GnosticRLMChibi"]),
         .executable(name: "gnostic-rlm-benchmark", targets: ["GnosticRLMBenchmark"]),
         .executable(name: "gnostic-rlm-scenario", targets: ["GnosticRLMScenario"]),
-        .executable(name: "gnostic-runner", targets: ["GnosticRunner"]),
         .executable(name: "gnostic-acp-live-smoke", targets: ["GnosticACPLiveSmoke"]),
         .executable(name: "gnostic-soak-driver", targets: ["GnosticSoakDriver"]),
         .executable(name: "gnostic-workspace-attach", targets: ["GnosticWorkspaceAttach"]),
@@ -39,7 +38,7 @@ let package = Package(
             exact: "1.2.0",
             traits: [.defaults, .trait(name: "Zenoh", condition: .when(traits: ["Zenoh"]))]
         ),
-        .package(url: "https://github.com/phynics/PositronicKit.git", exact: "7.0.0-rc.2"),
+        .package(url: "https://github.com/phynics/PositronicKit.git", exact: "7.0.0-rc.3"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
     ],
@@ -176,9 +175,6 @@ let package = Package(
             name: "GnosticRLMBenchmark",
             dependencies: [
                 "GnosticRLM",
-                "GnosticRLMGuile",
-                "GnosticRLMChibi",
-                "GnosticRLMProcessWorker",
                 "GnosticRLMWorkerSupport",
             ]
         ),
@@ -189,7 +185,6 @@ let package = Package(
                 "GnosticRLM",
                 "GnosticRLMGuile",
                 "GnosticRLMChibi",
-                "GnosticRLMProcessWorker",
                 "GnosticRLMWorkerSupport",
             ]
         ),
@@ -266,15 +261,6 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "GnosticRunner",
-            dependencies: [
-                "GnosticCore",
-                "GnosticHost",
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "Axoloty", package: "Axoloty"),
-            ]
-        ),
-        .executableTarget(
             name: "GnosticACPLiveSmoke",
             dependencies: ["GnosticACPAscendant", "GnosticCore"]
         ),
@@ -302,17 +288,6 @@ let package = Package(
                 "GnosticClient",
                 "GnosticProtocol",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRunnerTests",
-            dependencies: [
-                "GnosticRunner",
-                "GnosticACPAscendant",
-                "GnosticCore",
-                "GnosticHost",
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-                .product(name: "Axoloty", package: "Axoloty"),
             ]
         ),
         .executableTarget(

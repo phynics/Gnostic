@@ -40,6 +40,18 @@ document is historical and is not an accepted architecture decision. [ADR 0007
 records the `ARCHIVE` outcome. The accepted ADR 0006 is the runtime effect and
 terminal observation decision listed above.
 
+## Distribution responsibility
+
+Gnostic owns Timeline identity, admission and durable observations. Axoloty
+owns discovery, routing and transport frame enforcement. MQTT is the default
+carrier. The opt-in Zenoh implementation landed in
+[#765](https://github.com/phynics/Gnostic/pull/765) under ADR 0022.
+Both use the current bounded application envelopes. The proposed Axoloty
+hosted configuration and its evidence are tracked in
+[#751](https://github.com/phynics/Gnostic/issues/751). The bindings need
+independent qualification. An Axoloty presence record has no authority over
+a Gnostic Timeline.
+
 ## Proposed decisions
 
 - [ADR 0022 — Opt-in Zenoh transport](ADRs/0022-opt-in-zenoh-transport.md)
@@ -89,8 +101,8 @@ host executable.
 `GnosticACPWire` contains the Gnostic-owned ACP v2 wire types and depends only
 on Foundation. The standalone reference Runtime uses this target without
 linking Axoloty. `GnosticACPAscendant` adapts a supervised stdio ACP process to
-the host's Runtime coordination. `GnosticHost`, `GnosticRunner`, and
-`GnosticCLI` compose this adapter. PositronicKit appears only in the standalone
+the host's Runtime coordination. `GnosticHost` composes this adapter for
+`GnosticCLI`. PositronicKit appears only in the standalone
 `GnosticPositronicRuntime` executable; no host or test target depends on it.
 
 `GnosticClient` is the consumer SDK above the kernel. It exposes typed Turn,

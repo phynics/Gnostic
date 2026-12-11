@@ -144,9 +144,10 @@ struct ZenohCompatibilityTests {
             _ = try await start(manifest(title: "First", timelineID: firstID))
             let second = try await start(secondManifest)
             try await client.start()
-            try await client.discover(timeout: .seconds(3))
             let turns = try client.turnClient()
+            _ = try await discoverRoute(to: firstID, using: client)
             let firstResult = try await turns.run(message: "東京", timelineID: firstID, clientTurnID: "zenoh-first")
+            let originalProvider = try await discoverRoute(to: secondID, using: client)
             let secondResult = try await turns.run(message: "世界", timelineID: secondID, clientTurnID: "zenoh-replay")
             #expect(firstResult.text == "echo: 東京")
             #expect(secondResult.text == "echo: 世界")
@@ -154,7 +155,7 @@ struct ZenohCompatibilityTests {
             await second.shutdown()
             _ = nodes.popLast()
             _ = try await start(secondManifest)
-            try await client.discover(timeout: .seconds(3))
+            _ = try await discoverRoute(to: secondID, replacing: originalProvider, using: client)
             let replay = try await turns.run(message: "世界", timelineID: secondID, clientTurnID: "zenoh-replay")
             #expect(replay.replayed)
             #expect(replay.text == secondResult.text)
@@ -165,6 +166,36 @@ struct ZenohCompatibilityTests {
         }
         await client.stop()
         for node in nodes.reversed() { await node.shutdown() }
+    }
+
+    /// Discover collects a bounded window of responses. A single sweep can
+    /// leave the Timeline and Runtime projections out of sync in the catalog.
+    private func discoverRoute(
+        to timelineID: UUID, replacing previousProvider: String? = nil, using client: GnosticConsumerSession
+    ) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(12)
+        while true {
+            let entries = await client.networkObjects()
+            let owners = entries.filter { $0.objectID == timelineID && $0.timeline != nil }
+            if owners.count == 1, let owner = owners.first,
+               owner.providerID != previousProvider, let runtimeID = owner.timeline?.runtimeInstanceID,
+               entries.contains(where: { $0.objectID == runtimeID && $0.providerID == owner.providerID && $0.runtimeInstance != nil }) {
+                return owner.providerID
+            }
+
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else {
+                let routes = entries.map { "\($0.objectType) \($0.objectID) from \($0.providerID)" }
+                throw RouteDiscoveryTimeout(timelineID: timelineID, previousProvider: previousProvider, catalog: routes)
+            }
+            try await client.discover(timeout: min(.seconds(2), remaining))
+        }
+    }
+
+    private struct RouteDiscoveryTimeout: Error {
+        let timelineID: UUID
+        let previousProvider: String?
+        let catalog: [String]
     }
 
     @Test func clientsResumeCallsAfterRouterRestart() async throws {
@@ -255,7 +286,7 @@ struct ZenohCompatibilityTests {
         await owner.stopAndWait()
     }
 
-    @Test func catalogEvictsAnAbruptlyLostProvider() async throws {
+    @Test func catalogClearsExpiredPresenceForEarlyAndLateClients() async throws {
         let executable = try #require(ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOH_SERVE"])
         let port = try routerPort()
         let namespace = "gnostic-expiry-\(UUID().uuidString.lowercased())"
@@ -305,16 +336,29 @@ struct ZenohCompatibilityTests {
             try await lateSession.start()
             let lateChanges = await lateSession.catalogUpdates()
             try await lateSession.discover(timeout: .seconds(1))
-            try #require(await lateSession.networkObjects().contains { $0.objectID == timelineID })
+            let providerID = entry.providerID
+            try #require(await lateSession.networkObjects().contains {
+                $0.objectID == timelineID && $0.providerID == providerID
+            })
             killOwner()
 
-            let providerID = entry.providerID
-            let isRemoval: @Sendable (NetworkCatalogChange) -> Bool = {
-                if case let .providerEvicted(provider) = $0 { return provider == providerID }
+            // The early client sees the provider's identity lease. The late
+            // client can discover the Timeline before seeing that identity.
+            // Its Timeline lease can expire independently.
+            async let earlyRemoval = first(in: changes, timeout: .seconds(55)) { change in
+                if case let .providerEvicted(provider) = change { return provider == providerID }
                 return false
             }
-            async let earlyRemoval = first(in: changes, timeout: .seconds(55), matching: isRemoval)
-            async let lateRemoval = first(in: lateChanges, timeout: .seconds(65), matching: isRemoval)
+            async let lateRemoval = first(in: lateChanges, timeout: .seconds(65)) { change in
+                switch change {
+                case let .providerEvicted(provider):
+                    return provider == providerID
+                case let .deadvertised(id, provider):
+                    return id == timelineID && provider == providerID
+                case .advertised:
+                    return false
+                }
+            }
             let removals = await (earlyRemoval, lateRemoval)
             #expect(removals.0 != nil)
             #expect(removals.1 != nil)

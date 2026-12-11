@@ -394,46 +394,35 @@ own the target is `providerMismatch` for every client.
 
 ## Use ACP
 
-`gnostic acp` is the supported ACP v1 stdio interface. It maps ACP sessions to
-Gnostic Timelines and keeps backend transcript state private to the selected
-Ascendant backend.
+`gnostic acp` is an opt-in ACP v2 preview for existing client applications.
+The frontend maps an ACP Session to a Gnostic Timeline and mediates access to
+the selected Runtime instance. The Runtime owns its conversation and model
+execution. On the Node side, Runtime supervision uses ACP v2 over stdio.
+The native Swift products `GnosticClient` and `GnosticProtocol` expose
+Timeline operations and observation without requiring ACP schema types.
 
-### External ACP agent backends
+The [compatibility declaration](Documentation/Compatibility/0.5.0.md#package-and-protocol)
+records the pinned preview, text-only prompts and tested peers.
+See the [Runtime integration guide](Documentation/Extending/ascendant-backends.md)
+for configuring an independent ACP Runtime.
 
-The optional `acp-client` backend runs an external ACP agent as an Ascendant
-backend. Supported launch recipes, authentication, secret settings, the
-agent-owned-tools boundary, and Timeline behavior are documented in the
-[ACP backend operator guide](Documentation/Extending/ascendant-backends.md#using-an-acp-agent-backend).
-Gnostic mediates permission requests, but the agent executes its own tools; it
-does not receive Gnostic Workspace tools. Use the explicit, opt-in
-[`make acp-live-smoke`](Documentation/Extending/ascendant-backends.md#opt-in-live-smoke)
-target for one real Turn. It is not part of `make verify` or CI.
-
-An ACP session resumes after the ACP child restarts while the same
-`gnostic serve` process stays online. By default, a serve restart orphans
-Timelines created at runtime, so a later resume or prompt fails with
-`timelineUnavailable` and `session/list` omits the session (ADR 0008). The
-session record stays on disk for diagnostics, marked ended.
-
-Configuration migration explicitly rejects the removed `positronic` and
-`letta` backend kinds and guides operators to an ACP v2 Runtime. Historical
-execution state is not converted or deleted.
-
-To create profiles for the generic
-[`pi-acp-client`](https://github.com/phynics/pi-acp-client), query a running
-Node:
+Start the client process with `gnostic acp --config <manifest>` for the
+configured broker or router. To discover profiles for
+[pi-acp-client](https://github.com/phynics/pi-acp-client), run:
 
 ```sh
 gnostic acp profiles --json
 ```
 
-Run `gnostic acp` as the stdio process for an ACP client. Like `serve`, it
-accepts `--config PATH` to read broker defaults from a specific Node manifest. A
-generated profile carries `--node` only when more than one Node advertises the
-same Ascendant.
-Node and Ascendant identities come from the manifest, so a captured profile
-stays valid across a `gnostic serve` restart. `--provider` still pins one serve
-process and is needed only for a Node that advertises no identity.
+Profiles select a Runtime instance with `--runtime`. When multiple Nodes
+advertise the same instance, the generated profile adds `--node` or, when
+a stable Node identity is unavailable, `--provider`.
+
+Start `gnostic serve` with a writable `GNOSTIC_STATE_HOME` or an explicit
+`--turn-log` path. Restart with the same durable state and Node identity to
+recover Timeline records. Runtime Session continuity still depends on the
+Runtime and on confirmed resume. See the
+[Timeline and Session contract](Documentation/Compatibility/0.5.0.md#timeline-and-session-behavior).
 
 ## Extend Gnostic
 
@@ -622,47 +611,25 @@ mediated regardless of Project placement.
 
 ## Run the local ACP stack
 
-Start an isolated stack for manual testing with pi-acp-client:
+For manual testing, start a Node as described in [Start a Node](#start-a-node)
+and discover a profile as described in [Use ACP](#use-acp). Set
+`GNOSTIC_STATE_HOME` to a writable directory that survives Node restart. An
+isolated test namespace separates discovery and routing from other deployments.
+
+The older `make dev-up` helper does not pass a durable state path to
+`gnostic serve` at this baseline. Use the explicit Node setup above while that
+helper is missing the required configuration.
+
+## Smoke-test the Node
+
+Run `make runner-smoke` to start `gnostic serve` with a fixture ACP Runtime,
+complete a Turn, and check that the Runtime process exits with the Node. The
+development container supplies a local Mosquitto broker. The test needs no
+provider or broker credentials.
+
+To start a development Node yourself, use a Node manifest and a writable state
+directory:
 
 ```sh
-make dev-up
-make dev-status
-make dev-down
+GNOSTIC_STATE_HOME="$HOME/.local/state/gnostic" gnostic serve --config ./node.json
 ```
-
-`make dev-up` builds Gnostic and starts a non-persistent Mosquitto broker on
-`127.0.0.1:1884`. Set `DEV_BROKER_PORT` to use another port. The command copies
-`~/.gnostic/config.json` into a scratch manifest or creates a default manifest.
-It starts `gnostic serve` on a fresh namespace, writes a pi-acp-client profile,
-and prints the `PI_ACP_CONFIG=... pi` command after profile discovery succeeds.
-
-Stack state lives in `~/.gnostic/dev/stack`. The generated profile runs
-`gnostic` from `PATH`, which should link to `Scripts/gnostic-container.sh`. The
-profile survives a server restart; sessions created at runtime do not, because
-their Timelines are not durable yet.
-
-## Run the standalone runner
-
-`gnostic-runner` is a development smoke-test executable. It hosts a Gnostic
-Node through the same composition root as `gnostic serve`, advertises generic
-Gnostic objects, and stays online until you stop it. The development container
-provides an anonymous Mosquitto listener at `127.0.0.1:1883`. This path needs no
-repository, LLM, or broker credentials.
-
-Build and exercise the runner:
-
-```sh
-make resolve
-make runner-smoke
-```
-
-The runner accepts `--host`, `--port`, and `--namespace`. Each missing option
-falls back to `GNOSTIC_HOST`, `GNOSTIC_PORT`, or `GNOSTIC_NAMESPACE`, then to
-`127.0.0.1`, `1883`, or `gnostic`. `--config` selects a Node manifest and falls
-back to `GNOSTIC_CONFIG`; without either, the runner hosts the default graph.
-The resolved broker always overrides the manifest's broker.
-
-The runner starts an online Axoloty host when invoked without `--help`. It does
-not ship the former fixture scenario. `make test` verifies test-only consumer
-discovery, approved attachment, tool invocation, and Timeline readvertisement
-against the same Mosquitto service.

@@ -41,6 +41,89 @@ struct NetworkCatalogDeadvertiseTests {
         return seen
     }
 
+    private func resolve(_ advertisement: AdvertiseEventSnapshot, in catalog: NetworkCatalog) async {
+        await catalog.ingestResolutionResponse(
+            .init(
+                eventType: "RSV", sourceId: advertisement.sourceId, correlationId: nil, payload: "{}",
+                object: advertisement.object, objects: nil
+            ),
+            startedAt: [:],
+            trackZenohPresence: true
+        )
+    }
+
+    @Test(arguments: [false, true])
+    func zenohLeaseExpiryRespectsScope(identityExpired: Bool) async throws {
+        let catalog = NetworkCatalog()
+        let timelineID = UUID()
+        let advertisement = advertised(timelineID)
+        await catalog.ingestLeasedAdvertisement(advertisement)
+        let replacement = UUID().uuidString.lowercased()
+        await catalog.ingestLeasedAdvertisement(.init(sourceId: replacement, object: advertisement.object))
+        let ids = identityExpired ? [owner] : [timelineID.uuidString]
+
+        let seen = await changes(in: catalog) {
+            await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: ids))
+        }
+
+        if identityExpired {
+            guard case let .providerEvicted(provider) = try #require(seen.first) else {
+                Issue.record("identity expiry should report provider eviction")
+                return
+            }
+            #expect(provider == owner)
+        } else {
+            guard case let .deadvertised(id, provider) = try #require(seen.first) else {
+                Issue.record("Timeline expiry should report removal of that Timeline")
+                return
+            }
+            #expect(id == timelineID)
+            #expect(provider == owner)
+        }
+        #expect(seen.count == 1)
+        #expect(await catalog.networkObjects().map(\.providerID) == [replacement])
+
+        await resolve(advertisement, in: catalog)
+        #expect(await catalog.object(id: timelineID, providerID: owner) != nil)
+    }
+
+    @Test(arguments: [false, true])
+    func provisionalExpiryDependsOnRemainingEvidence(hasLease: Bool) async throws {
+        let catalog = NetworkCatalog()
+        let provisionalID = UUID()
+        let leasedID = UUID()
+        if hasLease {
+            let lease = advertised(leasedID)
+            await resolve(lease, in: catalog)
+            await catalog.ingestLeasedAdvertisement(lease)
+            await resolve(lease, in: catalog)
+        }
+        await resolve(advertised(provisionalID), in: catalog)
+        let expiredAt = ContinuousClock.now + .seconds(60)
+
+        let seen = await changes(in: catalog) {
+            await catalog.expireZenohResolutions(now: expiredAt)
+            await catalog.expireZenohResolutions(now: expiredAt)
+        }
+
+        if hasLease {
+            guard case let .deadvertised(id, provider) = try #require(seen.first) else {
+                Issue.record("provisional object expiry should leave the leased object alone")
+                return
+            }
+            #expect(id == provisionalID)
+            #expect(provider == owner)
+        } else {
+            guard case let .providerEvicted(provider) = try #require(seen.first) else {
+                Issue.record("expiry of the last provisional record should report provider eviction")
+                return
+            }
+            #expect(provider == owner)
+        }
+        #expect(seen.count == 1)
+        #expect(await catalog.networkObjects().map(\.objectID) == (hasLease ? [leasedID] : []))
+    }
+
     @Test(
         "a deadvertisement that names nothing this source owns changes nothing",
         arguments: [[], ["not-a-uuid"], [UUID().uuidString]] as [[String]]
