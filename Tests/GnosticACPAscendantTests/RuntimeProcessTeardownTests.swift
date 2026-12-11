@@ -200,8 +200,15 @@ private struct SpawnedChild {
     let pid: pid_t
 
     static func spawn(script: String, ownGroup: Bool) throws -> SpawnedChild {
+#if canImport(Darwin)
+        var attributes: posix_spawnattr_t?
+#else
         var attributes = posix_spawnattr_t()
-        posix_spawnattr_init(&attributes)
+#endif
+        let initStatus = posix_spawnattr_init(&attributes)
+        guard initStatus == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: initStatus) ?? .EIO)
+        }
         defer { posix_spawnattr_destroy(&attributes) }
         if ownGroup {
             posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
