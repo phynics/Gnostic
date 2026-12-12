@@ -73,6 +73,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check disk space before image restore
+        run: df -h "$RUNNER_TEMP"
+
       - name: Restore the image archive
         if: needs.dev-image.outputs.cache-key != ''
         continue-on-error: true
@@ -86,7 +89,11 @@ jobs:
           archive="$RUNNER_TEMP/gnostic-dev-image.tar.gz"
           if [ -f "$archive" ]; then
             podman load --input "$archive" || echo "Image archive could not load; make will build it locally."
+            echo "Disk space with the archive and loaded image"
+            df -h "$RUNNER_TEMP"
             rm -f -- "$archive"
+            echo "Disk space after deleting the archive"
+            df -h "$RUNNER_TEMP"
           else
             echo "Image archive unavailable; make will build it locally."
           fi
@@ -155,6 +162,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check disk space before image restore
+        run: df -h "$RUNNER_TEMP"
+
       - name: Restore the image archive
         if: needs.dev-image.outputs.cache-key != ''
         continue-on-error: true
@@ -168,7 +178,11 @@ jobs:
           archive="$RUNNER_TEMP/gnostic-dev-image.tar.gz"
           if [ -f "$archive" ]; then
             podman load --input "$archive" || echo "Image archive could not load; make will build it locally."
+            echo "Disk space with the archive and loaded image"
+            df -h "$RUNNER_TEMP"
             rm -f -- "$archive"
+            echo "Disk space after deleting the archive"
+            df -h "$RUNNER_TEMP"
           else
             echo "Image archive unavailable; make will build it locally."
           fi
