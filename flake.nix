@@ -69,7 +69,10 @@
           name: target:
           pkgs.writeShellApplication {
             inherit name;
-            runtimeInputs = tools pkgs ++ nixpkgs.lib.optional (target == "zenoh-smoke") pkgs.python3;
+            runtimeInputs =
+              tools pkgs
+              ++ nixpkgs.lib.optional (target == "zenoh-smoke") pkgs.python3
+              ++ nixpkgs.lib.optional (target == "verify") pkgs.nodejs_22;
             text = ''
               exec make ${target} "$@"
             '';

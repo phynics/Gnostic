@@ -2,6 +2,8 @@
 
 GitHub Issues and the `Gnostic Roadmap` project are the planning record. Keep
 issue, checklist, dependency, pull request, and Roadmap state aligned.
+Use Roadmap fields for status and priority. Use native issue links for
+parents and dependencies. Record rationale and evidence in issue prose.
 
 Use [`CONTEXT.md`](CONTEXT.md) for domain terms. Read the
 [`architecture index`](Documentation/Architecture/README.md) before changing a
@@ -132,6 +134,10 @@ in [`exceptions.json`](Documentation/Architecture/exceptions.json). Require
 independent review for each exception.
 
 ## Review and finish
+
+The review scope check flags paths that require independent review. Apply the
+criteria below to the full diff and record the review and owner approval in the
+owning issue when required.
 
 Review is risk-based. A pull request is **review-required** when it changes
 any of these:
