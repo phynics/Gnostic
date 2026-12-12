@@ -222,7 +222,7 @@ struct RLMChibiWorkerSessionTests {
         // build answers 5 because SEXP_USE_UTF8_STRINGS is unset. Frame I/O
         // depends on that, and the worker refuses to start if it changes, so
         // this pins the divergence rather than treating it as a defect. See
-        // Experiments/ChibiRLMWorker/README.md, "String semantics differ from Guile".
+        // Documentation/Experiments/chibi-rlm-worker.md, "String semantics differ from Guile".
         #expect(await session.evaluate(source: "(string-length \"caf\u{E9}\")") == .value(.integer(5)))
         #expect(await session.isRunning)
 

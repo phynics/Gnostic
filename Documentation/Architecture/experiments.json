@@ -14,7 +14,15 @@
     {
       "id": "GNO-MOD-RLM",
       "name": "RLM bounded analysis",
-      "targets": ["GnosticRLM", "GnosticRLMGuile", "GnosticRLMChibi", "GnosticRLMWorkerSupport"],
+      "targets": [
+        "GnosticRLM",
+        "GnosticRLMProcessWorker",
+        "GnosticRLMGuile",
+        "GnosticRLMChibi",
+        "GnosticRLMWorkerSupport",
+        "GnosticRLMBenchmark",
+        "GnosticRLMScenario"
+      ],
       "status": "incubating",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/624",
       "gateIssues": [

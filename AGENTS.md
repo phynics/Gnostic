@@ -162,13 +162,15 @@ Before a review-required pull request merges:
 Any other pull request merges on green required checks. Don't skip review by
 splitting a review-required change into smaller pull requests.
 
-Use `Backlog -> Ready -> In progress -> In review -> Done`. Once
-`ROADMAP_PROJECT_TOKEN` is configured, `.github/workflows/roadmap-sync.yml`
-automatically syncs `Backlog` (on issue open or reopen), `In review` (when a
-linked non-draft pull request opens or becomes ready for review), and `Done`
-(when an issue closes), while manual board moves remain for `Ready` and
-`In progress`. Keep each issue's checklist, dependencies, and Roadmap item
-aligned.
+Use `Backlog -> Ready -> In progress -> In review -> Done`. The owner can
+enable `.github/workflows/roadmap-sync.yml` by storing a classic GitHub token
+with the `project` scope as `ROADMAP_PROJECT_TOKEN`. The workflow runs code
+from the default branch. It adds new issues to `Backlog`, resets reopened
+`Done` issues to `Backlog`, and moves closed issues to `Done`. An eligible
+same-repository, non-draft pull request moves its GitHub-linked open issues
+to `In review`. Handle other pull requests and `Ready` or `In progress`
+transitions manually. Continue manual board updates until live rollout is
+verified. Keep each issue's checklist, dependencies, and Roadmap item aligned.
 
 After required checks pass and the pull request merges:
 

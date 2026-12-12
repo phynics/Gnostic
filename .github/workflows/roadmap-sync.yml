@@ -1,22 +1,17 @@
 name: roadmap sync
 
-# Keeps the user-owned `Gnostic Roadmap` project (owner: phynics, project #6)
-# aligned with issue and pull request lifecycle events.
-#
-# Security: uses `pull_request` (never `pull_request_target`) with minimal
-# read-only `GITHUB_TOKEN` permissions and passes event data via `GITHUB_EVENT_PATH`
-# instead of shell-interpolated workflow expressions. Because GitHub does not
-# expose `secrets.ROADMAP_PROJECT_TOKEN` to fork pull requests—or when the secret
-# is not yet configured—the script logs a clear skip notice and exits 0.
 on:
   issues:
     types: [opened, closed, reopened]
-  pull_request:
-    types: [opened, ready_for_review, reopened]
+  pull_request_target:
+    branches: [main]
+    types: [opened, ready_for_review, reopened, edited]
 
+# Issue and PR events can update the same item. Queue them together and have
+# each run read the latest GitHub state before changing the Roadmap.
 concurrency:
-  group: roadmap-sync-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: false
+  group: gnostic-roadmap-sync
+  queue: max
 
 permissions:
   contents: read
@@ -26,10 +21,18 @@ permissions:
 jobs:
   sync:
     name: sync Gnostic Roadmap status
+    if: >-
+      github.repository == 'phynics/Gnostic' &&
+      (github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # For pull_request_target, github.sha is the trusted base commit. Never
+      # check out the PR head or run code derived from the PR payload here.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Sync Roadmap item status
         env:

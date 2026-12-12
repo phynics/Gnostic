@@ -27,13 +27,6 @@ export const ROADMAP_STATUS_OPTIONS = Object.freeze({
 });
 
 const DEFAULT_REPOSITORY = "phynics/Gnostic";
-const CLOSING_KEYWORD_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?/gi;
-const BRANCH_ISSUE_RE = /^(?:codex|feature|fix|t3)\/(\d+)(?:-|$)/i;
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function parseArguments(argv) {
   const options = {
     selfTest: false,
@@ -60,64 +53,6 @@ export function parseArguments(argv) {
 }
 
 /**
- * Extracts linked/closing issue numbers from PR title, PR body, and branch name.
- * Recognizes GitHub closing keywords (`Closes #N`, `Fixes #N`, `Resolves #N`,
- * including `owner/repo#N` and full GitHub issue URLs for the target repo) and
- * branch prefixes such as `codex/<N>-...`.
- */
-export function extractLinkedIssueNumbers({
-  title = "",
-  body = "",
-  branch = "",
-  repository = DEFAULT_REPOSITORY,
-} = {}) {
-  const numbers = [];
-  const seen = new Set();
-  const addNumber = (raw) => {
-    const num = Number.parseInt(raw, 10);
-    if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
-      seen.add(num);
-      numbers.push(num);
-    }
-  };
-
-  const repoPattern = escapeRegExp(repository);
-  const singleRefRe = new RegExp(
-    `(?:https:\\/\\/github\\.com\\/${repoPattern}\\/issues\\/|(?:${repoPattern})?#)(\\d+)\\b`,
-    "gi"
-  );
-  // Stop a reference list at a non-reference word other than `and`, so clauses
-  // such as `Closes #10 and fixes #20` are handled accurately by the outer loop.
-  const refListRe = new RegExp(
-    `^\\s*((?:(?:https:\\/\\/github\\.com\\/${repoPattern}\\/issues\\/|(?:${repoPattern})?#)\\d+\\b)(?:\\s*(?:,|&|\\band\\b)\\s*(?:https:\\/\\/github\\.com\\/${repoPattern}\\/issues\\/|(?:${repoPattern})?#)\\d+\\b)*)`,
-    "i"
-  );
-
-  for (const text of [title ?? "", body ?? ""]) {
-    if (!text) continue;
-    for (const match of text.matchAll(CLOSING_KEYWORD_RE)) {
-      const afterKeyword = text.slice(match.index + match[0].length);
-      const lineEnd = afterKeyword.search(/[\r\n]/);
-      const restOfLine = lineEnd === -1 ? afterKeyword : afterKeyword.slice(0, lineEnd);
-      const listMatch = refListRe.exec(restOfLine);
-      if (!listMatch) continue;
-      for (const refMatch of listMatch[1].matchAll(singleRefRe)) {
-        addNumber(refMatch[1]);
-      }
-    }
-  }
-
-  if (branch) {
-    const branchMatch = BRANCH_ISSUE_RE.exec(branch.trim());
-    if (branchMatch) {
-      addNumber(branchMatch[1]);
-    }
-  }
-
-  return numbers;
-}
-
-/**
  * Computes the next Roadmap status name for an issue given the normalized
  * trigger, its current Status option ID on Project 6 (or `null` if unset),
  * and its GitHub issue state (`open` | `closed`).
@@ -137,8 +72,8 @@ export function decideNextStatus({ trigger, currentOptionId = null, issueState =
       return { nextStatusName: "Done", reason: "issue closed" };
 
     case "issue_reopened":
-      if (currentOptionId === ROADMAP_STATUS_OPTIONS.Backlog) {
-        return { nextStatusName: null, reason: "already Backlog" };
+      if (currentOptionId !== null && currentOptionId !== ROADMAP_STATUS_OPTIONS.Done) {
+        return { nextStatusName: null, reason: "already has an open-issue status" };
       }
       return { nextStatusName: "Backlog", reason: "issue reopened" };
 
@@ -160,12 +95,12 @@ export function decideNextStatus({ trigger, currentOptionId = null, issueState =
 }
 
 export function createGitHubClient({ projectToken, repoReadToken = projectToken, fetchImpl = fetch } = {}) {
-  const graphql = async (query, variables) => {
+  const graphql = async (query, variables, token = projectToken) => {
     const response = await fetchImpl("https://api.github.com/graphql", {
       method: "POST",
       headers: {
         Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${projectToken}`,
+        Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         "User-Agent": "gnostic-roadmap-sync",
       },
@@ -211,6 +146,45 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
         state: data.state,
         isPullRequest: Boolean(data.pull_request),
       };
+    },
+
+    async getPullRequestIssueNumbers({ repository, pullRequestNumber }) {
+      const [owner, name] = repository.split("/");
+      let cursor = null;
+      const issues = [];
+      do {
+        const data = await graphql(
+          `
+            query LinkedRoadmapIssues($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                defaultBranchRef { name }
+                pullRequest(number: $number) {
+                  state
+                  isDraft
+                  baseRefName
+                  headRepository { nameWithOwner }
+                  closingIssuesReferences(first: 100, after: $cursor) {
+                    nodes { number repository { nameWithOwner } }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                }
+              }
+            }
+          `,
+          { owner, name, number: pullRequestNumber, cursor },
+          repoReadToken
+        );
+        const repo = data?.repository;
+        const pr = repo?.pullRequest;
+        if (pr?.state !== "OPEN" || pr.isDraft || pr.baseRefName !== repo.defaultBranchRef?.name ||
+            pr.headRepository?.nameWithOwner?.toLowerCase() !== repository.toLowerCase()) return null;
+        const links = pr.closingIssuesReferences;
+        for (const issue of links.nodes) {
+          if (issue?.repository?.nameWithOwner?.toLowerCase() === repository.toLowerCase()) issues.push(issue.number);
+        }
+        cursor = links.pageInfo.hasNextPage ? links.pageInfo.endCursor : null;
+      } while (cursor);
+      return [...new Set(issues)];
     },
 
     async ensureProjectItem({ contentId }) {
@@ -326,7 +300,11 @@ export async function syncRoadmapEvent({
     return { skipped: true, reason: "missing-token", results: [] };
   }
 
-  const resolvedRepository = payload?.repository?.full_name || repository || DEFAULT_REPOSITORY;
+  const resolvedRepository = repository || DEFAULT_REPOSITORY;
+  if (resolvedRepository.toLowerCase() !== DEFAULT_REPOSITORY.toLowerCase() ||
+      (payload?.repository?.full_name && payload.repository.full_name.toLowerCase() !== resolvedRepository.toLowerCase())) {
+    return { skipped: true, reason: "other-repository", results: [] };
+  }
   const client = clientFactory({
     projectToken: token,
     repoReadToken: (typeof repoReadToken === "string" && repoReadToken.trim()) || token,
@@ -334,9 +312,9 @@ export async function syncRoadmapEvent({
 
   if (eventName === "issues") {
     const action = payload?.action;
-    const issue = payload?.issue;
-    if (!issue?.node_id || !issue?.number) {
-      throw new Error("Missing issue.number or issue.node_id in issues event payload");
+    const issueNumber = payload?.issue?.number;
+    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
+      throw new Error("Missing or invalid issue.number in issues event payload");
     }
     const triggerByAction = {
       opened: "issue_opened",
@@ -349,40 +327,38 @@ export async function syncRoadmapEvent({
       return { skipped: true, reason: `unsupported-action:${action}`, results: [] };
     }
 
+    const issue = await client.getIssue({ repository: resolvedRepository, issueNumber });
+    const expectedState = action === "closed" ? "closed" : "open";
+    if (!issue || issue.isPullRequest || issue.state !== expectedState) {
+      return { skipped: true, reason: "stale-issue-event", results: [] };
+    }
     const result = await applyTransition({
       client,
       issueNumber: issue.number,
-      contentId: issue.node_id,
-      issueState: issue.state ?? "open",
+      contentId: issue.nodeId,
+      issueState: issue.state,
       trigger,
       log,
     });
     return { skipped: false, results: [result] };
   }
 
-  if (eventName === "pull_request") {
+  if (eventName === "pull_request_target") {
     const action = payload?.action;
-    const pr = payload?.pull_request;
-    if (!pr) {
-      throw new Error("Missing pull_request in pull_request event payload");
-    }
-    if (!["opened", "ready_for_review", "reopened"].includes(action)) {
-      log(`[roadmap-sync] Ignoring unsupported pull_request action '${action ?? "unknown"}'.`);
+    if (!["opened", "ready_for_review", "reopened", "edited"].includes(action)) {
       return { skipped: true, reason: `unsupported-action:${action}`, results: [] };
     }
-    if (pr.draft === true) {
-      log(`[roadmap-sync] PR #${pr.number} is a draft; skipping until ready_for_review.`);
-      return { skipped: true, reason: "draft-pr", results: [] };
+    const prNumber = payload?.pull_request?.number;
+    if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
+      throw new Error("Missing or invalid pull_request.number in event payload");
     }
-
-    const issueNumbers = extractLinkedIssueNumbers({
-      title: pr.title ?? "",
-      body: pr.body ?? "",
-      branch: pr.head?.ref ?? "",
+    const issueNumbers = await client.getPullRequestIssueNumbers({
       repository: resolvedRepository,
+      pullRequestNumber: prNumber,
     });
+    if (issueNumbers === null) return { skipped: true, reason: "ineligible-pr", results: [] };
     if (issueNumbers.length === 0) {
-      log(`[roadmap-sync] PR #${pr.number}: no linked closing issue numbers found.`);
+      log(`[roadmap-sync] PR #${prNumber}: no linked closing issue numbers found.`);
       return { skipped: false, results: [] };
     }
 
@@ -421,7 +397,7 @@ export async function syncRoadmapEvent({
   return { skipped: true, reason: `unsupported-event:${eventName}`, results: [] };
 }
 
-function createFakeBoard({ initialItems = {}, issues = {} } = {}) {
+function createFakeBoard({ initialItems = {}, issues = {}, pullRequests = {} } = {}) {
   // initialItems: { [contentId]: { itemId, optionId, statusName } }
   // issues: { [number]: { number, nodeId, state, isPullRequest } }
   const items = new Map(Object.entries(initialItems));
@@ -435,6 +411,9 @@ function createFakeBoard({ initialItems = {}, issues = {} } = {}) {
   const client = {
     async getIssue({ issueNumber }) {
       return issues[issueNumber] ?? null;
+    },
+    async getPullRequestIssueNumbers({ pullRequestNumber }) {
+      return pullRequests[pullRequestNumber] ?? null;
     },
     async ensureProjectItem({ contentId }) {
       let entry = items.get(contentId);
@@ -461,7 +440,7 @@ function createFakeBoard({ initialItems = {}, issues = {} } = {}) {
     },
   };
 
-  return { client, items, mutations };
+  return { client, items, mutations, issues };
 }
 
 export async function selfTest() {
@@ -473,32 +452,6 @@ export async function selfTest() {
     eventPath: null,
   });
   assert.throws(() => parseArguments(["--unknown"]), /Unknown argument/);
-
-  // 2. Linked issue parsing
-  assert.deepEqual(
-    extractLinkedIssueNumbers({
-      title: "ci(roadmap): automate sync",
-      body: "Closes #555\nParent: #551\nRelated: #548\nFixes phynics/Gnostic#12, #34 and https://github.com/phynics/Gnostic/issues/56\nResolves other/repo#999",
-      branch: "codex/555-roadmap-status-sync",
-    }),
-    [555, 12, 34, 56]
-  );
-  assert.deepEqual(
-    extractLinkedIssueNumbers({
-      title: "Fix (#555)",
-      body: "Closes #10. Fixes https://github.com/phynics/Gnostic/issues/20 and #30",
-      branch: "codex/timeline-bound-backend-sessions",
-    }),
-    [10, 20, 30]
-  );
-  assert.deepEqual(
-    extractLinkedIssueNumbers({
-      title: "feat: branch only",
-      body: "",
-      branch: "codex/777-something",
-    }),
-    [777]
-  );
 
   // 3. Pure state transitions
   assert.equal(decideNextStatus({ trigger: "issue_opened", currentOptionId: null }).nextStatusName, "Backlog");
@@ -563,6 +516,7 @@ export async function selfTest() {
 
   // 5. End-to-end issue & PR lifecycle transitions with idempotency
   const board = createFakeBoard({
+    pullRequests: { 500: [100, 101, 102, 103, 999] },
     initialItems: {
       I_ready: {
         itemId: "PVTI_ready",
@@ -580,6 +534,7 @@ export async function selfTest() {
       101: { number: 101, nodeId: "I_done_open", state: "open", isPullRequest: false },
       102: { number: 102, nodeId: "I_closed", state: "closed", isPullRequest: false },
       103: { number: 103, nodeId: "PR_103", state: "open", isPullRequest: true },
+      200: { number: 200, nodeId: "I_ready", state: "open", isPullRequest: false },
     },
   });
   const factory = () => board.client;
@@ -608,11 +563,11 @@ export async function selfTest() {
 
   // Draft PR -> skipped
   const draftPrRes = await syncRoadmapEvent({
-    eventName: "pull_request",
+    eventName: "pull_request_target",
     payload: {
       action: "opened",
       pull_request: {
-        number: 500,
+        number: 501,
         draft: true,
         title: "WIP",
         body: "Closes #100",
@@ -624,12 +579,12 @@ export async function selfTest() {
     log: () => {},
   });
   assert.equal(draftPrRes.skipped, true);
-  assert.equal(draftPrRes.reason, "draft-pr");
+  assert.equal(draftPrRes.reason, "ineligible-pr");
   assert.equal(board.items.get("I_100").optionId, ROADMAP_STATUS_OPTIONS.Backlog);
 
   // Ready PR -> #100 moves to In review, #101 stays Done, #102 (closed) skipped, #103 (PR) skipped
   const prRes = await syncRoadmapEvent({
-    eventName: "pull_request",
+    eventName: "pull_request_target",
     payload: {
       action: "ready_for_review",
       pull_request: {
@@ -654,7 +609,7 @@ export async function selfTest() {
   // Idempotent repeat of PR ready_for_review -> no extra mutation
   const mutationsBefore = board.mutations.length;
   const prRepeat = await syncRoadmapEvent({
-    eventName: "pull_request",
+    eventName: "pull_request_target",
     payload: {
       action: "ready_for_review",
       pull_request: {
@@ -673,6 +628,7 @@ export async function selfTest() {
   assert.equal(board.mutations.length, mutationsBefore);
 
   // Closed issue -> Done
+  board.issues[100].state = "closed";
   await syncRoadmapEvent({
     eventName: "issues",
     payload: { action: "closed", issue: { number: 100, node_id: "I_100", state: "closed" } },
@@ -682,7 +638,19 @@ export async function selfTest() {
   });
   assert.equal(board.items.get("I_100").optionId, ROADMAP_STATUS_OPTIONS.Done);
 
+  const reopenEvent = {
+    eventName: "issues",
+    payload: { action: "reopened", issue: { number: 100, node_id: "I_100", state: "open" } },
+    projectToken: "fake-token",
+    clientFactory: factory,
+    log: () => {},
+  };
+  const stale = await syncRoadmapEvent(reopenEvent);
+  assert.equal(stale.reason, "stale-issue-event");
+  assert.equal(board.items.get("I_100").optionId, ROADMAP_STATUS_OPTIONS.Done);
+
   // Reopened issue -> Backlog (moves out of Done only on explicit reopen)
+  board.issues[100].state = "open";
   await syncRoadmapEvent({
     eventName: "issues",
     payload: { action: "reopened", issue: { number: 100, node_id: "I_100", state: "open" } },

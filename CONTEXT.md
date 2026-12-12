@@ -95,9 +95,11 @@ identity or prove that model context continued.
 ## Timeline
 
 A Timeline is Gnostic's primary work identity. A client creates it on one
-owning Node and selects a Runtime instance to serve it. It is an ordered list
-of Turns organized in spans, with at most one open span at a time. It has one
-authoritative durable journal on its owning Node. Timeline identity is not
+owning Node and selects a Runtime instance to serve it. It is organized in
+spans, with at most one open span at a time, and has one authoritative durable
+journal on its owning Node. The journal records admitted foreground Turns and
+other session updates within the open span (such as Runtime-emitted updates
+outside a foreground Turn). Timeline identity is not
 model context, execution, compaction, cache, or checkpoint state. A Runtime may
 project a Timeline into its own state, but that projection cannot redefine or
 erase Gnostic Timeline identity. A distinct Turn cannot start while another
@@ -251,8 +253,10 @@ plus the ACP version tag (ADR 0018).
 A Turn payload is ACP content carried verbatim inside the envelope: prompt
 content blocks in the request, and session update objects in the Timeline
 journal. Gnostic interprets only the fields its envelope duties need, and
-journals unknown update kinds unchanged. Content above a Node's advertised
-threshold travels as a resource link (ADR 0018).
+journals unknown update kinds unchanged. In 0.5.x, ACP prompts are text-only
+(owner decision D33, `Documentation/Compatibility/0.5.0.md`); the ADR 0018 §4
+resource-link rule does not apply in 0.5.x, multimedia prompt support is
+tracked in #731, and hosted frame capacity is tracked in #751.
 
 ## Turn update
 
@@ -339,8 +343,10 @@ a result record that name the Regime and the Module versions used.
 A Turn event log is the append-only, crash-safe record of one identified
 Turn's bounded updates. Gnostic owns one shared log primitive in the kernel;
 a restarted store replays the valid prefix and truncates a torn tail.
-Durability is opt-in, so a serve without a configured state directory keeps its
-in-memory ledger. The log stores bounded update payloads and a prompt digest,
+In library fixtures `AscendantTurnUpdateStore` durability is opt-in, whereas
+`gnostic serve` in v0.5 requires a writable state directory (`GNOSTIC_STATE_HOME`
+or `--turn-log`) and does not fall back to an in-memory Timeline journal (ADR 0021).
+The log stores bounded update payloads and a prompt digest,
 never prompt text. The durable log is bounded by size: once it exceeds
 `maxJournalBytes`, the store replaces it with one checkpoint per retained Turn,
 which preserves the recovered ledger.
@@ -403,4 +409,4 @@ code or its tests are obsolete. Remove them only through the owning issue.
 | Native Runtime, special-Node Runtime | ACP Runtime process | Every Runtime uses ACP v2 over stdio; no separate in-process Runtime kind exists (ADR 0021). |
 | Gnostic harness agent | Standalone reference Runtime | The reference Runtime is a separate ACP process, not a Gnostic Agent or special Node (ADR 0021). |
 | Gnostic interoperability capability as an advertised list, `GnosticCapability`, `InteroperabilityCapability`, `missingCapability`, backend optional capability | The Runtime instance's ACP `initialize` capabilities, as discovery data | The Node advertises no capability list and Gnostic defines no capability names (ADR 0020; removed in #723). A missing Runtime instance is `runtimeInstanceUnavailable`; see Capability. |
-| `ACPProfile`, `gnostic acp profiles` | Runtime instances and their Timelines | ADR 0020, O7. |
+| `ACPProfile`, `gnostic acp profiles` | Runtime instances and their Timelines (compatibility CLI helper remains until replaced) | ADR 0020, O7. |

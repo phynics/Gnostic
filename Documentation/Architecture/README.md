@@ -16,7 +16,7 @@ whether its decision is delivered or remains a target.
 5. [ADR 0005 — Core PositronicKit dependency boundary](ADRs/0005-core-positronic-dependency-boundary.md) — the v0.5 host and its test targets have no PositronicKit dependency. Only the standalone reference Runtime executable may depend on it (ADR 0021).
 6. [ADR 0012 — RLM dual executors with a measured default](ADRs/0012-rlm-runtime-selection.md)
 7. [ADR 0006 — Runtime effect ownership and terminal observation](ADRs/0006-runtime-effect-ownership-and-terminal-observation.md)
-8. [ADR 0008 — Runtime-created Timeline durability across serve restarts](ADRs/0008-runtime-created-timeline-durability.md) — process-scoped default; superseded in part by ADR 0015 when a durable state home is configured.
+8. [ADR 0008 — Runtime-created Timeline durability across serve restarts](ADRs/0008-runtime-created-timeline-durability.md) — process-scoped default; superseded in part by ADR 0015 and then by ADR 0021's mandatory durable Timeline journal in v0.5.
 9. [ADR 0009 — Multi-configuration Ascendant hosting on one Node](ADRs/0009-multi-configuration-ascendant-hosting.md)
 10. [ADR 0010 — Letta as the first non-Positronic Ascendant backend](ADRs/0010-letta-ascendant-backend-evaluation.md) — superseded by ADR 0017; the prototype is retired by #611.
 11. [ADR 0011 — External ACP agents as Ascendant backends](ADRs/0011-external-acp-backends.md) — historical ACP and Workspace gateway decision. The v0.5 contract uses ACP v2 over stdio and has no Gnostic Agent identity (ADR 0021).
@@ -54,7 +54,7 @@ a Gnostic Timeline.
 
 ## Proposed decisions
 
-- [ADR 0022 — Opt-in Zenoh transport](ADRs/0022-opt-in-zenoh-transport.md)
+- [ADR 0022 — Opt-in Zenoh transport](ADRs/0022-opt-in-zenoh-transport.md) — implementation landed in [#765](https://github.com/phynics/Gnostic/pull/765) (closing [#763](https://github.com/phynics/Gnostic/issues/763)); formal ADR acceptance remains an open owner decision tracked in [#552](https://github.com/phynics/Gnostic/issues/552).
 
 ## Historical and disposition records
 
@@ -120,6 +120,9 @@ transitional allowance GNO-EXC-0002 was removed with #611.
 
 Archived entries may name a closed owning issue: that is the expected terminal
 state, and the entry records the review decision rather than active ownership.
+An archived entry keeps an empty `targets` array and retains its historical
+`reviewBy` date; `make docs-check` validates that `reviewBy` is a valid ISO
+date without treating it as an active review deadline.
 
 ## Architecture exceptions
 

@@ -22,7 +22,8 @@ internal enum TurnLedgerAdmission: Sendable, Equatable {
     /// outcome was evicted.
     case unavailable
     /// The identity is new, but the caller reported that another Turn is active
-    /// on its Timeline. Nothing was admitted or journaled.
+    /// on its Timeline (or an admission for this key is already in progress).
+    /// Nothing was admitted or journaled.
     case busy
 }
 
@@ -127,6 +128,9 @@ public actor AscendantTurnUpdateStore {
     /// ``identityCapacity`` and never evicted, so an identity whose entry was
     /// evicted or never recovered can never rerun.
     private var identityDigests: [Key: String] = [:]
+    /// In-flight durable admissions that have reserved an identity and entry
+    /// slot while awaiting the authoritative Timeline journal append.
+    private var reservingAdmissions: Set<Key> = []
     /// The Runtime message identifiers that confirmed prompts bound to their
     /// Turns, kept until the Turn's outcome is journaled.
     private var boundMessageIDs: [Key: String] = [:]
@@ -245,7 +249,9 @@ public actor AscendantTurnUpdateStore {
     /// Restores an admitted identity's digest. Recovery records identities even
     /// when their entries are skipped, so a skipped Turn still never reruns.
     private func recoverIdentity(_ key: Key, messageDigest: String?) {
-        guard let messageDigest, identityDigests[key] == nil, identityDigests.count < identityCapacity else {
+        guard let messageDigest,
+              identityDigests[key] == nil,
+              identityDigests.count + reservingAdmissions.count < identityCapacity else {
             return
         }
         identityDigests[key] = messageDigest
@@ -329,8 +335,10 @@ public actor AscendantTurnUpdateStore {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         recoverIdentity(key, messageDigest: snapshot.messageDigest)
         if entries[key] == nil {
-            evictFinishedEntriesIfNeeded(for: key)
-            guard entries.count < maxEntries else { throw Error.capacityExceeded }
+            let reserved = reservingAdmissions.count
+            guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
+            evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
+            guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         }
         entries[key] = Entry(
             updates: snapshot.updates,
@@ -362,6 +370,7 @@ public actor AscendantTurnUpdateStore {
 
     internal func start(timelineID: UUID, clientTurnID: ValidatedClientTurnID, messageDigest: String?) throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
+        guard !reservingAdmissions.contains(key) else { throw Error.capacityExceeded }
         guard entries[key] == nil else { return }
         // A retired identity never reopens with a digest: its outcome was evicted.
         if messageDigest != nil, identityDigests[key] != nil { return }
@@ -395,6 +404,7 @@ public actor AscendantTurnUpdateStore {
         // An entry without an admitted identity came from a non-admitted path.
         // Admission never adopts it, so it fails closed.
         guard entries[key] == nil else { return .unavailable }
+        guard !reservingAdmissions.contains(key) else { return .busy }
         if let timelineJournals {
             let journal = try await timelineJournals.journal(for: timelineID)
             let records = try await journal.replay()
@@ -418,9 +428,21 @@ public actor AscendantTurnUpdateStore {
                 return Self.recoveredAdmission(for: key, outcome: prior.outcome)
             }
             guard admitNew else { return .busy }
-            // The owning Timeline journal commits admission before the
-            // bounded replay ledger. Failure or a crash after this point can
-            // lose availability, but can never dispatch an unjournaled Turn.
+            // Re-check in-memory state after awaiting journal replay.
+            if let admitted = identityDigests[key] {
+                guard admitted == digest else { return .conflict }
+                guard let entry = entries[key] else { return .unavailable }
+                return Self.admission(for: entry, key: key)
+            }
+            guard entries[key] == nil else { return .unavailable }
+            guard !reservingAdmissions.contains(key) else { return .busy }
+            // Reserve identity and entry capacity before committing admission
+            // to the authoritative Timeline journal so a definite capacity
+            // rejection never records a phantom turnAdmitted or races another
+            // Timeline across the await boundary (#785).
+            guard hasCapacityForNewAdmission() else { throw Error.capacityExceeded }
+            reservingAdmissions.insert(key)
+            defer { reservingAdmissions.remove(key) }
             try await journal.append(.turnAdmitted(
                 clientTurnID: key.clientTurnID,
                 admissionDigest: digest,
@@ -428,6 +450,9 @@ public actor AscendantTurnUpdateStore {
                 acpVersionTag: ACPv2Protocol.versionTag,
                 prompt: Self.timelineAdmissionPrompt(message)
             ))
+            reservingAdmissions.remove(key)
+            try insert(key: key, timelineID: timelineID, messageDigest: digest, recovered: false)
+            return .new
         }
         guard admitNew else { return .busy }
         try insert(key: key, timelineID: timelineID, messageDigest: digest, recovered: false)
@@ -593,15 +618,27 @@ public actor AscendantTurnUpdateStore {
         }
     }
 
-    /// Opens an entry for a new admission or a recovered start. The identity is
-    /// recorded first, and only when it has room. The entry may still be refused
-    /// by the entry bound, which leaves the identity in place.
+    private var activeEntryCount: Int {
+        entries.values.reduce(0) { $0 + ($1.finished ? 0 : 1) }
+    }
+
+    private func hasCapacityForNewAdmission() -> Bool {
+        let reserved = reservingAdmissions.count
+        guard identityDigests.count + reserved < identityCapacity else { return false }
+        return activeEntryCount + reserved < maxEntries
+    }
+
+    /// Opens an entry for a new admission or a recovered start. Both identity
+    /// and entry bounds are verified before evicting finished entries or
+    /// recording the identity, so a capacity rejection leaves state unchanged.
     private func insert(key: Key, timelineID: UUID, messageDigest: String?, recovered: Bool) throws {
+        let reserved = reservingAdmissions.count
         if messageDigest != nil, identityDigests[key] == nil {
-            guard identityDigests.count < identityCapacity else { throw Error.capacityExceeded }
+            guard identityDigests.count + reserved < identityCapacity else { throw Error.capacityExceeded }
         }
-        evictFinishedEntriesIfNeeded(for: key)
-        guard entries.count < maxEntries else { throw Error.capacityExceeded }
+        guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
+        evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
+        guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         if let messageDigest, identityDigests[key] == nil {
             identityDigests[key] = messageDigest
         }
@@ -782,9 +819,12 @@ public actor AscendantTurnUpdateStore {
         maxBytes limit: Int
     ) throws -> TurnUpdate {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
+        guard !reservingAdmissions.contains(key) else { throw Error.capacityExceeded }
         if entries[key] == nil {
-            evictFinishedEntriesIfNeeded(for: key)
-            guard entries.count < maxEntries else { throw Error.capacityExceeded }
+            let reserved = reservingAdmissions.count
+            guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
+            evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
+            guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         }
         var entry = entries[key] ?? Entry(updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: false, compacted: false, messageDigest: nil)
         if entry.terminal, let terminalUpdate = entry.updates.last(where: \.terminal) {
@@ -905,8 +945,10 @@ public actor AscendantTurnUpdateStore {
     ) throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         if entries[key] == nil {
-            evictFinishedEntriesIfNeeded(for: key)
-            guard entries.count < maxEntries else { throw Error.capacityExceeded }
+            let reserved = reservingAdmissions.count
+            guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
+            evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
+            guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         }
         var entry = entries[key] ?? Entry(
             updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: false, compacted: false,
@@ -956,8 +998,8 @@ public actor AscendantTurnUpdateStore {
         entryOrder.append(key)
     }
 
-    private func evictFinishedEntriesIfNeeded(for incoming: Key) {
-        while entries.count >= maxEntries {
+    private func evictFinishedEntriesIfNeeded(for incoming: Key, reservedSlots: Int = 0) {
+        while entries.count + reservedSlots >= maxEntries {
             guard let oldest = entryOrder.first(where: { key in
                 key != incoming && entries[key]?.finished == true
             }) else { return }

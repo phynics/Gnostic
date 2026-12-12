@@ -84,7 +84,7 @@ and exercise each session, denial, signal, operation, and parity suite. The
 target fails if any selected suite executes zero tests. `make scenario-stage1`
 runs the same smoke plus launcher probes and records the matrix above, with
 the test behind each row, as the #354 Stage 1 artifact
-[`rlm-scenario-stage1.json`](../../Documentation/Experiments/rlm-scenario-stage1.json).
+[`rlm-scenario-stage1.json`](rlm-scenario-stage1.json).
 
 The macOS build and containment differences are tracked by issue #353.
 Benchmark measurements are tracked by issue #354. See
