@@ -18,22 +18,72 @@ permissions:
   # rule runs on every pull request and every push to main.
   issues: read
 
-# The smoke targets need only the image and a build, not `make verify`, so they
-# run in a parallel job. Each job builds the image from
-# .devcontainer/Dockerfile itself; the duplicated image build costs runner
-# minutes but not wall-clock time.
 jobs:
+  dev-image:
+    name: prepare Linux development image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      cache-key: ${{ steps.archive.outputs.cache-key }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fingerprint development image inputs
+        id: archive
+        run: |
+          fingerprint=$(./.devcontainer/image-fingerprint.sh .)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          echo "cache-key=gnostic-dev-oci-v1-${RUNNER_OS}-${RUNNER_ARCH}-$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Look up the image archive
+        id: image-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
+          key: ${{ steps.archive.outputs.cache-key }}
+          lookup-only: true
+      - name: Build and archive the development image
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        env:
+          FINGERPRINT: ${{ steps.archive.outputs.fingerprint }}
+        run: |
+          set -o pipefail
+          df -h "$RUNNER_TEMP"
+          image="gnostic-dev:$FINGERPRINT"
+          make image CONTAINER_RUNTIME=podman IMAGE="$image"
+          podman save --format oci-archive "$image" | gzip -1 > "$RUNNER_TEMP/gnostic-dev-image.tar.gz"
+          du -h "$RUNNER_TEMP/gnostic-dev-image.tar.gz"
+          df -h "$RUNNER_TEMP"
+      - name: Save the image archive
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
+          key: ${{ steps.archive.outputs.cache-key }}
+
   verify:
     name: validation matrix
+    needs: dev-image
     # Match the Noble development image instead of following OS migrations.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
-      # The build directory is the expensive part to recreate. The container
-      # image is rebuilt by the first `make` target below and then served from
-      # the runner's local layer cache for the rest of the job.
+      - name: Restore the image archive
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
+          key: ${{ needs.dev-image.outputs.cache-key }}
+
+      - name: Load the cached development image
+        run: |
+          archive="$RUNNER_TEMP/gnostic-dev-image.tar.gz"
+          if [ -f "$archive" ]; then
+            podman load --input "$archive" || echo "Image archive could not load; make will build it locally."
+            rm -f -- "$archive"
+          else
+            echo "Image archive unavailable; make will build it locally."
+          fi
+
       - name: Restore SwiftPM and build caches
         uses: actions/cache/restore@v6
         with:
@@ -50,9 +100,8 @@ jobs:
       - name: make harness-test
         run: make harness-test
 
-      # Every target below builds the image from .devcontainer/Dockerfile via
-      # the Makefile, so CI and local development share one dependency list.
-      # Restating the apt packages here would let the two drift.
+      # Make verifies the loaded image's fingerprint and builds from the
+      # development Dockerfile if the archive is missing or stale.
       - name: make container-smoke
         run: make container-smoke
 
@@ -92,10 +141,27 @@ jobs:
 
   smoke:
     name: smoke
+    needs: dev-image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+
+      - name: Restore the image archive
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
+          key: ${{ needs.dev-image.outputs.cache-key }}
+
+      - name: Load the cached development image
+        run: |
+          archive="$RUNNER_TEMP/gnostic-dev-image.tar.gz"
+          if [ -f "$archive" ]; then
+            podman load --input "$archive" || echo "Image archive could not load; make will build it locally."
+            rm -f -- "$archive"
+          else
+            echo "Image archive unavailable; make will build it locally."
+          fi
 
       - name: Restore SwiftPM and build caches
         uses: actions/cache/restore@v6

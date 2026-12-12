@@ -32,13 +32,7 @@ RUN node_arch=$(dpkg --print-architecture) \
     && node --version \
     && npm --version
 
-ENV CARGO_HOME=/usr/local/cargo
-ENV RUSTUP_HOME=/usr/local/rustup
-ENV PATH=/usr/local/cargo/bin:${PATH}
-
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
-    && if ! id -u vscode >/dev/null 2>&1; then useradd --create-home --shell /bin/bash vscode; fi \
-    && chmod -R a+rX "$CARGO_HOME" "$RUSTUP_HOME" \
+RUN if ! id -u vscode >/dev/null 2>&1; then useradd --create-home --shell /bin/bash vscode; fi \
     && mkdir -p /workspace/.swiftpm-cache \
     && chown -R vscode:vscode /workspace
 
