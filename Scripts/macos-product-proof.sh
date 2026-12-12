@@ -12,6 +12,7 @@ set -euo pipefail
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
+source Scripts/swift-test-partition.sh
 
 if [[ "$(uname -s)" != Darwin ]]; then
     echo "macOS product proof requires macOS" >&2
@@ -224,7 +225,7 @@ run_suite() {
         GNOSTIC_ACP_BINARY="$gnostic" \
         GNOSTIC_PK_RUNTIME_BINARY="$runtime" \
         run_bounded "$suite_timeout_seconds" \
-        script -q /dev/null swift test "${swift_flags[@]}" --skip-build --no-parallel \
+        script -q /dev/null swift test "${swift_flags[@]}" --skip-build \
         --xunit-output "$log_dir/$label.xml" "$@" 2>&1 </dev/null | tee "$log" || status=$?
     if [[ -f "$timeout_marker" ]]; then
         cat "$timeout_marker" >&2
@@ -254,9 +255,11 @@ timeout_marker=/dev/null
 # registers, and its containment path uses macOS F_GETPATH.
 run_suite release-filesystem-workspace "$release_gnostic" "$release_runtime" \
     '1 test' \
-    --filter 'TwoNodeMQTTIntegrationTests/runtimeReadsPeerFilesystemWorkspace' || failed=1
+    --no-parallel --filter 'TwoNodeMQTTIntegrationTests/runtimeReadsPeerFilesystemWorkspace' || failed=1
 
+run_suite parallel-suite "$debug_bin_dir/gnostic" "$debug_bin_dir/gnostic-pk-runtime" \
+    '[1-9][0-9]* tests' --parallel --filter "$parallel_test_filter" || failed=1
 run_suite full-suite "$debug_bin_dir/gnostic" "$debug_bin_dir/gnostic-pk-runtime" \
-    '[1-9][0-9]* tests' || failed=1
+    '[1-9][0-9]* tests' --no-parallel --skip "$parallel_test_filter" || failed=1
 
 exit "$failed"

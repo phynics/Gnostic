@@ -274,10 +274,12 @@ exit 2
 SWIFT
     cat > "$bin/npm" <<'NPM'
 #!/bin/sh
+[ -z "${FAKE_SETUP_CALLS:-}" ] || printf 'npm\n' >> "$FAKE_SETUP_CALLS"
 exit 0
 NPM
     cat > "$bin/pgrep" <<'PGREP'
 #!/bin/sh
+[ -z "${FAKE_SETUP_CALLS:-}" ] || printf 'pgrep\n' >> "$FAKE_SETUP_CALLS"
 exit 0
 PGREP
     mkdir -p "$work/bin"
@@ -295,6 +297,19 @@ PGREP
     assert_contains "GNOSTIC_PK_RUNTIME_BINARY=$work/bin/gnostic-pk-runtime" "$fixture_dir/swift-env" "focused tests receive the Runtime executable path"
     [ "$(awk '$1 == "test" { count++ } END { print count + 0 }' "$fixture_dir/swift-args")" = 2 ] || fail "repeat command executes exactly N runs"
     assert_contains "--skip-build" "$fixture_dir/swift-args" "repeat command reuses the first build"
+
+    run_capture "$fixture_dir/focused-unit.log" env PATH="$bin:$PATH" FAKE_SWIFT_ARGS="$fixture_dir/swift-unit-args" \
+        FAKE_SWIFT_ENV="$fixture_dir/swift-unit-env" FAKE_SETUP_CALLS="$fixture_dir/unit-setup-calls" \
+        FAKE_SWIFT_BIN_DIR="$work/bin" \
+        FILTER=GnosticSomeTests N=2 TEST_SETUP=unit SWIFT_FLAGS='-Xswiftc -warnings-as-errors' \
+        bash -c 'cd "$1" && bash "$2"' sh "$work" "$focused_script"
+    assert_status 0 "$run_status" "unit setup runs focused tests"
+    [ ! -e "$fixture_dir/unit-setup-calls" ] || fail "unit setup must omit the broker and npm setup"
+    [ "$(sort -u "$fixture_dir/swift-unit-env")" = 'GNOSTIC_PK_RUNTIME_BINARY=' ] || fail "unit setup must omit the Runtime path"
+    if grep -E '^build ' "$fixture_dir/swift-unit-args" >/dev/null; then
+        fail "unit setup must not build the executable products separately"
+    fi
+    assert_contains "--skip-build" "$fixture_dir/swift-unit-args" "unit repeats reuse the first test build"
 
     run_capture "$fixture_dir/focused-unmatched.log" env PATH="$bin:$PATH" FAKE_SWIFT_ARGS="$fixture_dir/swift-unmatched-args" \
         FAKE_SWIFT_BIN_DIR="$work/bin" FAKE_SWIFT_MODE=unmatched FILTER=NoSuchTests N=1 bash -c 'cd "$1" && bash "$2"' sh "$work" "$focused_script"

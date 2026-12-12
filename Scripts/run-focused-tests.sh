@@ -5,6 +5,11 @@ set -euo pipefail
 filter=${FILTER:-}
 repeat_count=${N:-1}
 timeout_seconds=${TEST_TIMEOUT:-3600}
+setup=${TEST_SETUP:-integration}
+case "$setup" in
+    unit|integration) ;;
+    *) echo "TEST_SETUP must be unit or integration, got: $setup" >&2; exit 2 ;;
+esac
 if [[ -z "$filter" ]]; then
     echo "Set FILTER to a Swift test name or suite name" >&2
     exit 2
@@ -40,37 +45,39 @@ run_logged() {
     fi
 }
 
-if ! pgrep mosquitto >/dev/null 2>&1; then
-    run_logged "$setup_log" "$timeout_seconds" mosquitto -c /etc/mosquitto/gnostic.conf -d || exit $?
-fi
+if [[ "$setup" == integration ]]; then
+    if ! pgrep mosquitto >/dev/null 2>&1; then
+        run_logged "$setup_log" "$timeout_seconds" mosquitto -c /etc/mosquitto/gnostic.conf -d || exit $?
+    fi
 
-run_logged "$setup_log" "$timeout_seconds" "$(dirname -- "${BASH_SOURCE[0]}")/ensure-acp-agent-fixture.sh" || exit $?
-run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic || exit $?
-run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic-pk-runtime || exit $?
+    run_logged "$setup_log" "$timeout_seconds" "$(dirname -- "${BASH_SOURCE[0]}")/ensure-acp-agent-fixture.sh" || exit $?
+    run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic || exit $?
+    run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic-pk-runtime || exit $?
 
-bin_dir_status=0
-bin_dir=$(timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" swift build "${swift_flags[@]}" --show-bin-path 2>>"$setup_log") || bin_dir_status=$?
-if (( bin_dir_status != 0 )); then
-    echo "Could not resolve SwiftPM's executable directory; diagnostics: $setup_log" >&2
-    exit "$bin_dir_status"
-fi
-bin="$bin_dir/gnostic"
-if [[ ! -x "$bin" ]]; then
-    echo "Could not locate built gnostic executable at $bin; diagnostics: $setup_log" >&2
-    exit 1
-fi
-printf 'Using gnostic executable: %s\n' "$bin" | tee -a "$setup_log"
+    bin_dir_status=0
+    bin_dir=$(timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" swift build "${swift_flags[@]}" --show-bin-path 2>>"$setup_log") || bin_dir_status=$?
+    if (( bin_dir_status != 0 )); then
+        echo "Could not resolve SwiftPM's executable directory; diagnostics: $setup_log" >&2
+        exit "$bin_dir_status"
+    fi
+    bin="$bin_dir/gnostic"
+    if [[ ! -x "$bin" ]]; then
+        echo "Could not locate built gnostic executable at $bin; diagnostics: $setup_log" >&2
+        exit 1
+    fi
+    printf 'Using gnostic executable: %s\n' "$bin" | tee -a "$setup_log"
 
-export GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs
-export GNOSTIC_SERVE_BINARY="$bin"
-export GNOSTIC_CLI_BINARY="$bin"
+    export GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs
+    export GNOSTIC_SERVE_BINARY="$bin"
+    export GNOSTIC_CLI_BINARY="$bin"
 
-export GNOSTIC_ACP_BINARY="$bin"
-runtime_bin_dir=$(timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" swift build "${swift_flags[@]}" --product gnostic-pk-runtime --show-bin-path 2>>"$setup_log") || exit $?
-export GNOSTIC_PK_RUNTIME_BINARY="$runtime_bin_dir/gnostic-pk-runtime"
-if [[ ! -x "$GNOSTIC_PK_RUNTIME_BINARY" ]]; then
-    echo "Could not locate gnostic-pk-runtime at $GNOSTIC_PK_RUNTIME_BINARY; diagnostics: $setup_log" >&2
-    exit 1
+    export GNOSTIC_ACP_BINARY="$bin"
+    runtime_bin_dir=$(timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" swift build "${swift_flags[@]}" --product gnostic-pk-runtime --show-bin-path 2>>"$setup_log") || exit $?
+    export GNOSTIC_PK_RUNTIME_BINARY="$runtime_bin_dir/gnostic-pk-runtime"
+    if [[ ! -x "$GNOSTIC_PK_RUNTIME_BINARY" ]]; then
+        echo "Could not locate gnostic-pk-runtime at $GNOSTIC_PK_RUNTIME_BINARY; diagnostics: $setup_log" >&2
+        exit 1
+    fi
 fi
 
 for ((iteration = 1; iteration <= repeat_count; iteration++)); do

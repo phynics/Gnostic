@@ -150,7 +150,7 @@ fi
 run_container() {
     "$runtime" run --rm --name "$container_name" $runtime_userns --user "$host_uid:$host_gid" \
         -e HOME=/tmp -e "GNOSTIC_HOST_UID=$host_uid" -e "GNOSTIC_HOST_GID=$host_gid" \
-        -e GNOSTIC_BUILD_REVISION -e BUILD_CONFIGURATION -e SWIFT_FLAGS -e FILTER -e N -e TEST_TIMEOUT \
+        -e GNOSTIC_BUILD_REVISION -e BUILD_CONFIGURATION -e SWIFT_FLAGS -e FILTER -e N -e TEST_TIMEOUT -e TEST_SETUP \
         -v "$root_dir:$workdir" \
         -v "$build_dir:$workdir/.build" \
         -v "$spm_cache_dir:$workdir/.swiftpm-cache" \
