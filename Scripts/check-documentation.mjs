@@ -267,6 +267,8 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
     if (!isISODate(entry.reviewBy)) failures.push(`${prefix}.reviewBy must be an ISO date (YYYY-MM-DD)`);
     if (!Array.isArray(entry.targets)) {
       failures.push(`${prefix}.targets must be an array`);
+    } else if (entry.status === "archived" && entry.targets.length > 0) {
+      failures.push(`${prefix}.targets must be empty for archived status`);
     } else {
       for (const target of entry.targets) {
         if (typeof target !== "string" || target.trim() === "") failures.push(`${prefix}.targets entries must be non-empty strings`);
@@ -883,15 +885,46 @@ async function selfTest() {
     // A resolver that cannot reach GitHub must not fail the check; only a
     // confirmed closed owner does.
     assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "unknown" }), { checked: REQUIRED_FILES.length, failures: [] });
-    // An archived entry may be owned by a closed issue, so the active-entry
-    // rule must not fire there.
+    // An archived entry may be owned by a closed issue (with empty targets),
+    // so the active-entry rule must not fire there.
     writeFixture(root);
     {
       const document = fixtureRegistry();
-      document.modules[0].status = "archived";
+      document.modules.push({
+        ...document.modules[0],
+        id: "GNO-MOD-ARCHIVED",
+        name: "Archived module",
+        status: "archived",
+        runnable: false,
+        targets: [],
+        owningIssue: "https://github.com/phynics/Gnostic/issues/999",
+      });
       writeFileSync(registryFile, JSON.stringify(document));
-      assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "closed" }), { checked: REQUIRED_FILES.length, failures: [] });
+      assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "open" }), { checked: REQUIRED_FILES.length, failures: [] });
+      assert.deepEqual(
+        await checkRepository({
+          root,
+          ...options,
+          issueState: async (url) => (url === document.modules[1].owningIssue ? "closed" : "open"),
+        }),
+        { checked: REQUIRED_FILES.length, failures: [] }
+      );
     }
+    // An archived entry must keep an empty targets array.
+    writeFixture(root);
+    await expectFailure(root, options, () => {
+      const document = fixtureRegistry();
+      document.modules.push({
+        ...document.modules[0],
+        id: "GNO-MOD-ARCHIVED",
+        name: "Archived module",
+        status: "archived",
+        runnable: false,
+        targets: ["GnosticRLM"],
+        owningIssue: "https://github.com/phynics/Gnostic/issues/999",
+      });
+      writeFileSync(registryFile, JSON.stringify(document));
+    }, "targets must be empty for archived status");
 
     writeFixture(root);
     await assert.rejects(
