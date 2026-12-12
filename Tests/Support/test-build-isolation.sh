@@ -365,6 +365,7 @@ test_acp_agent_fixture_gates_npm_ci_on_lockfile() {
     bin="$fixture_dir/acp-fixture-bin"
     npm_log="$fixture_dir/acp-fixture-npm.log"
     mkdir -p "$work/Tests/Fixtures/ACPAgent" "$bin"
+    printf '%s\n' '{"dependencies":{"@agentclientprotocol/sdk":"2.0.0"}}' > "$work/Tests/Fixtures/ACPAgent/package.json"
     cat > "$work/Tests/Fixtures/ACPAgent/package-lock.json" <<'JSON'
 {
   "name": "gnostic-acp-agent-fixture",
@@ -391,7 +392,12 @@ node - Tests/Fixtures/ACPAgent/package-lock.json Tests/Fixtures/ACPAgent/node_mo
 const fs = require("node:fs");
 const [src, dst] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(src, "utf8"));
-if (data.packages) delete data.packages[""];
+delete data.packages[""];
+for (const [path, metadata] of Object.entries(data.packages)) {
+  const folder = `Tests/Fixtures/ACPAgent/${path}`;
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(`${folder}/package.json`, JSON.stringify({ version: metadata.version }));
+}
 fs.writeFileSync(dst, JSON.stringify(data, null, 2));
 NODE
 NPM
@@ -407,6 +413,7 @@ NPM
     assert_status 0 "$run_status" "matching lockfile skips ensure-acp-agent-fixture"
     [ "$(wc -l < "$npm_log" | tr -d ' ')" = 1 ] || fail "matching lockfile skips npm ci"
 
+    printf '%s\n' '{"dependencies":{"@agentclientprotocol/sdk":"2.0.1"}}' > "$work/Tests/Fixtures/ACPAgent/package.json"
     sed 's/2\.0\.0/2.0.1/g' "$work/Tests/Fixtures/ACPAgent/package-lock.json" > "$work/Tests/Fixtures/ACPAgent/package-lock.json.tmp"
     mv "$work/Tests/Fixtures/ACPAgent/package-lock.json.tmp" "$work/Tests/Fixtures/ACPAgent/package-lock.json"
 
@@ -414,6 +421,17 @@ NPM
         bash -c 'cd "$1" && "$2"' sh "$work" "$ensure_script"
     assert_status 0 "$run_status" "changed lockfile re-runs ensure-acp-agent-fixture"
     [ "$(wc -l < "$npm_log" | tr -d ' ')" = 2 ] || fail "changed lockfile re-runs npm ci"
+
+    mv "$work/Tests/Fixtures/ACPAgent/node_modules/@agentclientprotocol/sdk" "$work/missing-sdk"
+    run_capture "$fixture_dir/acp-fixture-4.log" env PATH="$bin:$PATH" FAKE_NPM_LOG="$npm_log" \
+        bash -c 'cd "$1" && "$2"' sh "$work" "$ensure_script"
+    assert_status 0 "$run_status" "missing SDK is reinstalled"
+    [ "$(wc -l < "$npm_log" | tr -d ' ')" = 3 ] || fail "matching lockfile with missing SDK re-runs npm ci"
+
+    printf '%s\n' '{"dependencies":{"@agentclientprotocol/sdk":"2.0.2"}}' > "$work/Tests/Fixtures/ACPAgent/package.json"
+    run_capture "$fixture_dir/acp-fixture-5.log" env PATH="$bin:$PATH" FAKE_NPM_LOG="$npm_log" \
+        bash -c 'cd "$1" && "$2"' sh "$work" "$ensure_script"
+    [ "$(wc -l < "$npm_log" | tr -d ' ')" = 4 ] || fail "manifest drift re-runs npm ci"
 }
 
 test_build_paths_use_stable_canonical_worktree_ids

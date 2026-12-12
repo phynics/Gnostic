@@ -50,7 +50,7 @@ Runtime owns its model and provider selection:
 gnostic config backend set <ASCENDANT_UUID> command /path/to/acp-runtime
 gnostic config backend set <ASCENDANT_UUID> args '["--stdio"]'
 gnostic config validate
-gnostic serve
+GNOSTIC_STATE_HOME=~/.local/state/gnostic gnostic serve
 ```
 
 Use `--host`, `--port`, and `--namespace` for one serve process without
@@ -296,12 +296,15 @@ let replay = try await turns.replay(
 
 Every call resolves the addressed Timeline from the catalog and requires its
 operating Runtime instance to be advertised by the same provider; pass `providerID` to pin the serve
-explicitly. A stable `clientTurnID` names the Turn so the serve retains its
-updates: `replay` re-reads them, and `updates` streams them. Omitting it leaves
-the Turn unnamed and unreplayable. `replay` does not re-run the Turn, but a
-second `run` with the same `clientTurnID` does start another Turn. There is no
-`turn.cancel` wire operation: cancelling the surrounding Swift `Task`
-stops only the local wait, not a Turn the serve already started.
+explicitly. A stable `clientTurnID` names the Turn so the serve deduplicates
+retries and retains its updates: `replay` re-reads them, `updates` streams
+them, and a retry of `run` with the same `clientTurnID` and message attaches to
+or replays the existing Turn instead of starting a second one (a different
+message fails with a conflict). Omitting `clientTurnID` leaves the Turn unnamed
+and non-idempotent. Cancelling the surrounding Swift `Task` stops only the
+local wait; call `turns.cancel(timelineID:clientTurnID:providerID:)` to send
+an explicit `me.atkn.gnostic.turn.cancel` request to the owning Node. See
+[Observe a Turn and reconnect](Documentation/Compatibility/0.5.0.md#observe-a-turn-and-reconnect).
 
 ## Attach and invoke Workspaces from a consumer
 
@@ -407,8 +410,11 @@ See the [Runtime integration guide](Documentation/Extending/ascendant-backends.m
 for configuring an independent ACP Runtime.
 
 Start the client process with `gnostic acp --config <manifest>` for the
-configured broker or router. To discover profiles for
-[pi-acp-client](https://github.com/phynics/pi-acp-client), run:
+configured broker or router. For compatibility with
+[pi-acp-client](https://github.com/phynics/pi-acp-client), you can emit
+runtime-targeted profile descriptors (the `profiles` helper is deprecated
+vocabulary under ADR 0020 O7 and kept for compatibility while clients target
+Runtime instances):
 
 ```sh
 gnostic acp profiles --json
@@ -512,13 +518,15 @@ and model context remain Runtime-owned.
 
 ### Run the RLM scenario live stages
 
-The #354 pilot (Stage 2) and full matrix (Stage 3) call a real provider and
-cost money. `gnostic experiment rlm-scenario` runs them using the provider,
-models, and key of a configured Positronic Ascendant. It is a thin consumer of
-the experiment kit: the round runner, artifact resume, metering, scoring rule,
-and spend guard come from `GnosticKit`, and only the corpus snapshot, worker
-preflight, and pinned-image gate are RLM-specific. Run it through the
-container so each run records the pinned image:
+The #354 pilot (Stage 2) and full matrix (Stage 3) live stages are unavailable
+in v0.5 after #611 retired the in-process `positronic` model loop (ADR 0021);
+the historical command shape and artifact-resume behavior are preserved here
+for reference until the experiment migrates to an independent ACP Runtime
+(#614, #615). The round runner, artifact resume, metering, scoring rule, and
+spend guard live in `GnosticKit`, and only the corpus snapshot, worker
+preflight, and pinned-image gate are RLM-specific. When re-enabled through a
+supported Runtime, run through the container so each run records the pinned
+image:
 
 ```sh
 make scenario-live CONFIG=path/to/manifest.json ARGS="--stage pilot --ascendant <uuid>"
@@ -571,10 +579,10 @@ Install it on `PATH`:
 ln -s "$PWD/Scripts/gnostic-container.sh" ~/.local/bin/gnostic
 ```
 
-The wrapper matches the build cache that `make build` uses, so the main
-checkout and every worktree share one build. Set `GNOSTIC_BUILD_ROOT` to pin a
-different build, `GNOSTIC_IMAGE` to select the image, and `CONTAINER_RUNTIME`
-to select `podman` or `docker`.
+The wrapper resolves the per-worktree build directory that `make build` uses
+(keyed by canonical worktree path via `Scripts/gnostic-build-path.sh`). Set
+`GNOSTIC_BUILD_ROOT` to override the build root, `GNOSTIC_IMAGE` to select the
+image, and `CONTAINER_RUNTIME` to select `podman` or `docker`.
 
 Run `gnostic --wrapper-info` to print the wrapper path, the repository root,
 the build root, the binary path, the build revision, and the checkout
