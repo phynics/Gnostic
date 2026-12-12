@@ -94,6 +94,11 @@ export function decideNextStatus({ trigger, currentOptionId = null, issueState =
   }
 }
 
+function isEligiblePullRequest(pr, repository, defaultBranch) {
+  return pr?.state === "OPEN" && !pr.isDraft && pr.baseRefName === defaultBranch &&
+    pr.headRepository?.nameWithOwner?.toLowerCase() === repository.toLowerCase();
+}
+
 export function createGitHubClient({ projectToken, repoReadToken = projectToken, fetchImpl = fetch } = {}) {
   const graphql = async (query, variables, token = projectToken) => {
     const response = await fetchImpl("https://api.github.com/graphql", {
@@ -176,8 +181,7 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
         );
         const repo = data?.repository;
         const pr = repo?.pullRequest;
-        if (pr?.state !== "OPEN" || pr.isDraft || pr.baseRefName !== repo.defaultBranchRef?.name ||
-            pr.headRepository?.nameWithOwner?.toLowerCase() !== repository.toLowerCase()) return null;
+        if (!isEligiblePullRequest(pr, repository, repo?.defaultBranchRef?.name)) return null;
         const links = pr.closingIssuesReferences;
         for (const issue of links.nodes) {
           if (issue?.repository?.nameWithOwner?.toLowerCase() === repository.toLowerCase()) issues.push(issue.number);
@@ -185,6 +189,36 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
         cursor = links.pageInfo.hasNextPage ? links.pageInfo.endCursor : null;
       } while (cursor);
       return [...new Set(issues)];
+    },
+
+    async hasEligiblePullRequest({ repository, issueNumber }) {
+      const [owner, name] = repository.split("/");
+      let cursor = null;
+      do {
+        const data = await graphql(
+          `
+            query RoadmapIssuePullRequests($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                defaultBranchRef { name }
+                issue(number: $number) {
+                  closedByPullRequestsReferences(first: 100, after: $cursor) {
+                    nodes { state isDraft baseRefName headRepository { nameWithOwner } }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                }
+              }
+            }
+          `,
+          { owner, name, number: issueNumber, cursor },
+          repoReadToken
+        );
+        const repo = data?.repository;
+        const links = repo?.issue?.closedByPullRequestsReferences;
+        if (!links) return false;
+        if (links.nodes.some((pr) => isEligiblePullRequest(pr, repository, repo.defaultBranchRef?.name))) return true;
+        cursor = links.pageInfo.hasNextPage ? links.pageInfo.endCursor : null;
+      } while (cursor);
+      return false;
     },
 
     async ensureProjectItem({ contentId }) {
@@ -249,9 +283,9 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
   };
 }
 
-async function applyTransition({ client, issueNumber, contentId, issueState, trigger, log }) {
+async function applyTransition({ client, repository, issueNumber, contentId, issueState, trigger, log }) {
   const item = await client.ensureProjectItem({ contentId });
-  const decision = decideNextStatus({
+  let decision = decideNextStatus({
     trigger,
     currentOptionId: item.currentOptionId,
     issueState,
@@ -262,6 +296,12 @@ async function applyTransition({ client, issueNumber, contentId, issueState, tri
       `[roadmap-sync] #${issueNumber}: no-op (${decision.reason}; current=${item.currentStatusName ?? "none"})`
     );
     return { issueNumber, changed: false, status: item.currentStatusName ?? null, reason: decision.reason };
+  }
+
+  if (trigger === "issue_reopened" &&
+      await client.hasEligiblePullRequest({ repository, issueNumber })) {
+    // A PR run may already have declined to move the still-Done card.
+    decision = { nextStatusName: "In review", reason: "issue reopened with a linked PR ready for review" };
   }
 
   const optionId = ROADMAP_STATUS_OPTIONS[decision.nextStatusName];
@@ -334,6 +374,7 @@ export async function syncRoadmapEvent({
     }
     const result = await applyTransition({
       client,
+      repository: resolvedRepository,
       issueNumber: issue.number,
       contentId: issue.nodeId,
       issueState: issue.state,
@@ -382,6 +423,7 @@ export async function syncRoadmapEvent({
       }
       const result = await applyTransition({
         client,
+        repository: resolvedRepository,
         issueNumber: issue.number,
         contentId: issue.nodeId,
         issueState: issue.state,
@@ -415,6 +457,9 @@ function createFakeBoard({ initialItems = {}, issues = {}, pullRequests = {} } =
     async getPullRequestIssueNumbers({ pullRequestNumber }) {
       return pullRequests[pullRequestNumber] ?? null;
     },
+    async hasEligiblePullRequest({ issueNumber }) {
+      return Object.values(pullRequests).some((links) => links.includes(issueNumber));
+    },
     async ensureProjectItem({ contentId }) {
       let entry = items.get(contentId);
       if (!entry) {
@@ -440,7 +485,7 @@ function createFakeBoard({ initialItems = {}, issues = {}, pullRequests = {} } =
     },
   };
 
-  return { client, items, mutations, issues };
+  return { client, items, mutations, issues, removePullRequest: (number) => delete pullRequests[number] };
 }
 
 export async function selfTest() {
@@ -651,6 +696,25 @@ export async function selfTest() {
 
   // Reopened issue -> Backlog (moves out of Done only on explicit reopen)
   board.issues[100].state = "open";
+  const earlyPr = await syncRoadmapEvent({
+    eventName: "pull_request_target",
+    payload: { action: "opened", pull_request: { number: 500 } },
+    projectToken: "fake-token",
+    clientFactory: factory,
+    log: () => {},
+  });
+  assert.equal(earlyPr.results[0].reason, "never move backwards from Done");
+  assert.equal((await syncRoadmapEvent(reopenEvent)).results[0].status, "In review");
+
+  // An issue with no eligible linked PR still resets to Backlog.
+  board.issues[100].state = "closed";
+  await syncRoadmapEvent({
+    ...reopenEvent,
+    payload: { action: "closed", issue: { number: 100 } },
+  });
+  board.issues[100].state = "open";
+  // Removing the test PR simulates a close between the two issue events.
+  board.removePullRequest(500);
   await syncRoadmapEvent({
     eventName: "issues",
     payload: { action: "reopened", issue: { number: 100, node_id: "I_100", state: "open" } },
