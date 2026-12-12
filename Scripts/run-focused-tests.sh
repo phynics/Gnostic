@@ -44,9 +44,7 @@ if ! pgrep mosquitto >/dev/null 2>&1; then
     run_logged "$setup_log" "$timeout_seconds" mosquitto -c /etc/mosquitto/gnostic.conf -d || exit $?
 fi
 
-run_logged "$setup_log" "$timeout_seconds" npm ci --prefix Tests/Fixtures/OfficialACPClient --cache .build/npm-cache || exit $?
-run_logged "$setup_log" "$timeout_seconds" npm ci --legacy-peer-deps --prefix Tests/Fixtures/PiACPClient --cache .build/npm-cache || exit $?
-run_logged "$setup_log" "$timeout_seconds" npm ci --prefix Tests/Fixtures/ACPAgent --cache .build/npm-cache || exit $?
+run_logged "$setup_log" "$timeout_seconds" "$(dirname -- "${BASH_SOURCE[0]}")/ensure-acp-agent-fixture.sh" || exit $?
 run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic || exit $?
 run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic-pk-runtime || exit $?
 
@@ -74,8 +72,6 @@ if [[ ! -x "$GNOSTIC_PK_RUNTIME_BINARY" ]]; then
     echo "Could not locate gnostic-pk-runtime at $GNOSTIC_PK_RUNTIME_BINARY; diagnostics: $setup_log" >&2
     exit 1
 fi
-export GNOSTIC_ACP_OFFICIAL_CLIENT=/workspace/Tests/Fixtures/OfficialACPClient/lifecycle.mjs
-export GNOSTIC_PI_ACP_CLIENT_FIXTURE=/workspace/Tests/Fixtures/PiACPClient/lifecycle.mjs
 
 for ((iteration = 1; iteration <= repeat_count; iteration++)); do
     log_path=".testing/focused-${safe_filter}-${iteration}.log"

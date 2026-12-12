@@ -120,9 +120,7 @@ if (( broker_ready == 0 )); then
     exit 1
 fi
 
-npm ci --prefix Tests/Fixtures/OfficialACPClient --cache .build/npm-cache
-npm ci --legacy-peer-deps --prefix Tests/Fixtures/PiACPClient --cache .build/npm-cache
-npm ci --prefix Tests/Fixtures/ACPAgent --cache .build/npm-cache
+bash Scripts/ensure-acp-agent-fixture.sh
 
 # The RLM suites in the full run need the Guile and Chibi executors, which the
 # Linux container bakes in.
@@ -150,8 +148,6 @@ swift build "${build_flags[@]}" --build-tests
 debug_bin_dir=$(swift build "${build_flags[@]}" --show-bin-path)
 
 export GNOSTIC_ACP_AGENT_FIXTURE="$repo_root/Tests/Fixtures/ACPAgent/agent.mjs"
-export GNOSTIC_ACP_OFFICIAL_CLIENT="$repo_root/Tests/Fixtures/OfficialACPClient/lifecycle.mjs"
-export GNOSTIC_PI_ACP_CLIENT_FIXTURE="$repo_root/Tests/Fixtures/PiACPClient/lifecycle.mjs"
 
 # Prints the descendants of a process, children first.
 descendants() {

@@ -88,8 +88,6 @@ trap 'exit 143' TERM
 repair_legacy_ownership=0
 for relative_path in \
     Tests/Fixtures/ACPAgent/node_modules \
-    Tests/Fixtures/OfficialACPClient/node_modules \
-    Tests/Fixtures/PiACPClient/node_modules \
     .testing; do
     absolute_path="$root_dir/$relative_path"
     [ -e "$absolute_path" ] || continue
@@ -137,8 +135,6 @@ if [ "$repair_supported" = 1 ] && [ "$needs_repair" = 1 ]; then
         sh -c 'owner=$1; shift; for path do [ ! -e "$path" ] || chown -R "$owner" "$path"; done' \
         sh "$host_uid:$host_gid" \
         /workspace/Tests/Fixtures/ACPAgent/node_modules \
-        /workspace/Tests/Fixtures/OfficialACPClient/node_modules \
-        /workspace/Tests/Fixtures/PiACPClient/node_modules \
         /workspace/.testing \
         $repair_external_targets || ownership_status=$?
     if [ "$ownership_status" -ne 0 ]; then
