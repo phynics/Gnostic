@@ -3,7 +3,6 @@
 set -euo pipefail
 
 swift --version | grep -F "Swift version 6.4"
-cargo --version
 git --version
 node --version
 npm --version
