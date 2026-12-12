@@ -27,6 +27,7 @@ ACP_TEST_FILTER ?= GnosticACPAscendantTests
 FILTER ?=
 N ?= 5
 TEST_TIMEOUT ?= 3600
+TEST_SETUP ?= integration
 
 DEV_BROKER_PORT ?= 1884
 DEV_STACK_ENV = CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" GNOSTIC_IMAGE="$(IMAGE)" GNOSTIC_BUILD_ROOT="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" DEV_BROKER_PORT="$(DEV_BROKER_PORT)"
@@ -67,19 +68,18 @@ node-image-products: require-package require-build-configuration image
 	@$(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e GNOSTIC_NODE_IMAGE_STAGE" ./.devcontainer/run.sh bash /workspace/nix/stage-node-products.sh $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)
 
 test: build
-	@mkdir -p .testing
-	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'set -e; pgrep mosquitto >/dev/null 2>&1 || mosquitto -c /etc/mosquitto/gnostic.conf -d; /workspace/Scripts/ensure-acp-agent-fixture.sh; bin=$$(cat .build/gnostic-bin-path); test -x "$$bin" || { echo "Could not locate built gnostic executable at $$bin" >&2; exit 1; }; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-pk-runtime; runtime_bin=$$(swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-pk-runtime --show-bin-path)/gnostic-pk-runtime; test -x "$$runtime_bin" || { echo "Could not locate gnostic-pk-runtime at $$runtime_bin" >&2; exit 1; }; GNOSTIC_PK_RUNTIME_BINARY="$$runtime_bin" GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs GNOSTIC_SERVE_BINARY="$$bin" GNOSTIC_CLI_BINARY="$$bin" GNOSTIC_ACP_BINARY="$$bin" swift test $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --no-parallel | tee .testing/swift-test.log; grep -Eq "Test run with [1-9][0-9]* tests" .testing/swift-test.log'
+	@SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-swift-test-suite.sh
 
 test-one: require-package require-build-configuration require-filter require-test-timeout image
-	@FILTER="$(FILTER)" N=1 TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
+	@FILTER="$(FILTER)" N=1 TEST_TIMEOUT="$(TEST_TIMEOUT)" TEST_SETUP="$(TEST_SETUP)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
 
 test-one-repeat: require-package require-build-configuration require-filter require-repeat-count require-test-timeout image
-	@FILTER="$(FILTER)" N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
+	@FILTER="$(FILTER)" N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" TEST_SETUP="$(TEST_SETUP)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
 
 # Focused two-Node MQTT integration suite; the container runner starts the
 # deterministic broker and the focused test script rejects an empty selection.
 two-node-smoke: require-package require-build-configuration require-repeat-count require-test-timeout image
-	@FILTER=TwoNodeMQTTIntegrationTests N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
+	@FILTER=TwoNodeMQTTIntegrationTests N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" TEST_SETUP=integration SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
 
 zenoh-smoke: require-package require-build-configuration image
 	@set -eu; mkdir -p .testing; run_dir=$$(mktemp -d .testing/zenoh-smoke.XXXXXXXX); \
