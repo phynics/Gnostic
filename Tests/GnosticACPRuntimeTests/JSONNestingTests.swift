@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-@testable import GnosticACPAscendant
+@testable import GnosticACPRuntime
 import Testing
 
 @Suite("JSON nesting scan")
