@@ -93,11 +93,13 @@ After a change, start with the narrowest focused tests. For example:
 ```sh
 make test-one FILTER='GnosticSomeTests'
 make test-one-repeat FILTER='GnosticSomeTests' N=5
+make test-one FILTER='RLMDigestTests' TEST_SETUP=unit
 ```
 
 Focused runs preserve warnings-as-errors, run serially, fail when the filter
-selects no tests, and write diagnostics to `.testing/focused-*.log`. Follow
-focused tests with the applicable full gate and smoke checks before review:
+selects no tests, and write diagnostics to `.testing/focused-*.log`. Set `TEST_SETUP=unit` only for filters that require no broker, ACP fixture,
+or executable paths. The default setup remains available for all filters.
+Follow focused tests with the applicable full gate and smoke checks before review:
 
 ```sh
 make verify
