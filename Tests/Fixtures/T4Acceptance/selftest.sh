@@ -161,12 +161,18 @@ check "a reused PID is never signalled, and the record is cleared and reported" 
 	t4env zone
 	. "$t4sh"
 	sleep 60 & live=$!
+	trap 'kill "$live" 2> /dev/null; wait "$live" 2> /dev/null' EXIT
+	# Wait for exec so ps records the command that will be checked below.
+	for _ in $(seq 1 50); do
+		[ "$(ps -ww -o command= -p "$live")" = 'sleep 60' ] && break
+		sleep 0.02
+	done
+	[ "$(ps -ww -o command= -p "$live")" = 'sleep 60' ] || exit 1
 	echo "$live" > "$T4_WORK/pids/b"
 	TZ=UTC LC_ALL=C _t4_record b "$live"
 	TZ=Asia/Tokyo _t4_owned b; first=$?
 	TZ=America/New_York LC_ALL=POSIX _t4_owned b; second=$?
 	kept=$(cat "$T4_WORK/pids/b" 2> /dev/null)
-	kill "$live" 2> /dev/null
 	[ "$first" = 0 ] && [ "$second" = 0 ] && [ "$kept" = "$live" ]
 ) && ok=0 || ok=1
 check "a recorded process keeps its identity in another time zone or locale" test "$ok" = 0

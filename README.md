@@ -451,12 +451,14 @@ make harness-test
 make container-smoke
 ```
 
-`make verify` runs the documentation check and Swift test suite. The smoke
-targets exercise the standalone runner, ACP clients, and container setup.
-`make harness-test` runs the container command harness on the host with fake
-runtimes. It covers `.devcontainer/run.sh`, the smoke delegation, the
-missing-manifest guard, the dev-stack argument handling, the worktree build
-root, and the host container wrapper, without building anything.
+`make verify` runs the host harness, documentation and public API checks,
+and the Swift test suite. The harness uses fake container runtimes and covers
+build locking, worktree isolation, smoke delegation, and T4 acceptance helpers.
+Run it separately with `make harness-test`. On Linux, the host harness needs
+Node.js and `flock`. `nix run .#verify` supplies both.
+
+The smoke targets exercise the standalone runner, ACP clients, and container
+setup.
 
 ### Reproduce a flaky subprocess test
 

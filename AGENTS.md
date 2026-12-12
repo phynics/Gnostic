@@ -2,6 +2,8 @@
 
 GitHub Issues and the `Gnostic Roadmap` project are the planning record. Keep
 issue, checklist, dependency, pull request, and Roadmap state aligned.
+Use Roadmap fields for status and priority. Use native issue links for
+parents and dependencies. Record rationale and evidence in issue prose.
 
 Use [`CONTEXT.md`](CONTEXT.md) for domain terms. Read the
 [`architecture index`](Documentation/Architecture/README.md) before changing a
@@ -93,11 +95,13 @@ After a change, start with the narrowest focused tests. For example:
 ```sh
 make test-one FILTER='GnosticSomeTests'
 make test-one-repeat FILTER='GnosticSomeTests' N=5
+make test-one FILTER='RLMDigestTests' TEST_SETUP=unit
 ```
 
 Focused runs preserve warnings-as-errors, run serially, fail when the filter
-selects no tests, and write diagnostics to `.testing/focused-*.log`. Follow
-focused tests with the applicable full gate and smoke checks before review:
+selects no tests, and write diagnostics to `.testing/focused-*.log`. Set `TEST_SETUP=unit` only for filters that require no broker, ACP fixture,
+or executable paths. The default setup remains available for all filters.
+Follow focused tests with the applicable full gate and smoke checks before review:
 
 ```sh
 make verify
@@ -132,6 +136,10 @@ in [`exceptions.json`](Documentation/Architecture/exceptions.json). Require
 independent review for each exception.
 
 ## Review and finish
+
+The review scope check flags paths that require independent review. Apply the
+criteria below to the full diff and record the review and owner approval in the
+owning issue when required.
 
 Review is risk-based. A pull request is **review-required** when it changes
 any of these:
