@@ -120,6 +120,9 @@ transitional allowance GNO-EXC-0002 was removed with #611.
 
 Archived entries may name a closed owning issue: that is the expected terminal
 state, and the entry records the review decision rather than active ownership.
+An archived entry keeps an empty `targets` array and retains its historical
+`reviewBy` date; `make docs-check` validates that `reviewBy` is a valid ISO
+date without treating it as an active review deadline.
 
 ## Architecture exceptions
 

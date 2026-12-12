@@ -86,7 +86,7 @@ const chibi = (suite, test) => `GnosticRLMChibiTests.${suite}/${test}()`;
 const parity = (test) => `GnosticRLMWorkerParityTests.RLMWorkerWireParityTests/${test}()`;
 
 // Linux guarantees are the #353 containment matrix in
-// Experiments/ChibiRLMWorker/README.md. M13 is satisfied when each is proven on
+// Documentation/Experiments/chibi-rlm-worker.md. M13 is satisfied when each is proven on
 // macOS or recorded as a bounded gap (manifest §4).
 const containment = [
   {

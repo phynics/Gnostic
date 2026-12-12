@@ -201,6 +201,17 @@ function packageTargetNames(packageText) {
   return names;
 }
 
+// Non-test targets in Package.swift used for reverse module-registry checks.
+function nonTestPackageTargetNames(packageText) {
+  const names = new Set();
+  const pattern = /\.(?:target|executableTarget)\(\s*name:\s*"([^"]+)"/g;
+  for (const match of packageText.matchAll(pattern)) names.add(match[1]);
+  return names;
+}
+
+const EXPERIMENT_TARGET_PATTERN = /^Gnostic(?:RLM|Atlas|Ouroboros|Akasha|Context|Letta)/;
+const PLATFORM_INFRASTRUCTURE_TARGETS = new Set(["GnosticKit", "GnosticExperimentCLI"]);
+
 // `reviewBy` is a UTC calendar date. Reject anything Date cannot parse as an
 // exact ISO day so a typo cannot silently defer a review forever.
 function isISODate(value) {
@@ -226,7 +237,9 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
     failures.push(`${MODULE_FILE}: modules must be an array`);
     return;
   }
-  const targets = packageTargetNames(readText(root, "Package.swift"));
+  const packageText = readText(root, "Package.swift");
+  const targets = packageTargetNames(packageText);
+  const declaredTargets = new Set();
   const ids = new Set();
   const stateByUrl = new Map();
   for (const [index, entry] of document.modules.entries()) {
@@ -249,13 +262,18 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
       failures.push(`${prefix}.status '${entry.status}' must be one of ${MODULE_STATUSES.join(", ")}`);
     }
     if (typeof entry.runnable !== "boolean") failures.push(`${prefix}.runnable must be a boolean`);
+    // Schema requires a valid ISO calendar date on every entry; archived
+    // entries retain their historical review date without acting as an active deadline.
     if (!isISODate(entry.reviewBy)) failures.push(`${prefix}.reviewBy must be an ISO date (YYYY-MM-DD)`);
     if (!Array.isArray(entry.targets)) {
       failures.push(`${prefix}.targets must be an array`);
+    } else if (entry.status === "archived" && entry.targets.length > 0) {
+      failures.push(`${prefix}.targets must be empty for archived status`);
     } else {
       for (const target of entry.targets) {
         if (typeof target !== "string" || target.trim() === "") failures.push(`${prefix}.targets entries must be non-empty strings`);
         else if (!targets.has(target)) failures.push(`${prefix}.targets names unknown Package.swift target '${target}'`);
+        else declaredTargets.add(target);
       }
     }
     if (entry.owningIssue && typeof entry.owningIssue === "string" && !ISSUE_URL_PATTERN.test(entry.owningIssue)) {
@@ -293,6 +311,18 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
     if (typeof entry.id !== "string" || !entry.runnable) continue;
     if (!Array.isArray(entry.targets) || entry.targets.length === 0) {
       failures.push(`${MODULE_FILE}: runnable entry '${entry.id}' must name at least one isolated package target`);
+    }
+  }
+
+  // Reverse check: every experiment module target in Package.swift must be
+  // declared by an entry in experiments.json so new RLM/experiment targets
+  // cannot bypass registry tracking.
+  for (const target of nonTestPackageTargetNames(packageText)) {
+    if (declaredTargets.has(target) || PLATFORM_INFRASTRUCTURE_TARGETS.has(target)) continue;
+    const block = swiftTargetBlock(packageText, target);
+    const dependsOnKit = block !== null && /"GnosticKit"/.test(block);
+    if (EXPERIMENT_TARGET_PATTERN.test(target) || dependsOnKit) {
+      failures.push(`${MODULE_FILE}: Package.swift target '${target}' is not declared by any module entry`);
     }
   }
 }
@@ -621,7 +651,7 @@ function writeFixture(root) {
       modules: [{
         id: "GNO-MOD-TEST",
         name: "Fixture module",
-        targets: ["GnosticKit"],
+        targets: ["GnosticKit", "GnosticRLM"],
         status: "incubating",
         owningIssue: "https://github.com/phynics/Gnostic/issues/449",
         gateIssues: ["https://github.com/phynics/Gnostic/issues/382"],
@@ -779,6 +809,22 @@ async function selfTest() {
       document.modules[0].targets = [];
       writeFileSync(registryFile, JSON.stringify(document));
     }, "must name at least one isolated package target");
+    writeFixture(root);
+    await expectFailure(root, options, () => {
+      const packageText = readText(root, "Package.swift").replace(
+        '.target(\n            name: "GnosticRLM"\n        ),',
+        '.target(\n            name: "GnosticRLM"\n        ),\n        .target(\n            name: "GnosticRLMExtra"\n        ),'
+      );
+      writeFileSync(join(root, "Package.swift"), packageText);
+    }, "Package.swift target 'GnosticRLMExtra' is not declared by any module entry");
+    writeFixture(root);
+    await expectFailure(root, options, () => {
+      const packageText = readText(root, "Package.swift").replace(
+        '.target(\n            name: "GnosticRLM"\n        ),',
+        '.target(\n            name: "GnosticRLM"\n        ),\n        .target(\n            name: "GnosticNewExperiment",\n            dependencies: [\n                "GnosticKit",\n            ]\n        ),'
+      );
+      writeFileSync(join(root, "Package.swift"), packageText);
+    }, "Package.swift target 'GnosticNewExperiment' is not declared by any module entry");
 
     writeFixture(root);
     // ADR 0013: the kernel stays below the platform kit.
@@ -839,15 +885,46 @@ async function selfTest() {
     // A resolver that cannot reach GitHub must not fail the check; only a
     // confirmed closed owner does.
     assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "unknown" }), { checked: REQUIRED_FILES.length, failures: [] });
-    // An archived entry may be owned by a closed issue, so the active-entry
-    // rule must not fire there.
+    // An archived entry may be owned by a closed issue (with empty targets),
+    // so the active-entry rule must not fire there.
     writeFixture(root);
     {
       const document = fixtureRegistry();
-      document.modules[0].status = "archived";
+      document.modules.push({
+        ...document.modules[0],
+        id: "GNO-MOD-ARCHIVED",
+        name: "Archived module",
+        status: "archived",
+        runnable: false,
+        targets: [],
+        owningIssue: "https://github.com/phynics/Gnostic/issues/999",
+      });
       writeFileSync(registryFile, JSON.stringify(document));
-      assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "closed" }), { checked: REQUIRED_FILES.length, failures: [] });
+      assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "open" }), { checked: REQUIRED_FILES.length, failures: [] });
+      assert.deepEqual(
+        await checkRepository({
+          root,
+          ...options,
+          issueState: async (url) => (url === document.modules[1].owningIssue ? "closed" : "open"),
+        }),
+        { checked: REQUIRED_FILES.length, failures: [] }
+      );
     }
+    // An archived entry must keep an empty targets array.
+    writeFixture(root);
+    await expectFailure(root, options, () => {
+      const document = fixtureRegistry();
+      document.modules.push({
+        ...document.modules[0],
+        id: "GNO-MOD-ARCHIVED",
+        name: "Archived module",
+        status: "archived",
+        runnable: false,
+        targets: ["GnosticRLM"],
+        owningIssue: "https://github.com/phynics/Gnostic/issues/999",
+      });
+      writeFileSync(registryFile, JSON.stringify(document));
+    }, "targets must be empty for archived status");
 
     writeFixture(root);
     await assert.rejects(
