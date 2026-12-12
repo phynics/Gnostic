@@ -8,7 +8,11 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 runtime=${CONTAINER_RUNTIME:-podman}
 image=${GNOSTIC_IMAGE:-gnostic-dev:$("$repo_root/.devcontainer/image-fingerprint.sh" "$repo_root")}
-build_root=${GNOSTIC_BUILD_ROOT:?set GNOSTIC_BUILD_ROOT or run through make dev-up}
+build_root=${GNOSTIC_BUILD_ROOT:-}
+if [ -z "$build_root" ]; then
+    echo "dev-stack: set GNOSTIC_BUILD_ROOT or run through make dev-up" >&2
+    exit 2
+fi
 seed_config=${GNOSTIC_DEV_CONFIG:-$HOME/.gnostic/config.json}
 stack_dir=${GNOSTIC_DEV_STACK_DIR:-$HOME/.gnostic/dev/stack}
 broker=gnostic-dev-broker

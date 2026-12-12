@@ -223,15 +223,18 @@ esac
 RUNTIME
     chmod +x "$runtime"
 
-    env FAKE_IMAGE_LABEL="$fixture_dir/image-label" FAKE_IMAGE_BUILDS="$fixture_dir/image-builds" \
+    env GNOSTIC_DEVCONTAINER=0 \
+        FAKE_IMAGE_LABEL="$fixture_dir/image-label" FAKE_IMAGE_BUILDS="$fixture_dir/image-builds" \
         "$image_script" "$runtime" fixture-image "$context" >"$fixture_dir/image-first.log" 2>&1
-    env FAKE_IMAGE_LABEL="$fixture_dir/image-label" FAKE_IMAGE_BUILDS="$fixture_dir/image-builds" \
+    env GNOSTIC_DEVCONTAINER=0 \
+        FAKE_IMAGE_LABEL="$fixture_dir/image-label" FAKE_IMAGE_BUILDS="$fixture_dir/image-builds" \
         "$image_script" "$runtime" fixture-image "$context" >"$fixture_dir/image-reuse.log" 2>&1
     assert_contains "Reusing unchanged development image" "$fixture_dir/image-reuse.log" "matching image fingerprint is reused"
     [ "$(wc -l < "$fixture_dir/image-builds" | tr -d ' ')" = 1 ] || fail "unchanged image is built once"
 
     printf '\n# system dependency update\n' >> "$context/.devcontainer/Dockerfile"
-    env FAKE_IMAGE_LABEL="$fixture_dir/image-label" FAKE_IMAGE_BUILDS="$fixture_dir/image-builds" \
+    env GNOSTIC_DEVCONTAINER=0 \
+        FAKE_IMAGE_LABEL="$fixture_dir/image-label" FAKE_IMAGE_BUILDS="$fixture_dir/image-builds" \
         "$image_script" "$runtime" fixture-image "$context" >"$fixture_dir/image-invalidated.log" 2>&1
     assert_contains "Building development image" "$fixture_dir/image-invalidated.log" "changed image input invalidates the image"
     [ "$(wc -l < "$fixture_dir/image-builds" | tr -d ' ')" = 2 ] || fail "changed image input triggers a rebuild"
