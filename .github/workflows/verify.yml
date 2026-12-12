@@ -35,13 +35,16 @@ jobs:
           echo "cache-key=gnostic-dev-oci-v1-${RUNNER_OS}-${RUNNER_ARCH}-$fingerprint" >> "$GITHUB_OUTPUT"
       - name: Look up the image archive
         id: image-cache
+        continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
           key: ${{ steps.archive.outputs.cache-key }}
           lookup-only: true
       - name: Build and archive the development image
+        id: build-archive
         if: steps.image-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         env:
           FINGERPRINT: ${{ steps.archive.outputs.fingerprint }}
         run: |
@@ -53,7 +56,8 @@ jobs:
           du -h "$RUNNER_TEMP/gnostic-dev-image.tar.gz"
           df -h "$RUNNER_TEMP"
       - name: Save the image archive
-        if: steps.image-cache.outputs.cache-hit != 'true'
+        if: steps.build-archive.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
@@ -62,6 +66,7 @@ jobs:
   verify:
     name: validation matrix
     needs: dev-image
+    if: ${{ !cancelled() }}
     # Match the Noble development image instead of following OS migrations.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -69,6 +74,8 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Restore the image archive
+        if: needs.dev-image.outputs.cache-key != ''
+        continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
@@ -142,12 +149,15 @@ jobs:
   smoke:
     name: smoke
     needs: dev-image
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
       - name: Restore the image archive
+        if: needs.dev-image.outputs.cache-key != ''
+        continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gnostic-dev-image.tar.gz
