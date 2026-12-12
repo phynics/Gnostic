@@ -4,11 +4,15 @@ import assert from "node:assert/strict";
 import { appendFileSync, readFileSync } from "node:fs";
 
 const reviewPaths = [
-  /^Package\.(swift|resolved)$/,
+  /^(Package\.(swift|resolved)|flake\.lock)$/,
   /^Documentation\/(Architecture|Compatibility\/API)\//,
   /^Sources\/.*\/Persistence\//,
+  /^Sources\/GnosticCore\/Manifest\//,
   /^Sources\/GnosticCore\/Runtime\/AscendantTurn(UpdateStore|Coordinator)\.swift$/,
-  /^Sources\/GnosticACPFrontend\/ACPSessionRegistry\.swift$/,
+  /^Sources\/GnosticACPFrontend\/ACP(SessionRegistry|ProfileCache)\.swift$/,
+  /^Sources\/GnosticCLI\/Config\/(CLIConfigurationStore|ConfigurationMigration)\.swift$/,
+  /^Sources\/GnosticKit\/Experiment(Run|Trace)\.swift$/,
+  /^Sources\/GnosticPositronicRuntime\/RuntimeMain\.swift$/,
 ];
 
 function reviewRequiredPaths(files) {
@@ -49,6 +53,16 @@ if (process.argv[2] === "--self-test") {
     "Package.swift",
     "Sources/GnosticCore/Persistence/TimelineJournal.swift",
   ]);
+  for (const filename of [
+    "Sources/GnosticACPFrontend/ACPProfileCache.swift",
+    "Sources/GnosticCLI/Config/ConfigurationMigration.swift",
+    "Sources/GnosticCore/Manifest/NodeManifest.swift",
+    "Sources/GnosticKit/ExperimentTrace.swift",
+    "Sources/GnosticPositronicRuntime/RuntimeMain.swift",
+    "flake.lock",
+  ]) {
+    assert.deepEqual(reviewRequiredPaths([{ filename }]), [filename]);
+  }
   const response = (paths) => ({ ok: true, json: async () => paths });
   const pages = [
     response(Array.from({ length: 100 }, () => ({ filename: "README.md" }))),
