@@ -1,0 +1,41 @@
+name: roadmap sync
+
+on:
+  issues:
+    types: [opened, closed, reopened]
+  pull_request_target:
+    branches: [main]
+    types: [opened, ready_for_review, reopened, edited]
+
+# Issue and PR events can update the same item. Queue them together and have
+# each run read the latest GitHub state before changing the Roadmap.
+concurrency:
+  group: gnostic-roadmap-sync
+  queue: max
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  sync:
+    name: sync Gnostic Roadmap status
+    if: >-
+      github.repository == 'phynics/Gnostic' &&
+      (github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # For pull_request_target, github.sha is the trusted base commit. Never
+      # check out the PR head or run code derived from the PR payload here.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Sync Roadmap item status
+        env:
+          ROADMAP_PROJECT_TOKEN: ${{ secrets.ROADMAP_PROJECT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node Scripts/roadmap-sync.mjs

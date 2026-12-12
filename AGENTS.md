@@ -162,9 +162,15 @@ Before a review-required pull request merges:
 Any other pull request merges on green required checks. Don't skip review by
 splitting a review-required change into smaller pull requests.
 
-Use `Backlog -> Ready -> In progress -> In review -> Done`. Move the issue to
-`In review` when its pull request opens. Keep its checklist, dependencies, and
-Roadmap item aligned.
+Use `Backlog -> Ready -> In progress -> In review -> Done`. The owner can
+enable `.github/workflows/roadmap-sync.yml` by storing a classic GitHub token
+with the `project` scope as `ROADMAP_PROJECT_TOKEN`. The workflow runs code
+from the default branch. It adds new issues to `Backlog`, resets reopened
+`Done` issues to `Backlog`, and moves closed issues to `Done`. An eligible
+same-repository, non-draft pull request moves its GitHub-linked open issues
+to `In review`. Handle other pull requests and `Ready` or `In progress`
+transitions manually. Continue manual board updates until live rollout is
+verified. Keep each issue's checklist, dependencies, and Roadmap item aligned.
 
 After required checks pass and the pull request merges:
 
@@ -172,7 +178,8 @@ After required checks pass and the pull request merges:
    review-required pull request, also record the reviewer context and the
    finding dispositions.
 2. Update the parent epic checklist, dependencies, and blockers.
-3. Move the issue to `Done` and close it.
+3. Close the issue (which moves its Roadmap item to `Done` once
+   `ROADMAP_PROJECT_TOKEN` is configured, or move it manually otherwise).
 4. Remove the worktree.
 
 Set the epic to `Ready` when no child issue is active. Otherwise, keep it `In
