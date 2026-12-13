@@ -31,6 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Disk space before cache restore
+        run: &disk-space df -B1 --output=target,avail,iavail "$HOME" /var/tmp /tmp "$RUNNER_TEMP"
+
       # The build directory is the expensive part to recreate. The container
       # image is rebuilt by the first `make` target below and then served from
       # the runner's local layer cache for the rest of the job.
@@ -45,11 +48,17 @@ jobs:
             swift-6.4.0-${{ hashFiles('Package.resolved') }}-
             swift-6.4.0-
 
+      - name: Disk space after cache restore
+        run: *disk-space
+
       # Every target below builds the image from .devcontainer/Dockerfile via
       # the Makefile, so CI and local development share one dependency list.
       # Restating the apt packages here would let the two drift.
       - name: make container-smoke
         run: make container-smoke
+
+      - name: Disk space after container startup
+        run: *disk-space
 
       - name: make verify
         env:
@@ -73,6 +82,10 @@ jobs:
       - name: make zenoh-smoke
         run: make zenoh-smoke
 
+      - name: Disk space at job end
+        if: always()
+        run: *disk-space
+
       - name: Upload logs
         if: failure()
         uses: actions/upload-artifact@v7
@@ -92,6 +105,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Disk space before container startup
+        run: *disk-space
+
+      # Keep the restored Swift build tree off disk while Podman stages the
+      # image and creates the first user-mapped container layer (#729).
+      - name: make container-smoke
+        run: make container-smoke
+
+      - name: Disk space after container startup
+        run: *disk-space
+
       - name: Restore SwiftPM and build caches
         uses: actions/cache/restore@v6
         with:
@@ -103,6 +127,9 @@ jobs:
             swift-6.4.0-${{ hashFiles('Package.resolved') }}-
             swift-6.4.0-
 
+      - name: Disk space after cache restore
+        run: *disk-space
+
       # acp-smoke locates the gnostic executable before `swift test` builds
       # it, so a cold or stale cache needs an explicit build first.
       - name: make build
@@ -113,6 +140,10 @@ jobs:
 
       - name: make acp-smoke
         run: make acp-smoke
+
+      - name: Disk space at job end
+        if: always()
+        run: *disk-space
 
       - name: Upload logs
         if: failure()
