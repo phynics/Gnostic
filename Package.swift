@@ -69,7 +69,7 @@ let package = Package(
         .target(
             name: "GnosticHost",
             dependencies: [
-                "GnosticACPAscendant",
+                "GnosticACPRuntime",
                 "GnosticCore",
             ]
         ),
@@ -92,7 +92,7 @@ let package = Package(
             ]
         ),
         .target(
-            name: "GnosticACPAscendant",
+            name: "GnosticACPRuntime",
             dependencies: [
                 "GnosticACPWire",
                 "GnosticCore",
@@ -100,20 +100,20 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "GnosticACPAscendantTests",
+            name: "GnosticACPRuntimeTests",
             dependencies: [
-                "GnosticACPAscendant",
+                "GnosticACPRuntime",
                 "GnosticACPWire",
-                "GnosticAscendantConformance",
+                "GnosticRuntimeConformance",
                 "GnosticCore",
             ]
         ),
         .target(
-            name: "GnosticAscendantConformance",
+            name: "GnosticRuntimeConformance",
             dependencies: [
                 "GnosticCore",
             ],
-            path: "Tests/Support/GnosticAscendantConformance"
+            path: "Tests/Support/GnosticRuntimeConformance"
         ),
         .target(
             name: "GnosticWorkspaceTestSupport",
@@ -196,7 +196,7 @@ let package = Package(
             name: "GnosticCoreTests",
             dependencies: [
                 "GnosticACPWire",
-                "GnosticAscendantConformance",
+                "GnosticRuntimeConformance",
                 "GnosticClient",
                 "GnosticCore",
                 "GnosticWorkspaceTestSupport",
@@ -254,7 +254,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "GnosticACPLiveSmoke",
-            dependencies: ["GnosticACPAscendant", "GnosticCore"]
+            dependencies: ["GnosticACPRuntime", "GnosticCore"]
         ),
         .executableTarget(
             name: "GnosticPositronicRuntime",
@@ -307,7 +307,7 @@ let package = Package(
                 "GnosticACPFrontend",
                 "GnosticACPWire",
                 "GnosticCLI",
-                "GnosticACPAscendant",
+                "GnosticACPRuntime",
                 "GnosticCore",
                 "GnosticClient",
                 "GnosticHost",

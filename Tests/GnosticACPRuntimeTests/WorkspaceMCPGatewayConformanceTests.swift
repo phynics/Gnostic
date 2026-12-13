@@ -4,7 +4,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-@testable import GnosticACPAscendant
+@testable import GnosticACPRuntime
 import GnosticACPWire
 @_spi(RuntimeHost) import GnosticCore
 import GnosticProtocol

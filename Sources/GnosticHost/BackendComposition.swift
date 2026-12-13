@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticACPAscendant
+import GnosticACPRuntime
 @_spi(RuntimeHost) import GnosticCore
 
 /// The composition source for ACP Runtime adapters.

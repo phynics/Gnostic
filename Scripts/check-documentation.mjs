@@ -374,7 +374,7 @@ function validatePlatformKit(root, failures) {
   } else {
     if (!kitTarget.includes('"GnosticCore"')) failures.push("Package.swift: GnosticKit target must depend on GnosticCore");
     if (kitTarget.includes("PositronicKit")) failures.push("Package.swift: GnosticKit must not depend on PositronicKit");
-    for (const target of ["GnosticCLI", "GnosticHost", "GnosticACPAscendant", "GnosticRLM", "GnosticRLMGuile", "GnosticRLMChibi", "GnosticRLMProcessWorker"]) {
+    for (const target of ["GnosticCLI", "GnosticHost", "GnosticACPRuntime", "GnosticRLM", "GnosticRLMGuile", "GnosticRLMChibi", "GnosticRLMProcessWorker"]) {
       if (kitTarget.includes(`"${target}"`)) failures.push(`Package.swift: GnosticKit must not depend on ${target}`);
     }
   }

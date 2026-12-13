@@ -23,7 +23,7 @@ SWIFT_BUILD_SYSTEM_ARGS := --build-system $(SWIFT_BUILD_SYSTEM)
 SWIFT_CONFIGURATION_ARGS := $(if $(filter debug,$(BUILD_CONFIGURATION)),,-c $(BUILD_CONFIGURATION))
 SWIFT_LOCKED_ARGS := $(SWIFT_CACHE_ARGS) --disable-automatic-resolution $(SWIFT_BUILD_SYSTEM_ARGS) $(SWIFT_CONFIGURATION_ARGS)
 SWIFT_WARNING_ARGS := --quiet -Xswiftc -warnings-as-errors
-ACP_TEST_FILTER ?= GnosticACPAscendantTests
+ACP_TEST_FILTER ?= GnosticACPRuntimeTests
 FILTER ?=
 N ?= 5
 TEST_TIMEOUT ?= 3600
@@ -148,7 +148,7 @@ api-update: require-package require-build-configuration image
 
 acp-backend-test: require-package require-build-configuration image
 	@mkdir -p .testing
-	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'set -e; /workspace/Scripts/ensure-acp-agent-fixture.sh; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic; swift build $(SWIFT_LOCKED_ARGS) --build-tests; GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs timeout --signal=TERM --kill-after=5s 120s swift test $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --skip-build --filter "$(ACP_TEST_FILTER)" | tee .testing/acp-backend-tests.log; grep -Eq "Test run with [1-9][0-9]* tests?" .testing/acp-backend-tests.log'
+	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'set -e; pgrep mosquitto >/dev/null 2>&1 || mosquitto -c /etc/mosquitto/gnostic.conf -d; /workspace/Scripts/ensure-acp-agent-fixture.sh; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic; swift build $(SWIFT_LOCKED_ARGS) --build-tests; GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs timeout --signal=TERM --kill-after=5s 120s swift test $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --skip-build --filter "$(ACP_TEST_FILTER)" | tee .testing/acp-backend-tests.log; grep -Eq "Test run with [1-9][0-9]* tests?" .testing/acp-backend-tests.log'
 
 # Explicit operator action only. This live path is deliberately not a dependency of verify or CI.
 ACP_LIVE_AGENT ?=
