@@ -148,6 +148,7 @@ struct NodeAssembly {
         var leases: [UUID: UUID] = [:]
         var instances: [UUID: any AscendantBackend] = [:]
         var health: [UUID: GnosticRuntimeInstanceHealth] = [:]
+        var collisions: [UUID: AscendantBackendLifecycleFailure] = [:]
         var attachmentCapabilities: [(ascendantID: UUID, lease: UUID, capability: BackendWorkspaceAttachmentCapability)] = []
         var timelineStoreCapabilities: [UUID: any AscendantBackendOptionalCapability] = [:]
 
@@ -222,7 +223,20 @@ struct NodeAssembly {
                 try instance.validateConfiguration()
                 health[ascendant.id] = .healthy
                 identities.append(instance.identity)
-                operatedTimelines += try await instance.operatedTimelines()
+                do {
+                    operatedTimelines += try await instance.operatedTimelines()
+                } catch let AscendantBackendError.lifecycleUnusable(failure)
+                    where failure.code == AscendantBackendLifecycleFailure.sessionCollisionCode {
+                    // Keep the Node-owned projections for diagnostics and reconstruction.
+                    // Never trust a partial list from a Runtime with ambiguous routing.
+                    logger.error("\(failure.message)")
+                    collisions[ascendant.id] = failure
+                    let projections = AscendantTimelineRegistry.configuredProjections(
+                        ascendantID: ascendant.id, privateTimelineID: ascendant.defaultTimelineID,
+                        configured: timelineConfigurations
+                    )
+                    operatedTimelines += timelineConfigurations.compactMap { projections[$0.id] }
+                }
             }
             if let timelineJournals {
                 for timeline in operatedTimelines {
@@ -267,6 +281,11 @@ struct NodeAssembly {
                 backendHealth: health,
                 backendLeases: leases
             )
+            for (id, failure) in collisions {
+                if let instance = instances[id] {
+                    await supervisor.markLifecycleFailure(id, backend: instance, failure: failure)
+                }
+            }
             return BackendProducts(
                 registry: registry,
                 supervisor: supervisor,

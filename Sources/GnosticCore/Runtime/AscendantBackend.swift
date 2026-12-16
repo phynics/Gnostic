@@ -488,6 +488,9 @@ public struct AscendantBackendTerminalFailure: Error, Codable, Sendable, Equatab
 /// Explicitly means that the backend can no longer serve its bound Ascendant.
 /// Ordinary model/provider/tool/cancellation failures must not use this case.
 public struct AscendantBackendLifecycleFailure: Error, Codable, Sendable, Equatable, LocalizedError {
+    /// A Session cannot safely be routed once two Timelines claim its ID.
+    package static let sessionCollisionCode = "sessionIdentityCollision"
+
     /// A stable, low-cardinality failure code.
     public let code: String
     /// A client-safe failure description.

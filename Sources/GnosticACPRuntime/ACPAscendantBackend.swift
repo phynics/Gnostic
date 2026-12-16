@@ -73,6 +73,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionStartedAt: [UUID: Date]
     private var activeSessionIDs: Set<UUID> = []
     private var journalSessionBindingsRestored = false
+    private var recoveredCollision: AscendantBackendError?
     private let sessionMapURL: URL
     private var workspaceGateways: [UUID: WorkspaceMCPGateway] = [:]
 
@@ -181,7 +182,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         var timelineIDsBySessionID: [String: UUID] = [:]
         for (timelineID, session) in recoveredSessions where configuredTimelineIDs.contains(timelineID) {
             if let otherTimelineID = timelineIDsBySessionID[session.sessionID], otherTimelineID != timelineID {
-                throw Self.invalidConfiguration("A recovered ACP Session ID belongs to more than one Timeline.")
+                // Report through hydration so the supervisor can retire this instance.
+                recoveredCollision = Self.sessionCollision(ascendant.id, otherTimelineID, timelineID)
+                break
             }
             timelineIDsBySessionID[session.sessionID] = timelineID
         }
@@ -217,7 +220,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 backendVersion: "0.1.16"
             )
         )
-        if sessionIDs.count != recoveredSessions.count {
+        if recoveredCollision == nil, sessionIDs.count != recoveredSessions.count {
             // Runtime-created Timelines are process-scoped; prune their stale ACP sessions without
             // making startup depend on this best-effort cleanup write.
             try? persistSessionMap()
@@ -267,6 +270,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ///
     /// - Returns: The ordered Timeline projections owned by this backend.
     public func operatedTimelines() async throws -> [RuntimeInstanceTimeline] {
+        if let recoveredCollision { throw recoveredCollision }
         do {
             let connection = try await requireConnection()
             let timelineIDs = timelineRegistry.operatedTimelines().map(\.id)
@@ -1168,11 +1172,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         if let existingTimelineID = timelineIDsBySessionID[response.sessionId] ?? bindingTimelineIDsBySessionID[response.sessionId],
            existingTimelineID != timelineID {
-            if sessionCapabilities?.supportsClose == true {
-                _ = try? await connection.closeSession(request: ACPCloseSessionRequest(sessionId: response.sessionId))
-            }
+            // Closing the ambiguous ID could destroy the original Timeline's Session.
             if project.isManagedScratch { try? projectResolver.discard(project) }
-            throw Self.invalidConfiguration("An ACP Session ID cannot serve more than one Timeline.")
+            throw Self.sessionCollision(identity.id, existingTimelineID, timelineID)
         }
         bindingTimelineIDsBySessionID[response.sessionId] = timelineID
         defer {
@@ -1510,7 +1512,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             guard projection.state != .lost else { continue }
             if let otherTimelineID = sessionOwners[projection.sessionID], otherTimelineID != timelineID {
-                throw Self.invalidConfiguration("A journaled ACP Session ID belongs to more than one Timeline.")
+                throw Self.sessionCollision(identity.id, otherTimelineID, timelineID)
             }
             sessionOwners[projection.sessionID] = timelineID
             restored.append((timelineID, projection))
@@ -1840,6 +1842,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             environment[dynamic.member] = value
         }
+    }
+
+    private static func sessionCollision(_ runtime: UUID, _ first: UUID, _ second: UUID) -> AscendantBackendError {
+        .lifecycleUnusable(.init(
+            code: AscendantBackendLifecycleFailure.sessionCollisionCode,
+            message: "Runtime \(runtime) reused an ACP Session ID for Timelines \(first) and \(second)."
+        ))
     }
 
     private static func invalidConfiguration(_ message: String) -> AscendantBackendError {

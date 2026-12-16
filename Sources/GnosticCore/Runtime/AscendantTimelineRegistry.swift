@@ -75,6 +75,15 @@ public final class AscendantTimelineRegistry {
         self.ascendantID = ascendantID
         self.privateTimelineID = privateTimelineID
         self.remote = remote
+        projections = Self.configuredProjections(
+            ascendantID: ascendantID, privateTimelineID: privateTimelineID, configured: configured
+        )
+        order = configured.map(\.id)
+    }
+
+    static func configuredProjections(
+        ascendantID: UUID, privateTimelineID: UUID, configured: [NodeManifest.Timeline]
+    ) -> [UUID: RuntimeInstanceTimeline] {
         let now = Date()
         var projections: [UUID: RuntimeInstanceTimeline] = [:]
         for timeline in configured {
@@ -89,8 +98,7 @@ public final class AscendantTimelineRegistry {
                 updatedAt: now
             )
         }
-        self.projections = projections
-        order = configured.map(\.id)
+        return projections
     }
 
     /// The known Timelines in insertion order.

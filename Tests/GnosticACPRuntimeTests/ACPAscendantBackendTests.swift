@@ -2107,6 +2107,69 @@ struct ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
+    @Test("a reused ACP Session ID quarantines only its Runtime during startup", arguments: [false, true])
+    @MainActor
+    func sessionCollisionIsolatedAtStartup(recovering: Bool) async throws {
+        let bad = try makeTemporaryStateHome()
+        let good = try makeTemporaryStateHome()
+        defer { bad.cleanup(); good.cleanup() }
+        let nodeID = UUID(), badID = UUID(), goodID = UUID()
+        let first = UUID(), second = UUID(), healthy = UUID()
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "collision-\(UUID().uuidString.lowercased())"),
+            node: .init(id: nodeID),
+            ascendants: [
+                .init(id: badID, name: "Reusing", defaultTimelineID: first, backend: .init(
+                    kind: ACPAscendantBackend.kind, settings: try fixtureSettings(stateHome: bad.url, reuseID: true)
+                )),
+                .init(id: goodID, name: "Healthy", defaultTimelineID: healthy, backend: .init(
+                    kind: ACPAscendantBackend.kind, settings: try fixtureSettings(stateHome: good.url)
+                )),
+            ],
+            timelines: [
+                .init(id: first, title: "First", operatingAscendantID: badID),
+                .init(id: second, title: "Second", operatingAscendantID: badID),
+                .init(id: healthy, title: "Healthy", operatingAscendantID: goodID),
+            ]
+        )
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(
+            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
+        ) { ascendant, configuration, services, timelines in
+            try ACPAscendantBackend(
+                ascendant: ascendant, configuration: configuration, services: services, timelines: timelines
+            )
+        }
+        let directory = bad.url.appendingPathComponent("journals")
+        if recovering {
+            let journals = TimelineJournalStore(
+                directoryURL: directory.appendingPathComponent(nodeID.uuidString.lowercased())
+            )
+            let recorder = TimelineJournalRecorder(journals: journals)
+            for id in [first, second] {
+                try await journals.ensureTimelineCreated(
+                    timelineID: id, title: "Recovered", runtimeInstanceID: badID, attachments: []
+                )
+                try await recorder.appendSessionTransition(
+                    timelineID: id, sessionID: "private-collision-id", runtimeInstanceID: badID,
+                    state: .live, projectKind: .scratch, cwd: bad.url.path
+                )
+            }
+        }
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters,
+            timelineJournalDirectory: directory
+        )
+        try await runtime.start()
+        defer { Task { @MainActor in await runtime.shutdown() } }
+        let snapshot = try await runtime.diagnosticsAscendantSnapshot(badID)
+        #expect(snapshot.runtimeInstance.quarantined)
+        #expect(snapshot.runtimeInstance.health == .failed)
+        #expect(Set(snapshot.timelines.map(\.id)) == [first, second])
+        let reply = try await runtime.turn(.init(message: "hello", timelineID: healthy, clientTurnID: "healthy"))
+        #expect(reply.text == "fixture reply: hello")
+    }
+
     @Test("crashed process is quarantined and reconstructed once on the next Turn")
     @MainActor
     func crashQuarantinesAndReconstructsBackend() async throws {
@@ -3146,6 +3209,7 @@ struct ACPAscendantBackendTests {
     private func fixtureSettings(
         stateHome: URL,
         supportsList: Bool = true,
+        reuseID: Bool = false,
         mcpGateway: Bool = false,
         paginatedListMode: String? = nil,
         listExitAfter: Int? = nil,
@@ -3185,6 +3249,7 @@ struct ACPAscendantBackendTests {
                 .path
         let statePath = stateHome.appendingPathComponent("agent-sessions.json").path
         var fixtureEnvironment = ["GNOSTIC_ACP_FIXTURE_STATE": statePath]
+        if reuseID { fixtureEnvironment["GNOSTIC_ACP_FIXTURE_REUSE_ID"] = "1" }
         if mcpGateway { fixtureEnvironment["GNOSTIC_ACP_FIXTURE_MCP"] = "1" }
         if !supportsList { fixtureEnvironment["GNOSTIC_ACP_FIXTURE_NO_LIST"] = "1" }
         if let paginatedListMode { fixtureEnvironment["GNOSTIC_ACP_FIXTURE_PAGINATED_LIST"] = paginatedListMode }
