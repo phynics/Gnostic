@@ -122,7 +122,7 @@ for name in $environment_variables; do
     environment_args="$environment_args -e $name"
 done
 
-exec "$runtime" run --rm -i --network host \
+exec "$runtime" run --rm --init -i --network host \
     -v "$repo_root:/workspace:ro" \
     -v "$build_root:/workspace/.build:ro" \
     -v "$HOME/.gnostic:/root/.gnostic" \

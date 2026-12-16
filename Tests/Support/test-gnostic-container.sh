@@ -134,6 +134,7 @@ test_wrapper_forwards_environment() {
         GNOSTIC_MQTT_HOST= \
         "$wrapper" acp profiles --json
     assert_status 0 "$run_status" "wrapper environment invocation"
+    assert_contains "--init" "$arguments" "forward termination to the CLI through an init process"
 
     for name in GNOSTIC_HOST GNOSTIC_PORT GNOSTIC_NAMESPACE GNOSTIC_CONFIG GNOSTIC_STATE_HOME GNOSTIC_LLM_MODEL; do
         assert_env_flag "$name" "$arguments" "forward $name"
@@ -349,4 +350,48 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-echo "8 wrapper harness tests passed"
+echo "wrapper harness tests passed"
+
+# Opt in after make build on a host with Podman or Docker. Keep stdin open
+# so only SIGTERM can end the ACP process. Use a unique container name for
+# readiness checks and cleanup, even when signal forwarding regresses.
+if [ "${GNOSTIC_TEST_CONTAINER_SIGNALS:-0}" = 1 ]; then
+    export TEST_RUNTIME="${CONTAINER_RUNTIME:-podman}" TEST_HOME="$HOME"
+    export TEST_CONTAINER="gnostic-signal-${fixture_dir##*/}"
+    cat >"$fixture_dir/run-named" <<'EOF'
+#!/bin/sh
+set -eu
+test "$1" = run
+shift
+export HOME="$TEST_HOME"
+exec "$TEST_RUNTIME" run --name "$TEST_CONTAINER" "$@"
+EOF
+    chmod +x "$fixture_dir/run-named"
+    mkfifo "$fixture_dir/stdin"
+    exec 3<>"$fixture_dir/stdin"
+    mkdir -p "$fixture_dir/live"
+    HOME="$fixture_dir/live" CONTAINER_RUNTIME="$fixture_dir/run-named" \
+        "$wrapper" acp --runtime 00000000-0000-4000-8000-000000000001 <&3 &
+    pid=$!
+    trap '"$TEST_RUNTIME" rm -f "$TEST_CONTAINER" >/dev/null 2>&1 || true; cleanup' EXIT
+    for attempt in $(seq 1 100); do
+        if "$TEST_RUNTIME" exec "$TEST_CONTAINER" pgrep -x gnostic >/dev/null 2>&1; then break; fi
+        kill -0 "$pid" || exit 1
+        sleep 0.1
+    done
+    "$TEST_RUNTIME" exec "$TEST_CONTAINER" pgrep -x gnostic >/dev/null
+    kill -TERM "$pid"
+    for attempt in $(seq 1 50); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "wrapped ACP did not exit within five seconds of SIGTERM" >&2
+        exit 1
+    fi
+    wait "$pid" || test "$?" -eq 143
+    remaining=$("$TEST_RUNTIME" ps -aq --filter "name=$TEST_CONTAINER")
+    test -z "$remaining"
+    trap cleanup EXIT
+    echo "wrapped ACP exited on SIGTERM and its container was removed"
+fi
