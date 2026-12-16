@@ -140,7 +140,7 @@ up() {
         manifest_source="new default manifest"
     fi
 
-    "$runtime" run -d --name "$serve" --network host \
+    "$runtime" run -d --init --name "$serve" --network host \
         -v "$build_root:/workspace/.build:ro" -v "$stack_dir:/stack" "$image" \
         stdbuf -oL "$binary" serve --config /stack/config.json \
         --host 127.0.0.1 --port "$port" --namespace "$namespace" >/dev/null
