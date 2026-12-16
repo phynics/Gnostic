@@ -100,6 +100,22 @@ struct ACPSubprocessTests {
         }
     }
 
+    @Test("prompt selection follows the catalog even before an eviction notification arrives")
+    @MainActor
+    func promptSelectionDuringEviction() {
+        let id = UUID(), node = UUID()
+        let old = RemoteTurnClient.DiscoveredRuntimeInstance(runtimeID: id, name: "Runtime", providerID: "old", nodeID: node)
+        let new = RemoteTurnClient.DiscoveredRuntimeInstance(runtimeID: id, name: "Runtime", providerID: "new", nodeID: node)
+        let other = RemoteTurnClient.DiscoveredRuntimeInstance(runtimeID: id, name: "Runtime", providerID: "other", nodeID: UUID())
+        func select(_ candidates: [RemoteTurnClient.DiscoveredRuntimeInstance], evicted: Set<String> = []) -> String? {
+            RemoteTurnClient.promptCandidate(from: candidates, id: id, nodeID: node, evicted: evicted)?.providerID
+        }
+        #expect(select([new, other]) == "new")
+        #expect(select([old, new]) == nil)
+        #expect(select([old, new], evicted: ["old"]) == "new")
+        #expect(select([other]) == nil)
+    }
+
     @Test("final discovery failure formatting bounds and sanitizes the entire response")
     @MainActor
     func discoveryFailureFormattingIsBounded() {

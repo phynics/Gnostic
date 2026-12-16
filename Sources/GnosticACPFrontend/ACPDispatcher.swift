@@ -285,9 +285,8 @@ final class ACPDispatcher: Sendable {
             // Refresh only before admission. A provider lost during a Turn may
             // already have accepted it, so never replay a prompt on that signal.
             if let cached = runtime, requestedProviderID == nil,
-               client.evictedProviderIDs.contains(cached.providerID.lowercased()),
                isBound(record, to: cached), let nodeID = cached.nodeID ?? record.nodeID {
-                guard let selected = try? await client.selectRuntime(id: cached.runtimeID, nodeID: nodeID) else {
+                guard let selected = try? await client.promptRuntime(id: cached.runtimeID, nodeID: nodeID) else {
                     // A missing or ambiguous replacement does not prove Timeline loss.
                     throw RemoteTurnClientError.providerOffline(cached.providerID)
                 }
