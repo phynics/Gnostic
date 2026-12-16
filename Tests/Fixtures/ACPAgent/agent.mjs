@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { appendFileSync } from "node:fs";
@@ -26,7 +27,6 @@ if (process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE) {
   await appendFile(process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE, "started\n");
 }
 const sessions = await loadSessions();
-let sessionCounter = 0;
 let sessionListCount = 0;
 const cancelledSessions = new Set();
 
@@ -64,10 +64,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     };
   })
   .onRequest(acp.methods.agent.session.new, async ({ params }) => {
-    let sessionId;
-    do {
-      sessionId = `fixture-session-${++sessionCounter}`;
-    } while (sessions.has(sessionId));
+    // Closed Sessions leave the fixture state, but journals retain their IDs.
+    const sessionId = process.env.GNOSTIC_ACP_FIXTURE_REUSE_ID === "1"
+      ? "private-collision-id"
+      : `fixture-session-${randomUUID()}`;
     const session = { cwd: params.cwd, title: "Gnostic fixture session" };
     if (params.mcpServers?.length) session.mcpServers = params.mcpServers;
     sessions.set(sessionId, session);
