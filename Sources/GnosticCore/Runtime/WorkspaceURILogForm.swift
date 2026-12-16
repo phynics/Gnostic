@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// The form of a Workspace URI that is safe to write to a log.
+/// The form of a Workspace URI that is safe for logs and diagnostics.
 ///
 /// A URI may carry credentials in its userinfo or its query. Only a
 /// hierarchical URI with an authority (`scheme://host...`) gets a log form.
@@ -18,7 +18,7 @@ import Foundation
 /// segment cannot be inferred.
 enum WorkspaceURILogForm {
     /// The text that stands in for a URI that cannot be shown safely.
-    static let placeholder = "<unparseable URI>"
+    static let placeholder = "<redacted URI>"
 
     /// Returns the log form of `uri`.
     ///
@@ -30,6 +30,9 @@ enum WorkspaceURILogForm {
               let scheme = components.scheme, !scheme.isEmpty,
               uri.lowercased().hasPrefix("\(scheme.lowercased())://"),
               let host = components.host, !host.isEmpty else { return placeholder }
+        // A decoded colon outside a bracketed IPv6 literal can make
+        // encoded credentials look like an ordinary host and port.
+        if host.contains(":"), !(host.hasPrefix("[") && host.hasSuffix("]")) { return placeholder }
         var form = "\(scheme)://\(host)"
         if let port = components.port { form += ":\(port)" }
         form += components.percentEncodedPath

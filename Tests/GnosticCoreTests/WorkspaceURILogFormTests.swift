@@ -33,6 +33,7 @@ struct WorkspaceURILogFormTests {
         // Not parseable at all, or an @ left behind after decoding.
         "workspace://user:s3cr3t@host with space/path",
         "workspace://host%40evil/path",
+        "workspace://user%3Asecret/path",
         "workspace://host/user%40pass",
         "",
     ])
