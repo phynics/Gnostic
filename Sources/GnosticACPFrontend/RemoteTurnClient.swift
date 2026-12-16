@@ -269,6 +269,28 @@ public final class RemoteTurnClient: Sendable {
         )
     }
 
+    /// The catalog may already have replaced a provider before the separate
+    /// eviction monitor has observed the change. Refresh only on a cache miss.
+    func promptRuntime(id: UUID, nodeID: UUID) async throws -> DiscoveredRuntimeInstance? {
+        let entries = await session.networkObjects()
+        if let current = Self.promptCandidate(
+            from: Self.discoveredRuntimes(from: entries), id: id, nodeID: nodeID, evicted: offlineProviders
+        ) { return current }
+        try await session.discover()
+        let refreshed = await session.networkObjects()
+        return Self.promptCandidate(
+            from: Self.discoveredRuntimes(from: refreshed), id: id, nodeID: nodeID, evicted: offlineProviders
+        )
+    }
+
+    static func promptCandidate(
+        from candidates: [DiscoveredRuntimeInstance], id: UUID, nodeID: UUID, evicted: Set<String>
+    ) -> DiscoveredRuntimeInstance? {
+        try? selectCandidate(
+            from: candidates.filter { !evicted.contains($0.providerID.lowercased()) }, id: id, nodeID: nodeID
+        )
+    }
+
     static func discoverySummary(_ entries: [NetworkCatalogEntry]) -> String {
         let entryLimit = 8
         let fieldLimit = 64
