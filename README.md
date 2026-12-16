@@ -47,8 +47,8 @@ Configure an ACP Runtime command and its arguments, then start the Node. The
 Runtime owns its model and provider selection:
 
 ```sh
-gnostic config backend set <ASCENDANT_UUID> command /path/to/acp-runtime
-gnostic config backend set <ASCENDANT_UUID> args '["--stdio"]'
+gnostic config backend set <runtime-uuid> command /path/to/acp-runtime
+gnostic config backend set <runtime-uuid> args '["--stdio"]'
 gnostic config validate
 GNOSTIC_STATE_HOME=~/.local/state/gnostic gnostic serve
 ```
@@ -59,8 +59,9 @@ attachment requests.
 
 ## Manage resources
 
-The CLI manages Ascendants, Timelines, and Workspaces in the manifest. Resource
-updates preserve existing IDs and validate references before writing:
+The CLI manages Runtime instances, Timelines, and Workspaces in the manifest.
+Use the compatibility command `gnostic config ascendant` to manage Runtime
+instances. Resource updates preserve IDs and validate references before writing:
 
 ```sh
 gnostic config ascendant add --name "Research"
@@ -406,7 +407,7 @@ Timeline operations and observation without requiring ACP schema types.
 
 The [compatibility declaration](Documentation/Compatibility/0.5.0.md#package-and-protocol)
 records the pinned preview, text-only prompts and tested peers.
-See the [Runtime integration guide](Documentation/Extending/ascendant-backends.md)
+See the [Runtime integration guide](Documentation/Extending/acp-runtime.md)
 for configuring an independent ACP Runtime.
 
 Start the client process with `gnostic acp --config <manifest>` for the
@@ -432,7 +433,7 @@ Runtime and on confirmed resume. See the
 
 ## Extend Gnostic
 
-- [Integrate an ACP Runtime](Documentation/Extending/ascendant-backends.md)
+- [Integrate an ACP Runtime](Documentation/Extending/acp-runtime.md)
 - [Implement a Workspace adapter](Documentation/Extending/workspace-adapters.md)
 - [Build an experiment on the platform kit](Documentation/Extending/experiment-kit.md)
 
