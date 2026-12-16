@@ -771,6 +771,51 @@ struct TwoNodeMQTTIntegrationTests {
         await survivor.shutdown()
     }
 
+    @Test("the first ACP prompt after a same-Node restart reaches the new provider exactly once")
+    @MainActor
+    func firstPromptAfterNodeRestart() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "acp-restart-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(namespace, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let received = scratch.appendingPathComponent("prompts")
+        let environment = ["GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": received.path]
+        var owner = try await launchNode(
+            name: "owner", namespace: namespace, serveBinary: binary,
+            agentFixture: fixture, scratch: scratch, fixtureEnvironment: environment
+        )
+        var client: ACPClientProcess?
+        do {
+            let acp = try ACPClientProcess.launch(
+                binary: binary, namespace: namespace, runtimeID: try #require(owner.runtimeID), scratch: scratch
+            )
+            client = acp
+            let session = try await acp.openSession(cwd: scratch.path)
+            for turn in ["before", "after"] {
+                if turn == "after" {
+                    await owner.shutdown()
+                    owner = try await launchNode(
+                        name: "owner", namespace: namespace, serveBinary: binary, agentFixture: fixture,
+                        scratch: scratch, fixtureEnvironment: environment, restarting: true
+                    )
+                }
+                let id = acp.sendPrompt(sessionID: session, text: turn, clientTurnID: turn)
+                let response = await acp.wire.response(id: id, timeout: .seconds(30))
+                try #require(response?.result != nil, Comment(rawValue: "ACP \(turn): \(String(describing: response))"))
+            }
+            let prompts = try String(contentsOf: received, encoding: .utf8)
+            #expect(prompts.split(whereSeparator: \.isNewline).count == 2)
+        } catch {
+            await client?.stop()
+            await owner.shutdown()
+            throw error
+        }
+        await client?.stop()
+        await owner.shutdown()
+    }
+
     @Test("gnostic acp fails a Turn as providerOffline when its owner is killed mid-Turn and never re-sends it")
     @MainActor
     func acpReportsVanishedOwnerAndRetryNeverResendsPrompt() async throws {

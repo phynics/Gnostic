@@ -282,6 +282,20 @@ final class ACPDispatcher: Sendable {
         }
         let record = try await knownSession(id: input.sessionID, cwd: nil)
         do {
+            // Refresh only before admission. A provider lost during a Turn may
+            // already have accepted it, so never replay a prompt on that signal.
+            if let cached = runtime, requestedProviderID == nil,
+               client.evictedProviderIDs.contains(cached.providerID.lowercased()),
+               isBound(record, to: cached), let nodeID = cached.nodeID ?? record.nodeID {
+                guard let selected = try? await client.selectRuntime(id: cached.runtimeID, nodeID: nodeID) else {
+                    // A missing or ambiguous replacement does not prove Timeline loss.
+                    throw RemoteTurnClientError.providerOffline(cached.providerID)
+                }
+                runtime = RuntimeInstance(
+                    runtimeID: selected.runtimeID, name: selected.name,
+                    providerID: selected.providerID, nodeID: nodeID
+                )
+            }
             try await requireBinding(of: record)
         } catch {
             throw await orphanAwareError(error, for: record)
