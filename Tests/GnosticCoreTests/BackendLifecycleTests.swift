@@ -1071,6 +1071,35 @@ struct BackendLifecycleTests {
         #expect(timeline.sessionRecovery?.message == "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified.")
     }
 
+    @Test("Node and Timeline diagnostics redact credentials without changing Workspace identity")
+    @MainActor
+    func diagnosticsRedactWorkspaceCredentials() async throws {
+        let runtimeID = UUID(), timelineID = UUID(), workspaceID = UUID()
+        let uri = "workspace://user:secret@host.example:8443/repo?token=private#fragment"
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "diagnostics-\(UUID().uuidString.lowercased())"),
+            node: .init(id: UUID()),
+            ascendants: [.init(id: runtimeID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(
+                id: timelineID, title: "Configured", operatingAscendantID: runtimeID,
+                attachments: [.network(workspaceID, uri: uri)]
+            )]
+        )
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(),
+            adapters: makeAdapters(probe: LifecycleBackendProbe(), outcomes: [runtimeID: [.success]])
+        )
+        try await runtime.start()
+        defer { Task { @MainActor in await runtime.shutdown() } }
+        let node = await runtime.diagnosticsNodeSnapshot()
+        let timeline = try await runtime.diagnosticsTimelineSnapshot(timelineID)
+        for summaries in [node.workspaces, timeline.workspaces] {
+            #expect(summaries.map(\.id) == [workspaceID])
+            #expect(summaries.map(\.uri) == ["workspace://host.example:8443/repo"])
+        }
+        #expect(await runtime.workspaceReference(id: workspaceID)?.uri == uri)
+    }
+
     @Test("a Node starts with a recovered attachment whose URI conflicts with its configured Workspace")
     @MainActor
     func nodeStartsWithConflictingRecoveredAttachment() async throws {

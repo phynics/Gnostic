@@ -432,7 +432,7 @@ public final class NodeRuntime {
             guard let record = await registry.workspace(id: id) else { continue }
             summaries.append(DiagnosticsWorkspaceSummary(
                 id: record.id,
-                uri: record.uri,
+                uri: WorkspaceURILogForm.redacted(record.uri),
                 status: GnosticWorkspaceEffectiveStatus(rawValue: record.status.rawValue) ?? .unsupported
             ))
         }
