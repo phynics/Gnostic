@@ -1,0 +1,422 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+@testable import GnosticACPRuntime
+import GnosticACPWire
+@_spi(RuntimeHost) import GnosticCore
+@testable import GnosticCore
+import GnosticProtocol
+import Testing
+
+extension ACPAscendantBackendTests {
+    private actor JournalFailingPermissionService: AscendantBackendPermissionService {
+        let journal: TimelineJournal
+        private(set) var injectedFailure = false
+
+        init(journal: TimelineJournal) { self.journal = journal }
+
+        func requestApproval(for request: BackendPermissionRequest) async -> AscendantPermissionDecision {
+            do {
+                let url = await journal.fileURL
+                try FileManager.default.removeItem(at: url)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                do { try await journal.append(.timelineRenamed(title: "write fault")) }
+                catch { injectedFailure = true }
+            } catch { return .unavailable(reason: "faultInjectionFailed") }
+            return .approved
+        }
+    }
+
+    private actor DelayedPermissionService: AscendantBackendPermissionService {
+        private var decisionContinuation: CheckedContinuation<AscendantPermissionDecision, Never>?
+        private var receivedRequest: BackendPermissionRequest?
+        private(set) var cancellationCount = 0
+
+        func requestApproval(for request: BackendPermissionRequest) async -> AscendantPermissionDecision {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    receivedRequest = request
+                    decisionContinuation = continuation
+                }
+            } onCancel: {
+                Task { await self.recordCancellation() }
+            }
+        }
+
+        func waitForRequest(timeout: Duration = .seconds(5)) async -> BackendPermissionRequest? {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: timeout)
+            while clock.now < deadline {
+                if let receivedRequest { return receivedRequest }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return receivedRequest
+        }
+
+        func resolve(_ decision: AscendantPermissionDecision) {
+            decisionContinuation?.resume(returning: decision)
+            decisionContinuation = nil
+        }
+
+        private func recordCancellation() { cancellationCount += 1 }
+    }
+
+    @Test("fixture permission requests are mediated and approved using the advertised allow-once option")
+    @MainActor
+    func fixturePermissionRequestCanBeApproved() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        let permission = RecordingPermissionService(decision: .approved)
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission,
+            optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "approve permission", clientTurnID: "approve-once"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: approve permission")
+        let requests = await permission.requests
+        #expect(requests.count == 1)
+        #expect(requests.first?.timelineID == timelineID)
+        #expect(requests.first?.clientTurnID == "approve-once")
+        #expect(requests.first?.toolCallID == "fixture-permission-tool")
+        #expect(requests.first?.title == "Inspect fixture input")
+        let journal = try await store.journal(for: timelineID)
+        let records = try await journal.replay()
+        let decisionIndex = records.firstIndex { record in
+            if case let .permissionDecision(_, clientTurnID, decision, approved) = record.payload {
+                return clientTurnID == "approve-once" && decision == "approved" && approved
+            }
+            return false
+        }
+        #expect(decisionIndex != nil)
+        await backend.shutdown()
+    }
+
+    @Test("ACP cancels approval when its Timeline journal becomes unwritable")
+    @MainActor
+    func permissionFailsClosedWhenJournalQuarantines() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        let journal = try await store.journal(for: timelineID)
+        let permission = JournalFailingPermissionService(journal: journal)
+        let resultFile = stateHome.url.appendingPathComponent("permission-result.json")
+        let instance = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled",
+                permissionResultFile: resultFile
+            ),
+            timelines: [.init(id: timelineID, title: "Permission")], permission: permission,
+            optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        do {
+            _ = try await instance.runTurn(
+                .init(timelineID: timelineID, message: "fail closed", clientTurnID: "fail-closed"), updates: RecordingUpdateSink()
+            )
+        } catch { /* The quarantined journal also rejects subsequent ACP updates. */ }
+        #expect(await permission.injectedFailure)
+        let outcome = try String(contentsOf: resultFile, encoding: .utf8)
+        #expect(outcome == #"{"outcome":"cancelled"}"#)
+        await instance.shutdown()
+    }
+
+    @Test("fixture permission denial maps to the advertised reject-once option")
+    @MainActor
+    func fixturePermissionRequestCanBeDenied() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = RecordingPermissionService(decision: .denied)
+        let backend = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url,
+                permissionPrompt: true,
+                permissionOutcome: "selected:reject-once"
+            ),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission
+        )
+
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "deny permission", clientTurnID: "deny-once"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: deny permission")
+        #expect(await permission.requests.count == 1)
+        await backend.shutdown()
+    }
+
+    @Test("Claude Agent approval selects its narrow allow option, not allow_always")
+    @MainActor
+    func claudePermissionApprovalSelectsAllow() async throws {
+        try await assertClaudePermission(
+            decision: .approved,
+            permissionOutcome: "selected:allow"
+        )
+    }
+
+    @Test("Claude Agent denial selects its reject option")
+    @MainActor
+    func claudePermissionDenialSelectsReject() async throws {
+        try await assertClaudePermission(
+            decision: .denied,
+            permissionOutcome: "selected:reject"
+        )
+    }
+
+    @MainActor
+    private func assertClaudePermission(
+        decision: AscendantPermissionDecision,
+        permissionOutcome: String
+    ) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = RecordingPermissionService(decision: decision)
+        let backend = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url,
+                permissionPrompt: true,
+                permissionOutcome: permissionOutcome,
+                claudePermissionOptions: true
+            ),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission,
+            promptTimeoutSeconds: 5
+        )
+
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "handle Claude permission", clientTurnID: "claude-permission"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: handle Claude permission")
+        let requests = await permission.requests
+        #expect(requests.count == 1)
+        #expect(requests.first?.timelineID == timelineID)
+        #expect(requests.first?.clientTurnID == "claude-permission")
+        await backend.shutdown()
+    }
+
+    @Test("unavailable permission mediation cancels the ACP request instead of approving it")
+    @MainActor
+    func fixturePermissionRequestUnavailableFailsClosed() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        let permission = RecordingPermissionService(decision: .unavailable(reason: "hostUnavailable"))
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled"),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission,
+            optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+
+        // The fixture asserts the `cancelled` outcome on the wire. The completed
+        // reply proves that the unanswered request did not end the Turn.
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "handle unavailable permission", clientTurnID: "unavailable-once"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: handle unavailable permission")
+        #expect(await permission.requests.count == 1)
+        let records = try await store.journal(for: timelineID).replay()
+        let decisions = records.compactMap { record -> (String, Bool)? in
+            if case let .permissionDecision(_, clientTurnID, decision, approved) = record.payload,
+               clientTurnID == "unavailable-once" {
+                return (decision, approved)
+            }
+            return nil
+        }
+        #expect(decisions.count == 1)
+        #expect(decisions.first?.0 == "unavailable")
+        #expect(decisions.first?.1 == false)
+        await backend.shutdown()
+    }
+
+    @Test("a permission request nobody answers reaches the agent as cancelled, keeps the Turn, and is journaled unavailable")
+    @MainActor
+    func unansweredPermissionKeepsTheTurn() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        // No client ever responds to this coordinator. Only its bound can end the request.
+        let permission = AscendantPermissionCoordinator(updates: AscendantTurnUpdateStore(), unansweredBound: .milliseconds(100))
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled"),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission,
+            optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "nobody answers", clientTurnID: "unanswered-once"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: nobody answers")
+        let records = try await store.journal(for: timelineID).replay()
+        let decisions = records.compactMap { record -> String? in
+            if case let .permissionDecision(_, clientTurnID, decision, approved) = record.payload,
+               clientTurnID == "unanswered-once", !approved {
+                return decision
+            }
+            return nil
+        }
+        #expect(decisions == ["unavailable"])
+        await backend.shutdown()
+    }
+
+    @Test("missing permission mediation service cancels the ACP request")
+    @MainActor
+    func missingPermissionServiceFailsClosed() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled"),
+            timelines: [.init(id: timelineID, title: "Configured")]
+        )
+
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "handle missing permission service"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: handle missing permission service")
+        await backend.shutdown()
+    }
+
+    @Test("unsupported permission options fail closed without asking the host to approve")
+    @MainActor
+    func unsupportedPermissionOptionsFailClosed() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = RecordingPermissionService(decision: .approved)
+        let backend = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url,
+                permissionPrompt: true,
+                permissionOutcome: "cancelled",
+                unsupportedPermissionOptions: true
+            ),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission
+        )
+
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "reject unsupported options"),
+            updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: reject unsupported options")
+        #expect(await permission.requests.isEmpty)
+        await backend.shutdown()
+    }
+
+    @Test("a backend-wide cancel resolves an in-flight permission request and surfaces cancellation")
+    @MainActor
+    func cancelledTurnCancelsPermissionRequest() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = DelayedPermissionService()
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled"),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission
+        )
+        let turn = Task {
+            try await backend.runTurn(
+                .init(timelineID: timelineID, message: "cancel permission request"),
+                updates: RecordingUpdateSink()
+            )
+        }
+
+        guard await permission.waitForRequest() != nil else {
+            Issue.record("The fixture did not issue its permission request before the deadline.")
+            await backend.shutdown()
+            return
+        }
+        // Cancelling the backend resumes the in-flight permission request so the
+        // agent is not stranded, and the Turn surfaces as cancelled.
+        await backend.cancel()
+        await permission.resolve(.approved)
+        do {
+            _ = try await turn.value
+            Issue.record("A backend-wide cancel left the in-flight Turn uncancelled.")
+        } catch let error as AscendantBackendError {
+            #expect(error == .cancelled)
+        }
+        await backend.shutdown()
+    }
+
+    @Test("scoped cancellation settles while host permission remains unresolved")
+    @MainActor
+    func scopedCancellationUnblocksPendingPermission() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let cancelFile = stateHome.url.appendingPathComponent("cancelled-sessions.txt")
+        let permission = DelayedPermissionService()
+        let backend = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url,
+                permissionPrompt: true,
+                permissionOutcome: "cancelled",
+                cancellationFile: cancelFile
+            ),
+            timelines: [.init(id: timelineID, title: "Pending permission")],
+            permission: permission
+        )
+        let turn = Task {
+            try await backend.runTurn(
+                .init(timelineID: timelineID, message: "wait for permission", clientTurnID: "permission-turn"),
+                updates: RecordingUpdateSink()
+            )
+        }
+
+        guard await permission.waitForRequest() != nil else {
+            Issue.record("The fixture did not issue its permission request before the deadline.")
+            await backend.shutdown()
+            return
+        }
+        await backend.cancelTurn(timelineID: timelineID, clientTurnID: "permission-turn")
+        for _ in 0..<100 where await permission.cancellationCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await permission.cancellationCount == 1)
+
+        do {
+            _ = try await turn.value
+            Issue.record("The Turn with an unresolved permission request unexpectedly succeeded.")
+        } catch let error as AscendantBackendError {
+            guard case .cancelled = error else {
+                Issue.record("Expected cancellation, received \(error).")
+                await backend.shutdown()
+                return
+            }
+        }
+        // The Runtime records `session/cancel` as it processes it, after the
+        // Turn ended, so wait for the record instead of racing it.
+        for _ in 0..<200 where wireEvents(cancelFile).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(wireEvents(cancelFile).count == 1)
+        await backend.shutdown()
+    }
+}
