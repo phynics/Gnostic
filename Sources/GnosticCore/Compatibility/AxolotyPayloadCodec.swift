@@ -14,6 +14,14 @@ struct AxolotyPayloadCodec: Sendable {
         case malformed
     }
 
+    func encodeReturn(result: String, executionInfo: String? = nil) throws -> [UInt8] {
+        var envelope = ["result": try JSONSerialization.jsonObject(with: Data(result.utf8))]
+        if let executionInfo {
+            envelope["executionInfo"] = try JSONSerialization.jsonObject(with: Data(executionInfo.utf8))
+        }
+        return try encode(envelope, family: .returnEvent)
+    }
+
     func encode(_ envelope: [String: Any], family: RuntimeEventFamily) throws -> [UInt8] {
         let json = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
         try GnosticWirePayload.validateEvent(json, context: "Axoloty event payload")

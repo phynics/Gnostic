@@ -17,6 +17,81 @@ import Darwin
 
 @Suite("Consumer to two owner process MQTT integration", .serialized, .timeLimit(.minutes(3)))
 struct TwoNodeMQTTIntegrationTests {
+    @Test("inspect reads every diagnostic Timeline across multiple wire pages")
+    @MainActor
+    func inspectLargeDiagnostics() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "diagnostics-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(namespace, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let owner = try await launchNode(
+            name: "owner", namespace: namespace, serveBinary: binary,
+            agentFixture: fixture, scratch: scratch, additionalRuntimeCount: 1,
+            diagnosticTimelineCounts: [17, 13]
+        )
+
+        do {
+            let store = CLIConfigurationStore(baseDirectory: scratch.appendingPathComponent("owner"), environment: [:])
+            let manifest = try store.loadManifest()
+            let runtimeID = try #require(owner.runtimeID)
+
+            let node = try await inspectDiagnostics(
+                ["node"], as: NodeDiagnostics.self, binary: binary,
+                config: store.path(), namespace: namespace, scratch: scratch
+            )
+            if let node {
+                #expect(node.timelines.map(\.id) == manifest.timelines.map(\.id).sorted { $0.uuidString < $1.uuidString })
+            }
+
+            let runtime = try await inspectDiagnostics(
+                ["ascendant", runtimeID.uuidString], as: RuntimeInstanceDiagnostics.self,
+                binary: binary, config: store.path(), namespace: namespace, scratch: scratch
+            )
+            let expected = manifest.timelines.filter { $0.operatingAscendantID == runtimeID }.map(\.id)
+            if let runtime {
+                #expect(runtime.timelines.map(\.id) == expected.sorted { $0.uuidString < $1.uuidString })
+            }
+        } catch {
+            await owner.shutdown()
+            throw error
+        }
+        await owner.shutdown()
+    }
+
+    @MainActor
+    private func inspectDiagnostics<Value: Decodable>(
+        _ arguments: [String], as type: Value.Type, binary: String,
+        config: URL, namespace: String, scratch: URL
+    ) async throws -> Value? {
+        let output = scratch.appendingPathComponent("inspect-\(UUID()).log")
+        try Data().write(to: output)
+        let handle = try FileHandle(forWritingTo: output)
+        defer { try? handle.close() }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["inspect"] + arguments + [
+            "--config", config.path, "--host", "127.0.0.1",
+            "--port", "1883", "--namespace", namespace, "--format", "json",
+        ]
+        process.standardOutput = handle
+        process.standardError = handle
+        try process.run()
+        guard await waitForProcessExit(process, timeout: .seconds(20)) else {
+            _ = kill(process.processIdentifier, SIGKILL)
+            _ = await waitForProcessExit(process, timeout: .seconds(5))
+            Issue.record("inspect did not exit")
+            throw TwoNodeIntegrationError.nodeFailedToStart("gnostic inspect")
+        }
+        let data = try Data(contentsOf: output)
+        guard process.terminationStatus == 0 else {
+            Issue.record(Comment(rawValue: String(decoding: data, as: UTF8.self)))
+            return nil
+        }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
     @Test("Nodes rejoin after their broker restarts", arguments: [false, true])
     @MainActor
     func nodesRejoinAfterBrokerRestart(longOutage: Bool) async throws {
@@ -1750,6 +1825,7 @@ struct TwoNodeMQTTIntegrationTests {
         timelineID requestedTimelineID: UUID? = nil,
         fixtureEnvironment extraFixtureEnvironment: [String: String] = [:],
         additionalRuntimeCount: Int = 0,
+        diagnosticTimelineCounts: [Int] = [],
         restarting: Bool = false,
         brokerPort: Int = 1883
     ) async throws -> NodeProcess {
@@ -1813,6 +1889,15 @@ struct TwoNodeMQTTIntegrationTests {
                     title: "Additional Timeline \(index)",
                     operatingAscendantID: runtimeID
                 ))
+            }
+            for (runtime, count) in zip(manifest.ascendants, diagnosticTimelineCounts) {
+                for index in 1..<count {
+                    manifest.timelines.append(.init(
+                        id: UUID(),
+                        title: String(repeating: #"escaped "title" "#, count: 6) + "\(index)",
+                        operatingAscendantID: runtime.id
+                    ))
+                }
             }
         }
         // `gnostic serve` logs one Timeline of its Node.

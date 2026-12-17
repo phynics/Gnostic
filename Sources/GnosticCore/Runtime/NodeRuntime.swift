@@ -296,18 +296,7 @@ public final class NodeRuntime {
                     quarantined: backendSupervisor.isQuarantined(identity.id)
                 )
             }
-        let timelineIDs = await registry.listTimelines()
-            .map(\.id)
-            .sorted { $0.uuidString < $1.uuidString }
-        var timelines: [DiagnosticsTimelineSummary] = []
-        for timelineID in timelineIDs {
-            guard let record = await registry.timeline(id: timelineID) else { continue }
-            timelines.append(DiagnosticsTimelineSummary(
-                id: record.id,
-                title: record.timeline.title,
-                runtimeInstanceID: record.operatorID
-            ))
-        }
+        let timelines = await registry.diagnosticsTimelines()
 
         let workspaceIDs = await registry.snapshot().workspaceIDs
         let workspaces = await diagnosticsWorkspaceSummaries(ids: workspaceIDs)
@@ -328,9 +317,9 @@ public final class NodeRuntime {
         )
         return NodeDiagnostics(
             nodeID: plan.nodeID,
-            runtimeInstances: Array(ascendents.prefix(GnosticWirePayload.maximumListItems)),
-            timelines: Array(timelines.prefix(GnosticWirePayload.maximumListItems)),
-            workspaces: Array(workspaces.prefix(GnosticWirePayload.maximumListItems)),
+            runtimeInstances: ascendents,
+            timelines: timelines,
+            workspaces: workspaces,
             turns: turns,
             observer: observer
         )
@@ -341,18 +330,9 @@ public final class NodeRuntime {
         guard let identity = backendSupervisor.identities.first(where: { $0.id == ascendantID }) else {
             throw NodeRuntimeError.unknownAscendant(ascendantID)
         }
-        let privateTimelineID = identity.privateTimelineID
-        let operated = await registry.listTimelines()
-            .filter { $0.id == privateTimelineID || $0.runtimeInstanceID == ascendantID }
-            .sorted { $0.id.uuidString < $1.id.uuidString }
-        var timelines: [DiagnosticsTimelineSummary] = []
-        for timeline in operated {
-            timelines.append(DiagnosticsTimelineSummary(
-                id: timeline.id,
-                title: timeline.title,
-                runtimeInstanceID: await registry.operatorID(forTimeline: timeline.id)
-            ))
-        }
+        let timelines = await registry.diagnosticsTimelines(
+            runtimeID: ascendantID, privateTimelineID: identity.privateTimelineID
+        )
         return RuntimeInstanceDiagnostics(
             runtimeInstance: DiagnosticsRuntimeInstanceSummary(
                 id: identity.id,
@@ -361,7 +341,7 @@ public final class NodeRuntime {
                 quarantined: backendSupervisor.isQuarantined(identity.id)
             ),
             description: identity.description,
-            timelines: Array(timelines.prefix(GnosticWirePayload.maximumListItems))
+            timelines: timelines
         )
     }
 
