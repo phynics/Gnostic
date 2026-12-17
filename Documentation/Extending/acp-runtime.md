@@ -11,8 +11,8 @@ Each configured Runtime instance uses the `acp-client` backend kind. Set the
 path to its ACP executable and provide its arguments as a JSON array:
 
 ```sh
-gnostic config backend set <ASCENDANT_UUID> command /path/to/acp-runtime
-gnostic config backend set <ASCENDANT_UUID> args '["--stdio"]'
+gnostic config backend set <runtime-uuid> command /path/to/acp-runtime
+gnostic config backend set <runtime-uuid> args '["--stdio"]'
 gnostic config validate
 gnostic serve
 ```
@@ -22,7 +22,7 @@ model selection and provider credentials belong to that Runtime's own
 configuration. Gnostic does not accept host-side `provider` or `model` keys
 for ACP Runtime execution.
 
-`gnostic config backend keys <ASCENDANT_UUID>` lists the settings accepted by
+`gnostic config backend keys <runtime-uuid>` lists the settings accepted by
 the selected backend. `gnostic doctor` checks the manifest and the configured
 local environment before startup. Use `gnostic config validate` after every
 manifest edit; it reports the failing key and its path.
@@ -60,9 +60,9 @@ the provider is unknown or the endpoint is not an absolute URL, and its error
 names the setting without echoing its value.
 
 ```sh
-gnostic config backend set <ASCENDANT_UUID> command /path/to/gnostic-pk-runtime
-gnostic config backend set <ASCENDANT_UUID> env '{"GNOSTIC_PK_PROVIDER":"openrouter","GNOSTIC_PK_MODEL":"openrouter/free"}'
-printf '%s' "$OPENROUTER_API_KEY" | gnostic config backend set-secret <ASCENDANT_UUID> env-secret.GNOSTIC_PK_API_KEY
+gnostic config backend set <runtime-uuid> command /path/to/gnostic-pk-runtime
+gnostic config backend set <runtime-uuid> env '{"GNOSTIC_PK_PROVIDER":"openrouter","GNOSTIC_PK_MODEL":"openrouter/free"}'
+printf '%s' "$OPENROUTER_API_KEY" | gnostic config backend set-secret <runtime-uuid> env-secret.GNOSTIC_PK_API_KEY
 gnostic config validate
 ```
 

@@ -148,6 +148,17 @@ function validateMarkdownLinks(root, failures) {
 }
 
 function validateADRs(root, failures) {
+  const directory = "Documentation/Architecture/ADRs";
+  const index = readText(root, "Documentation/Architecture/README.md");
+  const indexed = new Set(
+    [...index.matchAll(/\]\(ADRs\/([^()/]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1])
+  );
+  for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
+    if (entry.isFile() && /^\d{4}-.+\.md$/.test(entry.name) && !indexed.has(entry.name)) {
+      failures.push(`${directory}/${entry.name}: missing link in the architecture index`);
+    }
+  }
+
   for (const file of ADR_FILES) {
     const text = readText(root, file).toLowerCase();
     for (const section of ["status", "context", "decision", "rejected alternatives", "consequences", "reconsideration triggers"]) {
@@ -644,7 +655,7 @@ function writeFixture(root) {
     "Sources/GnosticCLI/CLI.swift": "let cli = true\n",
     "Sources/GnosticExperimentCLI/Experiment.swift": "let experiment = true\n",
     "Sources/Protocol.swift": "let route = \"me.atkn.gnostic.workspace.invoke\"\n",
-    "Documentation/Architecture/README.md": "# Architecture\n\n[ADR 0001](ADRs/0001-axoloty-native-multi-backend-host.md) [ADR 0002](ADRs/0002-gnostic-identity-vs-backend-state.md) [ADR 0003](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md) [ADR 0004](ADRs/0004-atlas-supersedes-narrative.md)\n",
+    "Documentation/Architecture/README.md": "# Architecture\n\n[ADR 0001](ADRs/0001-axoloty-native-multi-backend-host.md) [ADR 0002](ADRs/0002-gnostic-identity-vs-backend-state.md) [ADR 0003](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md) [ADR 0004](ADRs/0004-atlas-supersedes-narrative.md) [ADR 0021](ADRs/0021-gnostic-v0-5-architecture-reconciliation.md)\n",
     "Documentation/Architecture/exceptions.json": JSON.stringify({ schemaVersion: 1, exceptions: [] }, null, 2),
     "Documentation/Architecture/experiments.json": JSON.stringify({
       schemaVersion: 1,
@@ -734,6 +745,14 @@ async function selfTest() {
     writeFixture(root);
     await expectFailure(root, options, () => writeFileSync(join(root, "Documentation/Architecture/README.md"), "[broken](missing.md)"), "broken local Markdown link");
     writeFixture(root);
+    const unindexedADR = "Documentation/Architecture/ADRs/0023-unindexed.md";
+    await expectFailure(
+      root,
+      options,
+      () => writeFileSync(join(root, unindexedADR), "# ADR 0023 — Unindexed fixture\n"),
+      "0023-unindexed.md: missing link in the architecture index"
+    );
+    rmSync(join(root, unindexedADR));
     await expectFailure(root, options, () => writeFileSync(join(root, "README.md"), "make nonexistent-target\n"), "nonexistent-target");
     writeFixture(root);
     await expectFailure(root, options, () => writeFileSync(join(root, "AGENTS.md"), "## Current baseline\n"), "volatile baseline/status");
