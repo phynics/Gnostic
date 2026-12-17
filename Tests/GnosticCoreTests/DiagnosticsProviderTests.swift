@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticProtocol
 import Testing
 
 @testable import GnosticCore
@@ -144,6 +145,113 @@ struct DiagnosticsProviderTests {
         #expect(payload.contains("definitively lost"))
         #expect(!payload.contains("sessionId"))
         #expect(!payload.contains("cwd"))
+    }
+
+    @Test("Diagnostics cursors require the same collection and provider incarnation")
+    func diagnosticsCursorScope() async throws {
+        let sample = nodeSnapshot()
+        let timelines = (1...20).map { index in
+            DiagnosticsTimelineSummary(
+                id: UUID(), title: String(repeating: #"escaped "title" "#, count: 8) + "\(index)",
+                runtimeInstanceID: ascendantID
+            )
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        let snapshot = NodeDiagnostics(
+            nodeID: sample.nodeID, runtimeInstances: sample.runtimeInstances,
+            timelines: timelines, workspaces: sample.workspaces, turns: sample.turns, observer: sample.observer
+        )
+        let source = DiagnosticsSource(snapshot)
+        let handler = provider(
+            node: { await source.snapshot },
+            runtimeInstance: { _ in RuntimeInstanceDiagnostics(
+                runtimeInstance: sample.runtimeInstances[0], description: "Runtime", timelines: timelines
+            ) }
+        )
+        let restarted = provider(node: { snapshot })
+        let codec = AxolotyPayloadCodec(profile: .axoloty1CBOR)
+        let first = try await handler.handle(
+            operation: DiagnosticsProvider.nodeOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: nil)),
+            codec: codec
+        )
+        guard case let .success(value, _) = first else {
+            Issue.record("expected first diagnostics page, got \(first)")
+            return
+        }
+        let page = try JSONDecoder().decode(DiagnosticsPage<NodeDiagnostics>.self, from: Data(value.utf8))
+        let cursor = try #require(page.nextCursor)
+        #expect(try codec.encodeReturn(result: value).count <= GnosticWirePayload.maximumBytes)
+
+        let operations = [
+            (restarted, DiagnosticsProvider.nodeOperation, DiagnosticsPageRequest(id: nil, cursor: cursor)),
+            (handler, DiagnosticsProvider.runtimeInstanceOperation, DiagnosticsPageRequest(id: ascendantID, cursor: cursor)),
+        ]
+        for (provider, operation, request) in operations {
+            let result = try await provider.handle(operation: operation, parameters: encoded(request))
+            expectDiagnosticsFailure(result, code: 409, reason: "staleDiagnosticsCursor")
+        }
+
+        let parts = cursor.split(separator: ":")
+        let offset = try #require(Int(parts[0]))
+        let tampered = try await handler.handle(
+            operation: DiagnosticsProvider.nodeOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: "\(offset + 1):\(parts[1])"))
+        )
+        expectDiagnosticsFailure(tampered, code: 409, reason: "staleDiagnosticsCursor")
+
+        await source.update(sample)
+        let changed = try await handler.handle(
+            operation: DiagnosticsProvider.nodeOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: cursor))
+        )
+        expectDiagnosticsFailure(changed, code: 409, reason: "staleDiagnosticsCursor")
+
+        let malformed = try await handler.handle(
+            operation: DiagnosticsProvider.nodeOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: String(repeating: "9", count: 100)))
+        )
+        expectDiagnosticsFailure(malformed, code: 400, reason: "invalidDiagnosticsCursor")
+    }
+
+    @Test("Legacy oversized diagnostics return a specific failure")
+    func diagnosticsOversizeFailure() async throws {
+        let snapshot = RuntimeInstanceDiagnostics(
+            runtimeInstance: DiagnosticsRuntimeInstanceSummary(
+                id: ascendantID, name: String(repeating: "\u{0001}", count: 256),
+                health: .healthy, quarantined: false
+            ),
+            description: String(repeating: "\u{0001}", count: 256),
+            timelines: []
+        )
+        let handler = provider(runtimeInstance: { _ in snapshot })
+        for params in [
+            encoded(DiagnosticsTargetRequest(id: ascendantID)),
+            encoded(DiagnosticsPageRequest(id: ascendantID, cursor: nil)),
+        ] {
+            let result = try await handler.handle(operation: DiagnosticsProvider.runtimeInstanceOperation, parameters: params)
+            expectDiagnosticsFailure(result, code: 413, reason: "diagnosticsResultTooLarge")
+        }
+    }
+
+    private func expectDiagnosticsFailure(_ result: CallHandlerResult, code expected: Int, reason: String) {
+        guard case let .failure(code, message, _) = result else {
+            Issue.record("expected diagnostics failure, got \(result)")
+            return
+        }
+        #expect(code == expected)
+        #expect(message.contains(reason))
+    }
+
+    private actor DiagnosticsSource {
+        private(set) var snapshot: NodeDiagnostics
+
+        init(_ snapshot: NodeDiagnostics) {
+            self.snapshot = snapshot
+        }
+
+        func update(_ snapshot: NodeDiagnostics) {
+            self.snapshot = snapshot
+        }
     }
 
     @Test("unknown operation returns 404")

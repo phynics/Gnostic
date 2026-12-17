@@ -162,6 +162,33 @@ struct DiagnosticsClientFacadeTests {
         }
     }
 
+    @Test("a legacy diagnostics snapshot cannot masquerade as a complete paged result")
+    func rejectsLegacySnapshot() async throws {
+        let namespace = namespaced("legacy-diagnostics")
+        let provider = try await startProvider(namespace: namespace)
+        defer { provider.manager.stop() }
+        let snapshot = nodeSnapshot(
+            ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID()
+        )
+        let registration = try await provider.manager.registerCallHandler(
+            operation: DiagnosticsProvider.nodeOperation
+        ) { _ in
+            let data = try GnosticWirePayload.encode(snapshot, context: "legacy diagnostics")
+            return .success(result: String(decoding: data, as: UTF8.self))
+        }
+        defer { registration.cancel() }
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+            try await session.discover()
+            let client = try session.diagnosticsClient(timeout: .seconds(2))
+            do {
+                _ = try await client.node(providerID: provider.providerID)
+                Issue.record("accepted a legacy snapshot with unknown completeness")
+            } catch let error as GnosticDiagnosticsClientError {
+                #expect(error.reasonCode == "diagnosticsPagingUnavailable")
+            }
+        }
+    }
+
     @Test("maps a serve protocol failure to a structured error")
     func mapsServeFailureToStructuredError() async throws {
         let namespace = namespaced("serve-failure")
@@ -269,22 +296,9 @@ struct DiagnosticsClientFacadeTests {
         ascendant: RuntimeInstanceDiagnostics,
         timeline: TimelineDiagnostics
     ) async throws -> [CallHandlerRegistration] {
-        let nodeRegistration = try await manager.registerCallHandler(
-            operation: DiagnosticsProvider.nodeOperation
-        ) { _ in
-            try .success(result: String(decoding: GnosticWirePayload.encode(node, context: "test node diagnostics"), as: UTF8.self))
-        }
-        let ascendantRegistration = try await manager.registerCallHandler(
-            operation: DiagnosticsProvider.runtimeInstanceOperation
-        ) { _ in
-            try .success(result: String(decoding: GnosticWirePayload.encode(ascendant, context: "test ascendant diagnostics"), as: UTF8.self))
-        }
-        let timelineRegistration = try await manager.registerCallHandler(
-            operation: DiagnosticsProvider.timelineOperation
-        ) { _ in
-            try .success(result: String(decoding: GnosticWirePayload.encode(timeline, context: "test timeline diagnostics"), as: UTF8.self))
-        }
-        return [nodeRegistration, ascendantRegistration, timelineRegistration]
+        try await DiagnosticsProvider(
+            node: { node }, runtimeInstance: { _ in ascendant }, timeline: { _ in timeline }
+        ).register(on: manager)
     }
 
     private func namespaced(_ label: String) -> String {

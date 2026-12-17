@@ -322,6 +322,15 @@ public actor NodeRegistry {
     }
 
     public func listTimelines() -> [AscendantRuntimeTimeline] { sortedTimelineRecords().map(\.timeline) }
+    func diagnosticsTimelines(runtimeID: UUID? = nil, privateTimelineID: UUID? = nil) -> [DiagnosticsTimelineSummary] {
+        sortedTimelineRecords().compactMap { record in
+            if let runtimeID, record.id != privateTimelineID, record.timeline.runtimeInstanceID != runtimeID {
+                return nil
+            }
+            return DiagnosticsTimelineSummary(id: record.id, title: record.timeline.title, runtimeInstanceID: record.operatorID)
+        }
+    }
+
     public func timeline(id: UUID) -> TimelineRecord? { timelines[id] }
     public func discoverableTimelineIDs() -> [UUID] { sortedTimelineRecords().map(\.id) }
     public func operatorID(forTimeline id: UUID) -> UUID? { timelines[id]?.operatorID }

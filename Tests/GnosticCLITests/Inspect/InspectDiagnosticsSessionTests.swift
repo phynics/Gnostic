@@ -38,12 +38,12 @@ struct InspectDiagnosticsCommandsTests {
                 retainedTombstones: 0
             )
         )
-        let registration = try await provider.manager.registerCallHandler(
-            operation: DiagnosticsProvider.nodeOperation
-        ) { _ in
-            try .success(result: String(decoding: GnosticWirePayload.encode(snapshot, context: "test node diagnostics"), as: UTF8.self))
-        }
-        defer { registration.cancel() }
+        let registrations = try await DiagnosticsProvider(
+            node: { snapshot },
+            runtimeInstance: { _ in throw NodeRuntimeError.notRunning },
+            timeline: { _ in throw NodeRuntimeError.notRunning }
+        ).register(on: provider.manager)
+        defer { registrations.forEach { $0.cancel() } }
 
         let read = try await InspectDiagnosticsSession(values: connectionValues(namespace: namespace))
             .node(providerID: provider.providerID)

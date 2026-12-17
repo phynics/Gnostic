@@ -74,13 +74,8 @@ public final class GnosticDiagnosticsClient {
     ///   rejected the call.
     public func node(providerID: String? = nil) async throws -> NodeDiagnostics {
         let target = try await resolvedDiagnosticsProvider(providerID)
-        return try await channel.call(
-            DiagnosticsProvider.nodeOperation,
-            request: DiagnosticsNodeRequest(),
-            context: "diagnostics.node request",
-            providerID: target,
-            timeout: timeout,
-            returning: NodeDiagnostics.self
+        return try await readPages(
+            DiagnosticsProvider.nodeOperation, id: nil, providerID: target, returning: NodeDiagnostics.self
         )
     }
 
@@ -104,13 +99,9 @@ public final class GnosticDiagnosticsClient {
         case let .success(resolved): target = resolved
         case let .failure(failure): throw Self.error(for: failure, runtimeInstance: runtimeInstanceID)
         }
-        return try await channel.call(
-            DiagnosticsProvider.runtimeInstanceOperation,
-            request: DiagnosticsTargetRequest(id: runtimeInstanceID),
-            context: "diagnostics.runtimeInstance request",
-            providerID: target.providerID,
-            timeout: timeout,
-            returning: RuntimeInstanceDiagnostics.self
+        return try await readPages(
+            DiagnosticsProvider.runtimeInstanceOperation, id: runtimeInstanceID,
+            providerID: target.providerID, returning: RuntimeInstanceDiagnostics.self
         )
     }
 
@@ -145,6 +136,51 @@ public final class GnosticDiagnosticsClient {
             timeout: timeout,
             returning: TimelineDiagnostics.self
         )
+    }
+
+    private func readPages<Snapshot: PagedDiagnostics>(
+        _ operation: String, id: UUID?, providerID: String, returning _: Snapshot.Type
+    ) async throws -> Snapshot {
+        let deadline = ContinuousClock.now + timeout
+        var pages: [Snapshot] = []
+        var cursor: String?
+        var seenCursors: Set<String> = []
+        repeat {
+            try Task.checkCancellation()
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else {
+                throw GnosticDiagnosticsClientError.callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)
+            }
+            let response = try await channel.call(
+                operation, request: DiagnosticsPageRequest(id: id, cursor: cursor),
+                context: "diagnostics page request", providerID: providerID,
+                timeout: remaining, returning: DiagnosticsPage<Snapshot>.self
+            )
+            guard response.diagnosticsPageVersion != nil else {
+                throw GnosticDiagnosticsClientError.callFailed(
+                    reasonCode: "diagnosticsPagingUnavailable", statusCode: 502, retryable: false
+                )
+            }
+            guard response.diagnosticsPageVersion == DiagnosticsPageRequest.version,
+                  let page = response.snapshot, GnosticProtocol.isCompatible(page.protocolMajor) else {
+                throw GnosticDiagnosticsClientError.callFailed(
+                    reasonCode: "invalidDiagnosticsPage", statusCode: 502, retryable: false
+                )
+            }
+            if let next = response.nextCursor {
+                guard !next.isEmpty, next.utf8.count <= DiagnosticsPageRequest.maximumCursorBytes, page.pageItemCount > 0,
+                      seenCursors.insert(next).inserted else {
+                    throw GnosticDiagnosticsClientError.callFailed(
+                        reasonCode: "invalidDiagnosticsCursor", statusCode: 502, retryable: false
+                    )
+                }
+            }
+            pages.append(page)
+            cursor = response.nextCursor
+        } while cursor != nil
+
+        let first = pages[0]
+        return Snapshot.combine(pages: pages, first: first)
     }
 
     /// Resolves the node-wide diagnostics provider. An explicit provider that

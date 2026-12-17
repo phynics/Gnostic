@@ -354,9 +354,7 @@ private actor CompatibilityDispatch {
             do {
                 switch try await entry.handler(snapshot) {
                 case let .success(result, executionInfo):
-                    var response: [String: Any] = ["result": (try JSONSerialization.jsonObject(with: Data(result.utf8)))]
-                    if let executionInfo { response["executionInfo"] = try JSONSerialization.jsonObject(with: Data(executionInfo.utf8)) }
-                    return .response(try codec.encode(response, family: .returnEvent))
+                    return .response(try codec.encodeReturn(result: result, executionInfo: executionInfo))
                 case let .failure(code, message, _):
                     return .remoteError(code: UInt16(clamping: code), message: message)
                 }
@@ -454,7 +452,7 @@ public final class CommunicationManager {
     public let identity: Identity
     private let runtime: AxolotyRuntime
     private let transport: any AxolotyRuntimeTransport
-    private let codec: AxolotyPayloadCodec
+    let codec: AxolotyPayloadCodec
     private var startTask: Task<Void, Error>?
     private var stopTask: Task<Void, Never>?
     private var stateContinuations: [UUID: AsyncStream<CommunicationState>.Continuation] = [:]
