@@ -55,12 +55,32 @@ public struct DiagnosticsProvider: Sendable {
                   operation == Self.nodeOperation || request.id != nil else {
                 return .failure(code: 400, reasonCode: "invalidDiagnosticsPayload", message: "Invalid diagnostics request")
             }
+            let pagination: Pagination
+            if let options = request.page {
+                guard options.version == DiagnosticsPageRequest.version else {
+                    return .failure(
+                        code: 400, reasonCode: "invalidDiagnosticsPage",
+                        message: "Unsupported diagnostics page version."
+                    )
+                }
+                if let token = options.cursor {
+                    guard let cursor = Cursor(token) else {
+                        return .failure(code: 400, reasonCode: "invalidDiagnosticsCursor", message: "Invalid diagnostics cursor.")
+                    }
+                    pagination = .page(after: cursor)
+                } else {
+                    pagination = .page(after: nil)
+                }
+            } else {
+                pagination = .legacy
+            }
             let target = operation == Self.runtimeInstanceOperation ? request.id : nil
             return try await run {
                 if let target {
-                    return try page(await runtimeInstance(target), options: request.page, scope: target.uuidString, codec: codec)
+                    let snapshot = try await runtimeInstance(target)
+                    return try page(snapshot, pagination: pagination, scope: target.uuidString, codec: codec)
                 }
-                return try page(await node(), options: request.page, scope: "node", codec: codec)
+                return try page(await node(), pagination: pagination, scope: "node", codec: codec)
             }
         default:
             guard let request = GnosticCallHandling.decode(DiagnosticsTargetRequest.self, from: parameters) else {
@@ -73,14 +93,31 @@ public struct DiagnosticsProvider: Sendable {
         }
     }
 
+    private struct Cursor {
+        let token: String
+        let offset: Int
+
+        init?(_ token: String) {
+            guard token.utf8.count <= DiagnosticsPageRequest.maximumCursorBytes else { return nil }
+            let fields = token.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard fields.count == 2, let offset = Int(fields[0]), offset > 0, String(offset) == fields[0],
+                  fields[1].utf8.count == 64,
+                  fields[1].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+            self.token = token
+            self.offset = offset
+        }
+    }
+
+    private enum Pagination {
+        case legacy
+        case page(after: Cursor?)
+    }
+
     private func page<Snapshot: PagedDiagnostics>(
-        _ snapshot: Snapshot, options: DiagnosticsPageRequest.Options?, scope: String, codec: AxolotyPayloadCodec
+        _ snapshot: Snapshot, pagination: Pagination, scope: String, codec: AxolotyPayloadCodec
     ) throws -> CallHandlerResult {
         try Task.checkCancellation()
-        guard let options else { return try checkedResult(snapshot, codec: codec) }
-        guard options.version == DiagnosticsPageRequest.version else {
-            return .failure(code: 400, reasonCode: "invalidDiagnosticsPage", message: "Unsupported diagnostics page version.")
-        }
+        guard case let .page(cursor) = pagination else { return try checkedResult(snapshot, codec: codec) }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -92,33 +129,26 @@ public struct DiagnosticsProvider: Sendable {
             return "\(offset):\(fingerprint)"
         }
 
-        let offset: Int
-        if let cursor = options.cursor {
-            let parts = cursor.split(separator: ":", maxSplits: 1)
-            guard cursor.utf8.count <= DiagnosticsPageRequest.maximumCursorBytes, parts.count == 2,
-                  let position = Int(parts[0]), position > 0, String(position) == parts[0] else {
-                return .failure(code: 400, reasonCode: "invalidDiagnosticsCursor", message: "Invalid diagnostics cursor.")
-            }
-            guard position < snapshot.pageItemCount, cursor == continuation(at: position) else {
-                return .failure(
-                    code: 409, reasonCode: "staleDiagnosticsCursor",
-                    message: "Diagnostics changed since the previous page. Restart the read.", retryable: true
-                )
-            }
-            offset = position
-        } else {
-            offset = 0
+        let total = snapshot.pageItemCount
+        let offset = cursor?.offset ?? 0
+        if let cursor, offset >= total || cursor.token != continuation(at: offset) {
+            return .failure(
+                code: 409, reasonCode: "staleDiagnosticsCursor",
+                message: "Diagnostics changed since the previous page. Restart the read.", retryable: true
+            )
         }
 
-        let remaining = snapshot.pageItemCount - offset
+        let remaining = total - offset
         let limit = min(GnosticWirePayload.maximumListItems, remaining)
         if limit == 0 {
-            return try checkedResult(DiagnosticsPage(snapshot: snapshot, nextCursor: nil), codec: codec)
+            return try checkedResult(DiagnosticsPage(snapshot: snapshot, totalItems: total, nextCursor: nil), codec: codec)
         }
         for count in stride(from: limit, through: 1, by: -1) {
             let next = offset + count
-            let nextCursor = next < snapshot.pageItemCount ? continuation(at: next) : nil
-            let candidate = DiagnosticsPage(snapshot: snapshot.page(offset: offset, count: count), nextCursor: nextCursor)
+            let nextCursor = next < total ? continuation(at: next) : nil
+            let candidate = DiagnosticsPage(
+                snapshot: snapshot.page(offset: offset, count: count), totalItems: total, nextCursor: nextCursor
+            )
             do {
                 return try checkedResult(candidate, codec: codec)
             } catch where error is GnosticWirePayload.Error || error is ResultTooLarge {

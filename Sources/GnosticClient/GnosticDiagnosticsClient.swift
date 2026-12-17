@@ -143,6 +143,8 @@ public final class GnosticDiagnosticsClient {
     ) async throws -> Snapshot {
         let deadline = ContinuousClock.now + timeout
         var pages: [Snapshot] = []
+        var receivedItems = 0
+        var expectedItems: Int?
         var cursor: String?
         var seenCursors: Set<String> = []
         repeat {
@@ -162,13 +164,23 @@ public final class GnosticDiagnosticsClient {
                 )
             }
             guard response.diagnosticsPageVersion == DiagnosticsPageRequest.version,
-                  let page = response.snapshot, GnosticProtocol.isCompatible(page.protocolMajor) else {
-                throw GnosticDiagnosticsClientError.callFailed(
-                    reasonCode: "invalidDiagnosticsPage", statusCode: 502, retryable: false
-                )
+                  let page = response.snapshot, GnosticProtocol.isCompatible(page.protocolMajor),
+                  let total = response.totalItems, total >= receivedItems,
+                  expectedItems == nil || expectedItems == total,
+                  page.pageItemCount <= GnosticWirePayload.maximumListItems,
+                  page.pageItemCount <= total - receivedItems,
+                  page.pageItemCount > 0 || total == 0,
+                  id == nil || page.diagnosticsSubjectID == id else {
+                throw Self.invalidPage
             }
+            if let first = pages.first, first.diagnosticsSubjectID != page.diagnosticsSubjectID {
+                throw Self.invalidPage
+            }
+            receivedItems += page.pageItemCount
+            expectedItems = total
+            guard (response.nextCursor == nil) == (receivedItems == total) else { throw Self.invalidPage }
             if let next = response.nextCursor {
-                guard !next.isEmpty, next.utf8.count <= DiagnosticsPageRequest.maximumCursorBytes, page.pageItemCount > 0,
+                guard !next.isEmpty, next.utf8.count <= DiagnosticsPageRequest.maximumCursorBytes,
                       seenCursors.insert(next).inserted else {
                     throw GnosticDiagnosticsClientError.callFailed(
                         reasonCode: "invalidDiagnosticsCursor", statusCode: 502, retryable: false
@@ -179,8 +191,13 @@ public final class GnosticDiagnosticsClient {
             cursor = response.nextCursor
         } while cursor != nil
 
-        let first = pages[0]
-        return Snapshot.combine(pages: pages, first: first)
+        let snapshot = Snapshot.combine(pages: pages, first: pages[0])
+        guard snapshot.hasOrderedCollections else { throw Self.invalidPage }
+        return snapshot
+    }
+
+    private static var invalidPage: GnosticDiagnosticsClientError {
+        .callFailed(reasonCode: "invalidDiagnosticsPage", statusCode: 502, retryable: false)
     }
 
     /// Resolves the node-wide diagnostics provider. An explicit provider that

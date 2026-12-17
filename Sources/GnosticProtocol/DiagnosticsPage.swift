@@ -27,11 +27,13 @@ package struct DiagnosticsPageRequest: Codable, Sendable {
 package struct DiagnosticsPage<Snapshot: Codable & Sendable>: Codable, Sendable {
     package let diagnosticsPageVersion: Int?
     package let snapshot: Snapshot?
+    package let totalItems: Int?
     package let nextCursor: String?
 
-    package init(snapshot: Snapshot, nextCursor: String?) {
+    package init(snapshot: Snapshot, totalItems: Int, nextCursor: String?) {
         diagnosticsPageVersion = DiagnosticsPageRequest.version
         self.snapshot = snapshot
+        self.totalItems = totalItems
         self.nextCursor = nextCursor
     }
 }
@@ -39,6 +41,8 @@ package struct DiagnosticsPage<Snapshot: Codable & Sendable>: Codable, Sendable 
 package protocol PagedDiagnostics: Codable, Sendable {
     var protocolMajor: Int { get }
     var pageItemCount: Int { get }
+    var diagnosticsSubjectID: UUID? { get }
+    var hasOrderedCollections: Bool { get }
     func page(offset: Int, count: Int) -> Self
     func pageIdentity(using encoder: JSONEncoder) throws -> Data
     static func combine(pages: [Self], first: Self) -> Self
@@ -46,6 +50,12 @@ package protocol PagedDiagnostics: Codable, Sendable {
 
 extension NodeDiagnostics: PagedDiagnostics {
     package var pageItemCount: Int { runtimeInstances.count + timelines.count + workspaces.count }
+    package var diagnosticsSubjectID: UUID? { nodeID }
+    package var hasOrderedCollections: Bool {
+        strictlyOrdered(runtimeInstances, by: \.id)
+            && strictlyOrdered(timelines, by: \.id)
+            && strictlyOrdered(workspaces, by: \.id)
+    }
 
     package func page(offset: Int, count: Int) -> Self {
         // The ordered sequence contains Runtimes, then Timelines, then Workspaces.
@@ -92,6 +102,8 @@ extension NodeDiagnostics: PagedDiagnostics {
 
 extension RuntimeInstanceDiagnostics: PagedDiagnostics {
     package var pageItemCount: Int { timelines.count }
+    package var diagnosticsSubjectID: UUID? { runtimeInstance.id }
+    package var hasOrderedCollections: Bool { strictlyOrdered(timelines, by: \.id) }
 
     package func page(offset: Int, count: Int) -> Self {
         Self(
@@ -109,5 +121,11 @@ extension RuntimeInstanceDiagnostics: PagedDiagnostics {
             runtimeInstance: first.runtimeInstance, description: first.description,
             timelines: pages.flatMap(\.timelines)
         )
+    }
+}
+
+private func strictlyOrdered<Item>(_ values: [Item], by id: KeyPath<Item, UUID>) -> Bool {
+    zip(values, values.dropFirst()).allSatisfy { pair in
+        pair.0[keyPath: id].uuidString < pair.1[keyPath: id].uuidString
     }
 }

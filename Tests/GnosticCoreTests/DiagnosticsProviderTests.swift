@@ -192,6 +192,7 @@ struct DiagnosticsProviderTests {
         }
 
         let parts = cursor.split(separator: ":")
+        try #require(parts.count == 2)
         let offset = try #require(Int(parts[0]))
         let tampered = try await handler.handle(
             operation: DiagnosticsProvider.nodeOperation,
@@ -199,18 +200,45 @@ struct DiagnosticsProviderTests {
         )
         expectDiagnosticsFailure(tampered, code: 409, reason: "staleDiagnosticsCursor")
 
-        await source.update(sample)
+        let otherRuntimeID = UUID()
+        let runtimePage = try await handler.handle(
+            operation: DiagnosticsProvider.runtimeInstanceOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: ascendantID, cursor: nil))
+        )
+        guard case let .success(runtimeValue, _) = runtimePage else {
+            Issue.record("expected the first Runtime diagnostics page")
+            return
+        }
+        let runtimeCursor = try #require(JSONDecoder().decode(
+            DiagnosticsPage<RuntimeInstanceDiagnostics>.self, from: Data(runtimeValue.utf8)
+        ).nextCursor)
+        let wrongTarget = try await handler.handle(
+            operation: DiagnosticsProvider.runtimeInstanceOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: otherRuntimeID, cursor: runtimeCursor))
+        )
+        expectDiagnosticsFailure(wrongTarget, code: 409, reason: "staleDiagnosticsCursor")
+
+        var changedTimelines = timelines
+        changedTimelines[0] = DiagnosticsTimelineSummary(
+            id: timelines[0].id, title: "Changed title", runtimeInstanceID: ascendantID
+        )
+        await source.update(NodeDiagnostics(
+            nodeID: snapshot.nodeID, runtimeInstances: snapshot.runtimeInstances, timelines: changedTimelines,
+            workspaces: snapshot.workspaces, turns: snapshot.turns, observer: snapshot.observer
+        ))
         let changed = try await handler.handle(
             operation: DiagnosticsProvider.nodeOperation,
             parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: cursor))
         )
         expectDiagnosticsFailure(changed, code: 409, reason: "staleDiagnosticsCursor")
 
-        let malformed = try await handler.handle(
-            operation: DiagnosticsProvider.nodeOperation,
-            parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: String(repeating: "9", count: 100)))
-        )
-        expectDiagnosticsFailure(malformed, code: 400, reason: "invalidDiagnosticsCursor")
+        for token in ["1:garbage", String(repeating: "9", count: 100)] {
+            let malformed = try await handler.handle(
+                operation: DiagnosticsProvider.nodeOperation,
+                parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: token))
+            )
+            expectDiagnosticsFailure(malformed, code: 400, reason: "invalidDiagnosticsCursor")
+        }
     }
 
     @Test("Legacy oversized diagnostics return a specific failure")

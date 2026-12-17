@@ -3,6 +3,7 @@
 import Foundation
 import GnosticClient
 import GnosticCore
+import GnosticProtocol
 import Testing
 
 // Consumer-facing tests for the public live-diagnostics client. This file
@@ -185,6 +186,42 @@ struct DiagnosticsClientFacadeTests {
                 Issue.record("accepted a legacy snapshot with unknown completeness")
             } catch let error as GnosticDiagnosticsClientError {
                 #expect(error.reasonCode == "diagnosticsPagingUnavailable")
+            }
+        }
+    }
+
+    @Test("a malformed diagnostics continuation fails the whole read", arguments: [false, true])
+    func rejectsIncompleteOrDuplicatePages(duplicate: Bool) async throws {
+        let namespace = namespaced("bad-page")
+        let provider = try await startProvider(namespace: namespace)
+        defer { provider.manager.stop() }
+        let snapshot = nodeSnapshot(
+            ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID()
+        )
+        let registration = try await provider.manager.registerCallHandler(
+            operation: DiagnosticsProvider.nodeOperation
+        ) { call in
+            let request = try JSONDecoder().decode(
+                DiagnosticsPageRequest.self, from: Data((call.parameters ?? "").utf8)
+            )
+            let first = request.page?.cursor == nil
+            let count = first || duplicate ? 1 : 0
+            let page = DiagnosticsPage(
+                snapshot: snapshot.page(offset: 0, count: count),
+                totalItems: 2, nextCursor: first ? "next" : nil
+            )
+            let data = try GnosticWirePayload.encode(page, context: "test diagnostics")
+            return .success(result: String(decoding: data, as: UTF8.self))
+        }
+        defer { registration.cancel() }
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+            try await session.discover()
+            let client = try session.diagnosticsClient(timeout: .seconds(2))
+            do {
+                _ = try await client.node(providerID: provider.providerID)
+                Issue.record("accepted a malformed diagnostics traversal")
+            } catch let error as GnosticDiagnosticsClientError {
+                #expect(error.reasonCode == "invalidDiagnosticsPage")
             }
         }
     }
