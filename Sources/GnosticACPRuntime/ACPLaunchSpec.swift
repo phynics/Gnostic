@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Foundation
 import GnosticProtocol
 
 /// Validated configuration values needed to describe an ACP agent process.
@@ -16,22 +17,21 @@ public struct ACPLaunchSpec: Sendable, Equatable, CustomStringConvertible, Custo
     /// Explicitly allowlisted environment values, including configured secrets.
     /// Do not log or include this dictionary in diagnostics.
     public let environment: [String: String]
+    /// Registered secret values from `env-secret.*`.
+    let secretEnvironmentValues: [String]
     /// Optional display name for the external agent.
     public let displayName: String?
     /// Stable identity of the launch configuration, excluding environment
     /// values so configured secrets never enter identity or diagnostics.
     public let launchFingerprint: String
 
-    /// A safe summary that identifies environment keys without showing values.
+    /// A launch summary that lists environment keys and redacts registered secrets.
     public var description: String {
         let summary = "ACPLaunchSpec(command: \(command), arguments: \(arguments), workingDirectory: \(String(describing: workingDirectory)), environmentKeys: \(environment.keys.sorted()), displayName: \(String(describing: displayName)))"
-        return environment.values
-            .filter { !$0.isEmpty }
-            .sorted { $0.count > $1.count }
-            .reduce(summary) { $0.replacingOccurrences(of: $1, with: "[REDACTED]") }
+        return redactingSecrets(in: summary)
     }
 
-    /// A safe debugging summary that never includes environment values.
+    /// A debugging summary with the same redaction as `description`.
     public var debugDescription: String { description }
 
     init(
@@ -39,18 +39,25 @@ public struct ACPLaunchSpec: Sendable, Equatable, CustomStringConvertible, Custo
         arguments: [String],
         workingDirectory: String?,
         environment: [String: String],
+        secretEnvironmentValues: [String],
         displayName: String?
     ) {
         self.command = command
         self.arguments = arguments
         self.workingDirectory = workingDirectory
         self.environment = environment
+        self.secretEnvironmentValues = secretEnvironmentValues
         self.displayName = displayName
         launchFingerprint = Self.fingerprint(
             command: command,
             arguments: arguments,
             environmentNames: environment.keys.sorted()
         )
+    }
+
+    func redactingSecrets(in message: String) -> String {
+        let redactor = ACPStderrRedactor(secrets: secretEnvironmentValues)
+        return String(decoding: redactor.consume(Data(message.utf8), finishing: true), as: UTF8.self)
     }
 
     private static func fingerprint(

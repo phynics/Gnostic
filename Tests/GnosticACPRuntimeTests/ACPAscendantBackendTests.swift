@@ -1643,19 +1643,20 @@ struct ACPAscendantBackendTests {
         let backend = try backend(
             settings: [
                 "command": .string("opencode"),
-                "args": .string("[\"private-token\"]"),
-                "env": .string("{\"MODE\":\"safe\"}"),
+                "args": .string("[\"line 1\",\"private-token\"]"),
+                "env": .string("{\"MODE\":\"1\"}"),
                 "env.REGION": .string("test-west"),
             ],
             secrets: ["env-secret.API_TOKEN": .string("private-token")]
         )
 
         #expect(backend.launchSpec.environment == [
-            "MODE": "safe",
+            "MODE": "1",
             "REGION": "test-west",
             "API_TOKEN": "private-token",
         ])
         #expect(backend.launchSpec.description.contains("API_TOKEN"))
+        #expect(backend.launchSpec.description.contains("line 1"))
         #expect(!backend.launchSpec.description.contains("private-token"))
         #expect(!backend.launchSpec.debugDescription.contains("private-token"))
     }
@@ -1797,6 +1798,15 @@ struct ACPAscendantBackendTests {
         let straddlingResult = String(decoding: prefix + remainder, as: UTF8.self)
         #expect(straddlingResult == "[REDACTED]")
         #expect(!straddlingResult.contains("S"))
+    }
+
+    @Test("stderr redaction handles a secret ending in its own prefix and split UTF-8")
+    func stderrRedactionHandlesRepeatedPrefixesAndUTF8() {
+        let redactor = ACPStderrRedactor(secrets: ["aba", "é", "~", ""])
+        let first = redactor.consume(Data("aba: ".utf8))
+        let second = redactor.consume(Data("~".utf8) + Data([0xc3]))
+        let third = redactor.consume(Data([0xa9]) + Data(" line 1\n".utf8), finishing: true)
+        #expect(String(decoding: first + second + third, as: UTF8.self) == "[REDACTED]: [REDACTED][REDACTED] line 1\n")
     }
 
     @Test("concurrent first connections spawn only one ACP process")
@@ -2533,7 +2543,13 @@ struct ACPAscendantBackendTests {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
-        let backend = try fixtureBackend(timelines: [.init(id: timelineID, title: "Configured")], stateHome: stateHome.url)
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["env.ORDINARY_TEXT"] = .string("fixture")
+        let backend = try backend(
+            settings: settings,
+            secrets: ["env-secret.API_TOKEN": .string("terminal")],
+            timelines: [.init(id: timelineID, title: "Configured")]
+        )
         do {
             _ = try await backend.runTurn(
                 .init(timelineID: timelineID, message: "[fixture:terminal-error]"),
@@ -2541,7 +2557,8 @@ struct ACPAscendantBackendTests {
             )
             Issue.record("Expected the fixture's terminal error.")
         } catch let AscendantBackendError.terminal(failure) {
-            #expect(failure.message.contains("fixture terminal error"))
+            #expect(failure.message.contains("fixture [REDACTED] error"))
+            #expect(!failure.message.contains("terminal"))
         }
         #expect(try await backend.operatedTimelines().map(\.id) == [timelineID])
         await backend.shutdown()
