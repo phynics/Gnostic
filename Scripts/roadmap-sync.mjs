@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // Synchronizes `Gnostic Roadmap` (user project #6, owner `phynics`) Status
-// column values with GitHub `issues` and `pull_request` events.
+// column values with GitHub `issues` and `workflow_run` events.
 //
 // Usage:
 //   node Scripts/roadmap-sync.mjs
@@ -27,6 +27,14 @@ export const ROADMAP_STATUS_OPTIONS = Object.freeze({
 });
 
 const DEFAULT_REPOSITORY = "phynics/Gnostic";
+const REPOSITORY_ID = 1320412103;
+const PR_SIGNAL_FILE = "roadmap-pr-signal.yml";
+const PR_SIGNAL_PATH = `.github/workflows/${PR_SIGNAL_FILE}`;
+
+function isGitHubNumber(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
 export function parseArguments(argv) {
   const options = {
     selfTest: false,
@@ -95,14 +103,30 @@ export function decideNextStatus({ trigger, currentOptionId = null, issueState =
 }
 
 function isEligiblePullRequest(pr, repository, defaultBranch) {
-  return pr?.state === "OPEN" && !pr.isDraft && pr.baseRefName === defaultBranch &&
+  return pr?.state === "OPEN" && pr.isDraft === false && defaultBranch && pr.baseRefName === defaultBranch &&
     pr.headRepository?.nameWithOwner?.toLowerCase() === repository.toLowerCase();
 }
 
 export function createGitHubClient({ projectToken, repoReadToken = projectToken, fetchImpl = fetch } = {}) {
+  const rest = async (repository, endpoint) => {
+    const response = await fetchImpl(`https://api.github.com/repos/${repository}/${endpoint}`, {
+      redirect: "error",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${repoReadToken}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "gnostic-roadmap-sync",
+      },
+    });
+    if (response.status === 404 || response.status === 410) return null;
+    if (!response.ok) throw new Error(`GitHub REST request failed: HTTP ${response.status}`);
+    return response.json();
+  };
+
   const graphql = async (query, variables, token = projectToken) => {
     const response = await fetchImpl("https://api.github.com/graphql", {
       method: "POST",
+      redirect: "error",
       headers: {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token}`,
@@ -112,39 +136,17 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
       body: JSON.stringify({ query, variables }),
     });
     const payload = await response.json().catch(() => null);
-    if (!response.ok) {
-      const detail = payload?.message ?? `HTTP ${response.status}`;
-      throw new Error(`GitHub GraphQL request failed: ${detail}`);
-    }
+    if (!response.ok) throw new Error(`GitHub GraphQL request failed: HTTP ${response.status}`);
     if (Array.isArray(payload?.errors) && payload.errors.length > 0) {
-      const messages = payload.errors.map((err) => err.message || JSON.stringify(err)).join("; ");
-      throw new Error(`GitHub GraphQL error: ${messages}`);
+      throw new Error("GitHub GraphQL returned errors");
     }
     return payload.data;
   };
 
   return {
     async getIssue({ repository, issueNumber }) {
-      const response = await fetchImpl(
-        `https://api.github.com/repos/${repository}/issues/${issueNumber}`,
-        {
-          headers: {
-            Accept: "application/vnd.github+json",
-            Authorization: `Bearer ${repoReadToken}`,
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "gnostic-roadmap-sync",
-          },
-        }
-      );
-      if (response.status === 404 || response.status === 410) {
-        return null;
-      }
-      if (!response.ok) {
-        throw new Error(
-          `Failed to fetch ${repository}#${issueNumber}: HTTP ${response.status}`
-        );
-      }
-      const data = await response.json();
+      const data = await rest(repository, `issues/${issueNumber}`);
+      if (!data) return null;
       return {
         number: data.number,
         nodeId: data.node_id,
@@ -153,7 +155,37 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
       };
     },
 
-    async getPullRequestIssueNumbers({ repository, pullRequestNumber }) {
+    async resolvePullRequestRun({ repository, runId }) {
+      const run = await rest(repository, `actions/runs/${runId}`);
+      if (run?.id !== runId || run.event !== "pull_request" || run.status !== "completed" ||
+          run.conclusion !== "success" || run.run_attempt !== 1 || run.path !== PR_SIGNAL_PATH ||
+          run.repository?.id !== REPOSITORY_ID || run.head_repository?.id !== REPOSITORY_ID ||
+          typeof run.head_branch !== "string" || !run.head_branch ||
+          typeof run.head_sha !== "string" || !/^[0-9a-f]{40}$/.test(run.head_sha) ||
+          !Array.isArray(run.pull_requests) || run.pull_requests.length > 1) return null;
+
+      const workflow = await rest(repository, `actions/workflows/${PR_SIGNAL_FILE}`);
+      if (workflow?.state !== "active" || workflow.path !== PR_SIGNAL_PATH ||
+          !isGitHubNumber(workflow.id) || workflow.id !== run.workflow_id) return null;
+
+      // GitHub may omit the association even for same-repository PRs. Resolve a
+      // unique candidate from the run's GitHub-recorded head, including closed
+      // candidates so branch reuse cannot silently redirect an old signal.
+      const params = new URLSearchParams({ state: "all", head: `${ROADMAP_OWNER}:${run.head_branch}`, per_page: "100" });
+      const pulls = await rest(repository, `pulls?${params}`);
+      if (!Array.isArray(pulls) || pulls.length >= 100) return null;
+      const candidates = pulls.filter((pr) =>
+        isGitHubNumber(pr.number) && pr.base?.repo?.id === REPOSITORY_ID &&
+        pr.head?.repo?.id === REPOSITORY_ID && pr.head.ref === run.head_branch &&
+        pr.head.sha === run.head_sha && Date.parse(pr.created_at) <= Date.parse(run.created_at)
+      );
+      if (candidates.length !== 1) return null;
+      const [pull] = candidates;
+      if (run.pull_requests.length === 1 && run.pull_requests[0]?.number !== pull.number) return null;
+      return { pullRequestNumber: pull.number, headRef: run.head_branch, headSha: run.head_sha };
+    },
+
+    async getPullRequestIssueNumbers({ repository, pullRequestNumber, headRef, headSha }) {
       const [owner, name] = repository.split("/");
       let cursor = null;
       const issues = [];
@@ -167,6 +199,8 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
                   state
                   isDraft
                   baseRefName
+                  headRefName
+                  headRefOid
                   headRepository { nameWithOwner }
                   closingIssuesReferences(first: 100, after: $cursor) {
                     nodes { number repository { nameWithOwner } }
@@ -181,7 +215,8 @@ export function createGitHubClient({ projectToken, repoReadToken = projectToken,
         );
         const repo = data?.repository;
         const pr = repo?.pullRequest;
-        if (!isEligiblePullRequest(pr, repository, repo?.defaultBranchRef?.name)) return null;
+        if (!isEligiblePullRequest(pr, repository, repo?.defaultBranchRef?.name) ||
+            pr.headRefName !== headRef || pr.headRefOid !== headSha) return null;
         const links = pr.closingIssuesReferences;
         for (const issue of links.nodes) {
           if (issue?.repository?.nameWithOwner?.toLowerCase() === repository.toLowerCase()) issues.push(issue.number);
@@ -353,7 +388,7 @@ export async function syncRoadmapEvent({
   if (eventName === "issues") {
     const action = payload?.action;
     const issueNumber = payload?.issue?.number;
-    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) {
+    if (!isGitHubNumber(issueNumber)) {
       throw new Error("Missing or invalid issue.number in issues event payload");
     }
     const triggerByAction = {
@@ -384,20 +419,29 @@ export async function syncRoadmapEvent({
     return { skipped: false, results: [result] };
   }
 
-  if (eventName === "pull_request_target") {
-    const action = payload?.action;
-    if (!["opened", "ready_for_review", "reopened", "edited"].includes(action)) {
-      return { skipped: true, reason: `unsupported-action:${action}`, results: [] };
+  if (eventName === "workflow_run") {
+    const runId = payload?.workflow_run?.id;
+    if (payload?.action !== "completed" || !isGitHubNumber(runId)) {
+      return { skipped: true, reason: "unsupported-workflow-run", results: [] };
     }
-    const prNumber = payload?.pull_request?.number;
-    if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
-      throw new Error("Missing or invalid pull_request.number in event payload");
+    if (typeof repoReadToken !== "string" || !repoReadToken.trim()) {
+      log("[roadmap-sync] GITHUB_TOKEN is required to verify the PR signal; skipping.");
+      return { skipped: true, reason: "missing-repo-token", results: [] };
     }
+    const pullRequest = await client.resolvePullRequestRun({ repository: resolvedRepository, runId });
+    if (!pullRequest) {
+      log("[roadmap-sync] No unique pull request for an eligible PR signal; skipping.");
+      return { skipped: true, reason: "ineligible-pr-signal", results: [] };
+    }
+    const prNumber = pullRequest.pullRequestNumber;
     const issueNumbers = await client.getPullRequestIssueNumbers({
       repository: resolvedRepository,
-      pullRequestNumber: prNumber,
+      ...pullRequest,
     });
-    if (issueNumbers === null) return { skipped: true, reason: "ineligible-pr", results: [] };
+    if (issueNumbers === null) {
+      log(`[roadmap-sync] PR #${prNumber} is stale or outside the Roadmap workflow scope; skipping.`);
+      return { skipped: true, reason: "ineligible-pr", results: [] };
+    }
     if (issueNumbers.length === 0) {
       log(`[roadmap-sync] PR #${prNumber}: no linked closing issue numbers found.`);
       return { skipped: false, results: [] };
@@ -454,6 +498,9 @@ function createFakeBoard({ initialItems = {}, issues = {}, pullRequests = {} } =
     async getIssue({ issueNumber }) {
       return issues[issueNumber] ?? null;
     },
+    async resolvePullRequestRun({ runId }) {
+      return { pullRequestNumber: runId };
+    },
     async getPullRequestIssueNumbers({ pullRequestNumber }) {
       return pullRequests[pullRequestNumber] ?? null;
     },
@@ -488,7 +535,163 @@ function createFakeBoard({ initialItems = {}, issues = {}, pullRequests = {} } =
   return { client, items, mutations, issues, removePullRequest: (number) => delete pullRequests[number] };
 }
 
+async function testWorkflowRun() {
+  const repo = { id: 1320412103 };
+  const path = ".github/workflows/roadmap-pr-signal.yml";
+  const branch = "codex/100-work";
+  const sha = "a".repeat(40);
+  const run = {
+    id: 900, workflow_id: 80, path, event: "pull_request", status: "completed",
+    conclusion: "success", run_attempt: 1, repository: repo, head_repository: repo,
+    head_branch: branch, head_sha: sha, created_at: "2026-12-20T12:00:01Z", pull_requests: [],
+  };
+  const pull = {
+    number: 500, created_at: "2026-12-20T12:00:00Z",
+    head: { repo, ref: branch, sha }, base: { repo },
+  };
+  const linkedPr = {
+    state: "OPEN", isDraft: false, baseRefName: "main", headRefName: branch, headRefOid: sha,
+    headRepository: { nameWithOwner: DEFAULT_REPOSITORY },
+    closingIssuesReferences: {
+      nodes: [
+        { number: 100, repository: { nameWithOwner: DEFAULT_REPOSITORY } },
+        { number: 101, repository: { nameWithOwner: "other/repository" } },
+      ],
+      pageInfo: { hasNextPage: false },
+    },
+  };
+
+  async function dispatch({
+    liveRun = run, pulls = [pull], pr = linkedPr, workflow = { id: 80, path, state: "active" },
+    action = "completed", eventName = "workflow_run", repoReadToken = "repo-token",
+  } = {}) {
+    const writes = [];
+    const fetchImpl = async (url, options) => {
+      const endpoint = new URL(url);
+      assert.equal(endpoint.origin, "https://api.github.com");
+      const repoPath = `/repos/${DEFAULT_REPOSITORY}`;
+      const data = (body) => Response.json(body);
+      const token = options.headers.Authorization;
+      switch (endpoint.pathname) {
+        case `${repoPath}/actions/runs/900`:
+          assert.equal(token, "Bearer repo-token");
+          return data(liveRun);
+        case `${repoPath}/actions/workflows/roadmap-pr-signal.yml`:
+          assert.equal(token, "Bearer repo-token");
+          return data(workflow);
+        case `${repoPath}/pulls`:
+          assert.equal(token, "Bearer repo-token");
+          assert.equal(endpoint.searchParams.get("head"), `phynics:${branch}`);
+          assert.equal(endpoint.searchParams.get("state"), "all");
+          return data(pulls);
+        case `${repoPath}/issues/100`:
+          assert.equal(token, "Bearer repo-token");
+          return data({ number: 100, node_id: "I_100", state: "open" });
+        case "/graphql": {
+          const { query, variables } = JSON.parse(options.body);
+          if (query.includes("LinkedRoadmapIssues")) {
+            assert.equal(token, "Bearer repo-token");
+            assert.equal(variables.number, 500);
+            return data({ data: { repository: { defaultBranchRef: { name: "main" }, pullRequest: pr } } });
+          }
+          assert.equal(token, "Bearer project-token");
+          if (query.includes("AddRoadmapItem")) {
+            writes.push(variables.contentId);
+            return data({ data: { addProjectV2ItemById: { item: { id: "PVTI_100" } } } });
+          }
+          assert.ok(query.includes("SetRoadmapStatus"));
+          writes.push(variables.optionId);
+          return data({ data: {} });
+        }
+        default:
+          assert.fail(`Unexpected endpoint ${endpoint.pathname}`);
+      }
+    };
+    const result = await syncRoadmapEvent({
+      eventName,
+      // The handler may use the run ID as a lookup key. All other PR/run data must come from GitHub.
+      payload: { action, workflow_run: { id: 900, event: "push", head_sha: "untrusted", pull_requests: [{ number: 999 }] } },
+      projectToken: "project-token",
+      repoReadToken,
+      clientFactory: (options) => createGitHubClient({ ...options, fetchImpl }),
+      log: () => {},
+    });
+    return { result, writes };
+  }
+
+  const eligible = await dispatch();
+  assert.equal(eligible.result.results[0]?.status, "In review");
+  assert.deepEqual(eligible.writes, ["I_100", ROADMAP_STATUS_OPTIONS["In review"]]);
+  assert.deepEqual((await dispatch({ liveRun: { ...run, pull_requests: [{ number: 500 }] } })).writes, eligible.writes);
+  const noLinks = await dispatch({ pr: {
+    ...linkedPr,
+    closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+  } });
+  assert.deepEqual(noLinks.writes, []);
+  assert.deepEqual(noLinks.result.results, []);
+
+  for (const rejected of [
+    { action: "requested" },
+    { eventName: "pull_request" },
+    { eventName: "pull_request_target" },
+    { repoReadToken: "" },
+    { liveRun: null },
+    { liveRun: { ...run, event: "workflow_dispatch" } },
+    { liveRun: { ...run, conclusion: "action_required" } },
+    { liveRun: { ...run, status: "queued" } },
+    { liveRun: { ...run, run_attempt: 2 } },
+    { liveRun: { ...run, workflow_id: 81 } },
+    { liveRun: { ...run, path: ".github/workflows/other.yml" } },
+    { liveRun: { ...run, head_repository: { id: 1 } } },
+    { liveRun: { ...run, pull_requests: [{ number: 999 }] } },
+    { liveRun: { ...run, pull_requests: [{ number: 500 }, { number: 501 }] } },
+    { workflow: { id: 80, path, state: "disabled_manually" } },
+    { pulls: [] },
+    { pulls: [pull, { ...pull, number: 501 }] },
+    { pulls: [{ ...pull, head: { ...pull.head, repo: { id: 1 } } }] },
+    { pulls: [{ ...pull, created_at: "2026-12-20T12:00:02Z" }] },
+    { pulls: [{ ...pull, head: { ...pull.head, sha: "b".repeat(40) } }] },
+    { pr: { ...linkedPr, state: "CLOSED" } },
+    { pr: { ...linkedPr, isDraft: true } },
+    { pr: { ...linkedPr, baseRefName: "other" } },
+    { pr: { ...linkedPr, headRefOid: "b".repeat(40) } },
+  ]) {
+    const { result, writes } = await dispatch(rejected);
+    assert.deepEqual(writes, [], JSON.stringify(rejected));
+    assert.equal(result.skipped, true, JSON.stringify(rejected));
+  }
+}
+
+function testWorkflowConfiguration() {
+  const signal = readFileSync(new URL(`../${PR_SIGNAL_PATH}`, import.meta.url), "utf8");
+  const sync = readFileSync(new URL("../.github/workflows/roadmap-sync.yml", import.meta.url), "utf8");
+  const triggerBlock = (yaml) => yaml.match(/^on:\n(?: +[^\n]+\n)*/m)?.[0].trimEnd();
+  assert.equal(triggerBlock(signal), [
+    "on:",
+    "  pull_request:",
+    "    branches: [main]",
+    "    types: [opened, ready_for_review, reopened, edited]",
+  ].join("\n"));
+  assert.equal(triggerBlock(sync), [
+    "on:",
+    "  issues:",
+    "    types: [opened, closed, reopened]",
+    "  workflow_run:",
+    `    workflows: [${signal.match(/^name: (.+)$/m)?.[1]}]`,
+    "    types: [completed]",
+  ].join("\n"));
+  assert.match(signal, /^permissions: \{\}$/m);
+  assert.doesNotMatch(signal, /\b(?:uses|secrets):|\$\{\{/);
+  assert.match(sync, /^concurrency:\n  group: gnostic-roadmap-sync\n  queue: max$/m);
+  const actions = [...sync.matchAll(/\buses: (.+)/g)].map((match) => match[1]);
+  assert.equal(actions.length, 1);
+  assert.match(actions[0], /^actions\/checkout@\S+$/);
+  assert.match(sync, /ref: \$\{\{ github\.sha \}\}\n +persist-credentials: false/);
+}
+
 export async function selfTest() {
+  testWorkflowConfiguration();
+  await testWorkflowRun();
   // 1. CLI argument parsing
   assert.deepEqual(parseArguments([]), { selfTest: false, eventName: null, eventPath: null });
   assert.deepEqual(parseArguments(["--self-test"]), {
@@ -606,44 +809,16 @@ export async function selfTest() {
   assert.equal(openReadyRes.results[0].changed, false);
   assert.equal(board.items.get("I_ready").optionId, ROADMAP_STATUS_OPTIONS.Ready);
 
-  // Draft PR -> skipped
-  const draftPrRes = await syncRoadmapEvent({
-    eventName: "pull_request_target",
-    payload: {
-      action: "opened",
-      pull_request: {
-        number: 501,
-        draft: true,
-        title: "WIP",
-        body: "Closes #100",
-        head: { ref: "codex/100-work" },
-      },
-    },
-    projectToken: "fake-token",
-    clientFactory: factory,
-    log: () => {},
-  });
-  assert.equal(draftPrRes.skipped, true);
-  assert.equal(draftPrRes.reason, "ineligible-pr");
-  assert.equal(board.items.get("I_100").optionId, ROADMAP_STATUS_OPTIONS.Backlog);
-
   // Ready PR -> #100 moves to In review, #101 stays Done, #102 (closed) skipped, #103 (PR) skipped
-  const prRes = await syncRoadmapEvent({
-    eventName: "pull_request_target",
-    payload: {
-      action: "ready_for_review",
-      pull_request: {
-        number: 500,
-        draft: false,
-        title: "feat: implement #100",
-        body: "Closes #100\nFixes #101\nResolves #102\nCloses #103\nCloses #999",
-        head: { ref: "codex/100-work" },
-      },
-    },
+  const prEvent = {
+    eventName: "workflow_run",
+    payload: { action: "completed", workflow_run: { id: 500 } },
     projectToken: "fake-token",
+    repoReadToken: "fake-repo-token",
     clientFactory: factory,
     log: () => {},
-  });
+  };
+  const prRes = await syncRoadmapEvent(prEvent);
   assert.equal(board.items.get("I_100").optionId, ROADMAP_STATUS_OPTIONS["In review"]);
   assert.equal(board.items.get("I_done_open").optionId, ROADMAP_STATUS_OPTIONS.Done);
   assert.equal(prRes.results.find((r) => r.issueNumber === 101).reason, "never move backwards from Done");
@@ -653,22 +828,7 @@ export async function selfTest() {
 
   // Idempotent repeat of PR ready_for_review -> no extra mutation
   const mutationsBefore = board.mutations.length;
-  const prRepeat = await syncRoadmapEvent({
-    eventName: "pull_request_target",
-    payload: {
-      action: "ready_for_review",
-      pull_request: {
-        number: 500,
-        draft: false,
-        title: "feat: implement #100",
-        body: "Closes #100",
-        head: { ref: "codex/100-work" },
-      },
-    },
-    projectToken: "fake-token",
-    clientFactory: factory,
-    log: () => {},
-  });
+  const prRepeat = await syncRoadmapEvent(prEvent);
   assert.equal(prRepeat.results[0].changed, false);
   assert.equal(board.mutations.length, mutationsBefore);
 
@@ -696,13 +856,7 @@ export async function selfTest() {
 
   // Reopened issue -> Backlog (moves out of Done only on explicit reopen)
   board.issues[100].state = "open";
-  const earlyPr = await syncRoadmapEvent({
-    eventName: "pull_request_target",
-    payload: { action: "opened", pull_request: { number: 500 } },
-    projectToken: "fake-token",
-    clientFactory: factory,
-    log: () => {},
-  });
+  const earlyPr = await syncRoadmapEvent(prEvent);
   assert.equal(earlyPr.results[0].reason, "never move backwards from Done");
   assert.equal((await syncRoadmapEvent(reopenEvent)).results[0].status, "In review");
 
@@ -772,7 +926,7 @@ async function main() {
     payload,
     repository: process.env.GITHUB_REPOSITORY || DEFAULT_REPOSITORY,
     projectToken,
-    repoReadToken: process.env.GITHUB_TOKEN || projectToken,
+    repoReadToken: process.env.GITHUB_TOKEN,
   });
 }
 
