@@ -58,6 +58,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private let protocolTimeoutSeconds: TimeInterval
     private let promptTimeoutSeconds: TimeInterval
     private let cancellationSettleSeconds: TimeInterval
+    private let makeRuntimeOutputPipes: () throws -> (stdout: Pipe, stderr: Pipe)
     private let configuredTimelines: [NodeManifest.Timeline]
     private let projectResolver: ProjectDirectoryResolver
     private let explicitProjectIDs: Set<UUID>
@@ -98,7 +99,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     var testLeaderIsRunning: Bool { processTeardown?.isLeaderRunning ?? false }
     var testProcessGroupID: pid_t? { processGroupID }
 #endif
-    private var stderrPipe: Pipe?
     private var stderrDrainTask: Task<Void, Never>?
     private var transport: ACPProcessStdioTransport?
     private var connection: ACPProtocolLayer?
@@ -147,7 +147,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         timelines configuredTimelines: [NodeManifest.Timeline],
         protocolTimeoutSeconds: TimeInterval = 30,
         promptTimeoutSeconds: TimeInterval = 60 * 60,
-        cancellationSettleSeconds: TimeInterval = ACPAscendantBackend.defaultCancellationSettleSeconds
+        cancellationSettleSeconds: TimeInterval = ACPAscendantBackend.defaultCancellationSettleSeconds,
+        makeRuntimeOutputPipes: @escaping () throws -> (stdout: Pipe, stderr: Pipe) = { (Pipe(), Pipe()) }
     ) throws {
         try AscendantBackendConfigurationValidator.validate(configuration)
         let parsedLaunchSpec = try Self.parse(configuration)
@@ -163,6 +164,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         self.configuration = configuration
         self.protocolTimeoutSeconds = protocolTimeoutSeconds
         self.promptTimeoutSeconds = promptTimeoutSeconds
+        self.makeRuntimeOutputPipes = makeRuntimeOutputPipes
         self.cancellationSettleSeconds = cancellationSettleSeconds
         permissionService = services.permission
         workspaceService = services.workspace
@@ -801,10 +803,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let pendingConnection = connectionTask
         pendingConnection?.cancel()
         if process != nil { await stopProcess() }
+        // Initialization can still be waiting for a response when a writer
+        // holds stdout open. Close the connection before joining startup.
+        await connection?.close()
         if let pendingConnection { _ = await pendingConnection.result }
         connectionTask = nil
         connectionTaskID = nil
-        await connection?.close()
         connection = nil
         await transport?.close()
         transport = nil
@@ -816,10 +820,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         process = nil
         processGroupID = nil
         processTeardown = nil
-        try? stderrPipe?.fileHandleForReading.close()
-        stderrPipe = nil
-        if let stderrDrainTask { await stderrDrainTask.value }
-        stderrDrainTask = nil
+        await stopStderrDrain()
         sessionCapabilities = nil
         runtimeInstanceObject = nil
         lifecycleFailure = nil
@@ -863,17 +864,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private func establishConnection() async throws -> ACPProtocolLayer {
         let child = Process()
         let input = Pipe()
-        let output = Pipe()
-        let errorOutput = Pipe()
         child.arguments = launchSpec.arguments
         child.currentDirectoryURL = URL(fileURLWithPath: workingDirectory, isDirectory: true)
         child.environment = Self.childEnvironment(from: launchSpec)
         child.standardInput = input
-        child.standardOutput = output
-        child.standardError = errorOutput
         var connection: ACPProtocolLayer?
         var connectionStage = "resolve configured agent executable"
         do {
+            try Task.checkCancellation()
             let agentExecutable = try resolvedExecutableURL(command: launchSpec.command, environment: child.environment ?? [:])
             // Perl sets a dedicated process group before exec so shutdown can signal all descendants.
             child.executableURL = URL(fileURLWithPath: Self.processGroupLauncherPath)
@@ -883,6 +881,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 "setpgid(0, 0) or die; $SIG{INT} = 'DEFAULT'; $SIG{TERM} = 'DEFAULT'; my $program = shift; exec {$program} $program, @ARGV or die;",
                 agentExecutable.path,
             ] + launchSpec.arguments
+            connectionStage = "allocate ACP Runtime output pipes"
+            let (output, errorOutput) = try makeRuntimeOutputPipes()
+            let stderr = try ACPProcessPipe(errorOutput.fileHandleForReading)
+            child.standardOutput = output
+            child.standardError = errorOutput
             connectionStage = "start agent through the Perl process-group launcher"
             try child.run()
             // The launcher creates a dedicated process group whose ID is its PID.
@@ -894,11 +897,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             try? output.fileHandleForWriting.close()
             try? errorOutput.fileHandleForWriting.close()
             process = child
-            stderrPipe = errorOutput
             stderrDrainTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stderr")
-            ) { [readHandle = errorOutput.fileHandleForReading, secrets = launchSpec.environment.values] in
-                await Self.drainStderr(readHandle, redacting: Array(secrets))
+            ) { [secrets = launchSpec.environment.values] in
+                defer { stderr.close() }
+                Self.drainStderr(stderr, redacting: Array(secrets))
             }
             let processTransport = ACPProcessStdioTransport(
                 input: output.fileHandleForReading,
@@ -920,6 +923,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
             )
             let protocolConnection = ACPProtocolLayer(transport: processTransport, defaultTimeoutSeconds: protocolTimeoutSeconds)
+            connection = protocolConnection
+            self.transport = processTransport
+            self.connection = protocolConnection
             await protocolConnection.onRequest(method: ACPv2Protocol.ClientMethod.sessionRequestPermission) { [weak self] request in
                 guard let self else {
                     let outcome = ACPRequestPermissionResponse(outcome: .cancelled)
@@ -929,10 +935,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
                 return try await self.handlePermissionRequest(request)
             }
-            connection = protocolConnection
-            self.transport = processTransport
-            self.connection = protocolConnection
             connectionStage = "start ACP transport"
+            try Task.checkCancellation()
             try await protocolConnection.start()
             let initialize = ACPInitializeRequest(
                 protocolVersion: ACPv2Protocol.protocolVersion,
@@ -941,6 +945,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             )
             connectionStage = "initialize ACP agent"
             let response = try await protocolConnection.initialize(request: initialize)
+            try Task.checkCancellation()
             guard response.protocolVersion == ACPv2Protocol.protocolVersion else {
                 let failure = AscendantBackendLifecycleFailure(
                     code: "acpProtocolVersionMismatch",
@@ -988,10 +993,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             process = nil
             processGroupID = nil
             processTeardown = nil
-            try? errorOutput.fileHandleForReading.close()
-            stderrPipe = nil
-            if let stderrDrainTask { await stderrDrainTask.value }
-            stderrDrainTask = nil
+            await stopStderrDrain()
             throw failure
         }
     }
@@ -1644,10 +1646,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         return environment
     }
 
-    private nonisolated static func drainStderr(_ handle: FileHandle, redacting secrets: [String]) async {
+    private func stopStderrDrain() async {
+        if let stderrDrainTask {
+            stderrDrainTask.cancel()
+            await stderrDrainTask.value
+            self.stderrDrainTask = nil
+        }
+    }
+
+    private nonisolated static func drainStderr(_ pipe: ACPProcessPipe, redacting secrets: [String]) {
         let redactor = ACPStderrRedactor(secrets: secrets)
         while !Task.isCancelled {
-            guard let data = try? handle.read(upToCount: 4096), !data.isEmpty else {
+            guard let data = try? pipe.readChunk() else {
                 let finalOutput = redactor.consume(Data(), finishing: true)
                 if !finalOutput.isEmpty { BrokenPipeSignal.writeToStandardError(finalOutput) }
                 return

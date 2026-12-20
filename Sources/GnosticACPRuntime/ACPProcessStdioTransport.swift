@@ -6,7 +6,7 @@ import GnosticCore
 import GnosticProtocol
 
 /// Nonblocking ACP transport for a child process's stdin and stdout pipes.
-final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAFETY: Transport state is lock-guarded, and teardown closes the single-reader/single-writer FileHandles before awaiting both tasks.
+final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAFETY: The lock guards lifecycle state. After start, each I/O task owns and closes its own pipe endpoint.
     let messages: AsyncStream<ACPJSONRPCMessage>
 
     private let messageContinuation: AsyncStream<ACPJSONRPCMessage>.Continuation
@@ -20,7 +20,6 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let lock = NSLock()
     private var started = false
     private var closed = false
-    private var tornDown = false
     private var reader: Task<Void, Never>?
     private var writer: Task<Void, Never>?
 
@@ -41,19 +40,23 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     }
 
     func start() async throws {
-        let didStart = withLock {
-            guard !started, !closed else { return false }
+        try withLock {
+            guard !started, !closed else { throw ACPTransportError.transportClosed }
+            let readPipe = try ACPProcessPipe(input)
+            let writePipe = try ACPProcessPipe(output)
             started = true
             BrokenPipeSignal.disable(onWriteEnd: output.fileDescriptor)
             let readerTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stdout")
-            ) { [weak self, input, messageContinuation, onSessionUpdate, onDiagnostic] in
+            ) { [weak self, messageContinuation, onSessionUpdate, onDiagnostic] in
                 defer {
+                    readPipe.close()
                     messageContinuation.finish()
                 }
+                var lines = ACPLineReader()
                 do {
                     while !Task.isCancelled {
-                        guard let line = try input.readLine() else {
+                        guard let line = try lines.readLine(from: readPipe) else {
                             self?.fail()
                             return
                         }
@@ -84,13 +87,12 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             }
             let writerTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stdin")
-            ) { [weak self, output, sendStream] in
+            ) { [weak self, sendStream] in
+                defer { writePipe.close() }
                 do {
                     for await message in sendStream {
                         let data = try JSONEncoder().encode(message)
-                        try BrokenPipeSignal.suppressed {
-                            try output.write(contentsOf: data + Data([0x0A]))
-                        }
+                        try writePipe.writeAll(data + Data([0x0A]))
                     }
                 } catch {
                     self?.fail()
@@ -98,9 +100,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             }
             reader = readerTask
             writer = writerTask
-            return true
         }
-        guard didStart else { throw ACPTransportError.transportClosed }
     }
 
     /// The notification's `sessionId`, when it is a non-empty string.
@@ -112,70 +112,66 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     }
 
     func send(_ message: ACPJSONRPCMessage) async throws {
-        let canSend = withLock { started && !closed }
-        guard canSend else { throw ACPTransportError.transportClosed }
-        sendContinuation.yield(message)
+        try withLock {
+            guard started, !closed else { throw ACPTransportError.transportClosed }
+            sendContinuation.yield(message)
+        }
     }
 
     func close() async {
-        let snapshot = withLock {
-            let ownsCleanup = !tornDown
-            tornDown = true
-            closed = true
-            return (ownsCleanup, reader, writer, input, output)
-        }
-        let (ownsCleanup, reader, writer, input, output) = snapshot
-        if ownsCleanup {
-            sendContinuation.finish()
-            reader?.cancel()
-            writer?.cancel()
-            try? input.close()
-            try? output.close()
-        }
+        stop()
+        let (reader, writer) = withLock { (reader, writer) }
         if let reader { await reader.value }
         if let writer { await writer.value }
-        messageContinuation.finish()
-    }
-
-    private var isClosed: Bool {
-        withLock { closed }
     }
 
     private func fail() {
-        let snapshot = withLock { () -> (Task<Void, Never>?, Task<Void, Never>?, FileHandle, FileHandle)? in
+        if stop() { onFailure() }
+    }
+
+    @discardableResult
+    private func stop() -> Bool {
+        let snapshot = withLock { () -> (Task<Void, Never>?, Task<Void, Never>?)? in
             guard !closed else { return nil }
             closed = true
-            tornDown = true
-            return (reader, writer, input, output)
+            if !started {
+                try? input.close()
+                try? output.close()
+            }
+            return (reader, writer)
         }
-        guard let (reader, writer, input, output) = snapshot else { return }
+        guard let (reader, writer) = snapshot else { return false }
         sendContinuation.finish()
         reader?.cancel()
         writer?.cancel()
-        try? input.close()
-        try? output.close()
         messageContinuation.finish()
-        onFailure()
+        return true
     }
 
-    private func withLock<T>(_ body: () -> T) -> T {
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
-        return body()
+        return try body()
     }
 }
 
-private extension FileHandle {
-    func readLine() throws -> String? {
-        var data = Data()
+private struct ACPLineReader {
+    private var unread = Data()
+
+    mutating func readLine(from pipe: ACPProcessPipe) throws -> String? {
+        var line = Data()
         while true {
-            guard let byte = try read(upToCount: 1), !byte.isEmpty else {
-                return data.isEmpty ? nil : Self.text(of: data)
+            if let newline = unread.firstIndex(of: 0x0A) {
+                line.append(unread[..<newline])
+                unread = unread.suffix(from: unread.index(after: newline))
+                return Self.text(of: line)
             }
-            if byte[0] == 0x0A {
-                return Self.text(of: data)
+            line.append(unread)
+            guard let chunk = try pipe.readChunk() else {
+                unread = Data()
+                return line.isEmpty ? nil : Self.text(of: line)
             }
-            data.append(byte)
+            unread = chunk
         }
     }
 
