@@ -34,6 +34,11 @@ const MODULE_STATUSES = ["incubating", "gated", "promoted", "parked", "archived"
 const ACTIVE_MODULE_STATUSES = MODULE_STATUSES.filter((status) => status !== "archived");
 const ISSUE_URL_PATTERN = /^https:\/\/github\.com\/phynics\/Gnostic\/issues\/(\d+)$/;
 
+// Unambiguous names from CONTEXT.md. Context-dependent terms such as Agent,
+// Atlas, and TurnUpdateKind still have valid meanings in current guidance.
+const DEPRECATED_TERMS = /\b(?:\w*ascendant\w*|ACPProfile|FileTimelineRuntimeRepository|PositronicContribution\w*|GnosticCapability|InteroperabilityCapability|missingCapability|Positronic Backend|Gnostic harness agent|Native Runtimes?|special-Node Runtimes?)\b/gi;
+const COMPATIBILITY_COMMAND = /\bgnostic (?:config ascendant|inspect (?:ascendant|list --type ascendant))(?=$|[\s`"'])/g;
+
 function parseArguments(argv) {
   const options = { root: process.cwd(), cliPath: null, selfTest: false };
   for (let index = 0; index < argv.length; index += 1) {
@@ -142,6 +147,35 @@ function validateMarkdownLinks(root, failures) {
         readFileSync(resolved);
       } catch {
         failures.push(`${file}: broken local Markdown link '${target}'`);
+      }
+    }
+  }
+}
+
+function validateTerminology(root, failures) {
+  for (const file of markdownFiles(root)) {
+    if (!/^(?:(?:AGENTS|CONTEXT|CONTRIBUTING|README)\.md$|Documentation\/)/.test(file)) continue;
+    // Decision records, migration references, and dated research evidence
+    // need their original terms so readers can identify the old contracts.
+    if (file.startsWith("Documentation/Architecture/ADRs/") || file.startsWith("Documentation/Compatibility/")) continue;
+    if (file === "Documentation/Architecture/ACP-SDK-Evaluation.md" || file === "Documentation/Experiments/rlm-scenario-questions.md") continue;
+
+    let inDeprecatedTerms = false;
+    for (const [index, line] of readText(root, file).split("\n").entries()) {
+      if (file === "CONTEXT.md" && /^#{1,2}\s/.test(line)) {
+        inDeprecatedTerms = line.trimEnd() === "## Deprecated terms";
+      }
+      if (inDeprecatedTerms && /^\s*\|/.test(line)) continue;
+
+      const prose = line
+        .replace(/\[ADR \d{4}[^\]]*\]\((?:[.\w-]+\/)*ADRs\/\d{4}-[^)]+\)/g, " ")
+        .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1")
+        .replace(COMPATIBILITY_COMMAND, " ");
+      const guidance = /\bmake scenario-live(?=$|[\s`])/.test(prose)
+        ? prose.replace(/(^|[\s"'])--ascendant(?=$|[\s="'])/g, "$1")
+        : prose;
+      for (const [term] of guidance.matchAll(DEPRECATED_TERMS)) {
+        failures.push(`${file}:${index + 1}: deprecated Gnostic term '${term}'; see CONTEXT.md#deprecated-terms`);
       }
     }
   }
@@ -538,6 +572,11 @@ export async function checkRepository({ root = process.cwd(), cliPath = null, cl
     failures.push(`Markdown links: ${error.message}`);
   }
   try {
+    validateTerminology(root, failures);
+  } catch (error) {
+    failures.push(`Documentation terminology: ${error.message}`);
+  }
+  try {
     validateVolatileText(root, failures);
   } catch (error) {
     failures.push(`AGENTS.md/README.md: cannot inspect documents (${error.message})`);
@@ -607,8 +646,8 @@ function writeFixture(root) {
   const files = {
     "AGENTS.md": "# Agent Instructions\n\nUse CONTEXT.md and the architecture index.\n",
     "README.md": "# Fixture\n\nRun `make docs-check`. Protocol: `me.atkn.gnostic.workspace.invoke`.\n\n```sh\ngnostic acp profiles --json\n```\n",
-    "CONTEXT.md": "# Context\n",
-    "Makefile": "docs-check:\nverify:\n",
+    "CONTEXT.md": "# Context\n\n## Deprecated terms\n\n| Deprecated term | Use instead | Why (decision) |\n| --- | --- | --- |\n| Ascendant | Timeline and Runtime instance | ADR 0021 |\n",
+    "Makefile": "docs-check:\nverify:\nscenario-live:\n",
     "Package.swift": `let package = Package(
     products: [
         .library(name: "GnosticKit", targets: ["GnosticKit"]),
@@ -655,7 +694,9 @@ function writeFixture(root) {
     "Sources/GnosticCLI/CLI.swift": "let cli = true\n",
     "Sources/GnosticExperimentCLI/Experiment.swift": "let experiment = true\n",
     "Sources/Protocol.swift": "let route = \"me.atkn.gnostic.workspace.invoke\"\n",
-    "Documentation/Architecture/README.md": "# Architecture\n\n[ADR 0001](ADRs/0001-axoloty-native-multi-backend-host.md) [ADR 0002](ADRs/0002-gnostic-identity-vs-backend-state.md) [ADR 0003](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md) [ADR 0004](ADRs/0004-atlas-supersedes-narrative.md) [ADR 0021](ADRs/0021-gnostic-v0-5-architecture-reconciliation.md)\n",
+    "Documentation/Architecture/README.md": "# Architecture\n\n[ADR 0001 — Ascendant history](ADRs/0001-axoloty-native-multi-backend-host.md) [ADR 0002](ADRs/0002-gnostic-identity-vs-backend-state.md) [ADR 0003](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md) [ADR 0004](ADRs/0004-atlas-supersedes-narrative.md) [ADR 0021](ADRs/0021-gnostic-v0-5-architecture-reconciliation.md)\n",
+    "Documentation/Compatibility/Configuration-Migration.md": "# Migration\n\nConvert `ascendants` to `runtimeInstances`.\n",
+    "Documentation/Extending/acp-runtime.md": "# Runtime integration\n\nClaude Agent and Codex can run as ACP Runtime processes.\n",
     "Documentation/Architecture/exceptions.json": JSON.stringify({ schemaVersion: 1, exceptions: [] }, null, 2),
     "Documentation/Architecture/experiments.json": JSON.stringify({
       schemaVersion: 1,
@@ -686,7 +727,7 @@ function writeFixture(root) {
       "## Context",
       "Fixture context",
       "## Decision",
-      "Fixture decision",
+      "Historical Ascendant decision",
       "## Rejected alternatives",
       "None",
       "## Consequences",
@@ -727,6 +768,26 @@ async function selfTest() {
       },
     };
     assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
+    writeFileSync(join(root, "README.md"), [
+      readText(root, "README.md"),
+      "Use `gnostic config ascendant` to manage Runtime instances.",
+      "gnostic inspect ascendant <runtime-uuid>",
+      "gnostic inspect list --type ascendant",
+      'make scenario-live ARGS="--stage pilot --ascendant <runtime-uuid>"',
+    ].join("\n"));
+    assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
+    await expectFailure(root, options, () => {
+      writeFileSync(join(root, "README.md"), `${readText(root, "README.md")}\nChoose an Ascendant.\n`);
+    }, "README.md:13: deprecated Gnostic term 'Ascendant'");
+    writeFixture(root);
+    await expectFailure(root, options, () => {
+      writeFileSync(join(root, "Documentation/Extending/acp-runtime.md"), "# Runtime integration\n\n`gnostic config ascendant add --id <ASCENDANT_UUID>`\n");
+    }, "Documentation/Extending/acp-runtime.md:3: deprecated Gnostic term 'ASCENDANT_UUID'");
+    writeFixture(root);
+    await expectFailure(root, options, () => {
+      writeFileSync(join(root, "CONTEXT.md"), `${readText(root, "CONTEXT.md")}\n## Runtime\n\nEach Native Runtime has an ID.\n`);
+    }, "CONTEXT.md:11: deprecated Gnostic term 'Native Runtime'");
+    writeFixture(root);
     // `gnostic turn-log` is a distinct command from the removed bare `gnostic turn`.
     writeFileSync(join(root, "README.md"), `${readText(root, "README.md")}\ngnostic turn-log --format json\n`);
     assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
