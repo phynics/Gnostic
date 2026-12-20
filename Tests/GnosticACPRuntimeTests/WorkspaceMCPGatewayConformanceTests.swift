@@ -190,7 +190,8 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     private func makeFixture(
         tools: [BackendWorkspaceTool] = [Self.searchTool()],
-        decision: AscendantPermissionDecision = .approved
+        decision: AscendantPermissionDecision = .approved,
+        connectionTimeout: TimeInterval = 10
     ) throws -> Fixture {
         let ascendantID = UUID()
         let timelineID = UUID()
@@ -218,6 +219,7 @@ struct WorkspaceMCPGatewayConformanceTests {
             timelineRegistry: registry,
             workspaceService: service,
             permissionService: permission,
+            connectionTimeout: connectionTimeout,
             activeTurn: { _ in ("turn-1", "session-1") }
         )
         guard case let .http(_, endpoint, headers, _) = try gateway.start(),
@@ -299,7 +301,7 @@ struct WorkspaceMCPGatewayConformanceTests {
             "x-provider-extension": .dictionary(["cost": .integer(3), "stable": .boolean(true)]),
         ])
         let fixture = try makeFixture(tools: [Self.searchTool(schema: schema)])
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let tool = try #require(try await fixture.listedTools()[fixture.toolName])
 
@@ -314,7 +316,7 @@ struct WorkspaceMCPGatewayConformanceTests {
             Self.searchTool(),
             BackendWorkspaceTool(id: "untyped", name: "Untyped", description: "No type", parametersSchema: untyped),
         ])
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let tools = try await fixture.listedTools()
 
@@ -334,7 +336,7 @@ struct WorkspaceMCPGatewayConformanceTests {
             "properties": .dictionary(["query": .dictionary(["type": .string("string")])]),
         ])
         let fixture = try makeFixture(tools: [Self.searchTool(schema: schema)])
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         fixture.service.outcome = .success(BackendWorkspaceResult(message: "query is required", isSuccess: false))
 
         let reply = try await fixture.call(arguments: .object([
@@ -353,7 +355,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func largeIntegerArgumentsStayExact() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         let beyondDouble = 9_007_199_254_740_993
 
         _ = try await fixture.call(arguments: .object(["id": .int(beyondDouble), "ids": .array([.int(Int.max), .int(Int.min)])]))
@@ -368,7 +370,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func unsignedIntegersStayExact() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         let value: GnosticJSONValue = .dictionary(["id": .unsignedInteger(UInt64.max)])
         fixture.service.outcome = .success(BackendWorkspaceResult(value: value))
 
@@ -390,7 +392,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func structuredSuccess() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         let value: GnosticJSONValue = .dictionary(["count": .integer(2), "items": .array([.string("a"), .string("b")])])
         fixture.service.outcome = .success(BackendWorkspaceResult(value: value))
 
@@ -416,7 +418,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func nonObjectValuesAreNotStructuredContent(value: GnosticJSONValue) async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         fixture.service.outcome = .success(BackendWorkspaceResult(value: value))
 
         let fields = try resultFields(try await fixture.call().message)
@@ -430,7 +432,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func toolLevelFailure() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         fixture.service.outcome = .success(BackendWorkspaceResult(message: "record not found", isSuccess: false))
 
         let reply = try await fixture.call()
@@ -446,7 +448,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func offlineProvider() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         fixture.service.outcome = .failure(ProviderOffline())
 
         let reply = try await fixture.call()
@@ -461,7 +463,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func missingTool() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call(fixture.toolName(for: "absent"))
 
@@ -476,7 +478,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func missingToolName() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.send(method: "tools/call", params: ["arguments": .object([:])])
 
@@ -497,7 +499,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func malformedArguments(arguments: ACPValue) async throws {
         let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call(arguments: arguments)
 
@@ -511,7 +513,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func omittedArguments() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call(arguments: nil)
 
@@ -523,7 +525,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func malformedBody() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.post(Data("{not json".utf8))
 
@@ -535,7 +537,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func unsafeBodies() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         // The envelope and `params` take two levels.
         func body(depth: Int, prefix: String = "") -> String {
@@ -561,7 +563,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func unknownMethod() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.send(method: "resources/list", params: [:])
 
@@ -574,7 +576,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func revokedAttachmentAfterListing() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
 
         fixture.registry.detachWorkspace(fixture.workspaceID, from: fixture.timelineID)
@@ -594,7 +596,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func toolRemovedAfterListing() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
 
         fixture.service.workspaceReference = fixture.reference(tools: [])
@@ -608,7 +610,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func workspaceOfflineAfterListing() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
 
         fixture.service.workspaceReference = fixture.reference(status: .unavailable, tools: [Self.searchTool()])
@@ -618,23 +620,71 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(fixture.service.invocations.isEmpty)
     }
 
-    @Test("a connection that sends nothing does not block later requests")
+    @Test("stopping the gateway closes an accepted idle connection")
     @MainActor
-    func stalledConnectionDoesNotBlockLaterRequests() async throws {
-        let base = try makeFixture()
-        let fixture = try rewire(
-            base, permission: base.permission, connectionTimeout: 1, turn: MutableTurn()
-        )
-        defer { fixture.gateway.stop() }
-        let stalled = try openIdleConnection(to: fixture.endpoint)
-        defer { close(stalled) }
+    func stopClosesAcceptedIdleConnection() async throws {
+        let fixture = try makeFixture(connectionTimeout: 30)
+        defer { await fixture.gateway.stop() }
+        let client = try openIdleConnection(to: fixture.endpoint)
+        defer { close(client) }
+        let accepted = try await waitForAcceptedConnection(fixture.gateway)
+        try #require(localPort(of: accepted) == fixture.endpoint.port)
 
-        // The gateway serves one connection at a time, so it must give up on a
-        // client that sends nothing. Without a bound, this request waits behind it.
+        let clock = ContinuousClock()
+        let start = clock.now
+        await fixture.gateway.stop()
+        #expect(start.duration(to: clock.now) < .seconds(5))
+        // The descriptor number may already have been assigned to another file.
+        #expect(localPort(of: accepted) != fixture.endpoint.port)
+
+        let deadline = clock.now + .seconds(2)
+        var count: Int
+        repeat {
+            var byte: UInt8 = 0
+            count = recv(client, &byte, 1, Int32(MSG_DONTWAIT))
+            if count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while clock.now < deadline
+        #expect(count == 0, "The accepted peer should see EOF after the gateway stops.")
+    }
+
+    @Test("an idle connection expires and the gateway serves the next authenticated request")
+    @MainActor
+    func idleConnectionDoesNotBlockLaterRequests() async throws {
+        let fixture = try makeFixture(connectionTimeout: 1)
+        defer { await fixture.gateway.stop() }
+        let client = try openIdleConnection(to: fixture.endpoint)
+        defer { close(client) }
+        _ = try await waitForAcceptedConnection(fixture.gateway)
+
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
     }
 
+    @MainActor
+    private func waitForAcceptedConnection(_ gateway: WorkspaceMCPGateway) async throws -> Int32 {
+        // The TCP handshake can finish while the socket is still queued for accept.
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while gateway.activeConnectionDescriptor == nil && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try #require(gateway.activeConnectionDescriptor)
+    }
+
+    private func localPort(of descriptor: Int32) -> Int? {
+        var address = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let result = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(descriptor, $0, &length)
+            }
+        }
+        guard result == 0, address.sin_family == sa_family_t(AF_INET) else { return nil }
+        return Int(UInt16(bigEndian: address.sin_port))
+    }
+
     private func openIdleConnection(to endpoint: URL) throws -> Int32 {
+        let port = try #require(endpoint.port)
         #if canImport(Darwin)
         let socketType = SOCK_STREAM
         #else
@@ -647,7 +697,7 @@ struct WorkspaceMCPGatewayConformanceTests {
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
         address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = UInt16(try #require(endpoint.port)).bigEndian
+        address.sin_port = UInt16(port).bigEndian
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -665,7 +715,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func toolsResolvedAfterSessionStart() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         let toolName = fixture.toolName
         // The attachment survived a restart; its tool pages have not arrived.
         fixture.service.workspaceReference = fixture.reference(status: .unavailable, tools: [])
@@ -690,7 +740,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func permissionAddedAfterListing() async throws {
         let fixture = try makeFixture()
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
         #expect(await fixture.permission.requests.isEmpty)
 
@@ -709,7 +759,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     func unapprovedPermission(decision: AscendantPermissionDecision) async throws {
         let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], decision: decision)
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call()
 
@@ -733,7 +783,6 @@ struct WorkspaceMCPGatewayConformanceTests {
         timelineID: UUID,
         permission: any AscendantBackendPermissionService,
         journals: TimelineJournalStore? = nil,
-        connectionTimeout: TimeInterval = 10,
         turn: MutableTurn
     ) throws -> (gateway: WorkspaceMCPGateway, endpoint: URL, authorization: String) {
         let gateway = WorkspaceMCPGateway(
@@ -742,7 +791,6 @@ struct WorkspaceMCPGatewayConformanceTests {
             workspaceService: service,
             permissionService: permission,
             timelineJournalRecorder: journals.map { TimelineJournalRecorder(journals: $0) },
-            connectionTimeout: connectionTimeout,
             activeTurn: { _ in turn.current }
         )
         guard case let .http(_, endpoint, headers, _) = try gateway.start(),
@@ -758,17 +806,15 @@ struct WorkspaceMCPGatewayConformanceTests {
         _ base: Fixture,
         permission: any AscendantBackendPermissionService,
         journals: TimelineJournalStore? = nil,
-        connectionTimeout: TimeInterval = 10,
         turn: MutableTurn
-    ) throws -> Fixture {
-        base.gateway.stop()
+    ) async throws -> Fixture {
+        await base.gateway.stop()
         let started = try startGateway(
             service: base.service,
             registry: base.registry,
             timelineID: base.timelineID,
             permission: permission,
             journals: journals,
-            connectionTimeout: connectionTimeout,
             turn: turn
         )
         return Fixture(
@@ -792,10 +838,10 @@ struct WorkspaceMCPGatewayConformanceTests {
         let registry = base.registry
         let workspaceID = base.workspaceID
         let timelineID = base.timelineID
-        let fixture = try rewire(base, permission: ChangingPermissionService(phases: base.phases) {
+        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
             registry.detachWorkspace(workspaceID, from: timelineID)
         }, turn: turn)
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call()
 
@@ -810,10 +856,10 @@ struct WorkspaceMCPGatewayConformanceTests {
         let turn = MutableTurn()
         let service = base.service
         let offline = base.reference(status: .unavailable, tools: [Self.searchTool(requiresPermission: true)])
-        let fixture = try rewire(base, permission: ChangingPermissionService(phases: base.phases) {
+        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
             service.workspaceReference = offline
         }, turn: turn)
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call()
 
@@ -826,10 +872,10 @@ struct WorkspaceMCPGatewayConformanceTests {
     func turnEndedDuringApproval() async throws {
         let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
         let turn = MutableTurn()
-        let fixture = try rewire(base, permission: ChangingPermissionService(phases: base.phases) {
+        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
             turn.current = ("turn-2", "session-1")
         }, turn: turn)
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call()
 
@@ -844,13 +890,13 @@ struct WorkspaceMCPGatewayConformanceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = TimelineJournalStore(directoryURL: directory)
         let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
-        let fixture = try rewire(
+        let fixture = try await rewire(
             base,
             permission: RecordingPermissionService(decision: .unavailable(reason: "hostUnavailable")),
             journals: store,
             turn: MutableTurn()
         )
-        defer { fixture.gateway.stop() }
+        defer { await fixture.gateway.stop() }
 
         let reply = try await fixture.call()
 

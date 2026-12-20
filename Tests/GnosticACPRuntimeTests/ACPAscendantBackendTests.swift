@@ -815,7 +815,7 @@ struct ACPAscendantBackendTests {
               let url = URL(string: endpoint), let token = headers?.first(where: { $0.name == "Authorization" })?.value else {
             Issue.record("Missing gateway endpoint"); return
         }
-        defer { gateway.stop() }
+        defer { await gateway.stop() }
         let tool = "workspace_\(workspaceID.uuidString.lowercased().replacingOccurrences(of: "-", with: ""))__write"
         let call = Task { try await mcpRequest(url: url, authorization: token, method: "tools/call", params: ["name": .string(tool)]) }
         for _ in 0..<100 {
@@ -880,7 +880,7 @@ struct ACPAscendantBackendTests {
             Issue.record("The gateway must return an authenticated HTTP MCP endpoint.")
             return
         }
-        defer { gateway.stop() }
+        defer { await gateway.stop() }
 
         let listResponse = try await mcpRequest(
             url: endpointURL,
@@ -1008,7 +1008,7 @@ struct ACPAscendantBackendTests {
             activeTurn: { _ in nil }
         )
         let mcpServer = try gateway.start()
-        defer { gateway.stop() }
+        defer { await gateway.stop() }
 
         let toolName = "workspace_\(workspaceID.uuidString.lowercased().replacingOccurrences(of: "-", with: ""))__search"
         let runtimeStateDirectory = stateHome.url.appendingPathComponent("runtime-state", isDirectory: true)
