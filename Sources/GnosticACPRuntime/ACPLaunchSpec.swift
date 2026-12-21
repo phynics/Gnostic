@@ -27,8 +27,13 @@ public struct ACPLaunchSpec: Sendable, Equatable, CustomStringConvertible, Custo
 
     /// A launch summary that lists environment keys and redacts registered secrets.
     public var description: String {
-        let summary = "ACPLaunchSpec(command: \(command), arguments: \(arguments), workingDirectory: \(String(describing: workingDirectory)), environmentKeys: \(environment.keys.sorted()), displayName: \(String(describing: displayName)))"
-        return redactingSecrets(in: summary)
+        // String descriptions escape characters in arrays and optionals.
+        // Match the original values before formatting can change their bytes.
+        let safeArguments = arguments.map(redactingSecrets(in:))
+        let safeDirectory = workingDirectory.map(redactingSecrets(in:))
+        let safeDisplayName = displayName.map(redactingSecrets(in:))
+        let safeKeys = environment.keys.sorted().map(redactingSecrets(in:))
+        return "ACPLaunchSpec(command: \(redactingSecrets(in: command)), arguments: \(safeArguments), workingDirectory: \(String(describing: safeDirectory)), environmentKeys: \(safeKeys), displayName: \(String(describing: safeDisplayName)))"
     }
 
     /// A debugging summary with the same redaction as `description`.

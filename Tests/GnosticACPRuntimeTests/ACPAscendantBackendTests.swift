@@ -1661,6 +1661,25 @@ struct ACPAscendantBackendTests {
         #expect(!backend.launchSpec.debugDescription.contains("private-token"))
     }
 
+    @Test("launch summaries redact original values before escaping arguments")
+    @MainActor
+    func launchSummaryRedactsEscapedSecrets() throws {
+        let secret = #"fixture"token\suffix"#
+        let args = try JSONEncoder().encode(["line 1", secret])
+        let backend = try backend(
+            settings: [
+                "command": .string("opencode"),
+                "args": .string(String(decoding: args, as: UTF8.self)),
+                "displayName": .string(secret),
+            ],
+            secrets: ["env-secret.API_TOKEN": .string(secret)]
+        )
+        let summary = backend.launchSpec.description
+        #expect(!summary.contains(String(reflecting: secret)))
+        #expect(summary.contains("line 1"))
+        #expect(summary.contains("[REDACTED]"))
+    }
+
     @Test("agent receives configured environment only, not unrelated parent credentials")
     @MainActor
     func processEnvironmentIsAllowlisted() async throws {
