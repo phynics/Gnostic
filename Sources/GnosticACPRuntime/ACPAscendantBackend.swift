@@ -808,17 +808,23 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         guard !isShuttingDown else { return }
         isShuttingDown = true
-        let task = Task { await finishShutdown() }
+        // Take ownership before yielding. Rollback can clear the published
+        // startup state as soon as the pending connection is cancelled.
+        let pendingConnection = connectionTask
+        let teardown = processTeardown
+        pendingConnection?.cancel()
+        let task = Task { await finishShutdown(pendingConnection: pendingConnection, teardown: teardown) }
         shutdownTask = task
         await task.value
         shutdownTask = nil
     }
 
-    private func finishShutdown() async {
-        let pendingConnection = connectionTask
-        pendingConnection?.cancel()
+    private func finishShutdown(
+        pendingConnection: Task<ACPProtocolLayer, Error>?,
+        teardown: RuntimeProcessTeardown?
+    ) async {
         await cancel()
-        if process != nil { await stopProcess() }
+        if let teardown { await stopProcess(teardown) }
         // Initialization can still be waiting for a response when a writer
         // holds stdout open. Close the connection before joining startup.
         await connection?.close()
@@ -1001,8 +1007,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             } else {
                 failure = map(error, context: "Could not initialize the ACP agent")
             }
-            if processGroupID != nil, !isShuttingDown {
-                await stopProcess()
+            if let processTeardown, !isShuttingDown {
+                await stopProcess(processTeardown)
             }
             await connection?.close()
             self.connection = nil
@@ -1093,8 +1099,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Logs that a frame without a typed update named a Session this backend does not know.
     /// The message names no Runtime content, because the Session ID and the frame are the Runtime's.
-    private nonisolated static func warnUnroutableFrame() {
-        ServeLogging.warn(
+    private func warnUnroutableFrame() {
+        diagnosticOutput.warn(
             "Ignored a session/update without a typed update that names an unknown Session.",
             component: "acp.backend"
         )
@@ -1123,7 +1129,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             guard update.update == nil else {
                 throw TimelineJournalError.invalidPayload("ACP update references an unknown or duplicate Session ID")
             }
-            Self.warnUnroutableFrame()
+            warnUnroutableFrame()
             return
         }
         if let activeTurn = activeTurns[timelineID], activeTurn.sessionID == sessionID {
@@ -1256,7 +1262,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             guard !hasTypedUpdate else {
                 throw TimelineJournalError.invalidPayload("ACP update references an unknown Session ID")
             }
-            for _ in pendingSessionUpdates.values.joined() { Self.warnUnroutableFrame() }
+            for _ in pendingSessionUpdates.values.joined() { warnUnroutableFrame() }
             pendingSessionUpdates.removeAll()
         }
         return response.sessionId
@@ -1551,9 +1557,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Stops the Runtime process and its process group, then logs a warning
     /// when a bound expired before the leader or the group was gone.
-    private func stopProcess() async {
-        guard let processTeardown else { return }
-        let outcome = await processTeardown.stop()
+    private func stopProcess(_ teardown: RuntimeProcessTeardown) async {
+        let outcome = await teardown.stop()
         if let description = outcome.incompleteDescription {
             diagnosticOutput.warn(
                 "Runtime process teardown reached its bound: \(description). Retirement continues.",
@@ -1677,10 +1682,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         output: ACPDiagnosticOutput
     ) {
         let redactor = ACPStderrRedactor(secrets: secrets)
-        defer { output.writeStderr(redactor.consume(Data(), finishing: true)) }
         while !Task.isCancelled {
-            guard let data = try? pipe.readChunk() else { return }
-            output.writeStderr(redactor.consume(data))
+            do {
+                guard let data = try pipe.readChunk() else {
+                    output.writeStderr(redactor.consume(Data(), finishing: true))
+                    return
+                }
+                output.writeStderr(redactor.consume(data))
+            } catch {
+                // An interrupted read is not EOF. The retained suffix can
+                // include bytes of a secret whose remainder was never read.
+                return
+            }
         }
     }
 
