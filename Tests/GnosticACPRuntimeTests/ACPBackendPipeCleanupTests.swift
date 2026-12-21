@@ -73,28 +73,67 @@ struct ACPBackendPipeCleanupTests {
         await #expect(throws: (any Error).self) { try await startup.value }
     }
 
+    @Test("shutdown callers finish while the diagnostic destination is blocked")
+    @MainActor
+    func shutdownWhileDiagnosticDestinationIsBlocked() async throws {
+        let receivedDiagnostic = DispatchSemaphore(value: 0)
+        let releaseDiagnostic = DispatchSemaphore(value: 0)
+        defer { releaseDiagnostic.signal() }
+        let output = ACPDiagnosticOutput { record in
+            guard case .stderr = record else { return }
+            receivedDiagnostic.signal()
+            _ = releaseDiagnostic.wait(timeout: .now() + .seconds(8))
+        }
+        let backend = try makeBackend(
+            retaining: .stderr,
+            protocolVersion: ACPv2Protocol.protocolVersion,
+            diagnostic: "fixture diagnostic\n",
+            output: output
+        )
+        _ = try await backend.operatedTimelines()
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        var diagnosticStarted = false
+        while clock.now < deadline {
+            if receivedDiagnostic.wait(timeout: .now()) == .success {
+                diagnosticStarted = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(diagnosticStarted, "The destination must be handling a diagnostic before shutdown")
+        let started = clock.now
+        async let first: Void = backend.shutdown()
+        async let second: Void = backend.shutdown()
+        _ = await (first, second)
+        #expect(clock.now - started < .seconds(3), "Shutdown must not wait for the diagnostic sink")
+    }
+
     @MainActor
     private func makeBackend(
         retaining pipe: OutputPipe,
         protocolVersion: Int?,
-        requestMarker: URL? = nil
+        requestMarker: URL? = nil,
+        diagnostic: String = "",
+        output: ACPDiagnosticOutput = .shared
     ) throws -> ACPAscendantBackend {
         let script = #"""
             $| = 1;
             alarm 10;
             <STDIN> // exit;
-            my ($response, $marker) = @ARGV;
+            my ($response, $marker, $diagnostic) = @ARGV;
             if (length $marker) {
                 open my $file, '>', $marker or die;
                 close $file or die;
             }
+            print STDERR $diagnostic if length $diagnostic;
             print $response, "\n" if length $response;
             1 while <STDIN>;
             """#
         let response = protocolVersion.map { version in
             #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":\#(version),"info":{"name":"pipe-fixture","version":"1"}}}"#
         } ?? ""
-        let arguments = ["-e", script, "--", response, requestMarker?.path ?? ""]
+        let arguments = ["-e", script, "--", response, requestMarker?.path ?? "", diagnostic]
         let configuration = AscendantBackendConfiguration(
             kind: ACPAscendantBackend.kind,
             settings: [
@@ -108,6 +147,7 @@ struct ACPBackendPipeCleanupTests {
             services: .empty,
             timelines: [],
             protocolTimeoutSeconds: 15,
+            diagnosticOutput: output,
             makeRuntimeOutputPipes: {
                 let stdout = Pipe()
                 let stderr = Pipe()

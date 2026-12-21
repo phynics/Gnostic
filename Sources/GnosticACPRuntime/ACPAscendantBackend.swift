@@ -59,6 +59,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private let promptTimeoutSeconds: TimeInterval
     private let cancellationSettleSeconds: TimeInterval
     private let makeRuntimeOutputPipes: () throws -> (stdout: Pipe, stderr: Pipe)
+    private let diagnosticOutput: ACPDiagnosticOutput
     private let configuredTimelines: [NodeManifest.Timeline]
     private let projectResolver: ProjectDirectoryResolver
     private let explicitProjectIDs: Set<UUID>
@@ -105,6 +106,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var connectionTask: Task<ACPProtocolLayer, Error>?
     private var connectionTaskID: UUID?
     private var isShuttingDown = false
+    private var shutdownTask: Task<Void, Never>?
     private var sessionCapabilities: ACPAgentSessionCapabilities?
     public private(set) var runtimeInstanceObject: GnosticRuntimeInstanceObject?
     private let permissionService: any AscendantBackendPermissionService
@@ -148,6 +150,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         protocolTimeoutSeconds: TimeInterval = 30,
         promptTimeoutSeconds: TimeInterval = 60 * 60,
         cancellationSettleSeconds: TimeInterval = ACPAscendantBackend.defaultCancellationSettleSeconds,
+        diagnosticOutput: ACPDiagnosticOutput = .shared,
         makeRuntimeOutputPipes: @escaping () throws -> (stdout: Pipe, stderr: Pipe) = { (Pipe(), Pipe()) }
     ) throws {
         try AscendantBackendConfigurationValidator.validate(configuration)
@@ -165,6 +168,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         self.protocolTimeoutSeconds = protocolTimeoutSeconds
         self.promptTimeoutSeconds = promptTimeoutSeconds
         self.makeRuntimeOutputPipes = makeRuntimeOutputPipes
+        self.diagnosticOutput = diagnosticOutput
         self.cancellationSettleSeconds = cancellationSettleSeconds
         permissionService = services.permission
         workspaceService = services.workspace
@@ -798,10 +802,22 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Closes the ACP transport and terminates the child process.
     public func shutdown() async {
-        await cancel()
+        if let shutdownTask {
+            await shutdownTask.value
+            return
+        }
+        guard !isShuttingDown else { return }
         isShuttingDown = true
+        let task = Task { await finishShutdown() }
+        shutdownTask = task
+        await task.value
+        shutdownTask = nil
+    }
+
+    private func finishShutdown() async {
         let pendingConnection = connectionTask
         pendingConnection?.cancel()
+        await cancel()
         if process != nil { await stopProcess() }
         // Initialization can still be waiting for a response when a writer
         // holds stdout open. Close the connection before joining startup.
@@ -899,9 +915,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             process = child
             stderrDrainTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stderr")
-            ) { [secrets = launchSpec.environment.values] in
+            ) { [secrets = launchSpec.environment.values, diagnosticOutput] in
                 defer { stderr.close() }
-                Self.drainStderr(stderr, redacting: Array(secrets))
+                Self.drainStderr(stderr, redacting: Array(secrets), output: diagnosticOutput)
             }
             let processTransport = ACPProcessStdioTransport(
                 input: output.fileHandleForReading,
@@ -920,7 +936,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                             message: "The ACP process transport stopped unexpectedly."
                         )
                     }
-                }
+                },
+                onDiagnostic: { [diagnosticOutput] in diagnosticOutput.warn($0, component: "acp.transport") }
             )
             let protocolConnection = ACPProtocolLayer(transport: processTransport, defaultTimeoutSeconds: protocolTimeoutSeconds)
             connection = protocolConnection
@@ -1471,7 +1488,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             options.isEmpty ? nil : "options=[\(options.joined(separator: ","))]",
         ].compactMap { $0 }.joined(separator: " ")
         let message = "ACP permission request failed closed (\(reason)); \(context)\n"
-        BrokenPipeSignal.writeToStandardError(Data(message.utf8))
+        ACPDiagnosticOutput.shared.writeStderr(Data(message.utf8))
     }
 
     /// Backfills configured Gnostic Timelines as an explicit startup-hydration
@@ -1538,7 +1555,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard let processTeardown else { return }
         let outcome = await processTeardown.stop()
         if let description = outcome.incompleteDescription {
-            ServeLogging.warn(
+            diagnosticOutput.warn(
                 "Runtime process teardown reached its bound: \(description). Retirement continues.",
                 component: "acp.backend"
             )
@@ -1654,16 +1671,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
-    private nonisolated static func drainStderr(_ pipe: ACPProcessPipe, redacting secrets: [String]) {
+    private nonisolated static func drainStderr(
+        _ pipe: ACPProcessPipe,
+        redacting secrets: [String],
+        output: ACPDiagnosticOutput
+    ) {
         let redactor = ACPStderrRedactor(secrets: secrets)
+        defer { output.writeStderr(redactor.consume(Data(), finishing: true)) }
         while !Task.isCancelled {
-            guard let data = try? pipe.readChunk() else {
-                let finalOutput = redactor.consume(Data(), finishing: true)
-                if !finalOutput.isEmpty { BrokenPipeSignal.writeToStandardError(finalOutput) }
-                return
-            }
-            let safeOutput = redactor.consume(data)
-            if !safeOutput.isEmpty { BrokenPipeSignal.writeToStandardError(safeOutput) }
+            guard let data = try? pipe.readChunk() else { return }
+            output.writeStderr(redactor.consume(data))
         }
     }
 

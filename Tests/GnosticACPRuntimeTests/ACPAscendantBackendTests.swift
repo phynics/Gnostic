@@ -2024,7 +2024,9 @@ struct ACPAscendantBackendTests {
         #expect(kill(childPID, 0) == 0, "Fixture descendant must still be alive before backend retirement")
         #expect(getpgid(childPID) == processGroupID, "Fixture descendant must remain in the recorded process group")
 
+        let started = ContinuousClock.now
         await backend.shutdown()
+        #expect(ContinuousClock.now - started < .seconds(5), "Shutdown must finish before the inherited writers expire")
 
         try await requireDead(pid: childPID, message: "ACP descendant \(childPID) survived retirement after its leader exited")
         #expect(kill(-processGroupID, 0) != 0 && errno == ESRCH, "Recorded ACP process group survived backend retirement")
