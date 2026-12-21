@@ -441,10 +441,11 @@ private final class WorkspaceMCPHTTPServer {
     }
 
     private func waitForResponse(to request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
+        guard !Task.isCancelled else { return nil }
         // The loop waits for one reply at a time. Cancelling this wait releases
         // the socket even if application code takes longer to honor cancellation.
         let (responses, continuation) = AsyncStream<ACPJSONRPCResponse>.makeStream()
-        let requestTask = Task.detached { @MainActor [handler] in
+        let requestTask = Task { [handler] in
             defer { continuation.finish() }
             guard !Task.isCancelled else { return }
             if let response = await handler(request), !Task.isCancelled {
