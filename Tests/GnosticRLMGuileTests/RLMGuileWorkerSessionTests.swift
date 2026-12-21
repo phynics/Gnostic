@@ -356,16 +356,22 @@ struct RLMGuileWorkerSessionTests {
         await session.shutdown()
     }
 
-    @Test("deep non-tail recursion is bounded and the worker survives")
+    @Test("the cell allocation budget bounds non-tail recursion and the worker survives")
     func deepRecursionIsBounded() async throws {
         let host = RLMGuileRecordingHost()
-        let session = RLMGuileTestSupport.session(host: host)
+        let session = RLMGuileTestSupport.session(host: host) { configuration in
+            // Guile applies the allocation budget to its VM stack. One million
+            // pending calls exceed 1 MiB even at one stack word per call.
+            configuration.cellAllocationLimitBytes = 1_024 * 1_024
+            configuration.cellTimeLimitSeconds = 5
+            configuration.wallDeadlineSeconds = 10
+        }
         try await session.start()
 
-        let timeout = await session.evaluate(
+        let outcome = await session.evaluate(
             source: "(define (deep n) (if (= n 0) 0 (+ 1 (deep (- n 1))))) (deep 1000000)"
         )
-        #expect(timeout == .schemeFailed("resource limit exceeded"))
+        #expect(outcome == .schemeFailed("resource limit exceeded"))
         #expect(await session.isRunning)
 
         let nextCell = await session.evaluate(source: "(+ 1 2)")
