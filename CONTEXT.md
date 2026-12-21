@@ -290,11 +290,10 @@ capabilities, advertised verbatim as discovery data. The ACP adapter reads them
 where the protocol requires it (ADR 0021).
 
 Gnostic defines no capability names (ADR 0020 section 8, owner decision D31).
-`GnosticCapability` and `InteroperabilityCapability` are removed. A Runtime
-instance advertises no capability list. A provider offers a client operation
-when it advertises at least one Runtime instance, and a client reports a missing
-Runtime instance with its own error (`runtimeInstanceUnavailable`, or
-`nodeUnavailable` for node diagnostics).
+A Runtime instance advertises no Gnostic capability list. A provider offers a
+client operation when it advertises at least one Runtime instance, and a client
+reports a missing Runtime instance with its own error
+(`runtimeInstanceUnavailable`, or `nodeUnavailable` for node diagnostics).
 `Documentation/Compatibility/0.5.0.md` defines the rule.
 
 ## protocol major
@@ -343,7 +342,7 @@ a result record that name the Regime and the Module versions used.
 A Turn event log is the append-only, crash-safe record of one identified
 Turn's bounded updates. Gnostic owns one shared log primitive in the kernel;
 a restarted store replays the valid prefix and truncates a torn tail.
-In library fixtures `AscendantTurnUpdateStore` durability is opt-in, whereas
+In library fixtures the Turn update store's durability is opt-in, whereas
 `gnostic serve` in v0.5 requires a writable state directory (`GNOSTIC_STATE_HOME`
 or `--turn-log`) and does not fall back to an in-memory Timeline journal (ADR 0021).
 The log stores bounded update payloads and a prompt digest,
@@ -384,6 +383,9 @@ These terms remain in older records and in code that has not yet migrated. Do
 not use them in new Gnostic-owned identity, contracts, or documentation. A
 deprecated term can still name working code: deprecation does not mean the
 code or its tests are obsolete. Remove them only through the owning issue.
+`make docs-check` flags selected retired names in active guides. Migration
+references, historical records, and supported command spellings can retain
+their original vocabulary.
 
 | Deprecated term | Use instead | Why (decision) |
 | --- | --- | --- |
