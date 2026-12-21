@@ -2,46 +2,50 @@
 
 import Foundation
 
-/// Redacts configured values across arbitrary pipe-read boundaries.
-final class ACPStderrRedactor: @unchecked Sendable { // SAFETY: Buffered text is accessed only while holding lock.
+/// Redacts registered secrets across arbitrary pipe-read boundaries.
+final class ACPStderrRedactor: @unchecked Sendable { // SAFETY: The buffer is accessed only while holding lock.
+    private static let replacement = Data("[REDACTED]".utf8)
     private let lock = NSLock()
-    private let secrets: [String]
-    private var pending = ""
+    private let secretsByFirstByte: [UInt8: [[UInt8]]]
+    private var pending = Data()
 
     init(secrets: [String]) {
-        self.secrets = secrets.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+        let orderedSecrets = secrets.map { Array($0.utf8) }.sorted { $0.count > $1.count }
+        var secretsByFirstByte: [UInt8: [[UInt8]]] = [:]
+        for secret in orderedSecrets {
+            // An empty environment value supplies no bytes to redact.
+            guard let firstByte = secret.first else { continue }
+            secretsByFirstByte[firstByte, default: []].append(secret)
+        }
+        self.secretsByFirstByte = secretsByFirstByte
     }
 
     func consume(_ data: Data, finishing: Bool = false) -> Data {
+        guard !secretsByFirstByte.isEmpty else { return data }
         lock.lock()
         defer { lock.unlock() }
 
-        pending += String(decoding: data, as: UTF8.self)
-        let output: String
-        if finishing {
-            output = pending
-            pending = ""
-        } else {
-            let retainedCharacters = max(0, (secrets.first?.count ?? 1) - 1)
-            guard pending.count > retainedCharacters else { return Data() }
-            let boundary = pending.index(pending.endIndex, offsetBy: -retainedCharacters)
-            var emitted = String(pending[..<boundary])
-            pending = String(pending[boundary...])
-            var holdbackLength = 0
-            for secret in secrets {
-                for prefixLength in 1..<secret.count
-                where prefixLength > holdbackLength && emitted.hasSuffix(String(secret.prefix(prefixLength))) {
-                    holdbackLength = prefixLength
+        pending.append(data)
+        var output = Data()
+        var cursor = pending.startIndex
+        scan: while cursor < pending.endIndex {
+            let suffix = pending[cursor...]
+            for secret in secretsByFirstByte[pending[cursor], default: []] {
+                if suffix.starts(with: secret) {
+                    output.append(Self.replacement)
+                    cursor += secret.count
+                    continue scan
+                }
+                // Keep a possible match for the next read, even if a shorter
+                // secret also matches these bytes.
+                if !finishing, suffix.count < secret.count, secret.starts(with: suffix) {
+                    break scan
                 }
             }
-            if holdbackLength > 0 {
-                let holdbackStart = emitted.index(emitted.endIndex, offsetBy: -holdbackLength)
-                pending = String(emitted[holdbackStart...]) + pending
-                emitted = String(emitted[..<holdbackStart])
-            }
-            output = emitted
+            output.append(pending[cursor])
+            cursor += 1
         }
-        let redacted = secrets.reduce(output) { $0.replacingOccurrences(of: $1, with: "[REDACTED]") }
-        return Data(redacted.utf8)
+        pending.removeFirst(cursor - pending.startIndex)
+        return output
     }
 }

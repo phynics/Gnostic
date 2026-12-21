@@ -11,7 +11,10 @@ assert(statePath, "GNOSTIC_ACP_FIXTURE_STATE is required");
 const parentOnlyKey = process.env.GNOSTIC_ACP_FIXTURE_PARENT_ONLY_KEY;
 assert(!parentOnlyKey || process.env[parentOnlyKey] === undefined, "unconfigured parent environment leaked to fixture");
 if (process.env.GNOSTIC_ACP_FIXTURE_STDERR_SECRET === "1") {
-  process.stderr.write(`fixture diagnostic ${process.env.API_TOKEN}\n`);
+  process.stderr.write(
+    `fixture diagnostic at line ${process.env.GNOSTIC_ACP_FIXTURE_STDERR_SECRET}: ` +
+    `token=${process.env.API_TOKEN} short=${process.env.SHORT_SECRET} empty=${process.env.EMPTY_SECRET}\n`,
+  );
 }
 if (process.env.GNOSTIC_ACP_FIXTURE_CHILD_PID_FILE) {
   const child = spawn("/bin/sleep", ["300"], { stdio: "ignore" });
