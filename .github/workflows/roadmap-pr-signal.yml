@@ -3,7 +3,7 @@ name: roadmap PR signal
 on:
   pull_request:
     branches: [main]
-    types: [opened, ready_for_review, reopened, edited]
+    types: [opened, ready_for_review, reopened, edited, synchronize]
 
 permissions: {}
 

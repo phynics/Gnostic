@@ -178,7 +178,8 @@ from the default branch. It adds new issues to `Backlog`, resets reopened
 pull request), and moves closed issues to `Done`.
 
 `roadmap-pr-signal.yml` signals when a pull request to `main` is opened,
-marked ready for review, reopened, or edited. The signal declares no token
+marked ready for review, reopened, edited, or updated with a push. A push
+gets a fresh signal if it makes an older run stale. The signal declares no token
 permissions and runs a static command. The default-branch workflow verifies
 the signal and looks up the current pull request and GitHub closing links
 before moving linked open issues to `In review`. The pull request must be

@@ -565,6 +565,7 @@ async function testWorkflowRun() {
     liveRun = run, pulls = [pull], pr = linkedPr, workflow = { id: 80, path, state: "active" },
     action = "completed", eventName = "workflow_run", repoReadToken = "repo-token",
   } = {}) {
+    const runId = liveRun?.id ?? run.id;
     const writes = [];
     const fetchImpl = async (url, options) => {
       const endpoint = new URL(url);
@@ -573,7 +574,7 @@ async function testWorkflowRun() {
       const data = (body) => Response.json(body);
       const token = options.headers.Authorization;
       switch (endpoint.pathname) {
-        case `${repoPath}/actions/runs/900`:
+        case `${repoPath}/actions/runs/${runId}`:
           assert.equal(token, "Bearer repo-token");
           return data(liveRun);
         case `${repoPath}/actions/workflows/roadmap-pr-signal.yml`:
@@ -610,7 +611,7 @@ async function testWorkflowRun() {
     const result = await syncRoadmapEvent({
       eventName,
       // The handler may use the run ID as a lookup key. All other PR/run data must come from GitHub.
-      payload: { action, workflow_run: { id: 900, event: "push", head_sha: "untrusted", pull_requests: [{ number: 999 }] } },
+      payload: { action, workflow_run: { id: runId, event: "push", head_sha: "untrusted", pull_requests: [{ number: 999 }] } },
       projectToken: "project-token",
       repoReadToken,
       clientFactory: (options) => createGitHubClient({ ...options, fetchImpl }),
@@ -629,6 +630,22 @@ async function testWorkflowRun() {
   } });
   assert.deepEqual(noLinks.writes, []);
   assert.deepEqual(noLinks.result.results, []);
+
+  // A push can invalidate a queued opening signal. The synchronize run for
+  // the new head must still move the linked issue into review.
+  const newHead = "b".repeat(40);
+  const updatedPull = { ...pull, head: { ...pull.head, sha: newHead } };
+  const updatedLink = { ...linkedPr, headRefOid: newHead };
+  const staleOpening = await dispatch({ pulls: [updatedPull], pr: updatedLink });
+  assert.equal(staleOpening.result.reason, "ineligible-pr-signal");
+  assert.deepEqual(staleOpening.writes, []);
+  const synchronized = await dispatch({
+    liveRun: { ...run, id: 901, head_sha: newHead, created_at: "2026-12-20T12:00:02Z" },
+    pulls: [updatedPull],
+    pr: updatedLink,
+  });
+  assert.equal(synchronized.result.results[0]?.status, "In review");
+  assert.deepEqual(synchronized.writes, eligible.writes);
 
   for (const rejected of [
     { action: "requested" },
@@ -670,7 +687,7 @@ function testWorkflowConfiguration() {
     "on:",
     "  pull_request:",
     "    branches: [main]",
-    "    types: [opened, ready_for_review, reopened, edited]",
+    "    types: [opened, ready_for_review, reopened, edited, synchronize]",
   ].join("\n"));
   assert.equal(triggerBlock(sync), [
     "on:",
