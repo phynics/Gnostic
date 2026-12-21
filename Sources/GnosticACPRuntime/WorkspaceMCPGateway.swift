@@ -61,6 +61,11 @@ final class WorkspaceMCPGateway {
         return server.configuration
     }
 
+    /// Interrupts the gateway before its caller reaches a suspension point.
+    func beginStopping() {
+        server?.beginStopping()
+    }
+
     func stop() async {
         guard let server else { return }
         await server.stop()
@@ -69,7 +74,7 @@ final class WorkspaceMCPGateway {
 
     var activeConnectionDescriptor: Int32? { server?.activeConnectionDescriptor }
 
-    private func handle(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse {
+    private func handle(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
         switch request.method {
         case "initialize":
             let version: String
@@ -89,6 +94,7 @@ final class WorkspaceMCPGateway {
             return response(id: request.id, result: .object([:]))
         case "tools/list":
             let tools = await availableTools()
+            guard !Task.isCancelled else { return nil }
             return response(id: request.id, result: .object([
                 "tools": .array(tools.map { tool in
                     .object([
@@ -108,7 +114,7 @@ final class WorkspaceMCPGateway {
         }
     }
 
-    private func callTool(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse {
+    private func callTool(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
         guard case let .object(params)? = request.params,
               case let .string(name)? = params["name"] else {
             return error(request.id, code: ACPv2Protocol.ErrorCode.invalidParams, "tools/call requires a tool name.")
@@ -122,7 +128,9 @@ final class WorkspaceMCPGateway {
         default:
             return error(request.id, code: ACPv2Protocol.ErrorCode.invalidParams, "tools/call arguments must be an object.")
         }
-        guard let tool = await availableTools().first(where: { $0.gatewayName == name }) else {
+        let tools = await availableTools()
+        guard !Task.isCancelled else { return nil }
+        guard let tool = tools.first(where: { $0.gatewayName == name }) else {
             if let pending = pendingWorkspaceID(forToolName: name) {
                 return error(
                     request.id,
@@ -147,6 +155,7 @@ final class WorkspaceMCPGateway {
                 title: "Run Workspace tool \(tool.definition.name)"
             )
             let decision = await permissionService.requestApproval(for: permissionRequest)
+            // Keep the decision record for an approval request already made.
             let value: String
             switch decision {
             case .approved: value = "approved"
@@ -161,6 +170,7 @@ final class WorkspaceMCPGateway {
             } catch {
                 return self.error(request.id, code: -32003, "Workspace permission could not be committed.")
             }
+            guard !Task.isCancelled else { return nil }
             guard decision == .approved,
                   let current = activeTurn(timelineID), current.clientTurnID == turn.clientTurnID,
                   current.sessionID == turn.sessionID else {
@@ -172,6 +182,7 @@ final class WorkspaceMCPGateway {
               await availableTools().contains(where: { $0.gatewayName == name }) else {
             return error(request.id, code: -32003, "Workspace attachment or availability changed before dispatch.")
         }
+        guard !Task.isCancelled else { return nil }
         do {
             let result = try await workspaceService.invoke(BackendWorkspaceInvocation(
                 timelineID: timelineID,
@@ -198,6 +209,7 @@ final class WorkspaceMCPGateway {
         let attached = timelineRegistry.attachedWorkspaceIDs(for: timelineID)
         var tools: [Tool] = []
         for workspaceID in attached {
+            guard !Task.isCancelled else { return [] }
             guard let reference = await workspaceService.reference(id: workspaceID), reference.status == .available else { continue }
             for definition in reference.tools {
                 tools.append(Tool(
@@ -310,10 +322,11 @@ private final class WorkspaceMCPHTTPServer {
         acceptTask = Task.detached(
             executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.workspace-mcp")
         ) { [weak self] in
-            // Poll allows shutdown to wake the listener on Linux and Darwin.
+            // Darwin may not wake a polling listener on shutdown.
             var listener = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             while !Task.isCancelled {
-                let ready = poll(&listener, 1, -1)
+                let ready = poll(&listener, 1, 250)
+                if ready == 0 { continue }
                 if ready < 0, errno == EINTR { continue }
                 guard ready > 0, !Task.isCancelled, listener.revents & Int16(POLLIN) != 0 else { break }
                 let client = accept(fd, nil, nil)
@@ -350,15 +363,18 @@ private final class WorkspaceMCPHTTPServer {
         activeConnectionDescriptor = nil
     }
 
+    func beginStopping() {
+        guard let acceptTask, !acceptTask.isCancelled else { return }
+        acceptTask.cancel()
+        shutdown(listenerFD, Int32(SHUT_RDWR))
+        // The loop owns the descriptor until I/O returns. Closing from
+        // here could let the OS reuse its number while the loop uses it.
+        if let client = activeConnectionDescriptor { shutdown(client, Int32(SHUT_RDWR)) }
+    }
+
     func stop() async {
         guard let acceptTask else { return }
-        if !acceptTask.isCancelled {
-            acceptTask.cancel()
-            shutdown(listenerFD, Int32(SHUT_RDWR))
-            // The loop owns the descriptor until I/O returns. Closing from
-            // here could let the OS reuse its number while the loop uses it.
-            if let client = activeConnectionDescriptor { shutdown(client, Int32(SHUT_RDWR)) }
-        }
+        beginStopping()
         await acceptTask.value
         if listenerFD >= 0 {
             Self.close(listenerFD)
@@ -408,7 +424,9 @@ private final class WorkspaceMCPHTTPServer {
         let responseHeaders = ["MCP-Protocol-Version": requestedVersion ?? "2025-03-26"]
         switch message {
         case let .request(request):
-            guard let response = await handler(request), let body = try? JSONEncoder().encode(response) else {
+            let response = await waitForResponse(to: request)
+            guard !Task.isCancelled else { return nil }
+            guard let response, let body = try? JSONEncoder().encode(response) else {
                 return HTTPReply(status: 202, body: Data(), headers: responseHeaders)
             }
             return HTTPReply(status: 200, body: body, headers: responseHeaders)
@@ -419,6 +437,26 @@ private final class WorkspaceMCPHTTPServer {
             return HTTPReply(status: 202, body: Data(), headers: responseHeaders)
         case .response:
             return HTTPReply(status: 400, body: Data(), headers: responseHeaders)
+        }
+    }
+
+    private func waitForResponse(to request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
+        // The loop waits for one reply at a time. Cancelling this wait releases
+        // the socket even if application code takes longer to honor cancellation.
+        let (responses, continuation) = AsyncStream<ACPJSONRPCResponse>.makeStream()
+        let requestTask = Task.detached { @MainActor [handler] in
+            defer { continuation.finish() }
+            guard !Task.isCancelled else { return }
+            if let response = await handler(request), !Task.isCancelled {
+                continuation.yield(response)
+            }
+        }
+        return await withTaskCancellationHandler {
+            var iterator = responses.makeAsyncIterator()
+            return await iterator.next()
+        } onCancel: {
+            requestTask.cancel()
+            continuation.finish()
         }
     }
 

@@ -73,9 +73,31 @@ struct WorkspaceMCPGatewayConformanceTests {
     }
 
     @MainActor
+    private final class HeldInvocation {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var released = false
+        private(set) var wasCancelled: Bool?
+        var isWaiting: Bool { continuation != nil }
+
+        func waitForRelease() async {
+            if !released {
+                await withCheckedContinuation { continuation = $0 }
+            }
+            wasCancelled = Task.isCancelled
+        }
+
+        func release() {
+            released = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    @MainActor
     private final class ScriptedWorkspaceService: AscendantBackendWorkspaceService {
         var workspaceReference: BackendWorkspaceReference
         var outcome: Result<BackendWorkspaceResult, any Error> = .success(.success("workspace result"))
+        var heldInvocation: HeldInvocation?
         private(set) var invocations: [BackendWorkspaceInvocation] = []
 
         init(workspaceReference: BackendWorkspaceReference) {
@@ -88,6 +110,7 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
             invocations.append(invocation)
+            await heldInvocation?.waitForRelease()
             return try outcome.get()
         }
     }
@@ -637,15 +660,7 @@ struct WorkspaceMCPGatewayConformanceTests {
         // The descriptor number may already have been assigned to another file.
         #expect(localPort(of: accepted) != fixture.endpoint.port)
 
-        let deadline = clock.now + .seconds(2)
-        var count: Int
-        repeat {
-            var byte: UInt8 = 0
-            count = recv(client, &byte, 1, Int32(MSG_DONTWAIT))
-            if count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK) { break }
-            try await Task.sleep(for: .milliseconds(10))
-        } while clock.now < deadline
-        #expect(count == 0, "The accepted peer should see EOF after the gateway stops.")
+        try await expectClientEOF(client)
     }
 
     @Test("an idle connection expires and the gateway serves the next authenticated request")
@@ -660,14 +675,100 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
     }
 
+    @Test("stopping the gateway releases its sockets while an approved tool invocation is still running")
+    @MainActor
+    func stopDuringApprovedInvocation() async throws {
+        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], connectionTimeout: 30)
+        let held = HeldInvocation()
+        fixture.service.heldInvocation = held
+        defer {
+            held.release()
+            await fixture.gateway.stop()
+        }
+        let client = try openIdleConnection(to: fixture.endpoint)
+        defer { close(client) }
+        try sendToolCall(to: client, fixture: fixture)
+        let accepted = try await waitForAcceptedConnection(fixture.gateway)
+        try #require(localPort(of: accepted) == fixture.endpoint.port)
+        try await waitForSocketTestCondition { held.isWaiting }
+        #expect(fixture.service.invocations.first?.permissionApproved == true)
+
+        // Release the fake even if stop() incorrectly waits for the invocation.
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(5))
+            held.release()
+        }
+        defer { watchdog.cancel() }
+        await fixture.gateway.stop()
+
+        try #require(held.isWaiting, "stop() should finish before the held invocation is released.")
+        #expect(localPort(of: accepted) != fixture.endpoint.port)
+        #expect(throws: ProviderOffline.self) {
+            let probe = try openIdleConnection(to: fixture.endpoint)
+            close(probe)
+        }
+        try await expectClientEOF(client)
+
+        held.release()
+        try await waitForSocketTestCondition { held.wasCancelled != nil }
+        #expect(held.wasCancelled == true)
+        #expect(fixture.service.invocations.count == 1)
+    }
+
+    @MainActor
+    private func expectClientEOF(_ client: Int32) async throws {
+        var count = -1
+        try await waitForSocketTestCondition {
+            var byte: UInt8 = 0
+            count = recv(client, &byte, 1, Int32(MSG_DONTWAIT))
+            return count >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)
+        }
+        #expect(count == 0, "The client should see EOF without a reply.")
+    }
+
+    @MainActor
+    private func sendToolCall(to client: Int32, fixture: Fixture) throws {
+        let body = try JSONEncoder().encode(ACPJSONRPCRequest(
+            id: .string("held"), method: "tools/call", params: .object(["name": .string(fixture.toolName)])
+        ))
+        let headers = [
+            "POST /mcp HTTP/1.1",
+            "Content-Type: application/json",
+            "Accept: application/json, text/event-stream",
+            "Authorization: \(fixture.authorization)",
+            "MCP-Protocol-Version: 2025-06-18",
+            "Content-Length: \(body.count)",
+            "", "",
+        ].joined(separator: "\r\n")
+        var request = Data(headers.utf8)
+        request.append(body)
+        #if canImport(Darwin)
+        var noSignal: Int32 = 1
+        try #require(setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0)
+        let flags: Int32 = 0
+        #else
+        let flags = Int32(MSG_NOSIGNAL)
+        #endif
+        let sent = request.withUnsafeBytes { send(client, $0.baseAddress, $0.count, flags) }
+        try #require(sent == request.count)
+    }
+
+    @MainActor
+    private func waitForSocketTestCondition(_ condition: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        var satisfied = condition()
+        while !satisfied && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            satisfied = condition()
+        }
+        try #require(satisfied)
+    }
+
     @MainActor
     private func waitForAcceptedConnection(_ gateway: WorkspaceMCPGateway) async throws -> Int32 {
         // The TCP handshake can finish while the socket is still queued for accept.
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(5)
-        while gateway.activeConnectionDescriptor == nil && clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitForSocketTestCondition { gateway.activeConnectionDescriptor != nil }
         return try #require(gateway.activeConnectionDescriptor)
     }
 

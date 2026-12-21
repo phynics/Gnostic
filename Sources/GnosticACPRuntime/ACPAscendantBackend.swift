@@ -327,7 +327,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Closes its ACP session when the agent advertises session/close.
     public func removeTimeline(id: UUID) async {
-        await workspaceGateways.removeValue(forKey: id)?.stop()
+        let gateway = workspaceGateways.removeValue(forKey: id)
+        gateway?.beginStopping()
+        defer { await gateway?.stop() }
         await timelineRegistry.remove(id: id)
         try? persistSessionMap()
     }
@@ -1268,7 +1270,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     }
 
     private func closeAndRetireSession(for timelineID: UUID, using connection: ACPProtocolLayer) async throws {
-        await workspaceGateways.removeValue(forKey: timelineID)?.stop()
+        let gateway = workspaceGateways.removeValue(forKey: timelineID)
+        gateway?.beginStopping()
+        defer { await gateway?.stop() }
         var sessionClosed = false
         let sessionID = sessionIDs[timelineID]
         if let sessionID, sessionCapabilities?.supportsClose == true {
