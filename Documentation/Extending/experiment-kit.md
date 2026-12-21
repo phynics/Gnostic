@@ -106,8 +106,8 @@ completion tokens, or `nil` when the provider reported none.
   whose provider reports no usage increments `callsWithoutUsage`, and the run's
   cost is then a lower bound (`costComplete == false`).
 
-Tiers are the kit's own `primary`, `utility`, and `fast`. A backend adapter maps
-its native tier onto them; see `PositronicContributionModelServiceAdapter`.
+Tiers are the kit's own `primary`, `utility`, and `fast`. A live driver's model
+transport maps these tiers to its provider's model choices.
 
 ## Scoring
 

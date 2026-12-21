@@ -921,9 +921,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             process = child
             stderrDrainTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stderr")
-            ) { [secrets = launchSpec.environment.values, diagnosticOutput] in
+            ) { [secrets = launchSpec.secretEnvironmentValues, diagnosticOutput] in
                 defer { stderr.close() }
-                Self.drainStderr(stderr, redacting: Array(secrets), output: diagnosticOutput)
+                Self.drainStderr(stderr, redacting: secrets, output: diagnosticOutput)
             }
             let processTransport = ACPProcessStdioTransport(
                 input: output.fileHandleForReading,
@@ -1571,18 +1571,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         if let projectError = error as? ProjectPlacementError {
             return .terminal(.init(
                 code: "projectUnavailable",
-                message: redact(projectError.localizedDescription)
+                message: launchSpec.redactingSecrets(in: projectError.localizedDescription)
             ))
         }
         if let projectError = error as? ProjectValidationError {
             return .terminal(.init(
                 code: "projectUnavailable",
-                message: redact(projectError.localizedDescription)
+                message: launchSpec.redactingSecrets(in: projectError.localizedDescription)
             ))
         }
         if let backendError = error as? AscendantBackendError {
             if case let .terminal(failure) = backendError {
-                return .terminal(.init(code: failure.code, message: redact(failure.message)))
+                return .terminal(.init(code: failure.code, message: launchSpec.redactingSecrets(in: failure.message)))
             }
             return backendError
         }
@@ -1616,7 +1616,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         return .terminal(.init(
             code: "acpAgentFailure",
-            message: redact("\(context): \(Self.describe(error))")
+            message: launchSpec.redactingSecrets(in: "\(context): \(Self.describe(error))")
         ))
     }
 
@@ -1649,13 +1649,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             return message
         }
         return "\(message): \(details)"
-    }
-
-    private func redact(_ message: String) -> String {
-        launchSpec.environment.values
-            .filter { !$0.isEmpty }
-            .sorted { $0.count > $1.count }
-            .reduce(message) { $0.replacingOccurrences(of: $1, with: "[REDACTED]") }
     }
 
     private nonisolated static func childEnvironment(from launchSpec: ACPLaunchSpec) -> [String: String] {
@@ -1831,6 +1824,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             arguments: arguments,
             workingDirectory: workingDirectory,
             environment: environment,
+            secretEnvironmentValues: configuration.secrets.values.compactMap(\.stringValue).sorted(),
             displayName: displayName
         )
     }

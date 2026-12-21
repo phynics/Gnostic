@@ -1,0 +1,16 @@
+name: roadmap PR signal
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, ready_for_review, reopened, edited, synchronize]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo 'Roadmap PR signal completed.'

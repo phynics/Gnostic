@@ -170,7 +170,13 @@ manifest.ascendants[0].backend.settings.env = JSON.stringify({
   GNOSTIC_ACP_FIXTURE_PERMISSION: "1",
   GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME: "cancelled",
   GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE: `${scratch}/fixture-permission`,
+  GNOSTIC_ACP_FIXTURE_STDERR_SECRET: "1",
 });
+manifest.ascendants[0].backend.secrets = {
+  "env-secret.API_TOKEN": "fixture-stderr-token",
+  "env-secret.SHORT_SECRET": "~",
+  "env-secret.EMPTY_SECRET": "",
+};
 fs.writeFileSync(manifestPath, JSON.stringify(manifest));
 NODE
 
@@ -197,6 +203,11 @@ wait "$serve_pid" || serve_status=$?
 serve_status=${serve_status:-0}
 test "$serve_status" -eq 0
 serve_pid=
+if grep -Fq 'fixture-stderr-token' "$serve_log"; then
+    echo "Runner smoke log exposed the fixture's registered secret" >&2
+    exit 1
+fi
+grep -Fx 'fixture diagnostic at line 1: token=[REDACTED] short=[REDACTED] empty=' "$serve_log"
 fixture_pid=$(head -n1 "$scratch/fixture-pid")
 for _ in $(seq 1 50); do
     if ! kill -0 "$fixture_pid" 2>/dev/null; then break; fi

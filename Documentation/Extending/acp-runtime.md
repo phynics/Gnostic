@@ -68,10 +68,9 @@ gnostic config validate
 
 ## Host implementation boundary
 
-`AscendantBackend` is an internal adapter contract used by the Node runtime
-supervisor. The production ACP adapter owns process launch, stdio framing,
-session setup, and recovery. Host SPI registration exists for composition and
-test fixtures only; it is not a supported Runtime extension point. A new
+The Node's Runtime supervisor uses an internal adapter contract. The
+production ACP adapter owns process launch, stdio framing, session setup, and
+recovery. Host SPI registration serves composition and test fixtures. A new
 Runtime integration must implement ACP v2 in an independent process and use
 the `acp-client` configuration.
 

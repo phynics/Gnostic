@@ -174,11 +174,20 @@ Use `Backlog -> Ready -> In progress -> In review -> Done`. The owner can
 enable `.github/workflows/roadmap-sync.yml` by storing a classic GitHub token
 with the `project` scope as `ROADMAP_PROJECT_TOKEN`. The workflow runs code
 from the default branch. It adds new issues to `Backlog`, resets reopened
-`Done` issues to `Backlog`, and moves closed issues to `Done`. An eligible
-same-repository, non-draft pull request moves its GitHub-linked open issues
-to `In review`. Handle other pull requests and `Ready` or `In progress`
-transitions manually. Continue manual board updates until live rollout is
-verified. Keep each issue's checklist, dependencies, and Roadmap item aligned.
+`Done` issues to `Backlog` (or `In review` when they have an eligible linked
+pull request), and moves closed issues to `Done`.
+
+`roadmap-pr-signal.yml` signals when a pull request to `main` is opened,
+marked ready for review, reopened, edited, or updated with a push. A push
+gets a fresh signal if it makes an older run stale. The signal declares no token
+permissions and runs a static command. The default-branch workflow verifies
+the signal and looks up the current pull request and GitHub closing links
+before moving linked open issues to `In review`. The pull request must be
+open, non-draft, and from the same repository. Handle other pull requests
+manually, including ones with merge conflicts that prevent the signal from
+running. Move `Ready` and `In progress` manually. Continue manual board
+updates until live rollout is verified. Keep each issue's checklist,
+dependencies, and Roadmap item aligned.
 
 After required checks pass and the pull request merges:
 

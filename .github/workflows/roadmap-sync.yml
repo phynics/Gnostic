@@ -3,9 +3,9 @@ name: roadmap sync
 on:
   issues:
     types: [opened, closed, reopened]
-  pull_request_target:
-    branches: [main]
-    types: [opened, ready_for_review, reopened, edited]
+  workflow_run:
+    workflows: [roadmap PR signal]
+    types: [completed]
 
 # Issue and PR events can update the same item. Queue them together and have
 # each run read the latest GitHub state before changing the Roadmap.
@@ -14,6 +14,7 @@ concurrency:
   queue: max
 
 permissions:
+  actions: read
   contents: read
   issues: read
   pull-requests: read
@@ -23,12 +24,14 @@ jobs:
     name: sync Gnostic Roadmap status
     if: >-
       github.repository == 'phynics/Gnostic' &&
-      (github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name == 'issues' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # For pull_request_target, github.sha is the trusted base commit. Never
-      # check out the PR head or run code derived from the PR payload here.
+      # Both events set github.sha to a commit on the default branch.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
