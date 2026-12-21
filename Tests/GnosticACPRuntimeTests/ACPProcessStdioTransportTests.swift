@@ -5,6 +5,11 @@ import Foundation
 import GnosticACPWire
 import GnosticCore
 import Testing
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Exercises the stdio transport against real pipes, as a Runtime process would use it.
 @Suite("ACP process stdio transport", .serialized)
@@ -272,10 +277,41 @@ struct ACPProcessStdioTransportTests {
         try await transport.send(.notification(.init(method: "ping")))
         var iterator = transport.messages.makeAsyncIterator()
         #expect(await iterator.next() == nil)
-        // Closing doesn't interrupt a blocked read, so the Runtime's end goes first.
         try? pipes.stdout.fileHandleForWriting.close()
         await transport.close()
         #expect(failures.count == 1)
+    }
+
+    @Test("concurrent close calls finish while the Runtime leaves a large stdin write pending")
+    @MainActor
+    func closeCancelsBackpressuredStdin() async throws {
+        let pipes = RuntimePipes()
+        let failures = Counter()
+        let transport = pipes.makeTransport { failures.increment() }
+        try await transport.start()
+
+        let stdin = pipes.stdin.fileHandleForReading
+        let stdout = pipes.stdout.fileHandleForWriting
+        let cleanup = Task.detached {
+            try? await Task.sleep(for: .seconds(5))
+            try? stdin.close()
+            try? stdout.close()
+        }
+        defer { cleanup.cancel() }
+
+        let payload = ACPValue.string(String(repeating: "x", count: 1_048_576))
+        try await transport.send(.notification(.init(method: "pending", params: payload)))
+        var readable = pollfd(fd: stdin.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&readable, 1, 2000)
+        #expect(ready == 1 && readable.revents & Int16(POLLIN) != 0)
+        // Leave the message unread. One megabyte exceeds both pipe capacities.
+        let clock = ContinuousClock()
+        let start = clock.now
+        async let first: Void = transport.close()
+        async let second: Void = transport.close()
+        _ = await (first, second)
+        #expect(clock.now - start < .seconds(2))
+        #expect(failures.count == 0, "Explicit close must not report a transport failure")
     }
 
     @Test("messages reach the Runtime's stdin in order")

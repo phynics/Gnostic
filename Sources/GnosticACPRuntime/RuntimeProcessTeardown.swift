@@ -39,6 +39,7 @@ final class RuntimeProcessTeardown {
     let process: Process
     let processGroupID: pid_t?
     private(set) var leaderWasReaped = false
+    private var stopTask: Task<RuntimeProcessTeardownOutcome, Never>?
 
     init(process: Process, processGroupID: pid_t?) {
         self.process = process
@@ -57,6 +58,15 @@ final class RuntimeProcessTeardown {
     }
 
     func stop(bounds: RuntimeProcessTeardownBounds = .init()) async -> RuntimeProcessTeardownOutcome {
+        if let stopTask { return await stopTask.value }
+        // Rollback and shutdown can both reach this owner. Only the first
+        // pass signals and reaps the process group.
+        let task = Task { await stopOnce(bounds: bounds) }
+        stopTask = task
+        return await task.value
+    }
+
+    private func stopOnce(bounds: RuntimeProcessTeardownBounds) async -> RuntimeProcessTeardownOutcome {
         signal(SIGTERM)
         let graceful = await waitForExit(timeoutNanoseconds: bounds.termGraceNanoseconds)
         if graceful.leaderExited && graceful.groupGone { return graceful }

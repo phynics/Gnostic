@@ -17,7 +17,9 @@ if (process.env.GNOSTIC_ACP_FIXTURE_STDERR_SECRET === "1") {
   );
 }
 if (process.env.GNOSTIC_ACP_FIXTURE_CHILD_PID_FILE) {
-  const child = spawn("/bin/sleep", ["300"], { stdio: "ignore" });
+  // Hold the Runtime's output pipes open after the fixture leader exits.
+  // The child also has a deadline if the backend fails to clean it up.
+  const child = spawn("/bin/sleep", ["15"], { stdio: ["ignore", "inherit", "inherit"] });
   await writeFile(process.env.GNOSTIC_ACP_FIXTURE_CHILD_PID_FILE, String(child.pid));
 }
 if (process.env.GNOSTIC_ACP_FIXTURE_PROCESS_PID_FILE) {

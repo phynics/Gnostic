@@ -97,7 +97,7 @@ public actor ACPProtocolLayer {
             group.addTask { [self] in
                 try await withCheckedThrowingContinuation { continuation in
                     Task { [self] in
-                        await self.registerPendingRequest(id: strID, continuation: continuation)
+                        guard await self.registerPendingRequest(id: strID, continuation: continuation) else { return }
                         do {
                             try await self.transport.send(.request(request))
                             await didSend?(request.id)
@@ -135,8 +135,13 @@ public actor ACPProtocolLayer {
         return try JSONDecoder().decode(Resp.self, from: resultData)
     }
 
-    private func registerPendingRequest(id: String, continuation: CheckedContinuation<ACPJSONRPCResponse, any Error>) {
+    private func registerPendingRequest(id: String, continuation: CheckedContinuation<ACPJSONRPCResponse, any Error>) -> Bool {
+        guard !isClosed else {
+            continuation.resume(throwing: ACPTransportError.transportClosed)
+            return false
+        }
         pendingRequests[id] = continuation
+        return true
     }
 
     @discardableResult
