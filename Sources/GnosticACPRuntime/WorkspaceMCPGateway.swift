@@ -47,28 +47,34 @@ final class WorkspaceMCPGateway {
     }
 
     func start() throws -> ACPMcpServer {
-        if let server { return server.configuration }
+        if let server {
+            guard !server.isStopping else { throw POSIXError(.ECANCELED) }
+            return server.configuration
+        }
         let token = "\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
         let server = try WorkspaceMCPHTTPServer(token: token, connectionTimeout: connectionTimeout) { [weak self] request in
             guard let self else { return nil }
             return await self.handle(request)
         }
-        do {
-            try server.start()
-        } catch {
-            server.stop()
-            throw error
-        }
+        server.start()
         self.server = server
         return server.configuration
     }
 
-    func stop() {
-        server?.stop()
-        server = nil
+    /// Interrupts the gateway before its caller reaches a suspension point.
+    func beginStopping() {
+        server?.beginStopping()
     }
 
-    private func handle(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse {
+    func stop() async {
+        guard let server else { return }
+        await server.stop()
+        if self.server === server { self.server = nil }
+    }
+
+    var activeConnectionDescriptor: Int32? { server?.activeConnectionDescriptor }
+
+    private func handle(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
         switch request.method {
         case "initialize":
             let version: String
@@ -88,6 +94,7 @@ final class WorkspaceMCPGateway {
             return response(id: request.id, result: .object([:]))
         case "tools/list":
             let tools = await availableTools()
+            guard !Task.isCancelled else { return nil }
             return response(id: request.id, result: .object([
                 "tools": .array(tools.map { tool in
                     .object([
@@ -107,7 +114,7 @@ final class WorkspaceMCPGateway {
         }
     }
 
-    private func callTool(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse {
+    private func callTool(_ request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
         guard case let .object(params)? = request.params,
               case let .string(name)? = params["name"] else {
             return error(request.id, code: ACPv2Protocol.ErrorCode.invalidParams, "tools/call requires a tool name.")
@@ -121,7 +128,9 @@ final class WorkspaceMCPGateway {
         default:
             return error(request.id, code: ACPv2Protocol.ErrorCode.invalidParams, "tools/call arguments must be an object.")
         }
-        guard let tool = await availableTools().first(where: { $0.gatewayName == name }) else {
+        let tools = await availableTools()
+        guard !Task.isCancelled else { return nil }
+        guard let tool = tools.first(where: { $0.gatewayName == name }) else {
             if let pending = pendingWorkspaceID(forToolName: name) {
                 return error(
                     request.id,
@@ -146,6 +155,7 @@ final class WorkspaceMCPGateway {
                 title: "Run Workspace tool \(tool.definition.name)"
             )
             let decision = await permissionService.requestApproval(for: permissionRequest)
+            // Keep the decision record for an approval request already made.
             let value: String
             switch decision {
             case .approved: value = "approved"
@@ -160,6 +170,7 @@ final class WorkspaceMCPGateway {
             } catch {
                 return self.error(request.id, code: -32003, "Workspace permission could not be committed.")
             }
+            guard !Task.isCancelled else { return nil }
             guard decision == .approved,
                   let current = activeTurn(timelineID), current.clientTurnID == turn.clientTurnID,
                   current.sessionID == turn.sessionID else {
@@ -171,6 +182,7 @@ final class WorkspaceMCPGateway {
               await availableTools().contains(where: { $0.gatewayName == name }) else {
             return error(request.id, code: -32003, "Workspace attachment or availability changed before dispatch.")
         }
+        guard !Task.isCancelled else { return nil }
         do {
             let result = try await workspaceService.invoke(BackendWorkspaceInvocation(
                 timelineID: timelineID,
@@ -197,6 +209,7 @@ final class WorkspaceMCPGateway {
         let attached = timelineRegistry.attachedWorkspaceIDs(for: timelineID)
         var tools: [Tool] = []
         for workspaceID in attached {
+            guard !Task.isCancelled else { return [] }
             guard let reference = await workspaceService.reference(id: workspaceID), reference.status == .available else { continue }
             for definition in reference.tools {
                 tools.append(Tool(
@@ -277,71 +290,101 @@ private final class WorkspaceMCPHTTPServer {
     private let token: String
     private let connectionTimeout: TimeInterval
     private let handler: @MainActor @Sendable (ACPJSONRPCRequest) async -> ACPJSONRPCResponse?
-    private var socketFD: Int32 = -1
+    private var listenerFD: Int32
+    private(set) var activeConnectionDescriptor: Int32?
     private var acceptTask: Task<Void, Never>?
-    private(set) var configuration: ACPMcpServer = .other(type: "http", fields: [:])
+    let configuration: ACPMcpServer
+
+    var isStopping: Bool { acceptTask?.isCancelled == true || listenerFD < 0 }
 
     init(
         token: String,
         connectionTimeout: TimeInterval,
         handler: @escaping @MainActor @Sendable (ACPJSONRPCRequest) async -> ACPJSONRPCResponse?
     ) throws {
+        guard connectionTimeout > 0, connectionTimeout <= Double(Int32.max) else { throw POSIXError(.EINVAL) }
+        let (fd, port) = try Self.makeListener()
         self.token = token
         self.connectionTimeout = connectionTimeout
         self.handler = handler
-        try bind()
-    }
-
-    func start() throws {
-        guard socketFD >= 0, listen(socketFD, 16) == 0 else { throw POSIXError(.EIO) }
-        var address = sockaddr_in()
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        guard withUnsafeMutablePointer(to: &address, { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(socketFD, $0, &length) }
-        }) == 0 else { throw POSIXError(.EIO) }
-        let port = UInt16(bigEndian: address.sin_port)
+        self.listenerFD = fd
         configuration = .http(
             name: "gnostic-workspaces",
             url: "http://127.0.0.1:\(port)/mcp",
             headers: [.init(name: "Authorization", value: "Bearer \(token)")],
             meta: nil
         )
-        let fd = socketFD
+    }
+
+    func start() {
+        let fd = listenerFD
         let timeout = connectionTimeout
         acceptTask = Task.detached(
             executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.workspace-mcp")
         ) { [weak self] in
+            // Darwin may not wake a polling listener on shutdown.
+            var listener = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             while !Task.isCancelled {
+                let ready = poll(&listener, 1, 250)
+                if ready == 0 { continue }
+                if ready < 0, errno == EINTR { continue }
+                guard ready > 0, !Task.isCancelled, listener.revents & Int16(POLLIN) != 0 else { break }
                 let client = accept(fd, nil, nil)
-                guard client >= 0 else { break }
-                guard let self else { Self.close(client); break }
-                // The loop serves one connection at a time. A client that connects and
-                // sends nothing would otherwise hold every later request behind it.
-                Self.setTimeout(timeout, on: client)
-                let payload = Self.readRequest(client)
-                let reply: HTTPReply
-                if let payload {
-                    reply = await self.handle(payload)
-                } else {
-                    reply = HTTPReply(status: 400, body: Data())
+                if client < 0 {
+                    if errno == EINTR || errno == EWOULDBLOCK || errno == ECONNABORTED { continue }
+                    break
                 }
-                Self.writeReply(reply, to: client)
-                Self.close(client)
+                guard let self, await self.adopt(client) else {
+                    Self.close(client)
+                    break
+                }
+                defer { await self.release(client) }
+                guard Self.configureClient(client, timeout: timeout), !Task.isCancelled else { continue }
+                let payload = Self.readRequest(client)
+                guard !Task.isCancelled else { break }
+                let reply: HTTPReply? = if let payload {
+                    await self.handle(payload)
+                } else {
+                    HTTPReply(status: 400, body: Data())
+                }
+                if let reply, !Task.isCancelled { Self.writeReply(reply, to: client) }
             }
         }
     }
 
-    func stop() {
-        acceptTask?.cancel()
-        acceptTask = nil
-        if socketFD >= 0 {
-            shutdown(socketFD, Int32(SHUT_RDWR))
-            Self.close(socketFD)
-            socketFD = -1
-        }
+    private func adopt(_ client: Int32) -> Bool {
+        guard !Task.isCancelled else { return false }
+        activeConnectionDescriptor = client
+        return true
     }
 
-    private func handle(_ payload: HTTPRequest) async -> HTTPReply {
+    private func release(_ client: Int32) {
+        Self.close(client)
+        activeConnectionDescriptor = nil
+    }
+
+    func beginStopping() {
+        guard let acceptTask, !acceptTask.isCancelled else { return }
+        acceptTask.cancel()
+        shutdown(listenerFD, Int32(SHUT_RDWR))
+        // The loop owns the descriptor until I/O returns. Closing from
+        // here could let the OS reuse its number while the loop uses it.
+        if let client = activeConnectionDescriptor { shutdown(client, Int32(SHUT_RDWR)) }
+    }
+
+    func stop() async {
+        guard let acceptTask else { return }
+        beginStopping()
+        await acceptTask.value
+        if listenerFD >= 0 {
+            Self.close(listenerFD)
+            listenerFD = -1
+        }
+        self.acceptTask = nil
+    }
+
+    private func handle(_ payload: HTTPRequest) async -> HTTPReply? {
+        guard !Task.isCancelled else { return nil }
         guard payload.path == "/mcp" else { return HTTPReply(status: 404, body: Data()) }
         guard payload.method == "POST" else { return HTTPReply(status: 405, body: Data()) }
         guard payload.headers["content-type"]?.lowercased().hasPrefix("application/json") == true else {
@@ -381,7 +424,9 @@ private final class WorkspaceMCPHTTPServer {
         let responseHeaders = ["MCP-Protocol-Version": requestedVersion ?? "2025-03-26"]
         switch message {
         case let .request(request):
-            guard let response = await handler(request), let body = try? JSONEncoder().encode(response) else {
+            let response = await waitForResponse(to: request)
+            guard !Task.isCancelled else { return nil }
+            guard let response, let body = try? JSONEncoder().encode(response) else {
                 return HTTPReply(status: 202, body: Data(), headers: responseHeaders)
             }
             return HTTPReply(status: 200, body: body, headers: responseHeaders)
@@ -395,7 +440,28 @@ private final class WorkspaceMCPHTTPServer {
         }
     }
 
-    private func bind() throws {
+    private func waitForResponse(to request: ACPJSONRPCRequest) async -> ACPJSONRPCResponse? {
+        guard !Task.isCancelled else { return nil }
+        // The loop waits for one reply at a time. Cancelling this wait releases
+        // the socket even if application code takes longer to honor cancellation.
+        let (responses, continuation) = AsyncStream<ACPJSONRPCResponse>.makeStream()
+        let requestTask = Task { [handler] in
+            defer { continuation.finish() }
+            guard !Task.isCancelled else { return }
+            if let response = await handler(request), !Task.isCancelled {
+                continuation.yield(response)
+            }
+        }
+        return await withTaskCancellationHandler {
+            var iterator = responses.makeAsyncIterator()
+            return await iterator.next()
+        } onCancel: {
+            requestTask.cancel()
+            continuation.finish()
+        }
+    }
+
+    private static func makeListener() throws -> (Int32, UInt16) {
         #if canImport(Darwin)
         let socketType = SOCK_STREAM
         #elseif canImport(Glibc)
@@ -409,8 +475,6 @@ private final class WorkspaceMCPHTTPServer {
         address.sin_addr = in_addr(s_addr: in_addr_t(0x0100007f))
         #if canImport(Darwin)
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        var noSignal: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         #endif
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -425,7 +489,16 @@ private final class WorkspaceMCPHTTPServer {
             Self.close(fd)
             throw POSIXError(.EADDRNOTAVAIL)
         }
-        socketFD = fd
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        // A pending connection can disappear between poll and accept.
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0, listen(fd, 16) == 0,
+              withUnsafeMutablePointer(to: &address, { pointer in
+                  pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+              }) == 0 else {
+            Self.close(fd)
+            throw POSIXError(.EIO)
+        }
+        return (fd, UInt16(bigEndian: address.sin_port))
     }
 
     private struct HTTPRequest {
@@ -441,14 +514,25 @@ private final class WorkspaceMCPHTTPServer {
         var headers: [String: String] = [:]
     }
 
-    /// Bounds each blocking read and write on `fd`, so a stalled client is dropped.
-    nonisolated private static func setTimeout(_ seconds: TimeInterval, on fd: Int32) {
+    /// Configure blocking I/O with an inactivity bound before serving the client.
+    nonisolated private static func configureClient(_ fd: Int32, timeout: TimeInterval) -> Bool {
+        // Darwin inherits O_NONBLOCK from the listener.
+        let flags = fcntl(fd, F_GETFL, 0)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0 else { return false }
+        #if canImport(Darwin)
+        var noSignal: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            return false
+        }
+        #endif
         // `tv_sec` and `tv_usec` have different integer types on Linux and Darwin.
+        let microseconds = Int((timeout * 1_000_000).rounded(.up))
         var interval = timeval()
-        interval.tv_sec = numericCast(Int(seconds))
-        interval.tv_usec = numericCast(Int((seconds - seconds.rounded(.down)) * 1_000_000))
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
-        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size))
+        interval.tv_sec = numericCast(microseconds / 1_000_000)
+        interval.tv_usec = numericCast(microseconds % 1_000_000)
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &interval, size) == 0
+            && setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &interval, size) == 0
     }
 
     nonisolated private static func readRequest(_ fd: Int32) -> HTTPRequest? {

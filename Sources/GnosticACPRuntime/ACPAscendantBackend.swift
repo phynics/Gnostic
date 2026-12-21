@@ -333,7 +333,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Closes its ACP session when the agent advertises session/close.
     public func removeTimeline(id: UUID) async {
-        workspaceGateways.removeValue(forKey: id)?.stop()
+        let gateway = workspaceGateways.removeValue(forKey: id)
+        gateway?.beginStopping()
+        defer { await gateway?.stop() }
         await timelineRegistry.remove(id: id)
         try? persistSessionMap()
     }
@@ -438,7 +440,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 oldSessionClosed = true
             } catch { /* A Project transition must not depend on best-effort close. */ }
         }
-        workspaceGateways.removeValue(forKey: timelineID)?.stop()
+        let gateway = workspaceGateways.removeValue(forKey: timelineID)
+        defer { await gateway?.stop() }
         sessionIDs.removeValue(forKey: timelineID)
         sessionCwds.removeValue(forKey: timelineID)
         sessionProjectKinds.removeValue(forKey: timelineID)
@@ -837,7 +840,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // The closed connection can report no `idle`, so nothing else ends these
         // Turns.
         for activeTurn in activeTurns.values { updateRouter.endTurn(sessionID: activeTurn.sessionID) }
-        for gateway in workspaceGateways.values { gateway.stop() }
+        for gateway in workspaceGateways.values { await gateway.stop() }
         workspaceGateways.removeAll()
         process = nil
         processGroupID = nil
@@ -1292,7 +1295,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     }
 
     private func closeAndRetireSession(for timelineID: UUID, using connection: ACPProtocolLayer) async throws {
-        workspaceGateways.removeValue(forKey: timelineID)?.stop()
+        let gateway = workspaceGateways.removeValue(forKey: timelineID)
+        gateway?.beginStopping()
+        defer { await gateway?.stop() }
         var sessionClosed = false
         let sessionID = sessionIDs[timelineID]
         if let sessionID, sessionCapabilities?.supportsClose == true {
