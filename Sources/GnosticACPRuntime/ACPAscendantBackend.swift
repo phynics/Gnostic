@@ -175,7 +175,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 scratchRoot: projectResolver.absoluteScratchRoot
             )
         } catch is ProjectSelectionError {
-            throw Self.invalidConfiguration("The ACP backend setting 'projectRoots' must be a JSON array of absolute directory paths without '..'.")
+            throw Self.invalidConfiguration("The ACP backend setting 'projectRoots' must be a JSON array of absolute directory paths without '..', at most 1,000 bytes each and 1,600 bytes in total.")
         }
         self.configuration = configuration
         self.protocolTimeoutSeconds = protocolTimeoutSeconds
@@ -305,7 +305,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // NodeRuntime uses this call during startup hydration. Seed the
             // session map here so the advertised session-list intersection can
             // include configured Gnostic Timelines on the first startup.
-            let blocked = try await ensureSessions(for: timelineIDs, using: connection)
+            let deferred = try await ensureSessions(for: timelineIDs, using: connection)
             var cursor: String?
             var seenCursors: Set<String> = []
             var available: Set<String> = []
@@ -324,7 +324,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 cursor = nextCursor
             }
             return timelineIDs.compactMap { id in
-                if blocked.contains(id) { return timelineRegistry.projection(id: id) }
+                if deferred.contains(id) { return timelineRegistry.projection(id: id) }
                 guard let sessionID = sessionIDs[id], available.contains(sessionID) else { return nil }
                 return timelineRegistry.projection(id: id)
             }
@@ -1544,17 +1544,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Backfills configured Gnostic Timelines as an explicit startup-hydration
     /// step before intersecting them with an agent's advertised session list.
     ///
-    /// - Returns: The Timelines whose client-chosen Project is refused now. They
-    ///   have no Session, and their Turns fail with the refusal.
+    /// Every Timeline of the Runtime depends on this step, so it opens no
+    /// Session in a folder a client chose: a Runtime that refuses the folder, or
+    /// stops in it, must fail only that Timeline's Turn. The Turn opens it.
+    ///
+    /// - Returns: The Timelines left without a usable Session.
     private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws -> Set<UUID> {
-        var blocked: Set<UUID> = []
+        var deferred: Set<UUID> = []
         for id in timelineIDs {
             let project = projects[id] ?? .scratch
             let resolved: ResolvedProject
             do {
                 resolved = try resolvedProject(for: id, project: project)
             } catch is ProjectSelectionError {
-                blocked.insert(id)
+                deferred.insert(id)
                 continue
             }
             if sessionIDs[id] != nil, sessionCwds[id] == resolved.cwd {
@@ -1565,12 +1568,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
                 continue
             }
+            if project.kind == .local, clientTimelineIDs.contains(id) {
+                deferred.insert(id)
+                continue
+            }
             if sessionIDs[id] != nil {
                 try? await closeAndRetireSession(for: id, using: connection)
             }
             _ = try await createSession(for: id, project: resolved, using: connection)
         }
-        return blocked
+        return deferred
     }
 
     private func restoreSessionBindingsFromJournal(for timelineIDs: [UUID]) async throws {

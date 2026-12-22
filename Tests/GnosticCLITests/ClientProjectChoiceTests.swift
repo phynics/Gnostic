@@ -254,6 +254,43 @@ struct ClientProjectChoiceTests {
     }
 
     @Test(
+        "a folder in which the Runtime cannot open a Session blocks only its own Timeline",
+        .timeLimit(.minutes(2)), .enabled(if: hasFixture, "GNOSTIC_ACP_AGENT_FIXTURE is not set"),
+        arguments: ["REFUSE", "CRASH"]
+    )
+    func unopenableFolderBlocksOnlyItsTimeline(_ failure: String) async throws {
+        try await Self.withNode { node in
+            let work = node.base + "/work"
+            try node.makeFolder(work + "/bad")
+            try node.makeFolder(work + "/good")
+            let environment = ["GNOSTIC_ACP_FIXTURE_\(failure)_CWD": work + "/bad"]
+            try await node.start(allowing: [work], environment: environment)
+            var bad = UUID(), good = UUID()
+            try await node.withSession { session in
+                let client = try session.timelineClient(timeout: .seconds(5))
+                bad = try await client.create(title: "Bad", runtimeInstanceID: node.runtimeID, project: .local(work + "/bad")).timelineID
+                good = try await client.create(title: "Good", runtimeInstanceID: node.runtimeID, project: .local(work + "/good")).timelineID
+                await #expect(throws: GnosticTurnClientError.self) { try await Self.prompt(session, bad, "bad") }
+                // After a crash this Turn also needs the Runtime to be rebuilt.
+                _ = try await Self.prompt(session, good, "good")
+            }
+            await node.stop()
+
+            try await node.start(allowing: [work], environment: environment)
+            try await node.withSession { session in
+                _ = try await Self.prompt(session, node.configuredTimelineID, "configured")
+                _ = try await Self.prompt(session, good, "good-again")
+                await #expect(throws: GnosticTurnClientError.self) { try await Self.prompt(session, bad, "bad-again") }
+            }
+            await node.stop()
+
+            // The Timeline works again once the Runtime accepts the folder.
+            try await node.start(allowing: [work])
+            try await node.withSession { session in _ = try await Self.prompt(session, bad, "accepted") }
+        }
+    }
+
+    @Test(
         "a Runtime that is rebuilt after a crash keeps the client's Project and the manifest's",
         .timeLimit(.minutes(2)), .enabled(if: hasFixture, "GNOSTIC_ACP_AGENT_FIXTURE is not set"),
         arguments: [true, false]
