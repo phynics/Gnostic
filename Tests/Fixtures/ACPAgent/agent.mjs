@@ -38,9 +38,11 @@ const cancelledSessions = new Set();
 // Ordered record of what the fixture received on the wire, one line per event:
 // `prompt <requestId>`, `cancel_request <requestId>`, and `session_cancel <sessionId>`.
 // A test asserts this file so cancellation order is observed, not inferred.
-async function recordWire(line) {
+// The append is synchronous: overlapping asynchronous appends can finish in either
+// order, and the file would then show write order instead of arrival order.
+function recordWire(line) {
   if (process.env.GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE) {
-    await appendFile(process.env.GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE, `${line}\n`);
+    appendFileSync(process.env.GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE, `${line}\n`);
   }
 }
 
@@ -150,15 +152,15 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
   })
   .onNotification(acp.methods.agent.session.cancel, async ({ params }) => {
     cancelledSessions.add(params.sessionId);
-    await recordWire(`session_cancel ${params.sessionId}`);
+    recordWire(`session_cancel ${params.sessionId}`);
     if (process.env.GNOSTIC_ACP_FIXTURE_CANCEL_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_CANCEL_FILE, `${params.sessionId}\n`);
     }
   })
   .onRequest(acp.methods.agent.session.prompt, async ({ params, client, signal, requestId }) => {
-    await recordWire(`prompt ${requestId}`);
+    recordWire(`prompt ${requestId}`);
     signal.addEventListener("abort", () => {
-      void recordWire(`cancel_request ${requestId}`);
+      recordWire(`cancel_request ${requestId}`);
     }, { once: true });
     if (process.env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE, `${params.sessionId}\n`);
