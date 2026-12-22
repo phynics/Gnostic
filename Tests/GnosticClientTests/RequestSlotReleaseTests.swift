@@ -48,9 +48,15 @@ struct RequestSlotReleaseTests {
     @Test("timed-out Calls give their slots back")
     func timedOutCallsReleaseTheirSlots() async throws {
         try await withPair { client, _ in
-            let calls = try await fillTable(of: client, timeout: .seconds(3))
-            for call in calls { _ = await call.result }
-            #expect(await client.pendingRequestCountForTesting() == 0)
+            let calls = try await fillTable(of: client, timeout: .seconds(8))
+            for call in calls {
+                let error = await #expect(throws: AxolotyError.self) { try await call.value }
+                guard case .runtime(code: .timedOut, reason: _)? = error else {
+                    Issue.record("Expected a timeout, got \(String(describing: error))")
+                    continue
+                }
+            }
+            #expect(await client.runtimeDiagnosticsForTesting().pendingRequests == 0)
             try await expectAnswer(from: client)
         }
     }
@@ -71,10 +77,32 @@ struct RequestSlotReleaseTests {
             let calls = try await fillTable(of: client)
             defer { for call in calls { call.cancel() } }
 
-            async let answer = client.call(operation: Self.operation, timeout: .seconds(5))
-            try await Task.sleep(for: .milliseconds(300))
+            async let answer = client.call(operation: Self.operation, timeout: .seconds(20))
+            try await poll("the Call was refused") {
+                await client.runtimeDiagnosticsForTesting().rejectedRequests > 0
+            }
             calls[0].cancel()
             #expect(try await answer.result.contains("pong"))
+        }
+    }
+
+    @Test("a Call that has expired or been cancelled is never offered, even on a healthy connection")
+    func abandonedCallIsNeverOffered() async throws {
+        try await withPair { client, _ in
+            await #expect(throws: RequestNotSentError(retryable: true)) {
+                try await client.call(operation: Self.operation, timeout: .zero)
+            }
+            let cancelled = Task { @MainActor in
+                try await client.call(operation: Self.operation, timeout: .seconds(5))
+            }
+            // The Task has not run yet: this test holds the main actor.
+            cancelled.cancel()
+            await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+            let requests = await client.runtimeDiagnosticsForTesting()
+            #expect(requests.acceptedRequests == 0)
+            #expect(requests.rejectedRequests == 0)
+            try await expectAnswer(from: client)
         }
     }
 
@@ -115,8 +143,14 @@ struct RequestSlotReleaseTests {
             defer { for call in calls { call.cancel() } }
 
             let subscription = GnosticSubscription(catalog: NetworkCatalog(), communicationManager: client)
-            let started = ContinuousClock.now
+            var started = ContinuousClock.now
             await subscription.discover(using: client, timeout: .seconds(1))
+            #expect(ContinuousClock.now - started >= .milliseconds(900))
+
+            started = ContinuousClock.now
+            await subscription.discoverForResolution(
+                using: client, workspaceID: UUID(), deadline: started.advanced(by: .seconds(1))
+            )
             #expect(ContinuousClock.now - started >= .milliseconds(900))
         }
     }
@@ -125,10 +159,20 @@ struct RequestSlotReleaseTests {
         of client: CommunicationManager, timeout: Duration = .seconds(20)
     ) async throws -> [Task<UnaryCallResult, any Error>] {
         let calls = unansweredCalls(from: client, count: Self.slots, timeout: timeout)
-        while await client.pendingRequestCountForTesting() < Self.slots {
-            try await Task.sleep(for: .milliseconds(20))
+        try await poll("the request table was full") {
+            await client.runtimeDiagnosticsForTesting().pendingRequests >= Self.slots
         }
         return calls
+    }
+
+    private struct NeverHappened: Error { let what: String }
+
+    private func poll(_ what: String, _ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while await !condition() {
+            guard ContinuousClock.now < deadline else { throw NeverHappened(what: what) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     /// Calls an operation no peer answers, so each one holds its slot.

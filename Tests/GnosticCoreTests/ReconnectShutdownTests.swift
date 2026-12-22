@@ -402,13 +402,18 @@ struct ReconnectCallTests {
     @Test("a Call made during an outage is sent once when the connection returns")
     func callWaitsForTheConnection() async throws {
         try await withOutage("callWaitsForTheConnection") { client, received, endOutage in
+            let refused = await client.runtimeDiagnosticsForTesting().rejectedRequests
             let call = Task { try await client.call(operation: Self.operation, timeout: .seconds(20)) }
             try await Task.sleep(for: .milliseconds(300))
             #expect(received.count == 0)
+            #expect(await client.runtimeDiagnosticsForTesting().rejectedRequests == refused, "A Call was offered during recovery")
             await endOutage()
             let answer = try await within("the answer", .seconds(20)) { await call.result }
             #expect(try answer.get().result.contains("pong"))
-            #expect(received.count == 1)
+            // A duplicate would reach the owner before this second Call.
+            let next = Task { try await client.call(operation: Self.operation, timeout: .seconds(20)) }
+            _ = try await within("the next answer", .seconds(20)) { await next.result }.get()
+            #expect(received.count == 2)
         }
     }
 
@@ -436,8 +441,13 @@ struct ReconnectCallTests {
         try await withOutage("stopFailsAWaitingCall") { client, received, _ in
             let call = Task { try await client.call(operation: Self.operation, timeout: .seconds(30)) }
             try await Task.sleep(for: .milliseconds(300))
+            // Hold teardown before Axoloty stops: the Call must not wait for it.
+            let teardown = Gate()
+            client.drainHookForTesting = { await teardown.wait() }
             client.stop()
-            let outcome = try await within("the waiting Call", .seconds(5)) { await call.result }
+            let result = await BoundedWait.run(timeout: .seconds(5)) { await call.result }
+            await teardown.open()
+            let outcome = try #require(result, "The Call was still waiting after stop")
             #expect(throws: RequestNotSentError(retryable: true)) { try outcome.get() }
             #expect(received.count == 0)
         }

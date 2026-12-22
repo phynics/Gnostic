@@ -946,9 +946,11 @@ public final class CommunicationManager {
                 ServeLogging.warn("Call \(operation) not sent before its deadline", component: "transport")
                 throw RequestNotSentError(retryable: true)
             }
-            // Axoloty refuses every Call while the connection recovers, and
-            // each refusal takes a place in the diagnostics that recovery reads.
-            if !(recoveryActive && isStarted) {
+            guard isStarted else { throw RequestNotSentError(retryable: true) }
+            // Axoloty refuses every Call while the connection recovers. On MQTT
+            // nothing reads its diagnostics until recovery ends, so refusals
+            // would fill them. Zenoh recovers on its own and leaves this false.
+            if !recoveryActive {
                 let receipt = await runtime.request(.call(
                     correlationID: uuid16(id), operation: operation, payload: payload, timeoutMS: Self.milliseconds(remaining)
                 ))
@@ -972,8 +974,8 @@ public final class CommunicationManager {
         }
     }
 
-    /// The request slots in use, so a test can wait for a full table.
-    func pendingRequestCountForTesting() async -> Int { await runtime.diagnosticsSnapshot().pendingRequests }
+    /// Axoloty's request counters, so a test can wait for a full table or a refusal.
+    func runtimeDiagnosticsForTesting() async -> RuntimeDiagnostics { await runtime.diagnosticsSnapshot() }
 
     private static let refusedCallInterval: Duration = .milliseconds(100)
 
