@@ -230,6 +230,8 @@ struct TimelineHistoryTests {
         // A whole message replaces its own text and leaves the other message alone.
         try await fixture.update("turn-1", .agentMessage(.init(messageId: "a", content: [.text(.init(text: "final"))])))
         try await fixture.complete("turn-1")
+        // The backend can commit an update it had already accepted for the Turn.
+        try await fixture.chunk("turn-1", " too late", message: "b")
         try await outside("background output")
 
         let entries = try await fixture.readAll(backwards: false)
@@ -272,6 +274,46 @@ struct TimelineHistoryTests {
         #expect(try await fixture.read(.after(cursor: kept), from: restored).entries.first?.clientTurnID == "other-2")
     }
 
+    @Test("a journal restored from a copy made during a Turn rejects cursors into the part it lost")
+    func restoredJournalRejectsRewrittenTurn() async throws {
+        let fixture = Fixture()
+        try await fixture.admit("turn-1", "q1", sequence: 1)
+        let prompt = try #require(try await fixture.read(.newest).endCursor)
+        try await fixture.chunk("turn-1", "par")
+        let copy = try Data(contentsOf: fixture.fileURL)
+        try await fixture.complete("turn-1")
+        let whole = try await fixture.read(.newest)
+        #expect(whole.entries.map(\.text) == ["q1", "par", nil])
+        let outcome = try #require(whole.endCursor)
+        let answer = try #require(try await fixture.read(.before(cursor: outcome)).endCursor)
+
+        // The copy folds to the same number of entries, and its epoch record takes
+        // the sequence of the completion it lost.
+        try copy.write(to: fixture.fileURL)
+        let restored = fixture.reopened()
+        #expect(try await fixture.read(.newest, from: restored).entries.last?.outcome == .insertionUnknown)
+        for cursor in [answer, outcome] {
+            let error = await #expect(throws: Rejected.self) { try await fixture.read(.after(cursor: cursor), from: restored) }
+            #expect(error?.code == 410)
+        }
+        let again = try await fixture.read(.after(cursor: prompt), from: restored)
+        #expect(again.entries.map(\.text) == ["par", nil])
+    }
+
+    @Test("a page that ends the history fits the payload at every size")
+    func finalPageFitsAtEveryLength() async throws {
+        // Two entries share the last page at some lengths and not at others, so the
+        // sweep crosses the exact bound whatever the timestamps add.
+        for length in stride(from: 1_000, through: 1_240, by: 1) {
+            let fixture = Fixture()
+            defer { try? FileManager.default.removeItem(at: fixture.directory) }
+            let prompt = String(repeating: "p", count: length)
+            try await fixture.turn(1, prompt: prompt, answer: "a1")
+            let entries = try await fixture.readAll(backwards: true)
+            #expect(entries.map(\.text) == [prompt, "a1", nil], "\(length)")
+        }
+    }
+
     @Test("a quarantined journal still returns its valid prefix and says so")
     func quarantinedJournalIsReadable() async throws {
         let fixture = Fixture()
@@ -288,6 +330,44 @@ struct TimelineHistoryTests {
         #expect(page.entries.map(\.text) == ["q1", "a1", nil, "q2", nil])
         #expect(page.entries.last?.outcome == .insertionUnknown)
         #expect(page.entries.allSatisfy { !$0.turnIsRunning })
+    }
+
+    @Test("a cursor into a Turn cut off by a quarantine fails once a restart recovers more of the Turn")
+    func recoveredTurnRejectsProvisionalCursor() async throws {
+        let timelineID = UUID(), epoch = UUID()
+        let blocks = [ACPContentBlock.text(ACPTextContent(text: "q1"))]
+        func record(_ sequence: UInt64, _ payload: TimelineJournalPayload, epoch: UUID = epoch) -> TimelineJournalRecord {
+            TimelineJournalRecord(
+                timelineID: timelineID, replayEpoch: epoch, sequence: sequence, timestamp: Date(), causalSpanID: nil,
+                payload: payload
+            )
+        }
+        let committed = [
+            record(1, .replayEpochStarted(previousEpoch: nil, afterSequence: 0)),
+            record(2, .turnAdmitted(
+                clientTurnID: "turn-1", admissionDigest: "", turnSequence: 1,
+                acpVersionTag: ACPv2Protocol.versionTag, prompt: blocks
+            )),
+        ]
+        // The sync of the first answer chunk fails, so the running Node quarantines the
+        // journal without the record, but the whole frame reached the disk.
+        let running = TimelineHistoryReader(timelineID: timelineID, records: committed, isQuarantined: true)
+        let page = try running.page(from: .newest, limit: 16)
+        #expect(page.entries.map(\.text) == ["q1", nil])
+        let outcome = try #require(page.endCursor)
+        #expect(try running.page(from: .before(cursor: outcome), limit: 16).entries.map(\.text) == ["q1"])
+
+        let recovered = committed + [
+            record(3, .acpUpdate(sessionID: "session", update: TurnSessionUpdate(
+                timelineID: timelineID, clientTurnID: "turn-1", sequence: 1,
+                update: .agentMessageChunk(.init(messageId: "m1", content: .text(.init(text: "a1"))))
+            ))),
+            record(4, .replayEpochStarted(previousEpoch: epoch, afterSequence: 3), epoch: UUID()),
+        ]
+        let restarted = TimelineHistoryReader(timelineID: timelineID, records: recovered, isQuarantined: false)
+        #expect(throws: TimelineHistoryError.invalidCursor) { try restarted.page(from: .after(cursor: outcome), limit: 16) }
+        let prompt = try #require(try running.page(from: .oldest, limit: 1).endCursor)
+        #expect(try restarted.page(from: .after(cursor: prompt), limit: 16).entries.map(\.text) == ["a1", nil])
     }
 
     @Test("an invalid request is rejected before any journal is read", arguments: [

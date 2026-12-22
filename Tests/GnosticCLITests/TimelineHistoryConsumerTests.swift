@@ -115,8 +115,10 @@ struct TimelineHistoryConsumerTests {
         return entries
     }
 
-    private static func assistantText(_ entries: [TimelineHistoryEntry], of clientTurnID: String) -> String {
-        entries.filter { $0.clientTurnID == clientTurnID && $0.entryKind == .assistantText }.compactMap(\.text).joined()
+    private static func text(
+        _ entries: [TimelineHistoryEntry], of clientTurnID: String, _ kind: TimelineHistoryEntryKind
+    ) -> String {
+        entries.filter { $0.clientTurnID == clientTurnID && $0.entryKind == kind }.compactMap(\.text).joined()
     }
 
     /// The assistant text `turn.replay` holds for a Turn, drained page by page.
@@ -144,7 +146,9 @@ struct TimelineHistoryConsumerTests {
             let prompts = [
                 ("short", "hello"),
                 ("long", "[fixture:long-chunk:12000]"),
-                ("upsert", "[fixture:agent-message] again"),
+                ("whole-message", "[fixture:agent-message] again"),
+                // Text that doubles in JSON, so a page crosses the broker at its size limit.
+                ("escaped", String(repeating: "\"/\\", count: 250)),
                 ("unspecified", "[fixture:idle-without-stop-reason]"),
             ]
             let before = try await node.withSession { session in
@@ -155,11 +159,11 @@ struct TimelineHistoryConsumerTests {
                     live[id] = try await Self.replayedText(turns, node.timelineID, id)
                 }
                 let entries = try await Self.history(session, node.timelineID)
-                #expect(entries.filter { $0.entryKind == .prompt }.map(\.text) == prompts.map(\.1))
                 #expect(entries.filter { $0.entryKind == .outcome }.map(\.outcome)
-                    == [.completed, .completed, .completed, .endedUnspecified])
-                for (id, _) in prompts {
-                    let text = Self.assistantText(entries, of: id)
+                    == [.completed, .completed, .completed, .completed, .endedUnspecified])
+                for (id, prompt) in prompts {
+                    #expect(Self.text(entries, of: id, .prompt) == prompt)
+                    let text = Self.text(entries, of: id, .assistantText)
                     #expect(!text.isEmpty)
                     #expect(text == live[id], "Turn \(id) reads differently from history.")
                 }

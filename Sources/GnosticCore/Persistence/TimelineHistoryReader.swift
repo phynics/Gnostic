@@ -49,7 +49,46 @@ struct TimelineHistoryReader: Sendable {
         /// The journal positions after the admission, up to the record that ended the Turn.
         var body: Range<Int>
         /// `nil` while the Turn is running.
-        var end: (outcome: TurnTerminalOutcome, timestamp: Date)?
+        var end: End?
+    }
+
+    /// How a Turn stopped growing.
+    private struct End {
+        let outcome: TurnTerminalOutcome
+        let timestamp: Date
+        let mark: Mark
+    }
+
+    /// The journal position that fixed a Turn's content.
+    ///
+    /// The admission alone does not fix it: a journal restored from a copy made
+    /// during the Turn has the same admission and less text. An epoch writes each
+    /// sequence once, so the admission's epoch with this mark names one content.
+    private struct Mark: Equatable {
+        enum Kind: String {
+            /// The Turn's own completion record.
+            case completed = "c"
+            /// The next admission or epoch, which left the Turn without an outcome.
+            case interrupted = "i"
+            /// The end of a quarantined journal. A frame whose sync failed can
+            /// still be on disk, so a restarted Node can find more of the Turn.
+            case quarantined = "q"
+        }
+        let kind: Kind
+        let sequence: UInt64
+
+        init(_ kind: Kind, _ sequence: UInt64) {
+            self.kind = kind
+            self.sequence = sequence
+        }
+
+        init?(_ encoded: Substring) {
+            guard let kind = encoded.first.flatMap({ Kind(rawValue: String($0)) }),
+                  let sequence = UInt64(encoded.dropFirst()) else { return nil }
+            self.init(kind, sequence)
+        }
+
+        var encoded: String { "\(kind.rawValue)\(sequence)" }
     }
 
     private struct Position: Equatable {
@@ -60,12 +99,12 @@ struct TimelineHistoryReader: Sendable {
     private enum Direction { case older, newer }
 
     /// The encoded bytes one entry may spend on its text and client Turn ID. The
-    /// rest of a one-entry page takes at most 500 bytes of the 1,800 available.
+    /// rest of a one-entry page takes at most 550 bytes of the 1,800 available.
     ///
     /// It is a constant and not derived from the current wire limit, because it
     /// decides where text splits. A different split would make a cursor that a
     /// consumer kept point at other text.
-    static let entryContentBytes = 1_300
+    static let entryContentBytes = 1_250
 
     private let timelineID: UUID
     private let records: [TimelineJournalRecord]
@@ -106,11 +145,14 @@ struct TimelineHistoryReader: Sendable {
         func position(of cursor: String) throws -> Position {
             guard let cursor = Cursor(cursor),
                   let turn = turns.firstIndex(where: { $0.admission.sequence == cursor.sequence }),
-                  turns[turn].admission.replayEpoch == cursor.replayEpoch,
                   entries(of: turn).indices.contains(cursor.part) else {
                 throw TimelineHistoryError.invalidCursor
             }
-            return Position(turn: turn, part: cursor.part)
+            let position = Position(turn: turn, part: cursor.part)
+            guard self.cursor(of: position, kind: entries(of: turn)[cursor.part].entryKind) == cursor else {
+                throw TimelineHistoryError.invalidCursor
+            }
+            return position
         }
 
         let direction: Direction
@@ -137,14 +179,15 @@ struct TimelineHistoryReader: Sendable {
             return TimelineHistoryPage(
                 timelineID: timelineID,
                 entries: ordered.map { entries(of: $0.turn)[$0.part] },
-                startCursor: ordered.first.map(cursor),
-                endCursor: ordered.last.map(cursor),
+                startCursor: ordered.first.map { cursor(of: $0, kind: entries(of: $0.turn)[$0.part].entryKind).encoded },
+                endCursor: ordered.last.map { cursor(of: $0, kind: entries(of: $0.turn)[$0.part].entryKind).encoded },
                 hasMore: hasMore,
                 journalState: journalState
             )
         }
         while let position = candidate, selected.count < min(limit, GnosticWirePayload.maximumListItems) {
-            let page = makePage(selected + [position], hasMore: true)
+            // `false` is the longer value, so the page still fits with either one.
+            let page = makePage(selected + [position], hasMore: false)
             // The first entry always fits, because its size is bounded. Keeping it
             // regardless means an oversized one fails the read instead of hiding.
             guard selected.isEmpty
@@ -155,9 +198,14 @@ struct TimelineHistoryReader: Sendable {
         return makePage(selected, hasMore: candidate != nil)
     }
 
-    private func cursor(of position: Position) -> String {
-        let admission = turns[position.turn].admission
-        return Cursor(replayEpoch: admission.replayEpoch, sequence: admission.sequence, part: position.part).encoded
+    /// The admission fixes the prompt. Every later entry also depends on where the
+    /// Turn ended, so its cursor carries that mark.
+    private func cursor(of position: Position, kind: TimelineHistoryEntryKind?) -> Cursor {
+        let turn = turns[position.turn]
+        return Cursor(
+            replayEpoch: turn.admission.replayEpoch, sequence: turn.admission.sequence, part: position.part,
+            end: kind == .prompt ? nil : turn.end?.mark
+        )
     }
 
     // MARK: - Folding
@@ -170,15 +218,18 @@ struct TimelineHistoryReader: Sendable {
     /// journal that accepts no more records.
     private static func turns(in records: [TimelineJournalRecord], isQuarantined: Bool) -> [Turn] {
         var turns: [Turn] = []
-        func closeUnknown(at index: Int) {
+        func closeUnknown(at index: Int, _ kind: Mark.Kind) {
             guard let last = turns.indices.last, turns[last].end == nil else { return }
+            let final = records[index - 1]
             turns[last].body = turns[last].body.lowerBound..<index
-            turns[last].end = (.insertionUnknown, records[index - 1].timestamp)
+            turns[last].end = End(
+                outcome: .insertionUnknown, timestamp: final.timestamp, mark: Mark(kind, final.sequence)
+            )
         }
         for (index, record) in records.enumerated() {
             switch record.payload {
             case let .turnAdmitted(clientTurnID, _, turnSequence, _, prompt):
-                closeUnknown(at: index)
+                closeUnknown(at: index, .interrupted)
                 turns.append(Turn(
                     admission: record, clientTurnID: clientTurnID, turnSequence: turnSequence,
                     prompt: prompt, body: (index + 1)..<records.count
@@ -187,14 +238,16 @@ struct TimelineHistoryReader: Sendable {
                 guard let last = turns.indices.last, turns[last].end == nil,
                       turns[last].clientTurnID == clientTurnID else { continue }
                 turns[last].body = turns[last].body.lowerBound..<index
-                turns[last].end = (outcome, record.timestamp)
+                turns[last].end = End(
+                    outcome: outcome, timestamp: record.timestamp, mark: Mark(.completed, record.sequence)
+                )
             case .replayEpochStarted:
-                closeUnknown(at: index)
+                closeUnknown(at: index, .interrupted)
             default:
                 break
             }
         }
-        if isQuarantined { closeUnknown(at: records.count) }
+        if isQuarantined { closeUnknown(at: records.count, .quarantined) }
         return turns
     }
 
@@ -295,33 +348,42 @@ struct TimelineHistoryReader: Sendable {
 
     // MARK: - Cursor
 
-    /// Names one entry by its Turn's admission record and its part number.
+    /// Names one entry by its Turn's admission record, its part number, and, after
+    /// the prompt, the mark that fixed the Turn's content.
     ///
     /// Each open of a journal starts a new epoch, so a journal that was restored
     /// from a copy and then continued never repeats the epoch and sequence of a
     /// record it lost.
-    private struct Cursor {
+    private struct Cursor: Equatable {
         private static let version = "1"
         let replayEpoch: UUID
         let sequence: UInt64
         let part: Int
+        let end: Mark?
 
-        init(replayEpoch: UUID, sequence: UInt64, part: Int) {
+        init(replayEpoch: UUID, sequence: UInt64, part: Int, end: Mark?) {
             self.replayEpoch = replayEpoch
             self.sequence = sequence
             self.part = part
+            self.end = end
         }
 
         init?(_ encoded: String) {
             let fields = encoded.split(separator: ".", omittingEmptySubsequences: false)
-            guard fields.count == 4, fields[0] == Self.version,
+            guard fields.count == 4 || fields.count == 5, fields[0] == Self.version,
                   let replayEpoch = UUID(uuidString: String(fields[1])),
                   let sequence = UInt64(fields[2]), let part = Int(fields[3]) else { return nil }
-            self.init(replayEpoch: replayEpoch, sequence: sequence, part: part)
+            var end: Mark?
+            if fields.count == 5 {
+                guard let mark = Mark(fields[4]) else { return nil }
+                end = mark
+            }
+            self.init(replayEpoch: replayEpoch, sequence: sequence, part: part, end: end)
         }
 
         var encoded: String {
-            "\(Self.version).\(replayEpoch.uuidString.lowercased()).\(sequence).\(part)"
+            let start = "\(Self.version).\(replayEpoch.uuidString.lowercased()).\(sequence).\(part)"
+            return end.map { "\(start).\($0.encoded)" } ?? start
         }
     }
 }

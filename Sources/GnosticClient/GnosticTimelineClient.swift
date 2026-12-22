@@ -128,7 +128,7 @@ public final class GnosticTimelineClient {
     /// - Parameters:
     ///   - timelineID: The Timeline to read.
     ///   - anchor: Where the page starts, and in which direction it goes.
-    ///   - limit: The most entries to return. A page holds at most
+    ///   - limit: The most entries to return, at least 1. A page holds at most
     ///     ``GnosticWirePayload/maximumListItems`` and fewer when they do not fit
     ///     one payload, so use ``TimelineHistoryPage/hasMore`` and not the count.
     ///   - providerID: The provider to ask, or `nil` to resolve the Timeline's

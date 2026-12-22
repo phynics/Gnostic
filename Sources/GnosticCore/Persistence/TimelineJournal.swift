@@ -754,8 +754,8 @@ public actor TimelineJournalStore {
 
     /// Folds one history page from the authoritative journal.
     ///
-    /// The fold runs outside this actor and the journal's, so reading a long
-    /// history does not delay an append.
+    /// The fold runs outside this actor and the journal's, so an append does not
+    /// wait for it. An append during the fold copies the record array once.
     @concurrent
     nonisolated func history(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage {
         let (records, isQuarantined) = await (try journal(for: request.timelineID)).committed()
