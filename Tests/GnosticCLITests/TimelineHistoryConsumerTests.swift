@@ -178,7 +178,7 @@ struct TimelineHistoryConsumerTests {
     }
 
     @Test(
-        "a consumer that joins during a Turn reads its prompt, observes it by ID, and then reads its end",
+        "a consumer that joins during a Turn reads its prompt, cancels it by ID, and reads an end that survives a restart",
         .timeLimit(.minutes(2)),
         .enabled(
             if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
@@ -187,12 +187,12 @@ struct TimelineHistoryConsumerTests {
     )
     func joinsRunningTurnAndCancels() async throws {
         try await Self.withNode { node in
-            try await node.withSession { starter in
+            let before = try await node.withSession { starter in
                 let running = Task { @MainActor in
                     try await starter.turnClient(timeout: .seconds(30))
                         .run(message: "[fixture:wait] cancel me", timelineID: node.timelineID, clientTurnID: "waiting")
                 }
-                try await node.withSession { joiner in
+                return try await node.withSession { joiner in
                     let timelines = try joiner.timelineClient(timeout: .seconds(5))
                     var page = try await timelines.history(timelineID: node.timelineID)
                     let deadline = ContinuousClock.now + .seconds(20)
@@ -213,8 +213,14 @@ struct TimelineHistoryConsumerTests {
                     )
                     #expect(end.entries.last?.outcome == .cancelled)
                     #expect(end.entries.allSatisfy { $0.clientTurnID == entry.clientTurnID })
+                    return try await Self.history(joiner, node.timelineID)
                 }
             }
+
+            await node.stop()
+            try await node.start()
+            let after = try await node.withSession { try await Self.history($0, node.timelineID) }
+            #expect(after == before, "The restart changed a cancelled Turn's history.")
         }
     }
 
