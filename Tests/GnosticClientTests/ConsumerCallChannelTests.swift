@@ -29,6 +29,12 @@ struct ConsumerCallChannelTests {
         #expect(TimelineChannel.transportFailure(cancelled) == .callFailed(reasonCode: "callCancelled", statusCode: 499, retryable: false))
     }
 
+    @Test("a call that was never sent says so, and whether it can be retried")
+    func callNotSent() {
+        #expect(TurnChannel.notSent(.init(retryable: true)) == .callFailed(reasonCode: "callNotSent", statusCode: 503, retryable: true))
+        #expect(WorkspaceChannel.notSent(.init(retryable: false)) == .callFailed(reasonCode: "callNotSent", statusCode: 400, retryable: false))
+    }
+
     @Test("a serve protocol failure keeps its reason, status, and retryability")
     func protocolFailureBody() throws {
         let body = try JSONEncoder().encode(GnosticProtocolFailure(

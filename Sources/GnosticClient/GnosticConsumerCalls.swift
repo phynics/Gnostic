@@ -33,6 +33,8 @@ extension GnosticDiagnosticsClientError: GnosticClientCallFailure {}
 /// - a transport timeout is `callTimedOut` (504, retryable), a cancellation is
 ///   `callCancelled` (499), and any other transport failure is
 ///   `transportFailure` (503, retryable);
+/// - a call that never left this client is `callNotSent` (503, retryable), or
+///   400 and not retryable when the request itself was refused;
 /// - an undecodable result is `invalidResponse` (502).
 ///
 /// Request validation errors from ``GnosticWirePayload`` propagate unchanged.
@@ -59,6 +61,8 @@ struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
             )
         } catch let failure as RemoteCallFailure {
             throw Self.remoteFailure(failure)
+        } catch let error as RequestNotSentError {
+            throw Self.notSent(error)
         } catch let error as AxolotyError {
             throw Self.transportFailure(error)
         }
@@ -79,6 +83,10 @@ struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
             statusCode: decoded?.statusCode ?? failure.code,
             retryable: decoded?.retryable ?? false
         )
+    }
+
+    static func notSent(_ error: RequestNotSentError) -> Failure {
+        .callFailed(reasonCode: "callNotSent", statusCode: error.retryable ? 503 : 400, retryable: error.retryable)
     }
 
     static func transportFailure(_ error: AxolotyError) -> Failure {
