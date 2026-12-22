@@ -167,9 +167,9 @@ only its prompt is returned.
 A history cursor holds the epoch and sequence of the Turn's admission record and
 the number of the entry in the Turn. A cursor after the prompt also holds how the
 Turn ended and the sequence there, because a journal restored from a copy made
-during the Turn has the same admission and less text. A Turn cut off by a
-quarantine has its own mark, so its cursors fail when a restarted Node opens the
-journal as writable. Text splits at a fixed size that does not
+during the Turn has the same admission and less text. When a
+restarted Node recovers more of a Turn that a quarantine cut off, the Turn ends at
+a later sequence, so its old cursors fail too. Text splits at a fixed size that does not
 follow the wire limit, because a cursor counts the pieces. A change to the split
 size or to the records a Turn owns needs a new cursor version.
 

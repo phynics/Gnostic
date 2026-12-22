@@ -38,10 +38,10 @@ public enum TimelineHistoryEntryKind: String, Codable, Sendable, Equatable, Case
 /// ``part`` order. Text is never truncated.
 ///
 /// An entry keeps its position and content after a Node has returned it. Only
-/// ``turnIsRunning`` changes, when the Turn ends. The last Turn of a page whose
-/// ``TimelineHistoryPage/journalState`` is `quarantined` is the exception: a
-/// restarted Node can recover more of it. A cursor after that Turn's prompt then
-/// fails instead of skipping what was recovered.
+/// ``turnIsRunning`` changes, when the Turn ends. The exception is a Timeline's last
+/// Turn while ``TimelineHistoryPage/journalState`` is `quarantined`: when it has no
+/// recorded end, a restarted Node can recover more of it. A cursor after that
+/// Turn's prompt then fails instead of skipping what was recovered.
 public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
     /// The Turn this entry belongs to.
     public let clientTurnID: String

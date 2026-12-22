@@ -68,11 +68,11 @@ struct TimelineHistoryReader: Sendable {
         enum Kind: String {
             /// The Turn's own completion record.
             case completed = "c"
-            /// The next admission or epoch, which left the Turn without an outcome.
+            /// The last record before the next admission, the next epoch, or the end
+            /// of a quarantined journal, which left the Turn without an outcome. A
+            /// restarted Node can find more of a quarantined Turn, because a frame
+            /// whose sync failed can still be on disk. The mark then differs.
             case interrupted = "i"
-            /// The end of a quarantined journal. A frame whose sync failed can
-            /// still be on disk, so a restarted Node can find more of the Turn.
-            case quarantined = "q"
         }
         let kind: Kind
         let sequence: UInt64
@@ -218,18 +218,18 @@ struct TimelineHistoryReader: Sendable {
     /// journal that accepts no more records.
     private static func turns(in records: [TimelineJournalRecord], isQuarantined: Bool) -> [Turn] {
         var turns: [Turn] = []
-        func closeUnknown(at index: Int, _ kind: Mark.Kind) {
+        func closeUnknown(at index: Int) {
             guard let last = turns.indices.last, turns[last].end == nil else { return }
             let final = records[index - 1]
             turns[last].body = turns[last].body.lowerBound..<index
             turns[last].end = End(
-                outcome: .insertionUnknown, timestamp: final.timestamp, mark: Mark(kind, final.sequence)
+                outcome: .insertionUnknown, timestamp: final.timestamp, mark: Mark(.interrupted, final.sequence)
             )
         }
         for (index, record) in records.enumerated() {
             switch record.payload {
             case let .turnAdmitted(clientTurnID, _, turnSequence, _, prompt):
-                closeUnknown(at: index, .interrupted)
+                closeUnknown(at: index)
                 turns.append(Turn(
                     admission: record, clientTurnID: clientTurnID, turnSequence: turnSequence,
                     prompt: prompt, body: (index + 1)..<records.count
@@ -242,12 +242,12 @@ struct TimelineHistoryReader: Sendable {
                     outcome: outcome, timestamp: record.timestamp, mark: Mark(.completed, record.sequence)
                 )
             case .replayEpochStarted:
-                closeUnknown(at: index, .interrupted)
+                closeUnknown(at: index)
             default:
                 break
             }
         }
-        if isQuarantined { closeUnknown(at: records.count, .quarantined) }
+        if isQuarantined { closeUnknown(at: records.count) }
         return turns
     }
 

@@ -301,17 +301,38 @@ struct TimelineHistoryTests {
     }
 
     @Test("a page that ends the history fits the payload at every size")
-    func finalPageFitsAtEveryLength() async throws {
-        // Two entries share the last page at some lengths and not at others, so the
-        // sweep crosses the exact bound whatever the timestamps add.
-        for length in stride(from: 1_000, through: 1_240, by: 1) {
-            let fixture = Fixture()
-            defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    func finalPageFitsAtEveryLength() throws {
+        // One more prompt byte is one more page byte, because the timestamps are
+        // fixed. So the sweep meets every page size around the bound.
+        let timelineID = UUID(), epoch = UUID()
+        var fullPages: Set<Int> = []
+        for length in 1_000...1_240 {
             let prompt = String(repeating: "p", count: length)
-            try await fixture.turn(1, prompt: prompt, answer: "a1")
-            let entries = try await fixture.readAll(backwards: true)
-            #expect(entries.map(\.text) == [prompt, "a1", nil], "\(length)")
+            let payloads: [TimelineJournalPayload] = [
+                .replayEpochStarted(previousEpoch: nil, afterSequence: 0),
+                .turnAdmitted(
+                    clientTurnID: "turn-1", admissionDigest: "", turnSequence: 1,
+                    acpVersionTag: ACPv2Protocol.versionTag, prompt: [.text(.init(text: prompt))]
+                ),
+                .acpUpdate(sessionID: "session", update: TurnSessionUpdate(
+                    timelineID: timelineID, clientTurnID: "turn-1", sequence: 1,
+                    update: .agentMessageChunk(.init(messageId: "m1", content: .text(.init(text: "a1"))))
+                )),
+                .turnCompleted(clientTurnID: "turn-1", outcome: .completed, messageID: nil),
+            ]
+            let records = payloads.enumerated().map { index, payload in
+                TimelineJournalRecord(
+                    timelineID: timelineID, replayEpoch: epoch, sequence: UInt64(index + 1),
+                    timestamp: Date(timeIntervalSinceReferenceDate: 1_000), causalSpanID: nil, payload: payload
+                )
+            }
+            let page = try TimelineHistoryReader(timelineID: timelineID, records: records, isQuarantined: false)
+                .page(from: .newest, limit: 16)
+            let bytes = try JSONEncoder().encode(page).count
+            #expect(bytes <= GnosticWirePayload.maximumEmbeddedValueBytes, "\(length)")
+            if !page.hasMore { fullPages.insert(bytes) }
         }
+        #expect(fullPages.contains(GnosticWirePayload.maximumEmbeddedValueBytes), "The sweep missed the exact bound.")
     }
 
     @Test("a quarantined journal still returns its valid prefix and says so")
@@ -366,6 +387,13 @@ struct TimelineHistoryTests {
         ]
         let restarted = TimelineHistoryReader(timelineID: timelineID, records: recovered, isQuarantined: false)
         #expect(throws: TimelineHistoryError.invalidCursor) { try restarted.page(from: .after(cursor: outcome), limit: 16) }
+        // When the frame did not reach the disk, the Turn is the same and so is the cursor.
+        let unchanged = TimelineHistoryReader(
+            timelineID: timelineID,
+            records: committed + [record(3, .replayEpochStarted(previousEpoch: epoch, afterSequence: 2), epoch: UUID())],
+            isQuarantined: false
+        )
+        #expect(try unchanged.page(from: .before(cursor: outcome), limit: 16).entries.map(\.text) == ["q1"])
         let prompt = try #require(try running.page(from: .oldest, limit: 1).endCursor)
         #expect(try restarted.page(from: .after(cursor: prompt), limit: 16).entries.map(\.text) == ["a1", nil])
     }

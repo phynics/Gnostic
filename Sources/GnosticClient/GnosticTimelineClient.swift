@@ -120,7 +120,8 @@ public final class GnosticTimelineClient {
     /// ``TimelineHistoryAnchor/newest``, then pass a page's `startCursor` in
     /// ``TimelineHistoryAnchor/before(cursor:)`` for older entries or its
     /// `endCursor` in ``TimelineHistoryAnchor/after(cursor:)`` for later ones. A
-    /// cursor stays valid when the Node restarts.
+    /// cursor stays valid when the Node restarts, unless the restart recovered more
+    /// of a Turn that a quarantined journal had cut off.
     ///
     /// Like ``status(timelineID:providerID:)``, a read does not need the operating
     /// Runtime instance to be advertised.
@@ -137,7 +138,7 @@ public final class GnosticTimelineClient {
     /// - Throws: ``GnosticTimelineClientError`` when the Timeline cannot be
     ///   resolved or the Node rejects the read. Reason code
     ///   `historyCursorInvalid` means the journal no longer holds the cursor's
-    ///   entry: discard the entries you kept and read `newest` again.
+    ///   entry with the same content: discard the entries you kept and read `newest` again.
     public func history(
         timelineID: UUID,
         from anchor: TimelineHistoryAnchor = .newest,
