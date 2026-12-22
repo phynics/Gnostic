@@ -190,6 +190,7 @@ struct NodeAssembly {
                         title: projection.title,
                         kind: "timeline",
                         operatingAscendantID: ascendant.id,
+                        flags: [NodeManifest.Timeline.createdByClientFlag],
                         attachments: try Self.manifestAttachments(from: projection.attachments),
                         project: projection.project ?? .scratch
                     ))

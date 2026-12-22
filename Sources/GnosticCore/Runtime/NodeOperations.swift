@@ -38,8 +38,12 @@ protocol NodeOperations: AnyObject, Sendable {
 
     /// Creates a process-only Timeline in the selected Ascendant.
     ///
+    /// - Parameter project: The Project the client chose, or `nil` for scratch.
     /// - Returns: The status of the created Timeline.
-    func createTimeline(title: String, ascendantID: UUID) async throws -> TimelineStatus
+    func createTimeline(title: String, ascendantID: UUID, project: Project?) async throws -> TimelineStatus
+
+    /// Lists the folders in which a client may choose a Project.
+    func projectRoots(for ascendantID: UUID) async throws -> [String]
 
     /// Lists every Timeline the Node knows.
     ///

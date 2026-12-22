@@ -167,7 +167,9 @@ parent Timeline, spawning Turn, Session record, and how the child arose:
 
 A Project names where a Runtime session starts: its `cwd`. Every Session record
 has one. v0.5 supports a local Project at an operator-selected path or a clean,
-Gnostic-managed scratch Project on the Runtime's Node. A Project change starts
+Gnostic-managed scratch Project on the Runtime's Node. The operator selects the
+path in the manifest, or a client selects one when it creates a Timeline, inside
+folders the operator allows for that Runtime. A Project change starts
 a new Session record on the same Timeline. Neither Project kind is a filesystem
 sandbox (ADR 0021).
 

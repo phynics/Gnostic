@@ -317,6 +317,13 @@ Project uses a clean Gnostic-managed directory for that Session. Scratch and
 local Projects are not sandboxes. The Runtime process can access any path
 allowed to its operating-system user.
 
+A client may select a local Project when it creates a Timeline, but only inside
+folders the operator allows for that Runtime (owner decision D40 on #551, issue
+#673). Without an operator list, the allowed folder is one Gnostic owns inside the
+scratch root. The owning Node checks the canonical path at creation and again when
+it opens a Session. It refuses any other folder and does not fall back to scratch.
+This authorizes placement. It adds no sandbox claim.
+
 Attached Workspaces are not Project directories. Gnostic serves their tools
 through its MCP gateway and records the attachment and availability state.
 Gateway authorization applies to gateway calls. It does not constrain the

@@ -37,6 +37,8 @@ public struct ProjectDirectoryResolver: Sendable {
     /// The root that holds scratch directories.
     public let scratchRoot: URL
     private let hasAbsoluteScratchRootPath: Bool
+    /// The scratch root, or `nil` when its configured path is not absolute.
+    package var absoluteScratchRoot: URL? { hasAbsoluteScratchRootPath ? scratchRoot : nil }
 
     /// Creates a resolver.
     ///

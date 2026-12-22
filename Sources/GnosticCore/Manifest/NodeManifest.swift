@@ -169,6 +169,10 @@ public struct NodeManifest: Codable, Equatable, Sendable {
             get { operatingAscendantID }
             set { operatingAscendantID = newValue }
         }
+        /// Marks a Timeline a client created while the Node ran, so that a backend
+        /// built from recovered state still checks its Project. Never written to
+        /// a manifest.
+        package static let createdByClientFlag = "gnostic.created-by-client"
         public var flags: Set<String>
         public var attachments: [WorkspaceAttachment]
         /// Where a Runtime session for this Timeline starts.

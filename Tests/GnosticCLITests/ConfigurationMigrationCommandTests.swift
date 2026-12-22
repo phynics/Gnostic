@@ -87,6 +87,7 @@ struct ConfigurationMigrationCommandTests {
         let settings = try #require(backend["settings"] as? [String: Any])
         #expect(settings["command"] as? String == "/usr/bin/node")
         #expect(settings["scratchRoot"] as? String == "/tmp/gnostic-scratch")
+        #expect(settings["projectRoots"] as? String == #"["/work"]"#)
         let migratedText = String(decoding: try Data(contentsOf: path), as: UTF8.self)
         #expect(migratedText.contains("fixture-secret"))
         #expect(migrated["opaqueExtension"] as? [String: Any] != nil)
@@ -128,6 +129,17 @@ struct ConfigurationMigrationCommandTests {
             with: "\"scratchRoot\": \"relative/scratch\""
         )
         try await expectRejected(Data(source.utf8), label: "relative scratch root")
+    }
+
+    @Test("malformed ACP project roots are rejected", arguments: [
+        #""/work""#, #""[\"relative\"]""#, #""[\"/work/../etc\"]""#, "[]",
+    ])
+    func malformedProjectRootsAreRejected(_ value: String) async throws {
+        let valid = #""projectRoots": "[\"/work\"]""#
+        let fixture = try fixtureTextIncludingScratchRoot()
+        try #require(fixture.contains(valid))
+        let source = fixture.replacingOccurrences(of: valid, with: #""projectRoots": "# + value)
+        try await expectRejected(Data(source.utf8), label: "malformed project roots")
     }
 
     @Test("environment object and plain ACP environment definitions cannot repeat a name")
@@ -404,7 +416,7 @@ struct ConfigurationMigrationCommandTests {
     private func fixtureTextIncludingScratchRoot() throws -> String {
         try fixtureText().replacingOccurrences(
             of: "\"command\": \"/usr/bin/node\"",
-            with: "\"command\": \"/usr/bin/node\",\n          \"scratchRoot\": \"/tmp/gnostic-scratch\""
+            with: "\"command\": \"/usr/bin/node\",\n          \"projectRoots\": \"[\\\"/work\\\"]\",\n          \"scratchRoot\": \"/tmp/gnostic-scratch\""
         )
     }
 

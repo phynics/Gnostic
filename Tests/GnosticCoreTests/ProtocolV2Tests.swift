@@ -150,7 +150,7 @@ struct ProtocolV2Tests {
         )
 
         let managementProvider = TimelineManagementProvider(
-            create: { _, _ in throw NodeRuntimeError.notRunning },
+            create: { _ in throw NodeRuntimeError.notRunning },
             list: { throw NodeRuntimeError.notRunning },
             update: { _ in throw NodeRuntimeError.notRunning }
         )

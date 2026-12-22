@@ -43,22 +43,58 @@ public final class GnosticTimelineClient {
     /// - Parameters:
     ///   - title: The new Timeline title.
     ///   - runtimeInstanceID: The Runtime instance that will operate the Timeline.
+    ///   - project: The Project its Sessions start in, or `nil` for a clean
+    ///     scratch folder. A local folder must lie inside one that
+    ///     ``projectRoots(runtimeInstanceID:providerID:)`` lists. A missing folder
+    ///     is created only when the operator configured no list. Otherwise the
+    ///     Node refuses with `projectNotAllowed`, `projectUnavailable` or
+    ///     `projectInvalid`, creates no Timeline, and never uses another folder.
     ///   - providerID: The expected provider of the Runtime instance, or `nil`
     ///     to resolve it from the session catalog.
-    /// - Returns: The status returned by the serving Node.
+    /// - Returns: The status returned by the serving Node, with the Project it
+    ///   applied when `project` is set.
     /// - Throws: ``GnosticTimelineClientError`` when the Runtime instance
     ///   cannot be resolved, the addressed provider does not own it, or the serve
     ///   rejects the call.
-    public func create(title: String, runtimeInstanceID: UUID, providerID expectedProviderID: String? = nil) async throws -> TimelineStatus {
+    public func create(
+        title: String,
+        runtimeInstanceID: UUID,
+        project: Project? = nil,
+        providerID expectedProviderID: String? = nil
+    ) async throws -> TimelineStatus {
         let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, expected: expectedProviderID)
         return try await channel.call(
             TimelineManagementProvider.createOperation,
-            request: TimelineCreateRequest(title: title, runtimeInstanceID: runtimeInstanceID),
+            request: TimelineCreateRequest(title: title, runtimeInstanceID: runtimeInstanceID, project: project),
             context: "timeline.create request",
             providerID: providerID,
             timeout: timeout,
             returning: TimelineStatus.self
         )
+    }
+
+    /// Reads the folders in which a client may choose a Runtime's Project.
+    ///
+    /// The operator lists them for each Runtime. The paths name folders on the
+    /// Runtime's Node, not on this machine.
+    ///
+    /// - Parameters:
+    ///   - runtimeInstanceID: The Runtime instance to ask about.
+    ///   - providerID: The expected provider of the Runtime instance, or `nil`
+    ///     to resolve it from the session catalog.
+    /// - Returns: The absolute folders. An empty list allows only scratch.
+    /// - Throws: ``GnosticTimelineClientError`` when the Runtime instance cannot
+    ///   be resolved or the serve rejects the call.
+    public func projectRoots(runtimeInstanceID: UUID, providerID expectedProviderID: String? = nil) async throws -> [String] {
+        let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, expected: expectedProviderID)
+        return try await channel.call(
+            TimelineManagementProvider.projectRootsOperation,
+            request: TimelineProjectRootsRequest(runtimeInstanceID: runtimeInstanceID),
+            context: "timeline.project-roots request",
+            providerID: providerID,
+            timeout: timeout,
+            returning: TimelineProjectRootsResult.self
+        ).roots
     }
 
     /// Renames a discovered Timeline.

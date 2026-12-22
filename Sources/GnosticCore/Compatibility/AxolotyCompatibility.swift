@@ -519,6 +519,7 @@ public final class CommunicationManager {
         TimelineManagementProvider.createOperation,
         TimelineManagementProvider.listOperation,
         TimelineManagementProvider.updateOperation,
+        TimelineManagementProvider.projectRootsOperation,
         DiagnosticsProvider.nodeOperation,
         DiagnosticsProvider.runtimeInstanceOperation,
         DiagnosticsProvider.timelineOperation,

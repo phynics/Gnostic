@@ -115,7 +115,7 @@ public actor NodeRegistry {
     private var workspaces: [UUID: WorkspaceRecord]
     private var workspaceAdmissionRevisions: [UUID: UInt64]
     private var attachmentIntents: [UUID: [NodeManifest.WorkspaceAttachment]]
-    private var timelineMetadata: [UUID: (kind: String, flags: Set<String>)]
+    private var timelineMetadata: [UUID: (kind: String, flags: Set<String>, project: Project?)]
     private var backendRevisions: [UUID: UInt64]
     private var backendLeases: [UUID: UUID]
     private let timelineJournals: TimelineJournalStore?
@@ -145,7 +145,7 @@ public actor NodeRegistry {
         var intents: [UUID: [NodeManifest.WorkspaceAttachment]] = [:]
         for timeline in plan.timelines {
             intents[timeline.id] = timeline.attachments
-            timelineMetadata[timeline.id] = (timeline.kind, timeline.flags)
+            timelineMetadata[timeline.id] = (timeline.kind, timeline.flags, timeline.project)
             if let ascendantID = timeline.operatingAscendantID {
                 backendRevisions[ascendantID] = 0
             }
@@ -256,7 +256,7 @@ public actor NodeRegistry {
                 operatorID: operatorID,
                 provenance: .runtime
             )
-            timelineMetadata[id] = ("timeline", [])
+            timelineMetadata[id] = ("timeline", [NodeManifest.Timeline.createdByClientFlag], nil)
             backendRevisions[operatorID] = backendRevisions[operatorID] ?? 0
         }
 
@@ -387,7 +387,8 @@ public actor NodeRegistry {
     public func registerRuntimeTimeline(
         _ timeline: AscendantRuntimeTimeline,
         ascendantID: UUID,
-        backendLease: UUID? = nil
+        backendLease: UUID? = nil,
+        project: Project? = nil
     ) async throws -> TimelineRecord {
         try requireBackendLease(backendLease, for: ascendantID)
         guard ascendantIDs.contains(ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
@@ -396,13 +397,18 @@ public actor NodeRegistry {
         try requireBackendLease(backendLease, for: ascendantID)
         guard timelines[timeline.id] == nil else { throw NodeRuntimeError.missingTimeline(timeline.id) }
         guard timeline.runtimeInstanceID == ascendantID else { throw NodeRuntimeError.unknownAscendant(timeline.runtimeInstanceID ?? ascendantID) }
-        try await appendJournalEvents(timelineID: timeline.id, payloads: [
-            .timelineCreated(title: timeline.title, runtimeInstanceID: ascendantID, attachments: [])
-        ])
+        // The Project comes first: without the creation event there is no
+        // Timeline, so an interrupted create cannot leave one in scratch.
+        var events: [TimelineJournalPayload] = project.map { [.projectChanged(project: $0)] } ?? []
+        events.append(.timelineCreated(title: timeline.title, runtimeInstanceID: ascendantID, attachments: []))
+        try await appendJournalEvents(timelineID: timeline.id, payloads: events)
         let record = TimelineRecord(timeline: timeline, operatorID: ascendantID, provenance: .runtime)
         timelines[timeline.id] = record
         attachmentIntents[timeline.id] = []
-        timelineMetadata[timeline.id] = ("timeline", [])
+        // With a journal, the journal is the record of the current Project.
+        timelineMetadata[timeline.id] = (
+            "timeline", [NodeManifest.Timeline.createdByClientFlag], timelineJournals == nil ? project : nil
+        )
         bumpRevision(for: ascendantID)
         return record
     }
@@ -411,10 +417,13 @@ public actor NodeRegistry {
         _ timeline: AscendantRuntimeTimeline,
         ascendantID: UUID,
         backendLease: UUID?,
-        generation: UInt64
+        generation: UInt64,
+        project: Project? = nil
     ) async throws -> TimelineRecord {
         guard lifecycleGeneration == generation else { throw NodeRuntimeError.notRunning }
-        return try await registerRuntimeTimeline(timeline, ascendantID: ascendantID, backendLease: backendLease)
+        return try await registerRuntimeTimeline(
+            timeline, ascendantID: ascendantID, backendLease: backendLease, project: project
+        )
     }
 
     /// Atomically verifies backend ownership and commits one Timeline plus its
@@ -600,14 +609,15 @@ public actor NodeRegistry {
         let configurations = timelines.values
             .filter { $0.operatorID == ascendantID }
             .map { record in
-                let metadata = timelineMetadata[record.id] ?? ("timeline", [])
+                let metadata = timelineMetadata[record.id] ?? ("timeline", [], nil)
                 return NodeManifest.Timeline(
                     id: record.id,
                     title: record.timeline.title,
                     kind: metadata.kind,
                     operatingAscendantID: ascendantID,
                     flags: metadata.flags,
-                    attachments: attachmentIntents[record.id] ?? []
+                    attachments: attachmentIntents[record.id] ?? [],
+                    project: metadata.project
                 )
             }
             .sorted { $0.id.uuidString < $1.id.uuidString }

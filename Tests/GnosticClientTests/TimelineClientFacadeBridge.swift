@@ -65,9 +65,9 @@ enum TimelineClientFacadeBridge {
         )
 
         let provider = TimelineManagementProvider(
-            create: { title, _ in
-                await recorder.recordCreate(title: title)
-                return TimelineStatus(timelineID: createdTimelineID, title: title, attachedWorkspaceIDs: [])
+            create: { request in
+                await recorder.recordCreate(title: request.title)
+                return TimelineStatus(timelineID: createdTimelineID, title: request.title, attachedWorkspaceIDs: [])
             },
             list: { [] },
             update: { request in
