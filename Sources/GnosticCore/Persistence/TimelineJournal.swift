@@ -479,6 +479,12 @@ public actor TimelineJournal {
         try append(payload)
     }
 
+    /// The committed records, and whether the journal accepts no more of them.
+    func committed() -> (records: [TimelineJournalRecord], isQuarantined: Bool) {
+        if case .quarantined = availability { return (records, true) }
+        return (records, false)
+    }
+
     /// Returns committed events after `cursor`, in logical append order.
     ///
     /// The cursor must name an exact persisted sequence and epoch. This rejects
@@ -744,6 +750,18 @@ public actor TimelineJournalStore {
     public func timelineProjection(for timelineID: UUID) async throws -> TimelineJournalTimelineProjection? {
         let journal = try journal(for: timelineID)
         return await journal.timelineProjection()
+    }
+
+    /// Folds one history page from the authoritative journal.
+    ///
+    /// The fold runs outside this actor and the journal's, so an append does not
+    /// wait for it. An append during the fold copies the record array once.
+    @concurrent
+    nonisolated func history(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage {
+        let (records, isQuarantined) = await (try journal(for: request.timelineID)).committed()
+        return try TimelineHistoryReader(
+            timelineID: request.timelineID, records: records, isQuarantined: isQuarantined
+        ).page(from: request.anchor, limit: request.limit)
     }
 
     /// Lists journal filenames without opening or modifying them.

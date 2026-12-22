@@ -488,6 +488,57 @@ public struct RuntimeInstanceSnapshot : Swift::Sendable, Swift::Equatable {
   public init(id: FoundationEssentials::UUID, name: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, nodeID: FoundationEssentials::UUID? = nil, runtimeKind: Swift::String, runtimeVersion: Swift::String? = nil, launchFingerprint: Swift::String? = nil, health: GnosticProtocol::GnosticRuntimeInstanceHealth = .unknown, rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:])
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::RuntimeInstanceSnapshot, _ b: GnosticProtocol::RuntimeInstanceSnapshot) -> Swift::Bool
 }
+public enum TimelineHistoryAnchor : Swift::Sendable, Swift::Equatable {
+  case newest
+  case oldest
+  case before(cursor: Swift::String)
+  case after(cursor: Swift::String)
+  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticProtocol::TimelineHistoryAnchor, _ b: GnosticProtocol::TimelineHistoryAnchor) -> Swift::Bool
+}
+public enum TimelineHistoryEntryKind : Swift::String, Swift::Codable, Swift::Sendable, Swift::Equatable, Swift::CaseIterable {
+  case prompt
+  case assistantText
+  case outcome
+  @inlinable public init?(rawValue: Swift::String)
+  public typealias AllCases = [GnosticProtocol::TimelineHistoryEntryKind]
+  public typealias RawValue = Swift::String
+  nonisolated public static var allCases: [GnosticProtocol::TimelineHistoryEntryKind] {
+    get
+  }
+  public var rawValue: Swift::String {
+    @inlinable get
+  }
+}
+public struct TimelineHistoryEntry : Swift::Codable, Swift::Sendable, Swift::Equatable {
+  public let clientTurnID: Swift::String
+  public let turnSequence: Swift::Int
+  public let part: Swift::Int
+  public let kind: Swift::String
+  public let text: Swift::String?
+  public let outcome: GnosticProtocol::TurnTerminalOutcome?
+  public let timestamp: FoundationEssentials::Date
+  public let turnIsRunning: Swift::Bool
+  public var entryKind: GnosticProtocol::TimelineHistoryEntryKind? {
+    get
+  }
+  public init(clientTurnID: Swift::String, turnSequence: Swift::Int, part: Swift::Int, kind: GnosticProtocol::TimelineHistoryEntryKind, text: Swift::String? = nil, outcome: GnosticProtocol::TurnTerminalOutcome? = nil, timestamp: FoundationEssentials::Date, turnIsRunning: Swift::Bool = false)
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TimelineHistoryEntry, _ b: GnosticProtocol::TimelineHistoryEntry) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+  public init(from decoder: any Swift::Decoder) throws
+}
+public struct TimelineHistoryPage : Swift::Codable, Swift::Sendable, Swift::Equatable {
+  public let protocolMajor: Swift::Int
+  public let timelineID: FoundationEssentials::UUID
+  public let entries: [GnosticProtocol::TimelineHistoryEntry]
+  public let startCursor: Swift::String?
+  public let endCursor: Swift::String?
+  public let hasMore: Swift::Bool
+  public let journalState: GnosticProtocol::DiagnosticsTimelineJournalState
+  public init(timelineID: FoundationEssentials::UUID, entries: [GnosticProtocol::TimelineHistoryEntry], startCursor: Swift::String? = nil, endCursor: Swift::String? = nil, hasMore: Swift::Bool = false, journalState: GnosticProtocol::DiagnosticsTimelineJournalState = .writable, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
+  public init(from decoder: any Swift::Decoder) throws
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TimelineHistoryPage, _ b: GnosticProtocol::TimelineHistoryPage) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+}
 public struct TimelineSnapshot : Swift::Sendable, Swift::Equatable {
   public let id: FoundationEssentials::UUID
   public let protocolMajor: Swift::Int
@@ -760,6 +811,8 @@ extension GnosticProtocol::GnosticWorkspaceLocation : Swift::Hashable {}
 extension GnosticProtocol::GnosticWorkspaceLocation : Swift::RawRepresentable {}
 extension GnosticProtocol::GnosticRuntimeInstanceHealth : Swift::Hashable {}
 extension GnosticProtocol::GnosticRuntimeInstanceHealth : Swift::RawRepresentable {}
+extension GnosticProtocol::TimelineHistoryEntryKind : Swift::Hashable {}
+extension GnosticProtocol::TimelineHistoryEntryKind : Swift::RawRepresentable {}
 extension GnosticProtocol::TurnTerminalOutcome : Swift::Hashable {}
 extension GnosticProtocol::TurnTerminalOutcome : Swift::RawRepresentable {}
 extension GnosticProtocol::TurnUpdateKind : Swift::Hashable {}

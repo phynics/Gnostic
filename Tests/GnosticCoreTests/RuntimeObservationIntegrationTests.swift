@@ -74,6 +74,7 @@ struct RuntimeObservationIntegrationTests {
             "observe-runtime-instance", "observe-timeline", "observe-workspace", "observe-deadvertise", "observe-transport-state",
             "turn-observation", "workspace-handler", "workspace-query-responder", "turn",
             "turn-replay", "turn-cancel", "permission-handler", "permission-observation", "timeline-status",
+            "timeline-history",
             "timeline-management", "workspace-operations", "diagnostics", "discover-responder", "advertisement-teardown",
             "advertisements", "permission", "registrations", "responders", "turn-update-publisher",
             "network-resolution", "subscription", "transport",

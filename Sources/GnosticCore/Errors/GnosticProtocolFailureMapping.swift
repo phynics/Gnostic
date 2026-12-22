@@ -56,6 +56,15 @@ extension GnosticProtocol {
                 retryable: false
             )
         }
+        if let error = error as? TimelineHistoryError {
+            return GnosticPublicFailure(
+                code: error.statusCode,
+                message: failureMessage(
+                    reasonCode: error.reasonCode, message: error.localizedDescription, statusCode: error.statusCode
+                ),
+                retryable: false
+            )
+        }
         if let error = error as? DiscoveredWorkspaceAttachmentError {
             switch error {
             case .approvalRequired:

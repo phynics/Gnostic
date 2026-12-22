@@ -516,6 +516,15 @@ public final class NodeRuntime {
         try await timelineService.status(for: timelineID)
     }
 
+    /// Reads one page of a Timeline's history. It applies the same check as
+    /// ``timelineStatus(for:)``: this Node must own the Timeline.
+    func timelineHistory(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage {
+        // Checked first, because opening a journal creates its file.
+        _ = try await timelineService.status(for: request.timelineID)
+        guard let timelineJournals else { throw TimelineHistoryError.unavailable }
+        return try await timelineJournals.history(request)
+    }
+
     public func renameTimeline(_ request: TimelineUpdateRequest) async throws -> TimelineStatus {
         try await timelineService.rename(request)
     }

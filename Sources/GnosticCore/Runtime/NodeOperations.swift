@@ -26,6 +26,11 @@ protocol NodeOperations: AnyObject, Sendable {
     /// - Returns: The canonical status projection for the Timeline.
     func timelineStatus(for timelineID: UUID) async throws -> TimelineStatus
 
+    /// Reads one bounded page of a Timeline's history from its journal.
+    ///
+    /// - Returns: The page the request's anchor selects.
+    func timelineHistory(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage
+
     /// Returns the Ascendant selected to operate an addressed Timeline.
     ///
     /// - Returns: The selected Ascendant identity.

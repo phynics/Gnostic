@@ -172,6 +172,17 @@ public final class NodeTransport {
                 cleanup: { registration in registration.cancel() }
             )
 
+            let history = TimelineHistoryProvider { [weak self] request in
+                guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
+                return try await operations.timelineHistory(request)
+            }
+            try hooks.beforeRegistration("timeline-history")
+            _ = try await registrationScope.acquire(
+                label: "timeline-history",
+                acquire: { try await history.register(on: communication, context: context) },
+                cleanup: { registration in registration.cancel() }
+            )
+
             let management = TimelineManagementProvider(
                 create: { [weak self] title, ascendantID in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
