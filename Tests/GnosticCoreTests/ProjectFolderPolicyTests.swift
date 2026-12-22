@@ -148,6 +148,31 @@ struct ProjectFolderPolicyTests {
         }
     }
 
+    @Test("the default folder accepts every spelling of its path", arguments: [true, false])
+    func defaultFolderAcceptsAliases(_ rootIsAlias: Bool) throws {
+        try Self.withHost { host in
+            // On macOS the temporary directory has two spellings, because `/var` is a link.
+            try host.makeFolder("real")
+            try host.link("alias", to: host.path("real"))
+            let name = ProjectFolderPolicy.defaultFolderName
+            let configured = rootIsAlias ? "alias" : "real", other = rootIsAlias ? "real" : "alias"
+            let policy = try ProjectFolderPolicy(listed: nil, scratchRoot: URL(fileURLWithPath: host.path(configured)))
+            #expect(policy.roots == [host.path("\(configured)/\(name)")])
+            #expect(throws: ProjectSelectionError.unavailable) {
+                try policy.admit(.local(host.path("\(other)/\(name)/app")), creatingMissing: false)
+            }
+            #expect(!host.exists("real/\(name)"))
+            for spelling in [other, configured] {
+                #expect(try policy.admit(.local(host.path("\(spelling)/\(name)/\(spelling)/app")), creatingMissing: true)
+                    == .local(host.path("real/\(name)/\(spelling)/app")))
+            }
+            #expect(throws: ProjectSelectionError.notAllowed) {
+                try policy.admit(.local(host.path("\(other)/elsewhere")), creatingMissing: true)
+            }
+            #expect(!host.exists("real/elsewhere"))
+        }
+    }
+
     @Test("without a list, creation does not follow a link out of Gnostic's folder")
     func defaultFolderDoesNotFollowLinks() throws {
         try Self.withHost { host in

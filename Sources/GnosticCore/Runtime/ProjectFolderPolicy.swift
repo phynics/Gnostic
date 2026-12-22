@@ -71,7 +71,12 @@ public struct ProjectFolderPolicy: Sendable {
     public init(listed: [String]?, scratchRoot: URL?) throws {
         self.listed = try listed.map { try $0.map(Self.normalized) }
         if let listed, Self.jsonBytes(listed) > Self.maximumListBytes { throw ProjectSelectionError.invalid }
-        defaultRoot = scratchRoot.map { $0.standardizedFileURL.appendingPathComponent(Self.defaultFolderName).path }
+        defaultRoot = scratchRoot.map { root in
+            // Standardizing drops `/private` on macOS, so keep the operator's
+            // spelling unless it has a `..` to collapse.
+            let hasParent = Self.components(root.path).contains("..")
+            return Self.appending([Self.defaultFolderName], to: hasParent ? root.standardizedFileURL.path : root.path)
+        }
     }
 
     /// Decodes the `projectRoots` setting, a JSON array of absolute folders.
@@ -102,7 +107,7 @@ public struct ProjectFolderPolicy: Sendable {
     public func admit(_ project: Project, creatingMissing: Bool) throws -> Project {
         guard (try? project.validate()) != nil else { throw ProjectSelectionError.invalid }
         guard let requested = project.localPath else { return project }
-        let path = try Self.normalized(requested)
+        let path = spelledFromDefaultRoot(try Self.normalized(requested))
 
         if listed == nil, creatingMissing, let defaultRoot, Self.contains(defaultRoot, path) {
             try Self.create(path, under: defaultRoot)
@@ -113,7 +118,7 @@ public struct ProjectFolderPolicy: Sendable {
         guard let canonical = Self.canonical(path) else {
             // A missing folder is reported as such only inside an allowed one.
             let rootIsMissing = roots.contains { Self.canonical($0) == nil && Self.contains($0, path) }
-            let parent = Self.nearestExistingParent(of: path)
+            let parent = Self.nearestExisting(path)?.canonical
             throw rootIsMissing || parent.map(isAllowed) == true
                 ? ProjectSelectionError.unavailable : ProjectSelectionError.notAllowed
         }
@@ -122,6 +127,22 @@ public struct ProjectFolderPolicy: Sendable {
             throw ProjectSelectionError.unavailable
         }
         return .local(try Self.normalized(canonical))
+    }
+
+    /// Rewrites a path in the default folder to start with ``defaultRoot``.
+    ///
+    /// The scratch root can be reached through a link, such as `/var` on macOS,
+    /// so a client can name the same folder in another way. Any other path is
+    /// returned unchanged.
+    private func spelledFromDefaultRoot(_ path: String) -> String {
+        guard listed == nil, let defaultRoot, !Self.contains(defaultRoot, path),
+              let scratch = Self.canonical((defaultRoot as NSString).deletingLastPathComponent),
+              let existing = Self.nearestExisting(path) else { return path }
+        let canonicalRoot = Self.appending([Self.defaultFolderName], to: scratch)
+        let location = Self.appending(existing.missing, to: existing.canonical)
+        guard Self.contains(canonicalRoot, location) else { return path }
+        let inside = Self.components(location).dropFirst(Self.components(canonicalRoot).count)
+        return Self.appending(Array(inside), to: defaultRoot)
     }
 
     // MARK: - Paths
@@ -138,6 +159,10 @@ public struct ProjectFolderPolicy: Sendable {
 
     private static func components(_ path: String) -> [String] {
         path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }.filter { $0 != "." }
+    }
+
+    private static func appending(_ names: [String], to path: String) -> String {
+        "/" + (components(path) + names).joined(separator: "/")
     }
 
     private static func jsonBytes(_ value: some Encodable) -> Int {
@@ -158,15 +183,16 @@ public struct ProjectFolderPolicy: Sendable {
         return String(cString: resolved)
     }
 
-    /// The canonical form of the closest existing parent, or `nil` when the
-    /// path goes through a link that cannot be resolved.
-    private static func nearestExistingParent(of path: String) -> String? {
-        var remaining = components(path)
-        while !remaining.isEmpty {
+    /// The canonical form of the closest existing folder on the path and the
+    /// components below it that are missing, or `nil` when the path goes
+    /// through a link that cannot be resolved.
+    private static func nearestExisting(_ path: String) -> (canonical: String, missing: [String])? {
+        let all = components(path)
+        for count in stride(from: all.count, through: 0, by: -1) {
+            let candidate = appending(Array(all.prefix(count)), to: "/")
+            if let resolved = canonical(candidate) { return (resolved, Array(all.dropFirst(count))) }
             var info = stat()
-            if lstat("/" + remaining.joined(separator: "/"), &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK { return nil }
-            remaining.removeLast()
-            if let parent = canonical("/" + remaining.joined(separator: "/")) { return parent }
+            if lstat(candidate, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK { return nil }
         }
         return nil
     }
