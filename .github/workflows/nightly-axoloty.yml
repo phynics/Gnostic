@@ -1,0 +1,91 @@
+name: nightly Axoloty
+
+# Runs the full test suite and the Zenoh smoke tests against Axoloty
+# `main`, so an upstream change that breaks Gnostic is found before Axoloty
+# releases it.
+# Scheduled and manual only: it never runs on a pull request and is never a
+# required check, so upstream changes cannot block host work.
+on:
+  schedule:
+    # Off-peak minute; GitHub's scheduler is busiest on the hour.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Axoloty branch to test.
+        required: false
+        default: main
+
+concurrency:
+  group: nightly-axoloty
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  axoloty-main:
+    name: test suite against Axoloty main
+    # Match the Noble development image instead of following OS migrations.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Track Axoloty head
+        run: node Scripts/pin-upstream-branch.mjs Axoloty "${{ github.event.inputs.ref || 'main' }}"
+
+      # Restore only. A nightly branch resolution must never evict or overwrite
+      # the cache main's pulls and pushes save; it falls back to theirs.
+      - name: Restore SwiftPM and build caches
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /tmp/gnostic-swift-build
+            ~/.cache/gnostic/swiftpm
+          key: nightly-axoloty-${{ github.run_id }}
+          restore-keys: |
+            nightly-axoloty-
+            swift-6.4.0-
+
+      - name: make image
+        run: make image
+
+      # Records which upstream commit was tested. make test then uses locked
+      # resolution against the Package.resolved this produces.
+      - name: Resolve against Axoloty head
+        run: |
+          make resolve
+          revision=$(node -e 'const p=JSON.parse(require("fs").readFileSync("Package.resolved","utf8"));const pin=p.pins.find(({identity})=>identity==="axoloty");process.stdout.write(pin.state.revision)')
+          echo "UPSTREAM_REVISION=$revision" >> "$GITHUB_ENV"
+          echo "Axoloty revision under test: $revision" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: make test
+        run: make test
+
+      - name: make zenoh-smoke
+        run: make zenoh-smoke
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-axoloty-logs
+          path: .testing/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Alert on consecutive failures
+        if: failure() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_FILE: nightly-axoloty.yml
+          ISSUE_NUMBER: "834"
+          UPSTREAM_NAME: Axoloty
+          FAILURE_THRESHOLD: "2"
+        run: node Scripts/nightly-failure-alert.mjs
