@@ -390,13 +390,109 @@ private func scenarioHandshakeStall() async throws {
     }
 }
 
+// MARK: - Calls during a reconnect
+
+/// A Call made while the broker connection is down. The owner stays connected,
+/// so its count of received Calls shows what the client really sent.
+@Suite("Calls during a broker reconnect", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct ReconnectCallTests {
+    private static let operation = DiagnosticsProvider.nodeOperation
+
+    @Test("a Call made during an outage is sent once when the connection returns")
+    func callWaitsForTheConnection() async throws {
+        try await withOutage("callWaitsForTheConnection") { client, received, endOutage in
+            let call = Task { try await client.call(operation: Self.operation, timeout: .seconds(20)) }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(received.count == 0)
+            await endOutage()
+            let answer = try await within("the answer", .seconds(20)) { await call.result }
+            #expect(try answer.get().result.contains("pong"))
+            #expect(received.count == 1)
+        }
+    }
+
+    @Test("a Call that timed out or was cancelled during an outage is never sent")
+    func abandonedCallIsNeverSent() async throws {
+        try await withOutage("abandonedCallIsNeverSent") { client, received, endOutage in
+            await #expect(throws: RequestNotSentError(retryable: true)) {
+                try await client.call(operation: Self.operation, timeout: .milliseconds(250))
+            }
+            let cancelled = Task { try await client.call(operation: Self.operation, timeout: .seconds(20)) }
+            try await Task.sleep(for: .milliseconds(150))
+            cancelled.cancel()
+            await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+            await endOutage()
+            let next = Task { try await client.call(operation: Self.operation, timeout: .seconds(20)) }
+            let answer = try await within("the next answer", .seconds(20)) { await next.result }
+            #expect(try answer.get().result.contains("pong"))
+            #expect(received.count == 1, "Only the last Call may reach the owner")
+        }
+    }
+
+    @Test("a Call waiting for the connection fails promptly when the manager stops")
+    func stopFailsAWaitingCall() async throws {
+        try await withOutage("stopFailsAWaitingCall") { client, received, _ in
+            let call = Task { try await client.call(operation: Self.operation, timeout: .seconds(30)) }
+            try await Task.sleep(for: .milliseconds(300))
+            client.stop()
+            let outcome = try await within("the waiting Call", .seconds(5)) { await call.result }
+            #expect(throws: RequestNotSentError(retryable: true)) { try outcome.get() }
+            #expect(received.count == 0)
+        }
+    }
+
+    @MainActor
+    private final class Received { var count = 0 }
+
+    /// Runs `body` while the client's connection is down and its reconnect
+    /// attempt is held. `endOutage` lets the attempt go on.
+    private func withOutage(
+        _ name: String,
+        _ body: @MainActor (CommunicationManager, Received, @MainActor () async -> Void) async throws -> Void
+    ) async throws {
+        try await watched(name) {
+            try await withProxy(name) { proxy in
+                let namespace = "reconnect-\(UUID().uuidString)"
+                let owner = try makeManager(port: 1883, namespace: namespace)
+                let client = try makeManager(port: proxy.port, namespace: namespace)
+                let attempt = AttemptProbe()
+                defer { client.stop(); owner.stop() }
+                client.reconnectAttempt = { controls in
+                    attempt.begin(controls)
+                    await attempt.gate.wait()
+                    await controls.reconnect()
+                    attempt.end()
+                }
+                let received = Received()
+                try await start(owner)
+                let registration = try await owner.registerCallHandler(operation: Self.operation) { _ in
+                    await MainActor.run { received.count += 1 }
+                    return .success(result: #"{"answer":"pong"}"#)
+                }
+                defer { registration.cancel() }
+                try await start(client)
+                proxy.dropConnections()
+                try await poll("reconnect attempt began") { attempt.began }
+                do { try await body(client, received) { await attempt.gate.open() } } catch {
+                    await attempt.gate.open()
+                    throw error
+                }
+                await attempt.gate.open()
+                try await within("client stop") { await client.stopAndWait() }
+            }
+        }
+    }
+}
+
 // MARK: - Helpers
 
 @MainActor
-private func makeManager(port: UInt16) throws -> CommunicationManager {
+private func makeManager(port: UInt16, namespace: String = "reconnect-\(UUID().uuidString)") throws -> CommunicationManager {
     try CommunicationManager(
         identity: Identity(name: "reconnect-test"),
-        communicationOptions: .init(namespace: "reconnect-\(UUID().uuidString)", mqttClientOptions: .init(host: "127.0.0.1", port: port)),
+        communicationOptions: .init(namespace: namespace, mqttClientOptions: .init(host: "127.0.0.1", port: port)),
         commonOptions: nil
     )
 }
@@ -758,6 +854,11 @@ private final class BrokerProxy: @unchecked Sendable {
 
     func switchToBlackhole() {
         try? "yes".write(to: directory.appendingPathComponent("blackhole"), atomically: true, encoding: .utf8)
+    }
+
+    /// Cuts every connection once. A new connection still reaches the broker.
+    func dropConnections() {
+        try? "yes".write(to: directory.appendingPathComponent("drop"), atomically: true, encoding: .utf8)
     }
 
     func counts() -> Counts? {

@@ -937,23 +937,33 @@ public final class CommunicationManager {
         let id = UUID()
         let responses = subscribeResponse(correlationID: id)
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        var remaining = timeout
         while true {
-            let receipt = await runtime.request(.call(
-                correlationID: uuid16(id), operation: operation, payload: payload, timeoutMS: Self.milliseconds(remaining)
-            ))
-            if receipt == .accepted { break }
-            let refusal = RequestRefusal(receipt)
-            remaining = ContinuousClock.now.duration(to: deadline)
-            guard refusal == .transient, remaining > .zero else {
-                ServeLogging.warn("Call \(operation) not sent: \(receipt)", component: "transport")
-                throw RequestNotSentError(retryable: refusal != .invalid)
+            // Checked before every offer, so a Call whose caller has given up
+            // isn't offered again.
+            try Task.checkCancellation()
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else {
+                ServeLogging.warn("Call \(operation) not sent before its deadline", component: "transport")
+                throw RequestNotSentError(retryable: true)
+            }
+            // Axoloty refuses every Call while the connection recovers, and
+            // each refusal takes a place in the diagnostics that recovery reads.
+            if !(recoveryActive && isStarted) {
+                let receipt = await runtime.request(.call(
+                    correlationID: uuid16(id), operation: operation, payload: payload, timeoutMS: Self.milliseconds(remaining)
+                ))
+                if receipt == .accepted { break }
+                let refusal = RequestRefusal(receipt)
+                guard refusal == .transient else {
+                    ServeLogging.warn("Call \(operation) not sent: \(receipt)", component: "transport")
+                    throw RequestNotSentError(retryable: refusal != .invalid)
+                }
             }
             try await Task.sleep(for: min(remaining, Self.refusedCallInterval))
         }
         // Axoloty holds the slot until it is cancelled, answered or not.
         do {
-            let response = try await firstResponse(from: responses, timeout: remaining)
+            let response = try await firstResponse(from: responses, timeout: ContinuousClock.now.duration(to: deadline))
             await runtime.cancel(correlationID: uuid16(id))
             return response
         } catch {
@@ -961,6 +971,9 @@ public final class CommunicationManager {
             throw error
         }
     }
+
+    /// The request slots in use, so a test can wait for a full table.
+    func pendingRequestCountForTesting() async -> Int { await runtime.diagnosticsSnapshot().pendingRequests }
 
     private static let refusedCallInterval: Duration = .milliseconds(100)
 
@@ -1332,11 +1345,17 @@ public struct UnaryCallResult: Equatable, Sendable { public let result: String; 
 public struct RemoteCallFailure: Error, Equatable, Sendable { public let code: Int; public let message: String; public init(code: Int, message: String) { self.code = code; self.message = message } }
 
 /// Axoloty refused a request before sending it, so no peer has seen it.
-public struct RequestNotSentError: Error, Equatable, Sendable {
+public struct RequestNotSentError: Error, Equatable, LocalizedError, Sendable {
     /// Whether the same request can succeed later. A full request table or a
     /// lost connection can recover; an invalid request can't.
     public let retryable: Bool
     public init(retryable: Bool) { self.retryable = retryable }
+
+    public var errorDescription: String? {
+        retryable
+            ? "The request was not sent, so it did not run. Try again."
+            : "The request was not sent because it is not valid."
+    }
 }
 
 /// What a refused request can expect from another try.

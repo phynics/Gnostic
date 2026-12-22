@@ -3,13 +3,12 @@
 import Axoloty
 import Foundation
 @testable import GnosticClient
-import GnosticCore
+@testable import GnosticCore
 import Testing
 
-/// Axoloty holds each request in a table of at most 64 until the caller
-/// cancels it, its deadline passes, or the runtime reuses the slot. A caller
-/// that has stopped waiting must give its slot back, and a request the full
-/// table refuses was never sent.
+/// Axoloty holds each request in a table of at most 64 and never expires one
+/// on its own. A caller that has stopped waiting must give its slot back, and
+/// a request the full table refuses was never sent.
 @Suite("Request slot release", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct RequestSlotReleaseTests {
@@ -30,11 +29,36 @@ struct RequestSlotReleaseTests {
         }
     }
 
+    @Test("finished queries give their slots back")
+    func finishedQueriesReleaseTheirSlots() async throws {
+        try await withPair { client, _ in
+            for page in 0..<(Self.slots + 6) {
+                let responses = await client.publishQuery(.with(
+                    objectTypes: [GnosticObjectType.workspaceTool],
+                    objectFilter: GnosticWorkspaceToolQuery.filter(workspaceID: UUID(), page: page)
+                ))
+                let reader = Task { for await _ in responses {} }
+                reader.cancel()
+                await reader.value
+            }
+            try await expectAnswer(from: client)
+        }
+    }
+
+    @Test("timed-out Calls give their slots back")
+    func timedOutCallsReleaseTheirSlots() async throws {
+        try await withPair { client, _ in
+            let calls = try await fillTable(of: client, timeout: .seconds(3))
+            for call in calls { _ = await call.result }
+            #expect(await client.pendingRequestCountForTesting() == 0)
+            try await expectAnswer(from: client)
+        }
+    }
+
     @Test("cancelled Calls give their slots back")
     func cancelledCallsReleaseTheirSlots() async throws {
         try await withPair { client, _ in
-            let calls = unansweredCalls(from: client, count: Self.slots)
-            try await Task.sleep(for: .milliseconds(500))
+            let calls = try await fillTable(of: client)
             for call in calls { call.cancel() }
             for call in calls { _ = await call.result }
             try await expectAnswer(from: client)
@@ -44,9 +68,8 @@ struct RequestSlotReleaseTests {
     @Test("a Call the full table refuses is sent when a slot frees")
     func refusedCallWaitsForASlot() async throws {
         try await withPair { client, _ in
-            let calls = unansweredCalls(from: client, count: Self.slots)
+            let calls = try await fillTable(of: client)
             defer { for call in calls { call.cancel() } }
-            try await Task.sleep(for: .milliseconds(500))
 
             async let answer = client.call(operation: Self.operation, timeout: .seconds(5))
             try await Task.sleep(for: .milliseconds(300))
@@ -58,9 +81,8 @@ struct RequestSlotReleaseTests {
     @Test("a Call the table refuses until its deadline fails as not sent")
     func refusedCallFailsAsNotSent() async throws {
         try await withPair { client, _ in
-            let calls = unansweredCalls(from: client, count: Self.slots)
+            let calls = try await fillTable(of: client)
             defer { for call in calls { call.cancel() } }
-            try await Task.sleep(for: .milliseconds(500))
 
             await #expect(throws: RequestNotSentError(retryable: true)) {
                 try await client.call(operation: Self.operation, timeout: .seconds(1))
@@ -71,9 +93,8 @@ struct RequestSlotReleaseTests {
     @Test("a discovery the full table refuses ends at once")
     func refusedDiscoveryEndsAtOnce() async throws {
         try await withPair { client, _ in
-            let calls = unansweredCalls(from: client, count: Self.slots)
+            let calls = try await fillTable(of: client)
             defer { for call in calls { call.cancel() } }
-            try await Task.sleep(for: .milliseconds(500))
 
             let responses = await client.publishDiscover(.with(objectTypes: ["gnostic.test.absent"]))
             let ended = await withTaskGroup(of: Bool.self) { group in
@@ -86,13 +107,37 @@ struct RequestSlotReleaseTests {
         }
     }
 
+    /// Attaching a Workspace uses the window to detect a second owner.
+    @Test("a refused discovery still collects advertisements for its whole window")
+    func refusedDiscoveryKeepsItsWindow() async throws {
+        try await withPair { client, _ in
+            let calls = try await fillTable(of: client)
+            defer { for call in calls { call.cancel() } }
+
+            let subscription = GnosticSubscription(catalog: NetworkCatalog(), communicationManager: client)
+            let started = ContinuousClock.now
+            await subscription.discover(using: client, timeout: .seconds(1))
+            #expect(ContinuousClock.now - started >= .milliseconds(900))
+        }
+    }
+
+    private func fillTable(
+        of client: CommunicationManager, timeout: Duration = .seconds(20)
+    ) async throws -> [Task<UnaryCallResult, any Error>] {
+        let calls = unansweredCalls(from: client, count: Self.slots, timeout: timeout)
+        while await client.pendingRequestCountForTesting() < Self.slots {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return calls
+    }
+
     /// Calls an operation no peer answers, so each one holds its slot.
     private func unansweredCalls(
-        from client: CommunicationManager, count: Int
+        from client: CommunicationManager, count: Int, timeout: Duration
     ) -> [Task<UnaryCallResult, any Error>] {
         (0..<count).map { _ in
             Task { @MainActor in
-                try await client.call(operation: DiagnosticsProvider.timelineOperation, timeout: .seconds(20))
+                try await client.call(operation: DiagnosticsProvider.timelineOperation, timeout: timeout)
             }
         }
     }
