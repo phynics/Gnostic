@@ -515,6 +515,7 @@ public final class CommunicationManager {
         WorkspaceOpsProvider.attachOperation,
         WorkspaceOpsProvider.detachOperation,
         TimelineStatusProvider.statusOperation,
+        TimelineHistoryProvider.historyOperation,
         TimelineManagementProvider.createOperation,
         TimelineManagementProvider.listOperation,
         TimelineManagementProvider.updateOperation,

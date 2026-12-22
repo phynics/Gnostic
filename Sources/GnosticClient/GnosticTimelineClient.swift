@@ -114,6 +114,52 @@ public final class GnosticTimelineClient {
         )
     }
 
+    /// Reads one page of a Timeline's conversation from its owning Node.
+    ///
+    /// The caller needs no `clientTurnID`. Start at
+    /// ``TimelineHistoryAnchor/newest``, then pass a page's `startCursor` in
+    /// ``TimelineHistoryAnchor/before(cursor:)`` for older entries or its
+    /// `endCursor` in ``TimelineHistoryAnchor/after(cursor:)`` for later ones. A
+    /// cursor stays valid when the Node restarts.
+    ///
+    /// Like ``status(timelineID:providerID:)``, a read does not need the operating
+    /// Runtime instance to be advertised.
+    ///
+    /// - Parameters:
+    ///   - timelineID: The Timeline to read.
+    ///   - anchor: Where the page starts, and in which direction it goes.
+    ///   - limit: The most entries to return. A page holds at most
+    ///     ``GnosticWirePayload/maximumListItems`` and fewer when they do not fit
+    ///     one payload, so use ``TimelineHistoryPage/hasMore`` and not the count.
+    ///   - providerID: The provider to ask, or `nil` to resolve the Timeline's
+    ///     provider from the session catalog.
+    /// - Returns: The page, with its entries oldest first.
+    /// - Throws: ``GnosticTimelineClientError`` when the Timeline cannot be
+    ///   resolved or the Node rejects the read. Reason code
+    ///   `historyCursorInvalid` means the journal no longer holds the cursor's
+    ///   entry: discard the entries you kept and read `newest` again.
+    public func history(
+        timelineID: UUID,
+        from anchor: TimelineHistoryAnchor = .newest,
+        limit: Int = GnosticWirePayload.maximumListItems,
+        providerID explicitProviderID: String? = nil
+    ) async throws -> TimelineHistoryPage {
+        let providerID: String
+        if let explicitProviderID {
+            providerID = explicitProviderID
+        } else {
+            providerID = try await resolvedTimelineProvider(for: timelineID)
+        }
+        return try await channel.call(
+            TimelineHistoryProvider.historyOperation,
+            request: TimelineHistoryRequest(timelineID: timelineID, anchor: anchor, limit: limit),
+            context: "timeline.history request",
+            providerID: providerID,
+            timeout: timeout,
+            returning: TimelineHistoryPage.self
+        )
+    }
+
     private func resolvedRuntimeInstanceProvider(for runtimeInstanceID: UUID, expected: String?) async throws -> String {
         switch await resolver.resolve(
             .runtimeInstance,

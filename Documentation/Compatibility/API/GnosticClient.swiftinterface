@@ -84,6 +84,7 @@ public enum GnosticDiagnosticsClientError : Swift::Error, Swift::Sendable, Swift
   @_Concurrency::MainActor final public func create(title: Swift::String, runtimeInstanceID: FoundationEssentials::UUID, providerID expectedProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineStatus
   @_Concurrency::MainActor final public func update(timelineID: FoundationEssentials::UUID, title: Swift::String) async throws -> GnosticProtocol::TimelineStatus
   @_Concurrency::MainActor final public func status(timelineID: FoundationEssentials::UUID, providerID explicitProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineStatus
+  @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, providerID explicitProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineHistoryPage
   deinit
 }
 public enum GnosticTimelineClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {

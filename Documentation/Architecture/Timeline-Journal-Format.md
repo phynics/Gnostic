@@ -155,6 +155,20 @@ journal remains byte-for-byte unchanged.
 one committed record. It rejects a cursor from a different epoch. Sequence
 numbers do not restart when a new epoch begins.
 
+## History read
+
+`me.atkn.gnostic.timeline.history` folds pages from the committed records. It
+stores nothing and appends nothing. A Turn owns the records from its admission up
+to its completion, the next admission, or the next epoch start, whichever comes
+first. A Turn that ends without a completion has the outcome `insertionUnknown`.
+The last Turn of a writable journal is running while it has no completion, and
+only its prompt is returned.
+
+A history cursor holds the epoch and sequence of the Turn's admission record and
+the number of the entry in the Turn. Text splits at a fixed size that does not
+follow the wire limit, because a cursor counts the pieces. A change to the split
+size or to the records a Turn owns needs a new cursor version.
+
 ## Format version 1 before release
 
 Format version 1 is not yet released. Gnostic changed the Turn admission digest

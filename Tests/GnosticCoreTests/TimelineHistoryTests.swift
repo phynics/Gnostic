@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+import GnosticACPWire
+@testable import GnosticCore
+import GnosticProtocol
+import Testing
+
+/// The history a consumer reads is a fold of the Timeline journal and nothing
+/// else (#672). These tests write journals through the production writers and read
+/// pages through the wire provider, so the payload budget applies.
+@Suite("Timeline history")
+struct TimelineHistoryTests {
+    private final class Fixture: Sendable {
+        let timelineID = UUID()
+        let directory: URL
+        let journals: TimelineJournalStore
+
+        init(directory: URL? = nil) {
+            self.directory = directory ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("timeline-history-tests-\(UUID().uuidString)", isDirectory: true)
+            journals = TimelineJournalStore(directoryURL: self.directory)
+        }
+
+        /// The same journal files, opened by a new store as a restarted Node does.
+        func reopened() -> TimelineJournalStore { TimelineJournalStore(directoryURL: directory) }
+
+        var fileURL: URL { TimelineJournalStore.fileURL(for: timelineID, in: directory) }
+
+        func admit(_ id: String, _ prompt: String, sequence: Int, in store: TimelineJournalStore? = nil) async throws {
+            let blocks = [ACPContentBlock.text(ACPTextContent(text: prompt))]
+            try await (store ?? journals).journal(for: timelineID).append(.turnAdmitted(
+                clientTurnID: id,
+                admissionDigest: try TurnAdmissionDigest.hex(prompt: blocks, acpVersionTag: ACPv2Protocol.versionTag),
+                turnSequence: sequence,
+                acpVersionTag: ACPv2Protocol.versionTag,
+                prompt: blocks
+            ))
+        }
+
+        func update(_ id: String, _ update: ACPSessionUpdate) async throws {
+            try await journals.journal(for: timelineID).append(.acpUpdate(
+                sessionID: "session",
+                update: TurnSessionUpdate(timelineID: timelineID, clientTurnID: id, sequence: 1, update: update)
+            ))
+        }
+
+        func chunk(_ id: String, _ text: String, message: String = "m1") async throws {
+            try await update(id, .agentMessageChunk(.init(messageId: message, content: .text(.init(text: text)))))
+        }
+
+        func complete(_ id: String, _ outcome: TurnTerminalOutcome = .completed) async throws {
+            try await journals.journal(for: timelineID).append(.turnCompleted(clientTurnID: id, outcome: outcome, messageID: nil))
+        }
+
+        func turn(_ sequence: Int, prompt: String, answer: String, id: String? = nil) async throws {
+            let id = id ?? "turn-\(sequence)"
+            try await admit(id, prompt, sequence: sequence)
+            try await chunk(id, answer)
+            try await complete(id)
+        }
+
+        /// One page through the production wire handler.
+        func read(
+            _ anchor: TimelineHistoryAnchor, limit: Int = 16, from store: TimelineJournalStore? = nil
+        ) async throws -> TimelineHistoryPage {
+            let store = store ?? journals
+            let provider = TimelineHistoryProvider { try await store.history($0) }
+            let request = try JSONEncoder().encode(TimelineHistoryRequest(timelineID: timelineID, anchor: anchor, limit: limit))
+            switch try await provider.handle(parameters: String(decoding: request, as: UTF8.self)) {
+            case let .success(result, _):
+                #expect(result.utf8.count <= GnosticWirePayload.maximumEmbeddedValueBytes)
+                return try JSONDecoder().decode(TimelineHistoryPage.self, from: Data(result.utf8))
+            case let .failure(code, message, _):
+                throw Rejected(code: code, message: message)
+            }
+        }
+
+        /// Reads to the end in one direction and returns the entries in conversation order.
+        func readAll(backwards: Bool, limit: Int = 16, from store: TimelineJournalStore? = nil) async throws -> [TimelineHistoryEntry] {
+            var page = try await read(backwards ? .newest : .oldest, limit: limit, from: store)
+            var entries = page.entries
+            while page.hasMore {
+                if backwards {
+                    page = try await read(.before(cursor: try #require(page.startCursor)), limit: limit, from: store)
+                    entries = page.entries + entries
+                } else {
+                    page = try await read(.after(cursor: try #require(page.endCursor)), limit: limit, from: store)
+                    entries += page.entries
+                }
+                try #require(!page.entries.isEmpty, "hasMore promised entries that the next page did not have.")
+            }
+            return entries
+        }
+    }
+
+    private struct Rejected: Error {
+        let code: Int
+        let message: String
+    }
+
+    private func text(_ entries: [TimelineHistoryEntry], _ id: String, _ kind: TimelineHistoryEntryKind) -> String {
+        entries.filter { $0.clientTurnID == id && $0.entryKind == kind }.compactMap(\.text).joined()
+    }
+
+    @Test("a page lists prompts, answers and outcomes of Turns the caller cannot name")
+    func listsTurns() async throws {
+        let fixture = Fixture()
+        try await fixture.turn(1, prompt: "first question", answer: "first answer")
+        try await fixture.admit("turn-2", "second question", sequence: 2)
+        try await fixture.complete("turn-2", .cancelled)
+
+        let page = try await fixture.read(.newest)
+        #expect(page.timelineID == fixture.timelineID)
+        #expect(!page.hasMore)
+        #expect(page.journalState == .writable)
+        #expect(page.entries.map(\.entryKind) == [.prompt, .assistantText, .outcome, .prompt, .outcome])
+        #expect(page.entries.map(\.clientTurnID) == ["turn-1", "turn-1", "turn-1", "turn-2", "turn-2"])
+        #expect(page.entries.map(\.turnSequence) == [1, 1, 1, 2, 2])
+        #expect(page.entries.map(\.part) == [0, 1, 2, 0, 1])
+        #expect(page.entries.map(\.text) == ["first question", "first answer", nil, "second question", nil])
+        #expect(page.entries.map(\.outcome) == [nil, nil, .completed, nil, .cancelled])
+        #expect(page.entries.allSatisfy { !$0.turnIsRunning })
+    }
+
+    @Test("a Timeline without Turns has an empty history")
+    func emptyTimeline() async throws {
+        let fixture = Fixture()
+        for anchor in [TimelineHistoryAnchor.newest, .oldest] {
+            let page = try await fixture.read(anchor)
+            #expect(page.entries.isEmpty)
+            #expect(!page.hasMore)
+            #expect(page.startCursor == nil && page.endCursor == nil)
+        }
+    }
+
+    @Test("both directions return every entry once and whole", arguments: [1, 3, 16])
+    func pagingIsComplete(limit: Int) async throws {
+        let fixture = Fixture()
+        // Characters that grow in JSON, and scalars that straddle a split.
+        let hostile = String(repeating: "\"/\\\u{1}\u{0}\n\u{2028}\u{7F}", count: 300)
+        let wide = String(repeating: "\u{1F600}\u{E9}\u{65E5}e\u{301}", count: 400)
+        // The largest client Turn ID, whose every byte takes six in JSON.
+        let longID = "x" + String(repeating: "\u{1}", count: 126) + "x"
+        try await fixture.turn(1, prompt: hostile, answer: wide)
+        try await fixture.turn(2, prompt: "", answer: hostile, id: longID)
+        for sequence in 3...12 { try await fixture.turn(sequence, prompt: "q\(sequence)", answer: "a\(sequence)") }
+
+        let backwards = try await fixture.readAll(backwards: true, limit: limit)
+        let forwards = try await fixture.readAll(backwards: false, limit: limit)
+        #expect(backwards == forwards)
+        #expect(text(forwards, "turn-1", .prompt) == hostile)
+        #expect(text(forwards, "turn-1", .assistantText) == wide)
+        #expect(text(forwards, longID, .prompt) == "")
+        #expect(text(forwards, longID, .assistantText) == hostile)
+        #expect(Set(forwards.map { "\($0.turnSequence).\($0.part)" }).count == forwards.count)
+        for (sequence, entries) in Dictionary(grouping: forwards, by: \.turnSequence) {
+            #expect(entries.map(\.part) == Array(0..<entries.count), "Turn \(sequence) has a gap.")
+            #expect(entries.last?.entryKind == .outcome)
+        }
+    }
+
+    @Test("a running Turn shows only its prompt, and a kept cursor picks up the rest once it ends")
+    func runningTurnHandsOff() async throws {
+        let fixture = Fixture()
+        try await fixture.turn(1, prompt: "q1", answer: "a1")
+        try await fixture.admit("turn-2", "q2", sequence: 2)
+        try await fixture.chunk("turn-2", "partial ")
+
+        let running = try await fixture.read(.newest)
+        let last = try #require(running.entries.last)
+        #expect(last.clientTurnID == "turn-2" && last.entryKind == .prompt && last.turnIsRunning)
+        let cursor = try #require(running.endCursor)
+        #expect(try await fixture.read(.after(cursor: cursor)).entries.isEmpty)
+
+        try await fixture.chunk("turn-2", "answer")
+        try await fixture.complete("turn-2")
+        try await fixture.turn(3, prompt: "q3", answer: "a3")
+        let missed = try await fixture.read(.after(cursor: cursor))
+        #expect(missed.entries.map(\.text) == ["partial answer", nil, "q3", "a3", nil])
+        #expect(missed.entries.allSatisfy { !$0.turnIsRunning })
+    }
+
+    @Test("a cursor and the entries survive a Node restart")
+    func cursorSurvivesRestart() async throws {
+        let fixture = Fixture()
+        for sequence in 1...4 { try await fixture.turn(sequence, prompt: "q\(sequence)", answer: "a\(sequence)") }
+        let before = try await fixture.readAll(backwards: false)
+        let page = try await fixture.read(.newest, limit: 5)
+        let cursor = try #require(page.startCursor)
+
+        let restarted = fixture.reopened()
+        #expect(try await fixture.readAll(backwards: false, from: restarted) == before)
+        let older = try await fixture.read(.before(cursor: cursor), from: restarted)
+        #expect(older.entries + page.entries == Array(before.suffix(older.entries.count + 5)))
+    }
+
+    @Test("a Turn the restart interrupted keeps its text and has an unknown outcome")
+    func interruptedTurnIsUnknown() async throws {
+        let fixture = Fixture()
+        try await fixture.admit("turn-1", "q1", sequence: 1)
+        try await fixture.chunk("turn-1", "half an ans")
+
+        let restarted = fixture.reopened()
+        let page = try await fixture.read(.newest, from: restarted)
+        #expect(page.entries.map(\.text) == ["q1", "half an ans", nil])
+        #expect(page.entries.last?.outcome == .insertionUnknown)
+        #expect(page.entries.allSatisfy { !$0.turnIsRunning })
+
+        try await fixture.admit("turn-2", "q2", sequence: 2, in: restarted)
+        let next = try await fixture.read(.after(cursor: try #require(page.endCursor)), from: restarted)
+        #expect(next.entries.map(\.text) == ["q2"])
+    }
+
+    @Test("messages fold as the Runtime sent them, and text outside the Turn stays out")
+    func foldsMessages() async throws {
+        let fixture = Fixture()
+        let journal = try await fixture.journals.journal(for: fixture.timelineID)
+        func outside(_ text: String) async throws {
+            try await journal.append(.rawACPUpdate(
+                sessionID: "session", clientTurnID: nil,
+                update: ReceivedACPUpdate(.agentMessageChunk(.init(messageId: "raw", content: .text(.init(text: text)))))
+            ))
+        }
+        try await outside("replayed by the Runtime")
+        try await fixture.admit("turn-1", "q1", sequence: 1)
+        try await fixture.chunk("turn-1", "draft", message: "a")
+        try await fixture.chunk("turn-1", " second", message: "b")
+        try await fixture.update("turn-1", .agentThoughtChunk(.init(messageId: "t", content: .text(.init(text: "thinking")))))
+        // A whole message replaces its own text and leaves the other message alone.
+        try await fixture.update("turn-1", .agentMessage(.init(messageId: "a", content: [.text(.init(text: "final"))])))
+        try await fixture.complete("turn-1")
+        try await outside("background output")
+
+        let entries = try await fixture.readAll(backwards: false)
+        #expect(entries.map(\.text) == ["q1", "final second", nil])
+    }
+
+    @Test("a cursor from another journal or a malformed one is rejected with one stable code")
+    func rejectsForeignCursors() async throws {
+        let fixture = Fixture()
+        try await fixture.turn(1, prompt: "q1", answer: "a1")
+        let other = Fixture()
+        try await other.turn(1, prompt: "q1", answer: "a1")
+        let foreign = try #require(try await other.read(.newest).endCursor)
+        let own = try #require(try await fixture.read(.newest).endCursor)
+
+        for cursor in [foreign, "", "1", own + "9", own + ".1", "2" + own.dropFirst(), "1.x.1.0"] {
+            for anchor in [TimelineHistoryAnchor.before(cursor: cursor), .after(cursor: cursor)] {
+                let error = await #expect(throws: Rejected.self) { try await fixture.read(anchor) }
+                #expect(error?.code == 410, "\(cursor)")
+                #expect(error?.message.contains("historyCursorInvalid") == true, "\(cursor)")
+            }
+        }
+    }
+
+    @Test("a journal restored from an older copy rejects the cursor of a Turn it lost")
+    func restoredJournalRejectsLostTurn() async throws {
+        let fixture = Fixture()
+        try await fixture.turn(1, prompt: "q1", answer: "a1")
+        let copy = try Data(contentsOf: fixture.fileURL)
+        let kept = try #require(try await fixture.read(.newest).endCursor)
+        try await fixture.turn(2, prompt: "q2", answer: "a2")
+        let lost = try #require(try await fixture.read(.newest).endCursor)
+
+        try copy.write(to: fixture.fileURL)
+        let restored = fixture.reopened()
+        // The epoch record of the new open takes the lost admission's sequence.
+        for sequence in 2...4 { try await fixture.admit("other-\(sequence)", "other", sequence: sequence, in: restored) }
+        let error = await #expect(throws: Rejected.self) { try await fixture.read(.after(cursor: lost), from: restored) }
+        #expect(error?.code == 410)
+        #expect(try await fixture.read(.after(cursor: kept), from: restored).entries.first?.clientTurnID == "other-2")
+    }
+
+    @Test("a quarantined journal still returns its valid prefix and says so")
+    func quarantinedJournalIsReadable() async throws {
+        let fixture = Fixture()
+        try await fixture.turn(1, prompt: "q1", answer: "a1")
+        try await fixture.admit("turn-2", "q2", sequence: 2)
+        // A newline-terminated frame with a bad checksum is committed corruption.
+        let handle = try FileHandle(forWritingTo: fixture.fileURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("0000000000000000 1700000000000 {\"invalid\":true}\n".utf8))
+        try handle.close()
+
+        let page = try await fixture.read(.newest, from: fixture.reopened())
+        #expect(page.journalState == .quarantined)
+        #expect(page.entries.map(\.text) == ["q1", "a1", nil, "q2", nil])
+        #expect(page.entries.last?.outcome == .insertionUnknown)
+        #expect(page.entries.allSatisfy { !$0.turnIsRunning })
+    }
+
+    @Test("an invalid request is rejected before any journal is read", arguments: [
+        #"{"protocolMajor":PROTOCOL,"timelineID":"nope"}"#,
+        #"{"protocolMajor":PROTOCOL,"timelineID":"9B2F7C1E-3A2D-4F3B-8C1D-2E5F6A7B8C9D","limit":0}"#,
+        #"{"protocolMajor":PROTOCOL,"timelineID":"9B2F7C1E-3A2D-4F3B-8C1D-2E5F6A7B8C9D","from":"middle"}"#,
+        #"{"protocolMajor":PROTOCOL,"timelineID":"9B2F7C1E-3A2D-4F3B-8C1D-2E5F6A7B8C9D","from":"after"}"#,
+    ])
+    func rejectsInvalidRequests(payload: String) async throws {
+        let provider = TimelineHistoryProvider { _ in
+            Issue.record("The executor ran for an invalid request.")
+            throw CancellationError()
+        }
+        let result = try await provider.handle(
+            parameters: payload.replacingOccurrences(of: "PROTOCOL", with: "\(GnosticProtocol.currentMajor)")
+        )
+        guard case let .failure(code, message, _) = result else { return #expect(Bool(false), "accepted \(payload)") }
+        #expect(code == 400)
+        #expect(message.contains("invalidTimelineHistoryPayload"))
+    }
+}
