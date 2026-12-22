@@ -262,6 +262,8 @@ final class RemoteTurnRouter {
             )
         } catch let failure as RemoteCallFailure {
             throw RemoteTurnRouteFailure.remote(failure)
+        } catch let error as RequestNotSentError {
+            throw RemoteTurnRouteFailure.notSent(error)
         } catch let error as AxolotyError {
             throw RemoteTurnRouteFailure.transport(error)
         }
@@ -345,6 +347,15 @@ final class RemoteTurnRouter {
                 retryable: decoded?.retryable ?? false,
                 statusCode: decoded?.statusCode ?? remote.code
             )
+        case let .notSent(error):
+            return .terminal(
+                timelineID: request.timelineID,
+                clientTurnID: clientTurnID,
+                code: "callNotSent",
+                detail: "The Turn was not sent to its owner.",
+                retryable: error.retryable,
+                statusCode: error.retryable ? 503 : 400
+            )
         case let .transport(error):
             if case let .runtime(code, _) = error {
                 switch code {
@@ -395,6 +406,7 @@ final class RemoteTurnRouter {
 
 private enum RemoteTurnRouteFailure: Error {
     case remote(RemoteCallFailure)
+    case notSent(RequestNotSentError)
     case transport(AxolotyError)
     case providerMismatch
     case invalidResponse

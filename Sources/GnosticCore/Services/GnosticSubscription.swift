@@ -230,6 +230,9 @@ public final class GnosticSubscription {
                         response, startedAt: advertisementSnapshot, trackZenohPresence: usesZenoh
                     )
                 }
+                // A refused Discover ends its stream at once. Advertisements
+                // can still arrive, so the window stays open.
+                try? await Task.sleep(for: remaining)
             }
             group.addTask {
                 try? await Task.sleep(for: remaining)
@@ -263,6 +266,7 @@ public final class GnosticSubscription {
                     )
                     if case .ambiguous = await catalog.workspaceAttachmentStatus(id: workspaceID) { return }
                 }
+                try? await Task.sleep(for: remaining)
             }
             group.addTask {
                 try? await Task.sleep(for: remaining)

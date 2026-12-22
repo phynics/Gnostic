@@ -877,30 +877,53 @@ public final class CommunicationManager {
     }
 
     func publishDiscover(_ event: DiscoverEvent, timeoutMS: UInt32?) async -> AsyncStream<ResponseEventSnapshot> {
-        let id = UUID(); let responseStream = subscribeResponse(correlationID: id.uuidString.lowercased())
-        if let payload = try? codec.encode(Data(event.payload), family: .discover) {
-            _ = await runtime.request(.discover(correlationID: uuid16(id), payload: payload, timeoutMS: timeoutMS))
-        }
-        return responseStream
+        guard let payload = try? codec.encode(Data(event.payload), family: .discover) else { return .init { $0.finish() } }
+        let id = UUID()
+        return await openResponses(
+            to: .discover(correlationID: uuid16(id), payload: payload, timeoutMS: timeoutMS), correlationID: id
+        )
     }
 
     public func publishQuery(_ event: QueryEvent, timeout: Duration = .seconds(5)) async -> AsyncStream<ResponseEventSnapshot> {
-        let id = UUID(); let responseStream = subscribeResponse(correlationID: id.uuidString.lowercased())
-        let timeoutMS = UInt32(max(1, timeout.components.seconds * 1000 + Int64(timeout.components.attoseconds / 1_000_000_000_000_000)))
-        if let payload = try? codec.encode(Data(event.payload), family: .query) {
-            _ = await runtime.request(.query(correlationID: uuid16(id), payload: payload, timeoutMS: timeoutMS))
-        }
-        return responseStream
+        guard let payload = try? codec.encode(Data(event.payload), family: .query) else { return .init { $0.finish() } }
+        let id = UUID()
+        return await openResponses(
+            to: .query(correlationID: uuid16(id), payload: payload, timeoutMS: Self.milliseconds(timeout)), correlationID: id
+        )
     }
 
+    /// Sends a Discover or Query. Its stream gives the request's slot back
+    /// when the reader stops, and has already ended if Axoloty refused it.
+    private func openResponses(
+        to request: RuntimeRequest, correlationID id: UUID
+    ) async -> AsyncStream<ResponseEventSnapshot> {
+        let responses = subscribeResponse(correlationID: id) { [runtime] in
+            await runtime.cancel(correlationID: uuid16(id))
+        }
+        let receipt = await runtime.request(request)
+        guard receipt == .accepted else {
+            ServeLogging.warn("request not sent: \(receipt)", component: "transport")
+            return .init { $0.finish() }
+        }
+        return responses
+    }
+
+    /// Sends one Call and waits for its answer.
+    ///
+    /// Axoloty refuses a Call while the connection recovers or its request
+    /// table is full. Nothing was sent then, so the Call is offered again
+    /// until `timeout`.
+    ///
+    /// - Throws: ``RequestNotSentError`` when no peer has seen the Call,
+    ///   ``RemoteCallFailure`` when the peer reports an error, and an
+    ///   `AxolotyError` when no answer arrives in time.
     public func call(operation: String, parameters: String? = nil, context: ObjectFilter? = nil, timeout: Duration) async throws -> UnaryCallResult {
-        let id = UUID(); let stream = subscribeResponse(correlationID: id.uuidString.lowercased())
         var payload: [String: Any] = [:]
         if let parameters { payload["parameters"] = try JSONSerialization.jsonObject(with: Data(parameters.utf8)) }
         if let context { payload["filter"] = try filterObject(context) }
-        let timeoutMS = UInt32(max(1, timeout.components.seconds * 1000 + Int64(timeout.components.attoseconds / 1_000_000_000_000_000)))
-        _ = await runtime.request(.call(correlationID: uuid16(id), operation: operation, payload: try codec.encode(payload, family: .call), timeoutMS: timeoutMS))
-        let response = try await firstResponse(from: stream, timeout: timeout)
+        let response = try await exchange(
+            operation: operation, payload: try codec.encode(payload, family: .call), timeout: timeout
+        )
         guard let envelope = response.decodePayload(ReturnEnvelope.self) else {
             return UnaryCallResult(result: response.payload, executionInfo: nil, sourceId: response.sourceId)
         }
@@ -908,6 +931,57 @@ public final class CommunicationManager {
             return UnaryCallResult(result: envelope.result ?? "null", executionInfo: envelope.executionInfo, sourceId: response.sourceId)
         }
         throw RemoteCallFailure(code: error.code, message: error.message)
+    }
+
+    private func exchange(operation: String, payload: [UInt8], timeout: Duration) async throws -> ResponseEventSnapshot {
+        let id = UUID()
+        let responses = subscribeResponse(correlationID: id)
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while true {
+            // Checked before every offer, so a Call whose caller has given up
+            // isn't offered again.
+            try Task.checkCancellation()
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else {
+                ServeLogging.warn("Call \(operation) not sent before its deadline", component: "transport")
+                throw RequestNotSentError(retryable: true)
+            }
+            guard isStarted else { throw RequestNotSentError(retryable: true) }
+            // Axoloty refuses every Call while the connection recovers. On MQTT
+            // nothing reads its diagnostics until recovery ends, so refusals
+            // would fill them. Zenoh recovers on its own and leaves this false.
+            if !recoveryActive {
+                let receipt = await runtime.request(.call(
+                    correlationID: uuid16(id), operation: operation, payload: payload, timeoutMS: Self.milliseconds(remaining)
+                ))
+                if receipt == .accepted { break }
+                let refusal = RequestRefusal(receipt)
+                guard refusal == .transient else {
+                    ServeLogging.warn("Call \(operation) not sent: \(receipt)", component: "transport")
+                    throw RequestNotSentError(retryable: refusal != .invalid)
+                }
+            }
+            try await Task.sleep(for: min(remaining, Self.refusedCallInterval))
+        }
+        // Axoloty holds the slot until it is cancelled, answered or not.
+        do {
+            let response = try await firstResponse(from: responses, timeout: ContinuousClock.now.duration(to: deadline))
+            await runtime.cancel(correlationID: uuid16(id))
+            return response
+        } catch {
+            await runtime.cancel(correlationID: uuid16(id))
+            throw error
+        }
+    }
+
+    /// Axoloty's request counters, so a test can wait for a full table or a refusal.
+    func runtimeDiagnosticsForTesting() async -> RuntimeDiagnostics { await runtime.diagnosticsSnapshot() }
+
+    private static let refusedCallInterval: Duration = .milliseconds(100)
+
+    private static func milliseconds(_ duration: Duration) -> UInt32 {
+        let (seconds, attoseconds) = duration.components
+        return UInt32(clamping: max(1, seconds * 1_000 + attoseconds / 1_000_000_000_000_000))
     }
 
     public func publishAdvertise(_ event: AdvertiseEvent) {
@@ -1132,10 +1206,17 @@ public final class CommunicationManager {
         return pair.stream
     }
 
-    private func subscribeResponse(correlationID: String) -> AsyncStream<ResponseEventSnapshot> {
+    private func subscribeResponse(
+        correlationID: UUID, onEnd release: (@Sendable () async -> Void)? = nil
+    ) -> AsyncStream<ResponseEventSnapshot> {
         let pair = AsyncStream<ResponseEventSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(64)); let id = UUID()
-        responseContinuations[id] = (correlationID, pair.continuation)
-        pair.continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.responseContinuations[id] = nil } }
+        responseContinuations[id] = (correlationID.uuidString.lowercased(), pair.continuation)
+        pair.continuation.onTermination = { [weak self] _ in
+            Task { @MainActor in
+                self?.responseContinuations[id] = nil
+                await release?()
+            }
+        }
         return pair.stream
     }
 
@@ -1264,6 +1345,40 @@ public final class CommunicationManager {
 
 public struct UnaryCallResult: Equatable, Sendable { public let result: String; public let executionInfo: String?; public let sourceId: String? }
 public struct RemoteCallFailure: Error, Equatable, Sendable { public let code: Int; public let message: String; public init(code: Int, message: String) { self.code = code; self.message = message } }
+
+/// Axoloty refused a request before sending it, so no peer has seen it.
+public struct RequestNotSentError: Error, Equatable, LocalizedError, Sendable {
+    /// Whether the same request can succeed later. A full request table or a
+    /// lost connection can recover; an invalid request can't.
+    public let retryable: Bool
+    public init(retryable: Bool) { self.retryable = retryable }
+
+    public var errorDescription: String? {
+        retryable
+            ? "The request was not sent, so it did not run. Try again."
+            : "The request was not sent because it is not valid."
+    }
+}
+
+/// What a refused request can expect from another try.
+private enum RequestRefusal {
+    /// A full table or a recovering connection can clear within the deadline.
+    case transient
+    /// This connection has stopped, or never started.
+    case disconnected
+    /// The request itself is not valid.
+    case invalid
+
+    init(_ receipt: RuntimeReceipt) {
+        self = switch receipt {
+        case .rejected(.capacityExceeded), .rejected(.staleTransport),
+             .rejected(.notRunning(.starting)), .rejected(.notRunning(.reconnecting)): .transient
+        case .rejected(.notRunning): .disconnected
+        default: .invalid
+        }
+    }
+}
+
 private struct ReturnEnvelope: Decodable {
     let result: String?
     let executionInfo: String?

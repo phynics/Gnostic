@@ -27,6 +27,12 @@ const server = net.createServer(socket => {
 });
 server.listen(0, '127.0.0.1', () => fs.writeFileSync(path.join(dir, 'port'), String(server.address().port)));
 setInterval(() => {
+  // Cut every connection once, but keep accepting new ones.
+  const drop = path.join(dir, 'drop');
+  if (fs.existsSync(drop)) {
+    fs.unlinkSync(drop);
+    for (const socket of sockets) socket.destroy();
+  }
   if (!blackhole && fs.existsSync(path.join(dir, 'blackhole'))) {
     blackhole = true;
     for (const socket of sockets) socket.destroy();
