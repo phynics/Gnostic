@@ -80,8 +80,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var activeSessionIDs: Set<UUID> = []
     /// Timelines whose Session accepted no prompt yet, so it holds no context. The journal keeps the same fact.
     private var unusedSessionTimelineIDs: Set<UUID> = []
-    /// Timelines whose old Session a Project change is retiring.
-    private var changingProjectTimelineIDs: Set<UUID> = []
+    /// The operation that opens, replaces or retires a Timeline's Session. See ``withSessionSetup(of:_:)``.
+    private var sessionSetups: [UUID: Task<Void, Never>] = [:]
     private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
     private var recoveredCollision: AscendantBackendError?
@@ -460,6 +460,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// the next operation. The Timeline ID and its Gnostic history do not
     /// change. The new Session makes no model-context continuity claim.
     ///
+    /// The change waits for a Session setup of this Timeline that is running.
+    /// A Turn that arrives during the change waits for it.
+    ///
     /// - Parameters:
     ///   - project: The new Project; `nil` selects a fresh scratch Project.
     ///   - timelineID: The Timeline whose Project changes.
@@ -469,12 +472,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard timelineRegistry.contains(id: timelineID) else {
             throw AscendantBackendError.timelineNotFound(timelineID)
         }
-        guard activeTurns[timelineID] == nil else {
-            throw AscendantBackendError.terminal(.init(
-                code: "projectChangeDuringActiveTurn",
-                message: "The Project cannot change while a Turn is active."
-            ))
-        }
         let nextProject = project ?? .scratch
         do {
             try nextProject.validate()
@@ -483,15 +480,23 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             throw AscendantBackendError.invalidConfiguration(error.localizedDescription)
         }
 
-        // No Turn starts on the old Session while it is being retired.
-        guard changingProjectTimelineIDs.insert(timelineID).inserted else {
-            throw AscendantBackendError.terminal(.init(
-                code: "projectChangeInProgress",
-                message: "Another Project change of this Timeline is in progress."
-            ))
+        try await withSessionSetup(of: timelineID) { [self] in
+            guard timelineRegistry.contains(id: timelineID) else {
+                throw AscendantBackendError.timelineNotFound(timelineID)
+            }
+            guard activeTurns[timelineID] == nil else {
+                throw AscendantBackendError.terminal(.init(
+                    code: "projectChangeDuringActiveTurn",
+                    message: "The Project cannot change while a Turn is active."
+                ))
+            }
+            guard projects[timelineID] != nextProject else { return }
+            try await replaceProject(of: timelineID, with: nextProject)
         }
-        defer { changingProjectTimelineIDs.remove(timelineID) }
-        guard projects[timelineID] != nextProject else { return }
+    }
+
+    /// Retires the Session of a Timeline and stores its new Project. Runs inside its Session setup.
+    private func replaceProject(of timelineID: UUID, with nextProject: Project) async throws {
         try await timelineJournalRecorder?.appendProjectChange(timelineID: timelineID, project: nextProject)
         let oldCWD = sessionCwds[timelineID]
         let oldKind = sessionProjectKinds[timelineID]
@@ -512,6 +517,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionStartedAt.removeValue(forKey: timelineID)
         activeSessionIDs.remove(timelineID)
         unusedSessionTimelineIDs.remove(timelineID)
+        sessionStates.removeValue(forKey: timelineID)
         if oldSessionClosed, let oldCWD, oldKind == .scratch {
             try? projectResolver.discard(.init(
                 kind: .scratch,
@@ -603,37 +609,27 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             let connection = try await requireConnection()
             guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
-            let project = projects[request.timelineID]
-            // Cancelling this Turn does not cancel the Session setup. A lost answer
-            // to `session/new`, `session/resume` or `session/close` would leave the
-            // Session's state unknown, and an ambiguous Session blocks the Timeline.
-            // The protocol timeout bounds the wait, and the Turn ends before its prompt.
-            let sessionID = try await Task {
-                try await requireSession(for: request.timelineID, connection: connection)
-            }.value
-            guard !isShuttingDown else {
-                throw AscendantBackendError.lifecycleUnusable(.init(
-                    code: "acpBackendShuttingDown",
-                    message: "The ACP backend is shutting down."
-                ))
+            // Nothing can replace the Session between its setup and the Turn, because
+            // the Turn becomes active inside the setup.
+            let activeTurn = try await withSessionSetup(of: request.timelineID) { [self] in
+                guard activeTurns[request.timelineID] == nil else {
+                    throw AscendantBackendError.terminal(.init(
+                        code: "acpTurnAlreadyActive",
+                        message: "An ACP Turn is already active for this Timeline."
+                    ))
+                }
+                let sessionID = try await requireSession(for: request.timelineID, connection: connection)
+                guard !isShuttingDown else {
+                    throw AscendantBackendError.lifecycleUnusable(.init(
+                        code: "acpBackendShuttingDown",
+                        message: "The ACP backend is shutting down."
+                    ))
+                }
+                let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
+                activeTurns[request.timelineID] = activeTurn
+                return activeTurn
             }
-            guard activeTurns[request.timelineID] == nil else {
-                throw AscendantBackendError.terminal(.init(
-                    code: "acpTurnAlreadyActive",
-                    message: "An ACP Turn is already active for this Timeline."
-                ))
-            }
-            // Until the Turn is active, a Project change can take the Session away or
-            // leave a new one in the old Project. The next Turn replaces that one.
-            guard sessionIDs[request.timelineID] == sessionID, projects[request.timelineID] == project,
-                  !changingProjectTimelineIDs.contains(request.timelineID) else {
-                throw AscendantBackendError.terminal(.init(
-                    code: "acpSessionReplaced",
-                    message: "The Session of this Timeline changed before the Turn started. Gnostic sent no prompt."
-                ))
-            }
-            let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
-            activeTurns[request.timelineID] = activeTurn
+            let sessionID = activeTurn.sessionID
             defer {
                 activeTurn.isCancelled = true
                 activeTurn.isFinished = true
@@ -1122,6 +1118,28 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
+    /// Runs an operation that opens, replaces or retires the Session of a
+    /// Timeline, after the one that runs already. Two at the same time could
+    /// replace a Session that received a prompt (#851).
+    ///
+    /// Cancelling the caller does not cancel the operation. A lost answer to
+    /// `session/new`, `session/resume` or `session/close` would leave the state of
+    /// the Session unknown, and an ambiguous Session blocks the Timeline. The
+    /// protocol timeout bounds the wait.
+    private func withSessionSetup<Value: Sendable>(
+        of timelineID: UUID, _ operation: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value {
+        while let running = sessionSetups[timelineID] { await running.value }
+        let setup = Task {
+            // Before a waiting operation continues, so that it finds no entry.
+            defer { sessionSetups.removeValue(forKey: timelineID) }
+            return try await operation()
+        }
+        sessionSetups[timelineID] = Task { _ = await setup.result }
+        return try await setup.value
+    }
+
+    /// Returns the Session to prompt. Runs inside the Timeline's Session setup.
     private func requireSession(for timelineID: UUID, connection: ACPProtocolLayer) async throws -> String {
         let project = projects[timelineID] ?? .scratch
         let desired = try resolvedProject(for: timelineID, project: project)
@@ -1778,10 +1796,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 continue
             }
             if project.kind == .local, clientTimelineIDs.contains(id) { continue }
-            if sessionIDs[id] != nil {
-                try? await closeAndRetireSession(for: id, using: connection)
+            // A Turn or a Project change takes care of this Session, and an attach
+            // on another Timeline must not wait for it.
+            if sessionSetups[id] != nil || activeTurns[id] != nil { continue }
+            try await withSessionSetup(of: id) { [self] in
+                if sessionIDs[id] != nil {
+                    try? await closeAndRetireSession(for: id, using: connection)
+                }
+                _ = try await createSession(for: id, project: resolved, using: connection)
             }
-            _ = try await createSession(for: id, project: resolved, using: connection)
         }
     }
 
