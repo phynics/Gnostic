@@ -2572,7 +2572,7 @@ struct ACPAscendantBackendTests {
 
         #expect(result == "final second")
         // The live stream only appends, so it holds the draft too (D43 on #551).
-        #expect(await sink.updates.compactMap(\.text).prefix(3) == ["draft", " second", "final"])
+        #expect(await sink.updates.compactMap(\.text) == ["draft", " second", "final"])
         await backend.shutdown()
     }
 
