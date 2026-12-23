@@ -45,8 +45,25 @@ struct ConsumerCallChannelTests {
         ))
         let failure = RemoteCallFailure(code: 500, message: String(decoding: body, as: UTF8.self))
 
-        #expect(TurnChannel.remoteFailure(failure) == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true))
-        #expect(WorkspaceChannel.remoteFailure(failure) == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true))
+        #expect(TurnChannel.remoteFailure(failure) == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true, message: "conflict"))
+        let workspace = WorkspaceChannel.remoteFailure(failure)
+        #expect(workspace == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true, message: "conflict"))
+        #expect(workspace.errorDescription == "The serve rejected the operation: conflict (turnConflict, status 409).")
+    }
+
+    @Test("the message of a serve is one bounded line")
+    func protocolFailureMessageIsBounded() throws {
+        let body = try JSONEncoder().encode(GnosticProtocolFailure(
+            reasonCode: "x", message: "one\n\u{1B}[31mtwo" + String(repeating: "a", count: 5_000), statusCode: 400, retryable: false
+        ))
+        guard case let .callFailed(_, _, _, message?) = TurnChannel.remoteFailure(
+            RemoteCallFailure(code: 400, message: String(decoding: body, as: UTF8.self))
+        ) else {
+            Issue.record("The message is missing.")
+            return
+        }
+        #expect(message.hasPrefix("one  [31mtwo"))
+        #expect(message.count == 1_024)
     }
 
     @Test("a remote failure without a protocol body keeps its transport status")

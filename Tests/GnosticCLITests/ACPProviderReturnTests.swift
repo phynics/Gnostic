@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+@testable import GnosticACPFrontend
+import GnosticProtocol
+import Testing
+
+@Suite("gnostic acp after a short outage")
+struct ACPProviderReturnTests {
+    @Test("a provider that advertises again is online again")
+    @MainActor
+    func returnedProviderIsOnline() throws {
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: "provider-return", transport: .mqtt)
+        client.apply(.providerEvicted("NODE-A"))
+        client.apply(.providerEvicted("node-b"))
+        #expect(client.evictedProviderIDs == ["node-a", "node-b"])
+        client.apply(.advertised(NetworkCatalogEntry(
+            objectID: UUID(), objectType: GnosticObjectType.runtimeInstance, protocolMajor: GnosticProtocol.currentMajor,
+            providerID: "node-a", name: "Runtime", knownProperties: [:], dynamicProperties: [:], workspace: nil
+        )))
+        #expect(client.evictedProviderIDs == ["node-b"])
+    }
+
+    @Test("a Timeline is absent only when the Node that owns it is visible")
+    func absenceNeedsTheOwningNode() {
+        let timeline = UUID(), owner = UUID(), other = UUID()
+        let otherOnly = TimelinePresenceSnapshot(providersByTimeline: [:], nodeIDs: [other])
+        #expect(otherOnly.presence(of: timeline, ownedBy: owner) == .indeterminate)
+        #expect(otherOnly.presence(of: timeline, ownedBy: nil) == .indeterminate)
+        let both = TimelinePresenceSnapshot(providersByTimeline: [:], nodeIDs: [other, owner])
+        #expect(both.presence(of: timeline, ownedBy: owner) == .absent)
+        let listed = TimelinePresenceSnapshot(providersByTimeline: [timeline: ["a"]], nodeIDs: [])
+        #expect(listed.presence(of: timeline, ownedBy: owner) == .present(providerID: "a"))
+    }
+}

@@ -47,7 +47,7 @@ public final class GnosticTurnClient {
     private let resolver: CatalogTargetResolver
     private let channel: GnosticCallChannel<GnosticTurnClientError>
     private let timeout: Duration
-    private let promptTimeout: Duration
+    let promptTimeout: Duration
 
     init(
         manager: CommunicationManager,

@@ -18,6 +18,7 @@ final class RemoteTurnRouter {
     private let subscription: GnosticSubscription
     private let localProviderID: String
     private let timeout: Duration
+    private let turnTimeout: Duration
     private let isRunning: @MainActor () -> Bool
     private var closed = false
     private var turns: [UUID: Task<TurnResult, Error>] = [:]
@@ -40,18 +41,24 @@ final class RemoteTurnRouter {
     }
     private var relays: [Key: Relay] = [:]
 
+    /// The owner ends a Turn at its own limit, and the caller waits longer than
+    /// this, so each side reports the failure of the side behind it.
+    static let defaultTurnTimeout: Duration = GnosticWirePayload.maximumTurnDuration + .seconds(30)
+
     init(
         communication: CommunicationManager,
         catalog: NetworkCatalog,
         subscription: GnosticSubscription,
         isRunning: @escaping @MainActor () -> Bool,
-        timeout: Duration = .seconds(60)
+        timeout: Duration = .seconds(60),
+        turnTimeout: Duration = RemoteTurnRouter.defaultTurnTimeout
     ) {
         self.communication = communication
         self.catalog = catalog
         self.subscription = subscription
         localProviderID = communication.identity.objectId.string
         self.timeout = timeout
+        self.turnTimeout = turnTimeout
         self.isRunning = isRunning
     }
 
@@ -134,6 +141,7 @@ final class RemoteTurnRouter {
                     operation: AscendantTurnProvider.turnOperation,
                     request: request,
                     context: "turn request",
+                    timeout: self.turnTimeout,
                     returning: TurnResult.self
                 )
             }

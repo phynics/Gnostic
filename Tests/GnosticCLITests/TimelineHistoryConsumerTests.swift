@@ -238,12 +238,8 @@ struct TimelineHistoryConsumerTests {
             try await node.withSession { session in
                 let client = try session.timelineClient(timeout: .seconds(5))
                 let provider = try #require(await session.networkObjects().first { $0.objectID == node.timelineID }?.providerID)
-                await #expect(throws: GnosticTimelineClientError.callFailed(
-                    reasonCode: "missingTimeline", statusCode: 404, retryable: false
-                )) { try await client.history(timelineID: unknown, providerID: provider) }
-                await #expect(throws: GnosticTimelineClientError.callFailed(
-                    reasonCode: "historyCursorInvalid", statusCode: 410, retryable: false
-                )) { try await client.history(timelineID: node.timelineID, from: .after(cursor: "stale")) }
+                await expectRefusal("missingTimeline", 404) { try await client.history(timelineID: unknown, providerID: provider) }
+                await expectRefusal("historyCursorInvalid", 410) { try await client.history(timelineID: node.timelineID, from: .after(cursor: "stale")) }
             }
             let journals = node.scratch.appendingPathComponent("timeline-journals")
             let files = try #require(FileManager.default.enumerator(atPath: journals.path)).compactMap { $0 as? String }
@@ -252,9 +248,7 @@ struct TimelineHistoryConsumerTests {
             await node.stop()
             try await node.start(withJournal: false)
             try await node.withSession { session in
-                _ = await #expect(throws: GnosticTimelineClientError.callFailed(
-                    reasonCode: "timelineHistoryUnavailable", statusCode: 501, retryable: false
-                )) { try await session.timelineClient(timeout: .seconds(5)).history(timelineID: node.timelineID) }
+                await expectRefusal("timelineHistoryUnavailable", 501) { try await session.timelineClient(timeout: .seconds(5)).history(timelineID: node.timelineID) }
             }
         }
     }

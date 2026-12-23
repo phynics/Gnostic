@@ -155,7 +155,8 @@ public final class GnosticConsumerSession {
     private var connectionMonitor: Task<Void, Never>?
 
     /// Whether the transport has gone offline since ``start()`` brought it
-    /// online. A session never reconnects, so once set this stays `true`.
+    /// online. The transport reconnects on its own, but messages from the time
+    /// in between can be missing, so once set this stays `true`.
     public private(set) var hasLostConnection = false
 
     /// Creates a session bound to a broker namespace.
@@ -348,8 +349,9 @@ public final class GnosticConsumerSession {
     ///
     /// - Parameters:
     ///   - timeout: The bounded window for replay and provider discovery.
-    ///   - promptTimeout: The bounded window for a Turn call. Defaults to
-    ///     `timeout`.
+    ///   - promptTimeout: The bounded window for a whole Turn. By default the
+    ///     client waits a little longer than a Node lets a Turn run, one hour,
+    ///     so it gets the Node's answer.
     /// - Returns: A turn client bound to this session's transport.
     /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
     ///   not running.
@@ -363,7 +365,7 @@ public final class GnosticConsumerSession {
             catalog: catalog,
             subscription: subscription,
             timeout: timeout,
-            promptTimeout: promptTimeout ?? timeout
+            promptTimeout: promptTimeout ?? GnosticWirePayload.defaultTurnCallTimeout
         )
     }
 

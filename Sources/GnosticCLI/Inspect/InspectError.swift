@@ -59,8 +59,9 @@ extension InspectError {
         case let .timelineUnavailable(id): self = .timelineUnavailable(id)
         case let .timelineAmbiguous(id): self = .diagnosticsAmbiguous(id.uuidString.lowercased())
         case .providerMismatch: self = .diagnosticsUnavailable("the provider does not own the requested target")
-        case let .callFailed(reasonCode, statusCode, retryable):
-            self = .diagnosticsUnavailable("\(reasonCode) (status \(statusCode), retryable=\(retryable))")
+        case let .callFailed(reasonCode, statusCode, retryable, message):
+            let detail = message.map { ": \($0)" } ?? ""
+            self = .diagnosticsUnavailable("\(reasonCode) (status \(statusCode), retryable=\(retryable))\(detail)")
         }
     }
 }

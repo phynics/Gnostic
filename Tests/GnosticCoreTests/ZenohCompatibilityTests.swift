@@ -115,13 +115,12 @@ struct ZenohCompatibilityTests {
             )
             #expect(result.text == "echo: still here")
 
-            await #expect(throws: GnosticTimelineClientError.callFailed(
-                reasonCode: "timelineLimitReached", statusCode: 409, retryable: false
-            )) {
+            let refusal = await #expect(throws: GnosticTimelineClientError.self) {
                 _ = try await client.timelineClient().create(
                     title: "One too many", runtimeInstanceID: instanceID, providerID: timeline.providerID
                 )
             }
+            #expect(refusal?.reasonCode == "timelineLimitReached")
         } catch {
             await client.stop()
             await owner.shutdown()

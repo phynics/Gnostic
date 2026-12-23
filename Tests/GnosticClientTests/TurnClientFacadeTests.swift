@@ -440,7 +440,10 @@ struct TurnClientFacadeTests {
                 )
                 Issue.record("a converged Turn conflict did not throw")
             } catch let error as GnosticTurnClientError {
-                #expect(error == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: false))
+                #expect(error == .callFailed(
+                    reasonCode: "turnConflict", statusCode: 409, retryable: false,
+                    message: "clientTurnID was already used with different content"
+                ))
                 #expect(error.reasonCode == "turnConflict")
             }
         }

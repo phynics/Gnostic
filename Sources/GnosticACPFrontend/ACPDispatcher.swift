@@ -204,7 +204,7 @@ final class ACPDispatcher: Sendable {
         // stays open: provider liveness is the separate problem in #249.
         if !unresolved.isEmpty {
             let presence = await client.timelinePresenceSnapshot()
-            for record in unresolved where presence.presence(of: record.timelineID) == .absent {
+            for record in unresolved where presence.presence(of: record.timelineID, ownedBy: record.nodeID) == .absent {
                 _ = try? await registry.markEnded(id: record.id)
             }
         }
@@ -215,7 +215,10 @@ final class ACPDispatcher: Sendable {
         let input: ACPCloseParameters = try decode(params)
         _ = try await requireSession(id: input.sessionID, cwd: nil)
         activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
-        await activePrompts.removeValue(forKey: input.sessionID)?.close()
+        if let prompt = activePrompts.removeValue(forKey: input.sessionID) {
+            forwardCancellation(of: prompt)
+            await prompt.close()
+        }
         _ = try await registry.close(id: input.sessionID)
         return .dictionary([:])
     }
@@ -226,6 +229,13 @@ final class ACPDispatcher: Sendable {
         guard let prompt = activePrompts[input.sessionID] else { return .dictionary([:]) }
         cancelledSessions.insert(input.sessionID)
         activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
+        forwardCancellation(of: prompt)
+        await prompt.cancel()
+        return .dictionary([:])
+    }
+
+    /// Asks the Node to cancel the Turn. Ending the local wait does not stop it.
+    private func forwardCancellation(of prompt: ActivePrompt) {
         Task { @MainActor [client] in
             do {
                 _ = try await client.cancelTurn(
@@ -239,8 +249,6 @@ final class ACPDispatcher: Sendable {
                 ))
             }
         }
-        await prompt.cancel()
-        return .dictionary([:])
     }
 
     private func prompt(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
@@ -823,7 +831,7 @@ final class ACPDispatcher: Sendable {
     /// passes through untouched.
     private func orphanAwareError(_ error: any Error, for record: ACPSessionRecord) async -> any Error {
         if case RemoteTurnClientError.providerOffline = error { return error }
-        guard await client.timelinePresence(of: record.timelineID) == .absent else { return error }
+        guard await client.timelinePresence(of: record.timelineID, ownedBy: record.nodeID) == .absent else { return error }
         _ = try? await registry.markEnded(id: record.id)
         return RemoteTurnClientError.timelineUnavailable(record.timelineID)
     }

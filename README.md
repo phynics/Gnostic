@@ -224,6 +224,7 @@ CLI executable and never builds the generic Axoloty host objects.
 
 ```swift
 import GnosticClient
+import GnosticProtocol
 
 let session = try GnosticConsumerSession(
     broker: GnosticBrokerSettings(
@@ -294,7 +295,7 @@ connection. It runs a Turn, replays it by client turn ID, streams its updates,
 and answers permission requests.
 
 ```swift
-let turns = try session.turnClient(promptTimeout: .seconds(120))
+let turns = try session.turnClient()
 let result = try await turns.run(
     message: "Summarize the attached workspace.",
     timelineID: timelineID,

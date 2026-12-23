@@ -149,7 +149,7 @@ struct TimelineClientFacadeTests {
             let client = try session.timelineClient(timeout: .seconds(2))
 
             await #expect(throws: GnosticTimelineClientError
-                .callFailed(reasonCode: "timelineConflict", statusCode: 409, retryable: false)) {
+                .callFailed(reasonCode: "timelineConflict", statusCode: 409, retryable: false, message: "The Timeline already exists.")) {
                 _ = try await client.create(title: "Conflict", runtimeInstanceID: fixture.ascendantID)
             }
         }
@@ -171,7 +171,7 @@ struct TimelineClientFacadeTests {
             let client = try session.timelineClient(timeout: .seconds(2))
 
             await #expect(throws: GnosticTimelineClientError
-                .callFailed(reasonCode: "timelineNotFound", statusCode: 404, retryable: false)) {
+                .callFailed(reasonCode: "timelineNotFound", statusCode: 404, retryable: false, message: "The Timeline does not exist.")) {
                 _ = try await client.update(timelineID: fixture.timelineID, title: "Nope")
             }
         }

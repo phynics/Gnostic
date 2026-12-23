@@ -498,7 +498,11 @@ struct TwoNodeMQTTIntegrationTests {
                     Issue.record("The \(label) distinct Turn was queued instead of rejected: \(String(describing: outcome)).")
                     continue
                 }
-                #expect(failure == .callFailed(reasonCode: "timelineBusy", statusCode: 409, retryable: true), "\(label)")
+                guard case let .callFailed(reasonCode, statusCode, retryable, _) = failure else {
+                    Issue.record("The \(label) distinct Turn failed in another way: \(failure)")
+                    continue
+                }
+                #expect(reasonCode == "timelineBusy" && statusCode == 409 && retryable, "\(label)")
             }
             try await Task.sleep(for: .milliseconds(300))
             #expect(busyCollector.received.isEmpty, "A busy rejection published updates for a Turn that was not admitted.")
@@ -579,7 +583,7 @@ struct TwoNodeMQTTIntegrationTests {
                 )
                 Issue.record("The router accepted a Turn for an owner-less Timeline.")
             } catch let error as GnosticTurnClientError {
-                guard case let .callFailed(reasonCode, statusCode, _) = error else {
+                guard case let .callFailed(reasonCode, statusCode, _, _) = error else {
                     Issue.record("Unexpected routed failure: \(error)")
                     await session.stop()
                     await owner.shutdown()

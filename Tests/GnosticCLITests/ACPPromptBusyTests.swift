@@ -82,6 +82,38 @@ struct ACPPromptBusyTests {
     }
 
     @Test(
+        "closing a session cancels its running Turn at the Runtime, and the Timeline is free again",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    @MainActor
+    func closingASessionCancelsItsTurn() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-close-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let started = scratch.appendingPathComponent("started"), cancelled = scratch.appendingPathComponent("cancelled")
+        guard let harness = try await ACPFrontendHarness.start(environment: [
+            "GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": started.path,
+            "GNOSTIC_ACP_FIXTURE_CANCEL_FILE": cancelled.path,
+        ]) else { return }
+        _ = await harness.prompt("[fixture:wait]")
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: started.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let closeID = await harness.send("session/close", #"{"sessionId":"\#(harness.sessionID)"}"#)
+        let closed = try #require(await harness.wire.response(id: closeID, timeout: .seconds(20)))
+        #expect(closed.error == nil)
+        for _ in 0..<500 where promptCount(cancelled) == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(promptCount(cancelled) == 1, "The Runtime never got the cancel.")
+        await harness.tearDown()
+    }
+
+    @Test(
         "the Node rejects a prompt that reaches a busy Timeline through a second connection, and the Runtime sees one prompt",
         .timeLimit(.minutes(2)),
         .enabled(

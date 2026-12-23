@@ -134,10 +134,6 @@ struct ClientProjectChoiceTests {
         await node.tearDown()
     }
 
-    private static func refusal(_ code: String, _ status: Int) -> GnosticTimelineClientError {
-        .callFailed(reasonCode: code, statusCode: status, retryable: false)
-    }
-
     private static func prompt(_ session: GnosticConsumerSession, _ timelineID: UUID, _ id: String) async throws -> TurnResult {
         try await session.turnClient(timeout: .seconds(30)).run(message: "hello", timelineID: timelineID, clientTurnID: id)
     }
@@ -168,10 +164,10 @@ struct ClientProjectChoiceTests {
                 #expect(scratch.project == .scratch)
 
                 let before = await node.runtime?.snapshot().timelineIDs.count
-                await #expect(throws: Self.refusal("projectNotAllowed", 403)) {
+                await expectRefusal("projectNotAllowed", 403) {
                     try await client.create(title: "Outside", runtimeInstanceID: node.runtimeID, project: .local(node.base))
                 }
-                await #expect(throws: Self.refusal("projectInvalid", 400)) {
+                await expectRefusal("projectInvalid", 400) {
                     try await client.create(title: "Bad", runtimeInstanceID: node.runtimeID, project: .local(folder + "/../x"))
                 }
                 #expect(await node.runtime?.snapshot().timelineIDs.count == before, "A refused create left a Timeline.")
@@ -200,10 +196,10 @@ struct ClientProjectChoiceTests {
                 #expect(try await client.projectRoots(runtimeInstanceID: node.runtimeID) == [work])
                 let created = try await client.create(title: "App", runtimeInstanceID: node.runtimeID, project: .local(work + "/app"))
                 #expect(created.project == .local(work + "/app"))
-                await #expect(throws: Self.refusal("projectUnavailable", 409)) {
+                await expectRefusal("projectUnavailable", 409) {
                     try await client.create(title: "Missing", runtimeInstanceID: node.runtimeID, project: .local(work + "/missing"))
                 }
-                await #expect(throws: Self.refusal("projectNotAllowed", 403)) {
+                await expectRefusal("projectNotAllowed", 403) {
                     try await client.create(title: "Default", runtimeInstanceID: node.runtimeID, project: .local(node.defaultFolder + "/app"))
                 }
             }
@@ -212,7 +208,7 @@ struct ClientProjectChoiceTests {
             try await node.withSession { session in
                 let client = try session.timelineClient(timeout: .seconds(5))
                 #expect(try await client.projectRoots(runtimeInstanceID: node.runtimeID).isEmpty)
-                await #expect(throws: Self.refusal("projectNotAllowed", 403)) {
+                await expectRefusal("projectNotAllowed", 403) {
                     try await client.create(title: "App", runtimeInstanceID: node.runtimeID, project: .local(work + "/app"))
                 }
             }

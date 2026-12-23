@@ -72,11 +72,7 @@ struct ACPCommand: AsyncParsableCommand {
             namespace: connection.mqttNamespace,
             transport: connection.effectiveTransport,
             username: connection.mqttUsername,
-            password: connection.mqttPassword,
-            // ACP prompts may wait on an interactive permission decision.
-            // Keep discovery calls bounded while allowing the authoritative
-            // unary turn enough time to survive that interaction.
-            promptTimeout: .seconds(300)
+            password: connection.mqttPassword
         )
         try await ACPServer(
             client: client,
