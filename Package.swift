@@ -3,7 +3,7 @@
 import Foundation
 import PackageDescription
 
-/// Zenoh is the default transport (ADR 0022) and needs the native `zenoh-c`
+/// Zenoh becomes the default transport (ADR 0022) and needs the native `zenoh-c`
 /// SDK. Linux builds include it. Other hosts include it only when
 /// `pkg-config` can find the SDK, so a Mac without it still builds with MQTT.
 /// Pass `--disable-default-traits` to build without Zenoh, or `--traits Zenoh`

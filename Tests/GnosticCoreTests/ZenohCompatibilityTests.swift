@@ -131,6 +131,37 @@ struct ZenohCompatibilityTests {
         await owner.shutdown()
     }
 
+    @Test func aTimelineWaitsForAFreeSlot() async throws {
+        let endpoint = "tcp/127.0.0.1:\(try routerPort())"
+        let namespace = "gnostic-waiting-\(UUID().uuidString.lowercased())"
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let advertised = try await client.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        let limit = CommunicationManager.zenohProjectionCapacity
+        let timelines = (0...limit).map {
+            GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+        }
+        var seen: Set<String> = []
+        let reading = Task { @MainActor in for await event in advertised { seen.insert(event.object.name) } }
+        // One at a time, because Axoloty 1.3.0 loses events in a burst.
+        for timeline in timelines {
+            await owner.readvertiseDiscoverableObjectAndWait(timeline)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(!seen.contains("\(limit)"))
+        await #expect(throws: NodeRuntimeError.self) { try await owner.withProjectionSlot {} }
+
+        await owner.publishDeadvertiseAndWait(timelines[0])
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !seen.contains("\(limit)"), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen.contains("\(limit)"))
+        reading.cancel()
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
     @Test func twoNodesRouteTurnsAndReplayAfterOwnerRestart() async throws {
         let port = try routerPort()
         let namespace = "gnostic-nodes-\(UUID().uuidString.lowercased())"

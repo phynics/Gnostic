@@ -187,13 +187,13 @@ public final class NodeTransport {
                 create: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     let selectedID = try await operations.selectAscendant(requested: request.runtimeInstanceID)
+                    guard let communication = self.communication else { throw NodeRuntimeError.notRunning }
                     // A client can't find a Timeline that is not advertised.
-                    if let communication = self.communication, !(await communication.hasProjectionCapacity) {
-                        throw NodeRuntimeError.timelineLimitReached(await communication.projectionCapacity)
+                    return try await communication.withProjectionSlot {
+                        try await operations.createTimeline(
+                            title: request.title, ascendantID: selectedID, project: request.project
+                        )
                     }
-                    return try await operations.createTimeline(
-                        title: request.title, ascendantID: selectedID, project: request.project
-                    )
                 },
                 list: { [weak self] in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }

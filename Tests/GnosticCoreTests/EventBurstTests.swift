@@ -58,7 +58,19 @@ struct EventBurstTests {
         let registration = try await owner.registerCallHandler(operation: DiagnosticsProvider.nodeOperation) { _ in
             .success(result: #"{"answer":"alive"}"#)
         }
-        defer { registration.cancel() }
+        // A Turn runs all the time and does not stop for a lost connection.
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let gate = Task { for await _ in release.stream {} }
+        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+            started.continuation.yield()
+            await gate.value
+            return .success(result: "{}")
+        }
+        defer { registration.cancel(); turns.cancel(); release.continuation.finish() }
+        let turn = Task { try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(30)) }
+        defer { turn.cancel() }
+        for await _ in started.stream { break }
         let channel = AscendantTurnProvider.updateChannel
         let events = try await owner.observeChannelStream(channelId: channel)
         let advertisements = try await client.observeAdvertiseStream(withObjectType: object.objectType)
@@ -150,6 +162,8 @@ struct EventBurstTests {
     func waitingTurnsDoNotBlockOtherRequests() async throws {
         let namespace = "gnostic-slots-\(UUID().uuidString.lowercased())"
         let owner = try Self.manager("owner", namespace: namespace)
+        // Nothing takes the received events out of the runtime.
+        owner.leavesEventsInRuntimeForTesting = true
         let client = try Self.manager("client", namespace: namespace)
         try await owner.startAndWaitUntilReady()
         try await client.startAndWaitUntilReady()
@@ -175,6 +189,10 @@ struct EventBurstTests {
             if running == waiting.count { break }
         }
 
+        // Each waiting Turn holds one received frame. The others must be enough
+        // for a burst of events that the Node has not read yet.
+        _ = try await Self.sendEvents(36, namespace: namespace)
+
         _ = try await client.call(operation: AscendantTurnProvider.cancelOperation, timeout: .seconds(5))
         do {
             _ = try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(5))
@@ -187,6 +205,67 @@ struct EventBurstTests {
         for call in waiting { _ = try await call.value }
         await client.stopAndWait()
         await owner.stopAndWait()
+    }
+
+    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [false, true])
+    func relayFillsAGap(refused: Bool) async throws {
+        let namespace = "gnostic-relay-\(UUID().uuidString.lowercased())"
+        let timelineID = UUID.makeVersion4(), clientTurnID = "gap"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let node = try Self.manager("router", namespace: namespace)
+        let client = try Self.manager("client", namespace: namespace)
+        for manager in [owner, node, client] { try await manager.startAndWaitUntilReady() }
+        let updates = (1...6).map { TurnUpdate(sequence: $0, kind: "status", text: "\($0)", terminal: $0 == 6) }
+        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+            if refused {
+                return .failure(code: 429, message: GnosticProtocol.failureMessage(
+                    reasonCode: "turnCapacityExceeded", message: "full", statusCode: 429, retryable: true
+                ))
+            }
+            // The live events of 3 and 4 are lost, and the end arrives.
+            for update in updates where ![3, 4].contains(update.sequence) {
+                let event = AscendantTurnUpdateStore.Event(timelineID: timelineID, clientTurnID: clientTurnID, update: update)
+                await owner.publishChannel(try AscendantTurnProvider.updateEvent(event))
+            }
+            return try .encoded(TurnResult(clientTurnID: clientTurnID, text: "done", replayed: false), context: "result")
+        }
+        let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { call in
+            let request = try JSONDecoder().decode(TurnReplayRequest.self, from: Data((call.parameters ?? "").utf8))
+            let rest = updates.filter { $0.sequence > request.afterSequence }
+            return try .encoded(TurnReplay(updates: rest, compacted: false, terminal: true), context: "replay")
+        }
+        defer { turns.cancel(); replays.cancel() }
+
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: node)
+        try await subscription.start()
+        await owner.readvertiseDiscoverableObjectAndWait(
+            GnosticTimelineObject(id: timelineID, title: "Relay", createdAt: .now, updatedAt: .now)
+        )
+        while await catalog.timelineOwnerID(id: timelineID) == nil { try await Task.sleep(for: .milliseconds(20)) }
+        var relayed: [Int] = []
+        let events = try await client.observeChannelStream(channelId: AscendantTurnProvider.updateChannel)
+        let routerID = node.identity.objectId.string
+        let reading = Task { @MainActor in
+            for await event in events where event.sourceId?.lowercased() == routerID.lowercased() {
+                let data = Data((event.privateData ?? "").utf8)
+                relayed.append(try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data).update.sequence)
+            }
+        }
+        let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
+        let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: clientTurnID)
+        if refused {
+            // No Turn ran, so nobody may see an end of it.
+            await #expect(throws: TurnError.self) { _ = try await router.turn(request) }
+        } else {
+            #expect(try await router.turn(request).text == "done")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(relayed == (refused ? [] : [1, 2, 3, 4, 5, 6]))
+        reading.cancel()
+        await router.shutdown()
+        await subscription.stopAndWait()
+        for manager in [client, node, owner] { await manager.stopAndWait() }
     }
 
     private static func blockMainActor(until semaphore: DispatchSemaphore) {

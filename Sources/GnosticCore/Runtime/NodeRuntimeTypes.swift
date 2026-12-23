@@ -39,7 +39,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case let .turnFailed(detail): detail
         case .startInProgress: "The node runtime is already starting."
         case .notRunning: "The node runtime is not running."
-        case let .timelineLimitReached(limit): "The Node cannot offer another Timeline over Zenoh: its Runtime instances, Workspaces and Timelines already use all \(limit) places."
+        case let .timelineLimitReached(limit): "The Node cannot offer another Timeline over Zenoh: its Runtime instances, Workspaces and Timelines already use all \(limit) places, or other participants use the shared ones."
         }
     }
 

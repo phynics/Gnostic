@@ -367,7 +367,8 @@ private actor CompatibilityDispatch {
         for entry in callHandlers.values {
             guard entry.operation == operation && matches(entry.providerID, filter: filter) else { continue }
             do {
-                switch try await entry.handler(snapshot) {
+                let handler = entry.handler
+                switch try await Self.untilCancelled({ try await handler(snapshot) }) {
                 case let .success(result, executionInfo):
                     return .response(try codec.encodeReturn(
                         result: result, executionInfo: executionInfo, maximumBytes: maximumBytes
@@ -380,6 +381,29 @@ private actor CompatibilityDispatch {
             }
         }
         return .noResponse
+    }
+
+    /// Runs `operation`, but returns at once when the caller is cancelled.
+    ///
+    /// Axoloty waits for every handler before a runtime stops. A Turn ignores
+    /// this cancellation and goes on, so waiting for it would keep the Node
+    /// offline until the Turn ends. A retry finds the Turn by its identity.
+    private static func untilCancelled(
+        _ operation: @escaping @Sendable () async throws -> CallHandlerResult
+    ) async throws -> CallHandlerResult {
+        let task = Task { try await operation() }
+        let outcome = AsyncThrowingStream<CallHandlerResult, any Error>.makeStream()
+        let relay = Task {
+            do {
+                outcome.continuation.yield(try await task.value)
+                outcome.continuation.finish()
+            } catch { outcome.continuation.finish(throwing: error) }
+        }
+        defer { relay.cancel() }
+        return try await withTaskCancellationHandler {
+            for try await result in outcome.stream { return result }
+            throw CancellationError()
+        } onCancel: { task.cancel() }
     }
 
     private func matches(_ providerID: String?, filter: String?) -> Bool {
@@ -486,7 +510,7 @@ public final class CommunicationManager {
     private var advertiseContinuations: [UUID: (objectType: String?, continuation: AsyncStream<AdvertiseEventSnapshot>.Continuation)] = [:]
     private var deadvertiseContinuations: [UUID: AsyncStream<DeadvertiseEventSnapshot>.Continuation] = [:]
     private var presenceContinuations: [UUID: AsyncStream<PresenceEvent>.Continuation] = [:]
-    private var presenceOrder = PresenceOrder()
+    private lazy var presenceOrder = PresenceOrder(withdrawsBeforeChange: usesZenoh)
     private var responseContinuations: [UUID: (correlationID: String, continuation: AsyncStream<ResponseEventSnapshot>.Continuation)] = [:]
     private var channelContinuations: [UUID: (channelID: String, continuation: AsyncStream<ChannelEventSnapshot>.Continuation)] = [:]
     private var rawEventContinuations: [UUID: AsyncStream<GnosticRawWireEvent>.Continuation] = [:]
@@ -528,7 +552,17 @@ public final class CommunicationManager {
     private var deferredPresenceIDs: Set<String> = []
     private var presenceCapacityGeneration = 0
     nonisolated static let zenohLeaseMS: UInt32 = 45_000
-    private let zenohProjectionCapacity: Int
+    /// How many objects one participant advertises on Zenoh.
+    ///
+    /// Axoloty keeps one of its 64 outbound frames for each advertised object.
+    /// The other half stays free for replies, calls and events: a reply that
+    /// finds no frame is lost, and its caller waits for the whole deadline.
+    nonisolated static let zenohProjectionCapacity = 32
+    /// How many objects of all participants the runtime can track on Zenoh.
+    private let zenohPresenceTableSize: Int
+    /// Timelines that wait for a free slot, with their newest value.
+    private var waitingTimelines: [String: [UInt8]] = [:]
+    private var reservedProjections = 0
     /// The advertised Timelines. A Runtime instance or Workspace takes the slot
     /// of a Timeline when no slot is free, because no Turn runs without them.
     private var timelineProjectionIDs: Set<String> = []
@@ -608,8 +642,7 @@ public final class CommunicationManager {
                 protocolMaximumTopicBytes: GnosticWirePayload.maximumTopicBytes
             )
         )
-        // The runtime uses one presence slot for its own identity.
-        zenohProjectionCapacity = capacities.protocolMaximumObjects - 1
+        zenohPresenceTableSize = capacities.protocolMaximumObjects
         let transport = try makeTransport()
         let codec = AxolotyPayloadCodec(profile: transport.wireProfile)
         self.codec = codec
@@ -631,11 +664,15 @@ public final class CommunicationManager {
     /// for the whole deadline. A Turn holds its slot until it ends, so Turns
     /// may use only part of the slots: a cancel or a status request always
     /// finds one.
-    nonisolated static let handlerCapacity = 64
+    ///
+    /// Each running request also holds one of the 64 frames that Axoloty
+    /// retains. A frame beyond them ends the runtime, so half of the frames
+    /// stay free for a burst of events.
+    nonisolated static let handlerCapacity = 32
     /// How many Turn requests may wait for their Turn at once.
-    nonisolated static let turnRequestCapacity = 32
+    nonisolated static let turnRequestCapacity = 16
     /// Turn slots beyond ``turnRequestCapacity``, which answer that the Node is busy.
-    nonisolated static let refusedTurnCapacity = 8
+    nonisolated static let refusedTurnCapacity = 4
 
     private static func link(
         transport: any AxolotyRuntimeTransport, identity: RuntimeIdentity, namespace: String,
@@ -748,7 +785,11 @@ public final class CommunicationManager {
                     ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker connection regained")
                 default: break
                 }
-            } else if diagnostic.kind == .transportFailed {
+            } else {
+                // Axoloty drops diagnostics that find their stream full, so the
+                // state decides, and not only a report of the failure.
+                let state = await runtime.state()
+                guard diagnostic.kind == .transportFailed || state == .reconnecting else { continue }
                 await recoverConnection()
                 if await runtimeHasEnded() { return }
             }
@@ -820,7 +861,7 @@ public final class CommunicationManager {
         eventTasks.removeAll()
         relayedEvents.removeAll()
         // The next runtime can count its receipt times from another start.
-        presenceOrder = PresenceOrder()
+        presenceOrder = PresenceOrder(withdrawsBeforeChange: usesZenoh)
     }
 
     private func recoverConnection() async {
@@ -1205,13 +1246,6 @@ public final class CommunicationManager {
     private func stageAdvertisement(_ object: CoatyObject) -> [UInt8]? {
         let id = object.objectId.string
         let isTimeline = object.objectType == GnosticObjectType.timeline
-        if usesZenoh, currentAdvertisements[id] == nil, currentAdvertisements.count >= zenohProjectionCapacity {
-            guard !isTimeline, let displaced = displaceTimelineProjection() else {
-                ServeLogging.warn("Zenoh projection limit (\(zenohProjectionCapacity)) reached for \(id)", component: "transport")
-                return nil
-            }
-            currentAdvertisements[displaced] = nil
-        }
         if isTimeline { timelineProjectionIDs.insert(id) }
         do {
             let raw = try JSONSerialization.jsonObject(with: Data(jsonRaw(object)))
@@ -1222,6 +1256,19 @@ public final class CommunicationManager {
                 envelope["ownerEpoch"] = Int.max
             }
             let payload = try codec.encode(envelope, family: .advertise)
+            if usesZenoh, currentAdvertisements[id] == nil, currentAdvertisements.count >= Self.zenohProjectionCapacity {
+                if isTimeline {
+                    if waitingTimelines.updateValue(payload, forKey: id) == nil {
+                        ServeLogging.warn("Timeline \(id) is not advertised: all \(Self.zenohProjectionCapacity) Zenoh slots of this Node are in use", component: "transport")
+                    }
+                    return nil
+                }
+                guard displaceTimelineProjection() else {
+                    ServeLogging.warn("Zenoh projection limit (\(Self.zenohProjectionCapacity)) reached for \(id)", component: "transport")
+                    return nil
+                }
+            }
+            waitingTimelines[id] = nil
             currentAdvertisements[id] = payload
             return payload
         } catch {
@@ -1232,25 +1279,48 @@ public final class CommunicationManager {
         }
     }
 
-    /// Whether another object can be advertised. Zenoh leases are limited.
-    var hasProjectionCapacity: Bool {
-        !usesZenoh || currentAdvertisements.count < zenohProjectionCapacity
+    /// Runs `create` if another object can be advertised, and keeps the slot
+    /// free for it meanwhile. Zenoh leases are limited.
+    func withProjectionSlot<Value: Sendable>(_ create: @MainActor () async throws -> Value) async throws -> Value {
+        guard usesZenoh else { return try await create() }
+        guard currentAdvertisements.count + reservedProjections < Self.zenohProjectionCapacity else {
+            throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
+        }
+        reservedProjections += 1
+        defer { reservedProjections -= 1 }
+        // Leases of other participants use the same table.
+        guard await runtime.diagnosticsSnapshot().activeObjects < zenohPresenceTableSize else {
+            throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
+        }
+        return try await create()
     }
 
-    /// How many objects this participant can advertise on Zenoh.
-    var projectionCapacity: Int { zenohProjectionCapacity }
-
-    /// Picks a Timeline that gives up its slot, and schedules its withdrawal.
-    private func displaceTimelineProjection() -> String? {
-        let candidates = timelineProjectionIDs.filter { currentAdvertisements[$0] != nil }
-        guard let id = candidates.max() else { return nil }
-        ServeLogging.warn("Timeline \(id) is no longer advertised: a Runtime instance or Workspace needs its Zenoh slot", component: "transport")
+    /// Takes the slot of a Timeline, which then waits for another one.
+    ///
+    /// - Parameter leasedOnly: Only a Timeline that Axoloty holds a lease for
+    ///   frees a place in the table that all participants share.
+    private func displaceTimelineProjection(leasedOnly: Bool = false) -> Bool {
+        let candidates = timelineProjectionIDs.filter {
+            currentAdvertisements[$0] != nil && (!leasedOnly || leasedAdvertisements[$0] != nil)
+        }
+        guard let id = candidates.max() else { return false }
+        ServeLogging.warn("Timeline \(id) is not advertised for now: a Runtime instance or Workspace needs its Zenoh slot", component: "transport")
+        waitingTimelines[id] = currentAdvertisements.removeValue(forKey: id)
         if isRuntimeReady { _ = schedulePresence(for: [id]) }
-        return id
+        return true
+    }
+
+    /// Gives free slots to Timelines that wait for one.
+    private func advertiseWaitingTimelines() -> Set<String> {
+        let free = Self.zenohProjectionCapacity - currentAdvertisements.count - reservedProjections
+        let ids = waitingTimelines.keys.sorted().prefix(max(0, free))
+        for id in ids { currentAdvertisements[id] = waitingTimelines.removeValue(forKey: id) }
+        return Set(ids)
     }
 
     fileprivate func publishDeadvertise(_ object: CoatyObject) {
         timelineProjectionIDs.remove(object.objectId.string)
+        waitingTimelines[object.objectId.string] = nil
         currentAdvertisements[object.objectId.string] = nil
         Task { await dispatch.removeAdvertisedObject(id: object.objectId.string) }
         if codec.profile == .axoloty1CBOR {
@@ -1261,8 +1331,9 @@ public final class CommunicationManager {
         Task { _ = await runtime.publish(.deadvertise(payload)) }
     }
 
-    fileprivate func publishDeadvertiseAndWait(_ object: CoatyObject) async {
+    func publishDeadvertiseAndWait(_ object: CoatyObject) async {
         timelineProjectionIDs.remove(object.objectId.string)
+        waitingTimelines[object.objectId.string] = nil
         currentAdvertisements[object.objectId.string] = nil
         await dispatch.removeAdvertisedObject(id: object.objectId.string)
         if codec.profile == .axoloty1CBOR {
@@ -1395,12 +1466,13 @@ public final class CommunicationManager {
             guard !Task.isCancelled else { return false }
             leasedAdvertisements[id] = nil
             await dispatch.removeAdvertisedObject(id: id)
-            presenceCapacityFreed()
+            // A changed object takes its own slot again.
+            if currentAdvertisements[id] == nil { presenceCapacityFreed() }
         }
         guard isRuntimeReady, currentAdvertisements[id] == desired, !Task.isCancelled,
               let desired, let object = codec.advertisedObject(in: desired) else { return false }
         // A queued withdrawal may still own a slot while a new object waits.
-        guard leasedAdvertisements.count < zenohProjectionCapacity else { return true }
+        guard leasedAdvertisements.count < Self.zenohProjectionCapacity else { return true }
         let receipt = await runtime.advertise(objectID: uuid16(objectID), object: object, leaseMS: Self.zenohLeaseMS)
         guard receipt == .accepted else { return await retryPresence(receipt, rejectedAdvertisementID: id) }
         if !Task.isCancelled {
@@ -1418,12 +1490,9 @@ public final class CommunicationManager {
             guard let id = rejectedAdvertisementID else { return true }
             let generation = presenceCapacityGeneration
             let active = await runtime.diagnosticsSnapshot().activeObjects
-            if active >= zenohProjectionCapacity + 1, generation == presenceCapacityGeneration {
-                if !timelineProjectionIDs.contains(id), let displaced = displaceTimelineProjection() {
-                    // Leases of other participants fill the table too.
-                    currentAdvertisements[displaced] = nil
-                    return true
-                }
+            if active >= zenohPresenceTableSize, generation == presenceCapacityGeneration {
+                // Leases of other participants fill the table too.
+                if !timelineProjectionIDs.contains(id), displaceTimelineProjection(leasedOnly: true) { return true }
                 deferredPresenceIDs.insert(id)
                 ServeLogging.warn("Zenoh presence table is full for projection \(id)", component: "transport")
                 return false
@@ -1437,8 +1506,9 @@ public final class CommunicationManager {
 
     private func presenceCapacityFreed() {
         presenceCapacityGeneration &+= 1
-        guard isRuntimeReady, !deferredPresenceIDs.isEmpty else { return }
-        _ = schedulePresence(for: deferredPresenceIDs)
+        guard isRuntimeReady else { return }
+        let ids = deferredPresenceIDs.union(advertiseWaitingTimelines())
+        if !ids.isEmpty { _ = schedulePresence(for: ids) }
     }
 
     private func emitDeadvertise(_ event: DeadvertiseEventSnapshot) {

@@ -31,10 +31,14 @@ struct PresenceOrder {
     /// An event waits in a stream for much less than this time.
     static let retentionMS: Int32 = 60_000
 
+    private let withdrawsBeforeChange: Bool
     private let pruningThreshold: Int
     private var newest: [Key: Change] = [:]
 
-    init(pruningThreshold: Int = 1_024) {
+    /// - Parameter withdrawsBeforeChange: Whether peers withdraw an object
+    ///   before each change of it, as they do on Zenoh.
+    init(withdrawsBeforeChange: Bool, pruningThreshold: Int = 1_024) {
+        self.withdrawsBeforeChange = withdrawsBeforeChange
         self.pruningThreshold = pruningThreshold
     }
 
@@ -50,8 +54,9 @@ struct PresenceOrder {
 
     /// Returns `false` when a later change of the object was already seen.
     ///
-    /// A change of an object is a withdrawal and then an advertisement. When
-    /// both have the same receipt time, the advertisement is the later one.
+    /// A withdrawal and an advertisement can have the same receipt time. The
+    /// advertisement is the later one if peers withdraw before each change.
+    /// Otherwise a peer withdraws only to remove, so the withdrawal is.
     mutating func admitWithdrawal(of objectID: String, from sourceID: String?, receivedAtMS: UInt32) -> Bool {
         admit(Change(receivedAtMS: receivedAtMS, isAdvertisement: false), objectID, sourceID)
     }
@@ -60,7 +65,8 @@ struct PresenceOrder {
         let key = Key(sourceID: sourceID, objectID: objectID)
         if let last = newest[key] {
             let age = Self.elapsed(from: last.receivedAtMS, to: change.receivedAtMS)
-            if age < 0 || (age == 0 && last.isAdvertisement && !change.isAdvertisement) { return false }
+            let isEarlierHalf = last.isAdvertisement != change.isAdvertisement && change.isAdvertisement != withdrawsBeforeChange
+            if age < 0 || (age == 0 && isEarlierHalf) { return false }
         }
         newest[key] = change
         if newest.count > pruningThreshold {
