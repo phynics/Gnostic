@@ -1,0 +1,214 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Axoloty
+import AxolotyMQTT
+import AxolotyWire
+#if Zenoh && (os(Linux) || os(macOS))
+import AxolotyZenoh
+#endif
+import Foundation
+import Testing
+
+@testable import GnosticCore
+
+/// Axoloty ends a runtime that holds too many received events at one time.
+@Suite("Received events while the main actor is busy", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct EventBurstTests {
+    @Test("a connection survives a burst of events that nobody can read yet", .enabled(if: brokerIsConfigured))
+    func burstDoesNotEndTheConnection() async throws {
+        let namespace = "gnostic-burst-\(UUID().uuidString.lowercased())"
+        let receiver = try Self.manager("receiver", namespace: namespace)
+        let caller = try Self.manager("caller", namespace: namespace)
+        try await receiver.startAndWaitUntilReady()
+        try await caller.startAndWaitUntilReady()
+        let registration = try await receiver.registerCallHandler(operation: DiagnosticsProvider.nodeOperation) { _ in
+            .success(result: #"{"answer":"alive"}"#)
+        }
+        defer { registration.cancel() }
+        _ = try await caller.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(5))
+
+        // The receiver reads its events on the main actor, which this holds
+        // until every event has gone out.
+        let sent = DispatchSemaphore(value: 0)
+        let burst = Task.detached {
+            defer { sent.signal() }
+            return try await Self.sendEvents(200, namespace: namespace)
+        }
+        Self.blockMainActor(until: sent)
+        #expect(try await burst.value == 200)
+
+        let response = try await caller.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(5))
+        #expect(response.result == #"{"answer":"alive"}"#)
+        await caller.stopAndWait()
+        await receiver.stopAndWait()
+    }
+
+    @Test("a connection whose runtime ended starts a new one", .enabled(if: brokerIsConfigured))
+    func endedRuntimeIsReplaced() async throws {
+        let namespace = "gnostic-ended-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let client = try Self.manager("client", namespace: namespace)
+        let object = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "kept")
+        let objectID = object.objectId.string
+        owner.leavesEventsInRuntimeForTesting = true
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        await owner.readvertiseDiscoverableObjectAndWait(object)
+        let registration = try await owner.registerCallHandler(operation: DiagnosticsProvider.nodeOperation) { _ in
+            .success(result: #"{"answer":"alive"}"#)
+        }
+        defer { registration.cancel() }
+        let channel = AscendantTurnProvider.updateChannel
+        let events = try await owner.observeChannelStream(channelId: channel)
+        let advertisements = try await client.observeAdvertiseStream(withObjectType: object.objectType)
+        let states = await owner.observeCommunicationStateStream()
+
+        // Nothing takes these events out of the runtime, so it ends.
+        _ = try await Self.sendEvents(100, namespace: namespace)
+
+        var seen: [CommunicationState] = []
+        for await state in states {
+            seen.append(state)
+            owner.leavesEventsInRuntimeForTesting = false
+            if state == .online { break }
+        }
+        #expect(seen == [.offline, .online])
+        // The handler, the advertised object and the observer all carry over.
+        let response = try await client.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(10))
+        #expect(response.result == #"{"answer":"alive"}"#)
+        var advertised = advertisements.makeAsyncIterator()
+        while let next = await advertised.next(), next.object.objectId != objectID {}
+        client.publishChannel(try .with(object: object, channelId: channel))
+        var received = events.makeAsyncIterator()
+        #expect(await received.next()?.object?.objectId == objectID)
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    @Test("channel events arrive in the order they were published", .enabled(if: brokerIsConfigured))
+    func channelEventsKeepTheirOrder() async throws {
+        let namespace = "gnostic-order-\(UUID().uuidString.lowercased())"
+        let sender = try Self.manager("sender", namespace: namespace)
+        let receiver = try Self.manager("receiver", namespace: namespace)
+        try await sender.startAndWaitUntilReady()
+        try await receiver.startAndWaitUntilReady()
+        let channel = AscendantTurnProvider.updateChannel
+        let events = try await receiver.observeChannelStream(channelId: channel)
+        let count = 60
+        for index in 0..<count {
+            let object = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "\(index)")
+            sender.publishChannel(try .with(object: object, channelId: channel))
+        }
+        var names: [String] = []
+        for await event in events {
+            names.append(event.object?.name ?? "")
+            if names.count == count { break }
+        }
+        #expect(names == (0..<count).map(String.init))
+        await sender.stopAndWait()
+        await receiver.stopAndWait()
+    }
+
+    @Test("waiting Turns leave room for other requests, and one too many is refused", .enabled(if: brokerIsConfigured))
+    func waitingTurnsDoNotBlockOtherRequests() async throws {
+        let namespace = "gnostic-slots-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let client = try Self.manager("client", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let gate = Task { for await _ in release.stream {} }
+        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+            started.continuation.yield()
+            await gate.value
+            return .success(result: "{}")
+        }
+        let cancels = try await owner.registerCallHandler(operation: AscendantTurnProvider.cancelOperation) { _ in
+            .success(result: "{}")
+        }
+        defer { turns.cancel(); cancels.cancel() }
+
+        let waiting = (0..<CommunicationManager.turnRequestCapacity).map { _ in
+            Task { try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(40)) }
+        }
+        var running = 0
+        for await _ in started.stream {
+            running += 1
+            if running == waiting.count { break }
+        }
+
+        _ = try await client.call(operation: AscendantTurnProvider.cancelOperation, timeout: .seconds(5))
+        do {
+            _ = try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(5))
+            Issue.record("A Turn beyond the limit was accepted.")
+        } catch let failure as RemoteCallFailure {
+            #expect(failure.code == 429)
+            #expect(failure.message.contains("turnCapacityExceeded"))
+        }
+        release.continuation.finish()
+        for call in waiting { _ = try await call.value }
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    private static func blockMainActor(until semaphore: DispatchSemaphore) {
+        _ = semaphore.wait(timeout: .now() + 20)
+        // The last events are still on their way to the receiver.
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+
+    /// Publishes from a connection of its own and returns how many were accepted.
+    private nonisolated static func sendEvents(_ count: Int, namespace: String) async throws -> Int {
+        let transport = try transport()
+        let builder = try RuntimeBuilder(
+            identity: RuntimeIdentity(id: UUID16(bytes: UUID().uuid), name: "sender"), namespace: namespace,
+            capacities: RuntimeCapacities()
+        )
+        let runtime = AxolotyRuntime(definition: try builder.finish(), transport: transport)
+        try await runtime.start()
+        let object: [String: Any] = [
+            "objectId": UUID().uuidString.lowercased(), "coreType": "CoatyObject",
+            "objectType": "gnostic.test", "name": "burst",
+        ]
+        let payload = try AxolotyPayloadCodec(profile: transport.wireProfile).encode(["object": object], family: .channel)
+        var accepted = 0
+        for _ in 0..<count {
+            let receipt = await runtime.publish(.channel(identifier: AscendantTurnProvider.updateChannel, payload: payload))
+            if receipt == .accepted { accepted += 1 }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        await runtime.stop()
+        return accepted
+    }
+
+    private nonisolated static var zenohPort: Int? {
+        ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOH_PORT"].flatMap(Int.init)
+    }
+
+    /// The integration test setup names the ACP fixture and starts Mosquitto.
+    private nonisolated static var brokerIsConfigured: Bool {
+        zenohPort != nil || ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil
+    }
+
+    private nonisolated static func transport() throws -> any AxolotyRuntimeTransport {
+        #if Zenoh && (os(Linux) || os(macOS))
+        if let zenohPort { return try ZenohBinding(connectEndpoint: "tcp/127.0.0.1:\(zenohPort)") }
+        #endif
+        return try MQTTBinding(configuration: .init(host: "127.0.0.1", port: 1883))
+    }
+
+    private static func manager(_ name: String, namespace: String) throws -> CommunicationManager {
+        if let zenohPort {
+            return try CommunicationManager(
+                identity: .init(name: name), namespace: namespace, zenohEndpoint: "tcp/127.0.0.1:\(zenohPort)"
+            )
+        }
+        return try CommunicationManager(
+            identity: .init(name: name),
+            communicationOptions: .init(namespace: namespace, mqttClientOptions: .init(host: "127.0.0.1", port: 1883)),
+            commonOptions: nil
+        )
+    }
+}

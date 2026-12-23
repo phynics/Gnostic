@@ -500,20 +500,21 @@ private final class RemoteTurnObservation {
     ) async throws {
         await waitForTerminal()
         var cursor = lastSequence
-        // Fetch retained pages only to recover the owner's terminal identity.
+        // Fetch retained pages to relay the updates that the live events missed.
         // Never invent a success event or replay the prompt.
         while !terminalSeen {
             try Task.checkCancellation()
             let replay = try await recover(cursor)
             if terminalSeen { break }
-            if let update = replay.updates.last(where: { $0.terminal }) {
+            for update in replay.updates.sorted(by: { $0.sequence < $1.sequence }) where update.sequence > lastSequence {
+                lastSequence = update.sequence
                 let event = AscendantTurnUpdateStore.Event(
                     timelineID: timelineID, clientTurnID: clientTurnID, update: update
                 )
                 communication.publishChannel(try AscendantTurnProvider.updateEvent(event))
-                terminalSeen = true
-                break
+                if update.terminal { terminalSeen = true; break }
             }
+            if terminalSeen { break }
             guard let next = replay.nextSequence, next > cursor else {
                 throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: clientTurnID)
             }
