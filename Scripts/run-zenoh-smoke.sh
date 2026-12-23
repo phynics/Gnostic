@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Runs the Zenoh suites, and the integration suites that support both
-# transports, against a real router. FILTER selects other tests.
+# Runs the Zenoh suite against a real router. FILTER selects other tests. The
+# integration suites also support Zenoh, but Axoloty 1.3.0 loses messages in a
+# burst (phynics/axoloty#1255). Add them here with the release that fixes it:
+# EventBurstTests|TwoNodeMQTTIntegrationTests|ACPPromptSizeTests|
+# ACPUpdateTextBoundTests|TimelineHistoryConsumerTests|ClientProjectChoiceTests
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 mkdir -p .testing
@@ -24,6 +27,6 @@ for _ in {1..50}; do
     sleep .1
 done
 ( : > "/dev/tcp/127.0.0.1/$port" )
-FILTER=${FILTER:-'ZenohCompatibilityTests|EventBurstTests|TwoNodeMQTTIntegrationTests|ACPPromptSizeTests|ACPUpdateTextBoundTests|TimelineHistoryConsumerTests|ClientProjectChoiceTests'}
+FILTER=${FILTER:-ZenohCompatibilityTests}
 export FILTER TEST_SETUP=integration
 Scripts/run-focused-tests.sh

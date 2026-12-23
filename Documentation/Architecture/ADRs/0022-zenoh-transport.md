@@ -15,8 +15,8 @@ Axoloty 1.3.0 loses Zenoh messages in a burst. Then
 ## Decision
 
 Gnostic Nodes and consumers choose one Axoloty transport for a session.
-Router-assisted Zenoh with the `axoloty/1` CBOR profile is the default. MQTT with
-the `coaty/3` JSON profile stays supported. Node manifests select the carrier with
+Router-assisted Zenoh with the `axoloty/1` CBOR profile is the default when the
+condition in Status is met. MQTT with the `coaty/3` JSON profile stays supported. Node manifests select the carrier with
 `broker.transport` and use the existing host, port, and namespace fields.
 A manifest without `broker.transport` keeps MQTT, so an existing file does not
 change its meaning. New manifests name the transport.
@@ -29,8 +29,9 @@ the trait has no Zenoh adapter, uses MQTT as its default, and refuses a Zenoh
 manifest. `GnosticConsumerSession` has no default transport: a client program
 names the one that its Nodes use.
 
-Both transports carry the same payload limits. A Turn request, a Turn result and
-a replay page can have up to 524,288 encoded bytes. All other values keep the
+Both transports carry the same payload limits. A Turn request, a replay request
+and a Turn result can have up to 524,288 encoded bytes, and a replay page can hold
+65,536 bytes of updates. All other values keep the
 2,048-byte limit. All participants of a namespace must run the same Gnostic
 version, because an older participant refuses the larger frames.
 
@@ -81,15 +82,18 @@ Axoloty retains for each direction. Only Turn text needs the larger frames.
 - Zenoh has no credentials in Gnostic. The router must be reachable only for
   trusted participants.
 - Axoloty still labels its Zenoh adapter as experimental.
-- A Zenoh participant can advertise at most 63 objects, and leases of other
-  participants use the same table.
+- A Node advertises at most 32 objects on Zenoh. Axoloty keeps one of its 64
+  outbound frames for each of them, and a reply that finds no free frame is
+  lost. Leases of all participants also share one table with 64 slots.
 
 ## Verification
 
-`make zenoh-smoke` runs the Zenoh suites and the two-Node, prompt size, history
-and Project suites against a real router. `make verify` and `make two-node-smoke`
-run the same suites on MQTT. The checks cover discovery, directed calls, channel
+`make zenoh-smoke` runs the Zenoh suite against a real router. The burst, two-Node,
+prompt size, history and Project suites also support Zenoh. Select them with
+`FILTER`. They join the default filter with the Axoloty release that fixes
+axoloty#1255, because they lose messages with 1.3.0. `make verify` and
+`make two-node-smoke` run these suites on MQTT. The checks cover discovery, directed calls, channel
 payloads, updated projections, lease expiry, router recovery, message bursts,
-and durable Timeline replay. The soak and the T4 acceptance run use Zenoh. Run
+and durable Timeline replay. The formal soak and the T4 acceptance run use Zenoh. Run
 the two-Node VM test against the actual OCI image and the managed loopback
 router before a change to the NixOS module.

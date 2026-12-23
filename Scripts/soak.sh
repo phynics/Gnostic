@@ -13,7 +13,8 @@
 # mosquitto.
 #
 # Environment:
-#   SOAK_TRANSPORT              zenoh (default) or mqtt
+#   SOAK_TRANSPORT              zenoh (default) or mqtt. Zenoh needs an Axoloty
+#                               release that fixes phynics/axoloty#1255
 #   SOAK_BROKER_HOST            router or broker host (127.0.0.1)
 #   SOAK_BROKER_PORT            its port. Without it, a Zenoh soak starts its own
 #                               zenohd on a free port, and an MQTT soak uses 1883
