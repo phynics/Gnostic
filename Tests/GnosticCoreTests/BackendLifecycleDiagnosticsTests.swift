@@ -281,7 +281,7 @@ extension BackendLifecycleTests {
         defer { Task { @MainActor in await runtime.shutdown() } }
 
         let session = try GnosticConsumerSession(
-            broker: GnosticBrokerSettings(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: GnosticBrokerSettings(host: "127.0.0.1", port: 1883, namespace: namespace, transport: .mqtt),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(2)
         )

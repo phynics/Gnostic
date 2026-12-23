@@ -53,7 +53,7 @@ struct ClientProjectChoiceTests {
             ]
             if let roots { settings["projectRoots"] = try json(roots) }
             let manifest = NodeManifest(
-                broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+                broker: .test(namespace: namespace),
                 node: .init(id: nodeID),
                 ascendants: [.init(
                     id: runtimeID, name: "Project fixture", defaultTimelineID: configuredTimelineID,
@@ -86,7 +86,7 @@ struct ClientProjectChoiceTests {
         }
 
         func withSession(_ body: (GnosticConsumerSession) async throws -> Void) async throws {
-            let session = try GnosticConsumerSession(broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace))
+            let session = try GnosticConsumerSession(broker: .test(namespace: namespace))
             do {
                 try await session.start()
                 try await session.discover()

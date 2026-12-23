@@ -37,6 +37,7 @@ struct ACPClientMCPTests {
         if omit {
             #expect(dictionary(created?.result)["sessionId"] != nil)
             for response in [created, resumed] {
+                _ = try #require(response, "No reply arrived.")
                 #expect(response?.error == nil)
                 #expect(dictionary(dictionary(response?.result)["_meta"])[key] == .integer(1))
                 let encoded = (try? JSONEncoder().encode(response)).map { String(decoding: $0, as: UTF8.self) } ?? ""

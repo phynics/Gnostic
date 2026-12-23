@@ -31,7 +31,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -58,7 +58,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
             let created = try await client.create(title: "Auto", runtimeInstanceID: fixture.ascendantID)
             #expect(created.title == "Auto")
@@ -76,7 +76,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
             let created = try await client.create(title: "Runtime Timeline", runtimeInstanceID: fixture.ascendantID)
             let renamed = try await client.update(timelineID: fixture.timelineID, title: "Runtime Timeline Renamed")
@@ -98,7 +98,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
 
             let discovered = try await client.status(timelineID: fixture.timelineID)
@@ -122,7 +122,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -144,7 +144,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -166,7 +166,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -188,7 +188,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .milliseconds(300))
 
@@ -209,7 +209,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -230,7 +230,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -248,7 +248,7 @@ struct TimelineClientFacadeTests {
         let namespace = namespaced("missing-ascendant")
         let ascendantID = UUID()
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
             await #expect(throws: GnosticTimelineClientError.runtimeInstanceUnavailable(ascendantID)) {
                 _ = try await client.create(title: "Missing", runtimeInstanceID: ascendantID)
@@ -261,7 +261,7 @@ struct TimelineClientFacadeTests {
         let namespace = namespaced("missing-timeline")
         let timelineID = UUID()
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
             await #expect(throws: GnosticTimelineClientError.timelineUnavailable(timelineID)) {
                 _ = try await client.update(timelineID: timelineID, title: "Missing")
@@ -279,7 +279,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -299,7 +299,7 @@ struct TimelineClientFacadeTests {
         )
         defer { fixture.teardown() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
@@ -312,7 +312,7 @@ struct TimelineClientFacadeTests {
     @Test("timeline client requires a running session")
     func requiresRunningSession() async throws {
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: port, namespace: namespaced("not-started")),
+            broker: .init(host: host, port: port, namespace: namespaced("not-started"), transport: .mqtt),
             connectTimeout: .milliseconds(500)
         )
         defer { Task { @MainActor in await session.stop() } }

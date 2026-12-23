@@ -65,7 +65,7 @@ struct RuntimeInstanceCommandTests {
         )
         #expect(inspection.uuid == id)
         #expect(inspection.provider == "node")
-        #expect(inspection.connection.host == "broker")
+        #expect(inspection.connection.broker.host == "broker")
         #expect(try inspection.formatOptions.resolved() == .json)
         #expect(InspectCommand.List.canonicalType(for: names.command) == GnosticObjectType.runtimeInstance)
     }

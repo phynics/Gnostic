@@ -120,7 +120,7 @@ struct TurnClientFacadeTests {
         }
         defer { replayRegistration.cancel() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(3))
             let updates = try await client.updates(
@@ -193,7 +193,7 @@ struct TurnClientFacadeTests {
         // Axoloty delivers an identity deadvertisement only to a consumer that
         // observed the advertisement, so the session is live before the owner
         // advertises.
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let owner = try await startProvider(
                 namespace: namespace,
                 name: "gnostic-turn-owner",
@@ -329,7 +329,7 @@ struct TurnClientFacadeTests {
         }
         defer { registration.cancel() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
             let result = try await client.run(
                 message: "hi",
@@ -366,7 +366,7 @@ struct TurnClientFacadeTests {
         defer { registration.cancel() }
 
         let prompt = String(repeating: "p", count: 300)
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
             let result = try await client.run(
@@ -385,7 +385,7 @@ struct TurnClientFacadeTests {
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
             let prompt = String(repeating: "p", count: GnosticWirePayload.maximumTurnMessageBytes + 1)
@@ -428,7 +428,7 @@ struct TurnClientFacadeTests {
         }
         defer { registration.cancel() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(2))
             do {
@@ -452,7 +452,7 @@ struct TurnClientFacadeTests {
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .milliseconds(300))
             do {
@@ -472,7 +472,7 @@ struct TurnClientFacadeTests {
     @Test("rejects an unadvertised timeline")
     func rejectsUnadvertisedTimeline() async throws {
         let namespace = namespaced("missing")
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.turnClient(timeout: .milliseconds(300), promptTimeout: .seconds(1))
             let timelineID = UUID()
             do {
@@ -490,7 +490,7 @@ struct TurnClientFacadeTests {
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(1))
             do {
@@ -527,7 +527,7 @@ struct TurnClientFacadeTests {
         )
         defer { second.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(1))
             do {
@@ -550,7 +550,7 @@ struct TurnClientFacadeTests {
         let provider = try await startProvider(namespace: namespace, advertisesRuntimeInstance: false)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(1))
             do {
@@ -571,7 +571,7 @@ struct TurnClientFacadeTests {
     @Test("turn client requires a running session")
     func requiresRunningSession() async throws {
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: port, namespace: namespaced("not-started")),
+            broker: .init(host: host, port: port, namespace: namespaced("not-started"), transport: .mqtt),
             connectTimeout: .milliseconds(500)
         )
         defer { Task { @MainActor in await session.stop() } }

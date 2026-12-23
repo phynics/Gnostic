@@ -21,6 +21,7 @@ struct ACPPromptOutcomeTests {
         guard let harness = try await ACPFrontendHarness.start() else { return }
         let unspecifiedID = await harness.prompt("[fixture:idle-without-stop-reason]")
         let unspecified = await harness.wire.response(id: unspecifiedID, timeout: .seconds(20))
+        _ = try #require(unspecified, "No reply arrived.")
         #expect(unspecified?.error == nil, "The prompt failed: \(String(describing: unspecified?.error)).")
         let afterUnspecified = await harness.wire.notificationsAfterBoundary()
         let idleStates = afterUnspecified.filter { $0.contains(#""state":"idle""#) }

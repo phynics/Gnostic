@@ -53,7 +53,7 @@ final class ACPFrontendHarness {
         )
         let configuredTimelineID = UUID()
         let manifest = NodeManifest(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             node: .init(id: UUID()),
             ascendants: [.init(
                 id: runtimeID, name: "Frontend fixture", defaultTimelineID: configuredTimelineID, backend: configuration
@@ -81,7 +81,7 @@ final class ACPFrontendHarness {
             timelineJournalDirectory: scratch.appendingPathComponent("timeline-journals")
         )
         try await runtime.start()
-        let client = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: namespace, promptTimeout: promptTimeout)
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport, promptTimeout: promptTimeout)
         try await client.connect()
         let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
         let wire = ACPWireCapture()
@@ -169,7 +169,7 @@ final class ACPFrontendHarness {
     }
 
     func openSecondConnection() async throws -> SecondConnection {
-        let secondClient = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: namespace)
+        let secondClient = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport)
         try await secondClient.connect()
         let secondWire = ACPWireCapture()
         let dispatcher = ACPDispatcher(
