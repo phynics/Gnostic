@@ -119,7 +119,11 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     ///
     /// The record is durable when this method returns. When it throws, for
     /// example on a full disk, it removes what it wrote. Otherwise the next record
-    /// would follow a partial line, and recovery would refuse the whole log.
+    /// would follow a partial line, and recovery would refuse the whole log. If the
+    /// disk refuses the removal too, recovery can still read a complete record.
+    ///
+    /// Only one writer may use the file at a time. A second one could remove a
+    /// record of the first.
     @discardableResult
     public func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
         try createFileIfNeeded()
@@ -134,15 +138,14 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
             try handle.write(contentsOf: frame)
             if synchronizeEachAppend { try synchronize(handle) }
         } catch {
-            try? handle.truncate(atOffset: end)
-            try? handle.synchronize()
+            if (try? handle.truncate(atOffset: end)) != nil { try? handle.synchronize() }
             throw error
         }
         return EventLogEnvelope(recordedAt: recordedAt, payload: payload)
     }
 
     /// Removes a final line without a newline, which an interrupted append left.
-    /// ``recover()`` uses the same rule.
+    /// ``recover()`` removes such a line too, but it validates all earlier lines first.
     ///
     /// - Returns: The length of the file.
     private func discardPartialLine(in handle: FileHandle) throws -> UInt64 {
