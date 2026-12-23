@@ -66,6 +66,20 @@ printf '%s' "$OPENROUTER_API_KEY" | gnostic config backend set-secret <runtime-u
 gnostic config validate
 ```
 
+## Read Workspace tools
+
+Gnostic passes the Workspace tools of a Timeline as one HTTP MCP server named
+`gnostic-workspaces`. To support tools that change during a session, a Runtime
+must do one of these:
+
+- Request `tools/list` again for each Turn.
+- Handle `session/resume` for an active session as ACP v2 describes: replace the
+  MCP servers, connect to them again, and keep the conversation. Gnostic sends
+  this request before the next Turn and changes the server URL each time. The
+  earlier URL also stays valid.
+
+The gateway does not send `notifications/tools/list_changed`.
+
 ## Host implementation boundary
 
 The Node's Runtime supervisor uses an internal adapter contract. The

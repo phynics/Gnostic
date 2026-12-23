@@ -1,0 +1,395 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+@testable import GnosticACPRuntime
+@_spi(RuntimeHost) import GnosticCore
+@testable import GnosticCore
+import GnosticProtocol
+import Testing
+
+/// Workspace tools that change after a Runtime Session started, on Runtimes that
+/// list MCP tools only when they connect (#753).
+extension ACPAscendantBackendTests {
+    /// How the fixture treats MCP servers on `session/resume`.
+    enum ListOnceRuntime: String, CaseIterable {
+        /// Replaces them, as ACP v2 says.
+        case replace
+        /// Ignores them for an active Session, like `codex-acp`.
+        case codex
+    }
+
+    private struct SearchWorkspace: LocalWorkspace {
+        static let tool = BackendWorkspaceTool(id: "search", name: "Search", description: "Search records")
+        let reference: BackendWorkspaceReference
+
+        func listTools() async throws -> [BackendWorkspaceTool] { [Self.tool] }
+        func executeTool(id: String, parameters: [String: GnosticJSONValue]) async throws -> BackendWorkspaceResult {
+            .success("found")
+        }
+    }
+
+    @MainActor
+    private struct ToolRefreshFixture {
+        struct Offer: Decodable, Equatable {
+            let sessionId: String
+            let tools: [String]
+        }
+
+        let backend: ACPAscendantBackend
+        let service: GatewayWorkspaceService
+        let journals: TimelineJournalStore
+        let timelineID: UUID
+        let directory: URL
+
+        var reference: BackendWorkspaceReference { service.workspaceReference }
+        var toolName: String {
+            "workspace_\(reference.id.uuidString.lowercased().replacingOccurrences(of: "-", with: ""))__search"
+        }
+
+        /// The tools the Runtime offered in each Turn.
+        func offers() throws -> [Offer] { try lines("offers.jsonl").map { try JSONDecoder().decode(Offer.self, from: Data($0.utf8)) } }
+        func resumeCount() throws -> Int { try lines("resumes.jsonl").count }
+
+        private func lines(_ name: String) throws -> [String] {
+            let url = directory.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+            return try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+        }
+
+        func turn(_ message: String = "hello") async throws {
+            // The journal refuses a Turn without a client Turn ID.
+            _ = try await backend.runTurn(
+                .init(timelineID: timelineID, message: message, clientTurnID: UUID().uuidString), updates: RecordingUpdateSink()
+            )
+        }
+
+        func setStatus(_ status: BackendWorkspaceStatus) {
+            service.workspaceReference = BackendWorkspaceReference(
+                id: reference.id, uri: reference.uri, status: status, tools: reference.tools
+            )
+        }
+    }
+
+    @MainActor
+    private func withToolRefresh(
+        _ runtime: ListOnceRuntime, attached: Bool = false, status: BackendWorkspaceStatus = .available,
+        environment: [String: String] = [:], protocolTimeoutSeconds: TimeInterval = 30,
+        _ body: (ToolRefreshFixture) async throws -> Void
+    ) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let service = GatewayWorkspaceService(workspaceReference: BackendWorkspaceReference(
+            id: UUID(), uri: "workspace://refresh", status: status,
+            tools: [BackendWorkspaceTool(id: "search", name: "Search", description: "Search records")]
+        ))
+        var settings = try fixtureSettings(stateHome: stateHome.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE"] = .string(runtime.rawValue)
+        settings["env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE"] = .string(stateHome.url.appendingPathComponent("offers.jsonl").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("resumes.jsonl").path)
+        for (name, value) in environment { settings["env.\(name)"] = .string(value) }
+        let timelineID = UUID(), runtimeID = UUID()
+        let journals = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals", isDirectory: true))
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Refresh", runtimeInstanceID: runtimeID, attachments: []
+        )
+        let backend = try backend(
+            settings: settings,
+            timelines: [.init(
+                id: timelineID, title: "Refresh", operatingAscendantID: runtimeID,
+                attachments: attached ? [.local(service.workspaceReference.id)] : []
+            )],
+            ascendantID: runtimeID,
+            workspace: service,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)],
+            protocolTimeoutSeconds: protocolTimeoutSeconds
+        )
+        let fixture = ToolRefreshFixture(
+            backend: backend, service: service, journals: journals, timelineID: timelineID, directory: stateHome.url
+        )
+        do {
+            try await body(fixture)
+        } catch {
+            await backend.shutdown()
+            throw error
+        }
+        await backend.shutdown()
+    }
+
+    @Test("a Runtime that lists tools once gets attached and detached Workspace tools on its next Turn", arguments: ListOnceRuntime.allCases)
+    @MainActor
+    func attachmentChangeReachesListOnceRuntime(_ runtime: ListOnceRuntime) async throws {
+        try await withToolRefresh(runtime) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+            try await fixture.turn()
+            try await fixture.backend.detachWorkspace(fixture.reference.id, from: fixture.timelineID)
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [fixture.toolName], [fixture.toolName], []])
+            #expect(Set(offers.map(\.sessionId)).count == 1, "The Session changed, so its context was lost.")
+            #expect(try fixture.resumeCount() == 2, "The backend refreshes once per change.")
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+            #expect(!projection.hasLostSession)
+        }
+    }
+
+    @Test("a Workspace attached before the first Turn is offered in the first Turn", arguments: ListOnceRuntime.allCases)
+    @MainActor
+    func attachmentBeforeFirstTurnReachesListOnceRuntime(_ runtime: ListOnceRuntime) async throws {
+        try await withToolRefresh(runtime) { fixture in
+            _ = try await fixture.backend.operatedTimelines()
+            #expect(fixture.backend.sessionBinding(for: fixture.timelineID) != nil)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+
+            #expect(try fixture.offers().map(\.tools) == [[fixture.toolName]])
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+            #expect(!projection.hasLostSession, "An unused Session has no context to lose.")
+        }
+    }
+
+    @Test("a Workspace that becomes available after the attach is offered, and going offline changes nothing", arguments: ListOnceRuntime.allCases)
+    @MainActor
+    func availabilityChangeRefreshesOnlyForNewTools(_ runtime: ListOnceRuntime) async throws {
+        try await withToolRefresh(runtime, attached: true, status: .unavailable) { fixture in
+            try await fixture.turn()
+            fixture.setStatus(.available)
+            try await fixture.turn()
+            fixture.setStatus(.unavailable)
+            try await fixture.turn()
+            fixture.setStatus(.available)
+            try await fixture.turn()
+
+            let tools = [fixture.toolName]
+            #expect(try fixture.offers().map(\.tools) == [[], tools, tools, tools])
+            #expect(try fixture.resumeCount() == 1)
+        }
+    }
+
+    @Test("a Runtime that refuses the refresh keeps its Session and its old tools")
+    @MainActor
+    func refusedRefreshKeepsSession() async throws {
+        try await withToolRefresh(.replace, environment: ["GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR": "1"]) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [], []])
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+            #expect(try fixture.resumeCount() == 1, "The backend does not repeat a refused refresh.")
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+        }
+    }
+
+    @Test("a Turn cancelled during the refresh leaves a usable Session with the new tools", arguments: [
+        (ListOnceRuntime.replace, "resume"), (.codex, "close"), (.codex, "resume"),
+    ])
+    @MainActor
+    func cancelledRefreshKeepsTimelineUsable(_ runtime: ListOnceRuntime, slowRequest: String) async throws {
+        let requests = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: requests) }
+        try await withToolRefresh(runtime, environment: [
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": slowRequest,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": requests.path,
+        ]) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            let cancelled = Task { try await fixture.turn() }
+            for _ in 0 ..< 400 where !FileManager.default.fileExists(atPath: requests.path) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(FileManager.default.fileExists(atPath: requests.path), "The refresh sent no \(slowRequest) request.")
+            cancelled.cancel()
+            await #expect(throws: AscendantBackendError.cancelled) { try await cancelled.value }
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [fixture.toolName]], "The cancelled Turn sends no prompt.")
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+        }
+    }
+
+    @Test("a Codex close that fails still leads to a usable Session with the new tools")
+    @MainActor
+    func failedCloseStillResumes() async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_CLOSE_ERROR": "1"]) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [fixture.toolName]])
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+        }
+    }
+
+    @Test("a Node accepts an attach and a detach on a Codex Session without a stored prompt", arguments: [nil, "/status"])
+    @MainActor
+    func nodeAttachesToUnstoredCodexSession(_ firstMessage: String?) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let offersURL = stateHome.url.appendingPathComponent("offers.jsonl")
+        let timelineID = UUID(), runtimeID = UUID(), workspaceID = UUID()
+        var settings = try fixtureSettings(stateHome: stateHome.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE"] = .string("codex")
+        settings["env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE"] = .string(offersURL.path)
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-refresh-\(UUID().uuidString.lowercased())"),
+            node: .init(id: UUID()),
+            ascendants: [.init(
+                id: runtimeID, name: "Codex", defaultTimelineID: timelineID,
+                backend: .init(kind: ACPAscendantBackend.kind, settings: settings)
+            )],
+            timelines: [.init(id: timelineID, title: "Early attach", operatingAscendantID: runtimeID)],
+            workspaces: [.init(id: workspaceID, name: "Echo", uri: "workspace://echo", kind: "refresh-fixture")]
+        )
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(
+            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
+        ) { ascendant, configuration, services, timelines in
+            try ACPAscendantBackend(
+                ascendant: ascendant, configuration: configuration, services: services, timelines: timelines
+            )
+        }
+        adapters.workspaces.registerProduct(kind: "refresh-fixture") { configuration in
+            SearchWorkspace(reference: .init(
+                id: configuration.id, uri: configuration.uri, status: .available, tools: [SearchWorkspace.tool]
+            ))
+        }
+        let node = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters,
+            timelineJournalDirectory: stateHome.url.appendingPathComponent("journals", isDirectory: true)
+        )
+        do {
+            try await node.start()
+            let request = WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID)
+            var messages = ["one", "two"]
+            if let firstMessage { messages.insert(firstMessage, at: 0) }
+            if let firstMessage { _ = try await node.turn(.init(message: firstMessage, timelineID: timelineID, clientTurnID: "command")) }
+            #expect(try await node.attachWorkspace(request))
+            for message in messages.suffix(2) {
+                _ = try await node.turn(.init(message: message, timelineID: timelineID, clientTurnID: message))
+            }
+            #expect(try await node.detachWorkspace(request))
+            _ = try await node.turn(.init(message: "three", timelineID: timelineID, clientTurnID: "three"))
+        } catch {
+            await node.shutdown()
+            throw error
+        }
+        await node.shutdown()
+
+        let offered = try String(contentsOf: offersURL, encoding: .utf8).split(separator: "\n").map {
+            try !JSONDecoder().decode(ToolRefreshFixture.Offer.self, from: Data($0.utf8)).tools.isEmpty
+        }
+        #expect(offered == (firstMessage == nil ? [true, true, false] : [false, false, true, false]))
+    }
+
+    @Test("an interrupted or refused Codex refresh leaves the journaled Session live", arguments: [
+        "GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE", "GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME", "GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR",
+    ])
+    @MainActor
+    func interruptedCodexRefreshIsNotAmbiguous(_ fault: String) async throws {
+        try await withToolRefresh(.codex, environment: [fault: "1"]) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            await #expect(throws: (any Error).self) { try await fixture.turn() }
+
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+        }
+    }
+
+    @Test("a Codex Session that saw only local commands keeps its old tools until Codex stores it")
+    @MainActor
+    func localCommandSessionWaitsForStoredSession() async throws {
+        try await withToolRefresh(.codex) { fixture in
+            try await fixture.turn("/status")
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [], [fixture.toolName]])
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+        }
+    }
+
+    @Test("a replacement Session that times out retires the Runtime")
+    @MainActor
+    func timedOutReplacementRetiresRuntime() async throws {
+        let requests = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: requests) }
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": "new",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": requests.path,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS": "30000",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            _ = try await fixture.backend.operatedTimelines()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            // The late Session could send updates that no Timeline owns.
+            let error = await #expect(throws: AscendantBackendError.self) { try await fixture.turn() }
+            guard case .lifecycleUnusable = error else {
+                Issue.record("The Runtime stayed in use: \(String(describing: error))")
+                return
+            }
+            #expect(try fixture.offers().isEmpty)
+        }
+    }
+
+    @Test("a Codex Session whose first prompt was rejected counts as unused")
+    @MainActor
+    func rejectedFirstPromptKeepsSessionUnused() async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT": "1"]) { fixture in
+            await #expect(throws: (any Error).self) { try await fixture.turn() }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+
+            #expect(try fixture.offers().map(\.tools) == [[fixture.toolName]])
+            #expect(try fixture.resumeCount() == 0, "Codex cannot resume an unused Session.")
+        }
+    }
+
+    @Test("a tool whose definition changed is offered again")
+    @MainActor
+    func changedToolDefinitionRefreshes() async throws {
+        try await withToolRefresh(.replace, attached: true) { fixture in
+            try await fixture.turn()
+            fixture.service.workspaceReference = BackendWorkspaceReference(
+                id: fixture.reference.id, uri: fixture.reference.uri, status: .available,
+                tools: [BackendWorkspaceTool(id: "search", name: "Search", description: "Search all records")]
+            )
+            try await fixture.turn()
+            try await fixture.turn()
+            #expect(try fixture.resumeCount() == 1)
+        }
+    }
+
+    @Test("a refresh that times out keeps the Session and its old tools")
+    @MainActor
+    func timedOutRefreshKeepsSession() async throws {
+        let requests = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: requests) }
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": "resume",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": requests.path,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS": "30000",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], []])
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+        }
+    }
+}

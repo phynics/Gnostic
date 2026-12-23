@@ -34,7 +34,7 @@ struct ACPAscendantBackendTests {
     }
 
     @MainActor
-    private final class GatewayWorkspaceService: AscendantBackendWorkspaceService {
+    final class GatewayWorkspaceService: AscendantBackendWorkspaceService {
         var workspaceReference: BackendWorkspaceReference
         private(set) var invocations: [BackendWorkspaceInvocation] = []
 
