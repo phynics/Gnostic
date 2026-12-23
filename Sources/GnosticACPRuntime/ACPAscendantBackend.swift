@@ -311,7 +311,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let deferred = try await ensureSessions(for: timelineIDs, using: connection)
             let available = try await listedSessionIDs(using: connection)
             return timelineIDs.compactMap { id in
-                if deferred.contains(id) { return timelineRegistry.projection(id: id) }
+                // A Session that this process holds is usable even if the Runtime does
+                // not list it. Codex lists a Session only after its first prompt.
+                if deferred.contains(id) || activeSessionIDs.contains(id) { return timelineRegistry.projection(id: id) }
                 guard let sessionID = sessionIDs[id], available.contains(sessionID) else { return nil }
                 return timelineRegistry.projection(id: id)
             }
@@ -1170,6 +1172,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 // and offer the tools again on the next Turn.
                 guard try await listedSessionIDs(using: connection).contains(sessionID) else {
                     gateway.withdrawOffer()
+                    warnToolsNotTaken(timelineID, reason: "Session not stored yet")
                     return sessionID
                 }
                 // Codex forgets the active Session even when it answers the close

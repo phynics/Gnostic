@@ -2,7 +2,9 @@
 
 import Foundation
 @testable import GnosticACPRuntime
+@_spi(RuntimeHost) import GnosticCore
 @testable import GnosticCore
+import GnosticProtocol
 import Testing
 
 /// Workspace tools that change after a Runtime Session started, on Runtimes that
@@ -14,6 +16,16 @@ extension ACPAscendantBackendTests {
         case replace
         /// Ignores them for an active Session, like `codex-acp`.
         case codex
+    }
+
+    private struct SearchWorkspace: LocalWorkspace {
+        static let tool = BackendWorkspaceTool(id: "search", name: "Search", description: "Search records")
+        let reference: BackendWorkspaceReference
+
+        func listTools() async throws -> [BackendWorkspaceTool] { [Self.tool] }
+        func executeTool(id: String, parameters: [String: GnosticJSONValue]) async throws -> BackendWorkspaceResult {
+            .success("found")
+        }
     }
 
     @MainActor
@@ -220,7 +232,68 @@ extension ACPAscendantBackendTests {
         }
     }
 
-    @Test("an interrupted or refused Codex refresh leaves a Session that recovery can resume", arguments: [
+    @Test("a Node accepts an attach and a detach on a Codex Session without a stored prompt", arguments: [nil, "/status"])
+    @MainActor
+    func nodeAttachesToUnstoredCodexSession(_ firstMessage: String?) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let offersURL = stateHome.url.appendingPathComponent("offers.jsonl")
+        let timelineID = UUID(), runtimeID = UUID(), workspaceID = UUID()
+        var settings = try fixtureSettings(stateHome: stateHome.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE"] = .string("codex")
+        settings["env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE"] = .string(offersURL.path)
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-refresh-\(UUID().uuidString.lowercased())"),
+            node: .init(id: UUID()),
+            ascendants: [.init(
+                id: runtimeID, name: "Codex", defaultTimelineID: timelineID,
+                backend: .init(kind: ACPAscendantBackend.kind, settings: settings)
+            )],
+            timelines: [.init(id: timelineID, title: "Early attach", operatingAscendantID: runtimeID)],
+            workspaces: [.init(id: workspaceID, name: "Echo", uri: "workspace://echo", kind: "refresh-fixture")]
+        )
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(
+            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
+        ) { ascendant, configuration, services, timelines in
+            try ACPAscendantBackend(
+                ascendant: ascendant, configuration: configuration, services: services, timelines: timelines
+            )
+        }
+        adapters.workspaces.registerProduct(kind: "refresh-fixture") { configuration in
+            SearchWorkspace(reference: .init(
+                id: configuration.id, uri: configuration.uri, status: .available, tools: [SearchWorkspace.tool]
+            ))
+        }
+        let node = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters,
+            timelineJournalDirectory: stateHome.url.appendingPathComponent("journals", isDirectory: true)
+        )
+        do {
+            try await node.start()
+            let request = WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID)
+            var messages = ["one", "two"]
+            if let firstMessage { messages.insert(firstMessage, at: 0) }
+            if let firstMessage { _ = try await node.turn(.init(message: firstMessage, timelineID: timelineID, clientTurnID: "command")) }
+            #expect(try await node.attachWorkspace(request))
+            for message in messages.suffix(2) {
+                _ = try await node.turn(.init(message: message, timelineID: timelineID, clientTurnID: message))
+            }
+            #expect(try await node.detachWorkspace(request))
+            _ = try await node.turn(.init(message: "three", timelineID: timelineID, clientTurnID: "three"))
+        } catch {
+            await node.shutdown()
+            throw error
+        }
+        await node.shutdown()
+
+        let offered = try String(contentsOf: offersURL, encoding: .utf8).split(separator: "\n").map {
+            try !JSONDecoder().decode(ToolRefreshFixture.Offer.self, from: Data($0.utf8)).tools.isEmpty
+        }
+        #expect(offered == (firstMessage == nil ? [true, true, false] : [false, false, true, false]))
+    }
+
+    @Test("an interrupted or refused Codex refresh leaves the journaled Session live", arguments: [
         "GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE", "GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME", "GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR",
     ])
     @MainActor
