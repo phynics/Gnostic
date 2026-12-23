@@ -8,9 +8,9 @@ import GnosticProtocol
 /// Values are read from the user-level config file and overridden by
 /// environment variables. Secrets remain distinct so commands can redact them.
 public struct CLIConfiguration: Sendable, Equatable, Codable {
-    /// MQTT broker host.
+    /// Zenoh router or MQTT broker host.
     public var mqttHost: String
-    /// MQTT broker port.
+    /// Zenoh router or MQTT broker port.
     public var mqttPort: Int
     /// MQTT namespace (topic prefix).
     public var mqttNamespace: String

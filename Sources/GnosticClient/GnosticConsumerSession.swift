@@ -87,7 +87,7 @@ public enum GnosticConsumerSessionError: Error, Sendable, Equatable, LocalizedEr
     /// A stable, human-readable description of the failure.
     public var errorDescription: String? {
         switch self {
-        case let .brokerUnreachable(detail): "Could not reach the MQTT broker: \(detail)"
+        case let .brokerUnreachable(detail): "Could not reach the broker or Zenoh router: \(detail)"
         case let .connectionFailed(detail): "Connection failed: \(detail)"
         case .invalidCredentials: "A broker password requires a username."
         case .notStarted: "The consumer session is not started."

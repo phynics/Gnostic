@@ -33,7 +33,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case let .brokerUnreachable(detail): "Could not reach the MQTT broker: \(detail)"
+        case let .brokerUnreachable(detail): "Could not reach the broker or Zenoh router: \(detail)"
         case .noRuntime: "No Runtime instance was discovered. Start `gnostic serve` first."
         case .workspaceUnavailable: "The workspace is not currently available."
         case .workspaceAmbiguous: "The workspace is advertised by more than one provider."
