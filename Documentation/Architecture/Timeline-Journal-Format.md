@@ -158,6 +158,11 @@ completion, recovery retains `insertionUnknown` and never dispatches that
 admission again. A completion with the outcome `insertionUnknown` is the same
 state, recorded when the Runtime's response to the prompt was lost.
 
+A Turn that was admitted but could not start, because the Turn event log rejected
+its first record, has a completion with the outcome `failed`. Its prompt was not
+sent. If the Timeline journal rejects that completion too, the Turn ends without
+one.
+
 The Turn event log remains a separate digest-only ledger. It does not replace
 the Timeline journal or contain conversation content.
 

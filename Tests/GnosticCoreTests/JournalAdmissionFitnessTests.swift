@@ -356,4 +356,48 @@ struct JournalAdmissionFitnessTests {
             }
         }
     }
+
+    @Test("A Turn whose event log write fails after admission is recorded as failed and frees its Timeline")
+    func failedEventLogWriteRecordsAnOutcome() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
+        // One entry, so a leaked entry would refuse every later Turn.
+        let ledger = AscendantTurnUpdateStore(maxEntries: 1, timelineJournals: journals)
+        try await ledger.enableDurability(at: eventLog)
+        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let timelineID = UUID(), runtimeID = UUID()
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Full disk", runtimeInstanceID: runtimeID, attachments: []
+        )
+
+        // A directory in place of the file makes each write of the event log fail.
+        try? FileManager.default.removeItem(at: eventLog)
+        try FileManager.default.createDirectory(at: eventLog, withIntermediateDirectories: true)
+        let blocked = TurnRequest(message: "never sent", timelineID: timelineID, clientTurnID: "blocked")
+        await #expect(throws: (any Error).self) {
+            _ = try await coordinator.execute(blocked, ascendantID: runtimeID) {
+                Issue.record("The prompt was sent.")
+                return "unexpected"
+            }
+        }
+
+        let payloads = try await journals.journal(for: timelineID).replay().map(\.payload)
+        #expect(payloads.last == .turnCompleted(clientTurnID: "blocked", outcome: .failed, messageID: nil))
+        let history = try await journals.history(.init(timelineID: timelineID, anchor: .newest, limit: 10))
+        #expect(history.entries.map(\.kind) == ["prompt", "outcome"])
+        #expect(history.entries.last?.outcome == .failed)
+        #expect(history.entries.allSatisfy { !$0.turnIsRunning })
+
+        try FileManager.default.removeItem(at: eventLog)
+        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
+            _ = try await coordinator.execute(blocked, ascendantID: runtimeID) {
+                Issue.record("A recorded Turn ran again.")
+                return "unexpected"
+            }
+        }
+        let next = TurnRequest(message: "next", timelineID: timelineID, clientTurnID: "next")
+        #expect(try await coordinator.execute(next, ascendantID: runtimeID) { "next result" }.text == "next result")
+    }
 }

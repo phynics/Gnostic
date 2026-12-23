@@ -451,7 +451,17 @@ public actor AscendantTurnUpdateStore {
                 prompt: Self.timelineAdmissionPrompt(message)
             ))
             reservingAdmissions.remove(key)
-            try insert(key: key, timelineID: timelineID, messageDigest: digest, recovered: false)
+            do {
+                try insert(key: key, timelineID: timelineID, messageDigest: digest, recovered: false)
+            } catch {
+                // The Timeline journal holds the admission, but this Turn never
+                // starts and its prompt is never sent (#840). If this write fails
+                // too, the original error is still the one to report.
+                _ = try? await journal.append(.turnCompleted(
+                    clientTurnID: key.clientTurnID, outcome: .failed, messageID: nil
+                ))
+                throw error
+            }
             return .new
         }
         guard admitNew else { return .busy }
@@ -639,7 +649,8 @@ public actor AscendantTurnUpdateStore {
         guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
         evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
         guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
-        if let messageDigest, identityDigests[key] == nil {
+        let isNewIdentity = messageDigest != nil && identityDigests[key] == nil
+        if let messageDigest, isNewIdentity {
             identityDigests[key] = messageDigest
         }
         entries[key] = Entry(
@@ -648,11 +659,20 @@ public actor AscendantTurnUpdateStore {
         )
         touch(key)
         evictIfNeeded()
-        try journalRecord(TurnEventRecord(
-            timelineID: timelineID,
-            clientTurnID: key.clientTurnID,
-            event: .started(messageDigest: messageDigest)
-        ))
+        do {
+            try journalRecord(TurnEventRecord(
+                timelineID: timelineID,
+                clientTurnID: key.clientTurnID,
+                event: .started(messageDigest: messageDigest)
+            ))
+        } catch {
+            // Without its start record the Turn does not run. An entry left here
+            // would stay active and count against the entry limit.
+            entries.removeValue(forKey: key)
+            entryOrder.removeAll { $0 == key }
+            if isNewIdentity { identityDigests.removeValue(forKey: key) }
+            throw error
+        }
     }
 
     /// Keeps at most ``completedCapacity`` retained outcomes. An evicted entry
