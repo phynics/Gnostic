@@ -1041,14 +1041,11 @@ public actor AscendantTurnUpdateStore {
         }
         let available = entry.updates.filter { $0.sequence > afterSequence }
         var updates: [TurnUpdate] = []
+        var pageBytes = 0
         for update in available {
-            let candidate = updates + [update]
-            let replay = TurnReplay(
-                updates: candidate,
-                compacted: entry.compacted && afterSequence < (entry.updates.first?.sequence ?? 0),
-                terminal: entry.terminal
-            )
-            guard (try? GnosticWirePayload.encode(replay, context: "turn.replay result")) != nil else { break }
+            // One more byte for the comma. A page always moves the reader on.
+            pageBytes += Self.encodedSize(update) + 1
+            guard updates.isEmpty || pageBytes <= GnosticWirePayload.maximumReplayPageBytes else { break }
             updates.append(update)
         }
         let nextSequence = updates.last?.sequence != available.last?.sequence ? updates.last?.sequence : nil

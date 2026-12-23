@@ -318,10 +318,10 @@ final class ACPDispatcher: Sendable {
             var updates = existing.updates
             var nextSequence = existing.nextSequence
             while let after = nextSequence {
+                // The first page has already compared the prompt.
                 let page = try await client.replay(
                     timelineID: record.timelineID,
                     clientTurnID: turnID,
-                    message: text,
                     afterSequence: after,
                     providerID: try await boundProviderID(for: record)
                 )
