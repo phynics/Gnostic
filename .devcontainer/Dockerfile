@@ -14,6 +14,7 @@ RUN apt-get update \
         mosquitto-clients \
         ca-certificates \
         guile-3.0 \
+        unzip \
     && rm -rf /var/lib/apt/lists/*
 
 ARG NODE_VERSION=22.18.0
@@ -31,6 +32,12 @@ RUN node_arch=$(dpkg --print-architecture) \
     && ln -s /usr/local/bin/node /usr/bin/node \
     && node --version \
     && npm --version
+
+# The pinned Zenoh C SDK and router. Standard Linux builds link the SDK
+# (ADR 0022); the smoke tests start the router.
+COPY nix/zenoh-artifacts.json Scripts/install-zenoh.sh /tmp/gnostic-zenoh/
+RUN bash /tmp/gnostic-zenoh/install-zenoh.sh /tmp/gnostic-zenoh/zenoh-artifacts.json \
+    && rm -rf /tmp/gnostic-zenoh
 
 RUN if ! id -u vscode >/dev/null 2>&1; then useradd --create-home --shell /bin/bash vscode; fi \
     && mkdir -p /workspace/.swiftpm-cache \

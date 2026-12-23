@@ -1,6 +1,23 @@
 // swift-tools-version: 6.4
 
+import Foundation
 import PackageDescription
+
+/// Zenoh is the default transport (ADR 0022) and needs the native `zenoh-c`
+/// SDK. Linux builds include it. Other hosts include it only when
+/// `pkg-config` can find the SDK, so a Mac without it still builds with MQTT.
+/// Pass `--disable-default-traits` to build without Zenoh, or `--traits Zenoh`
+/// to require it.
+let defaultTraits: Set<String> = {
+    #if os(Linux)
+    return ["Zenoh"]
+    #else
+    let configured = (Context.environment["PKG_CONFIG_PATH"] ?? "").split(separator: ":").map(String.init)
+    let directories = configured + ["/opt/homebrew/lib/pkgconfig", "/usr/local/lib/pkgconfig"]
+    let isInstalled = directories.contains { FileManager.default.fileExists(atPath: "\($0)/zenohc.pc") }
+    return isInstalled ? ["Zenoh"] : []
+    #endif
+}()
 
 let package = Package(
     name: "Gnostic",
@@ -22,12 +39,13 @@ let package = Package(
         .executable(name: "gnostic-pk-runtime", targets: ["GnosticPositronicRuntime"]),
     ],
     traits: [
-        .trait(name: "Zenoh", description: "Enable the experimental Zenoh transport."),
+        .default(enabledTraits: defaultTraits),
+        .trait(name: "Zenoh", description: "Include the Zenoh transport. Needs the native zenoh-c SDK."),
     ],
     dependencies: [
         .package(
             url: "https://github.com/phynics/Axoloty.git",
-            exact: "1.2.0",
+            exact: "1.3.0",
             traits: [.defaults, .trait(name: "Zenoh", condition: .when(traits: ["Zenoh"]))]
         ),
         .package(url: "https://github.com/phynics/PositronicKit.git", exact: "7.0.0-rc.3"),
@@ -54,7 +72,7 @@ let package = Package(
                 "GnosticProtocol",
                 .product(name: "Axoloty", package: "Axoloty"),
                 .product(name: "AxolotyMQTT", package: "Axoloty"),
-                .product(name: "AxolotyZenoh", package: "Axoloty", condition: .when(traits: ["Zenoh"])),
+                .product(name: "AxolotyZenoh", package: "Axoloty", condition: .when(platforms: [.macOS, .linux], traits: ["Zenoh"])),
                 .product(name: "Logging", package: "swift-log"),
             ]
         ),
