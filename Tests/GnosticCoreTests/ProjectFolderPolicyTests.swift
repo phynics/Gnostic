@@ -173,6 +173,22 @@ struct ProjectFolderPolicyTests {
         }
     }
 
+    @Test("the default folder accepts every spelling before the scratch root exists")
+    func missingScratchRootAcceptsAliases() throws {
+        try Self.withHost { host in
+            try host.makeFolder("real")
+            try host.link("alias", to: host.path("real"))
+            let inside = "new/scratch/" + ProjectFolderPolicy.defaultFolderName
+            let policy = try ProjectFolderPolicy(listed: nil, scratchRoot: URL(fileURLWithPath: host.path("alias/new/scratch")))
+            #expect(throws: ProjectSelectionError.notAllowed) {
+                try policy.admit(.local(host.path("real/new/elsewhere")), creatingMissing: true)
+            }
+            #expect(!host.exists("real/new"))
+            #expect(try policy.admit(.local(host.path("real/\(inside)/app")), creatingMissing: true)
+                == .local(host.path("real/\(inside)/app")))
+        }
+    }
+
     @Test("without a list, creation does not follow a link out of Gnostic's folder")
     func defaultFolderDoesNotFollowLinks() throws {
         try Self.withHost { host in

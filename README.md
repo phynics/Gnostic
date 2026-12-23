@@ -360,6 +360,12 @@ let renamed = try await timelines.update(
 )
 ```
 
+A Timeline starts in a scratch folder. To choose another one, pass
+`project: .local(path)` to `create`. The path must lie inside a folder that the
+operator allows; `projectRoots(runtimeInstanceID:)` lists these folders. See
+[Choose a Project from a client](Documentation/Compatibility/0.5.0.md#choose-a-project-from-a-client) for the setting and the
+refusals.
+
 Every call resolves the serving provider from the catalog and requires the
 operating Runtime instance to be advertised by it; discovery is refreshed only
 when the target is absent. Pass `providerID` to `create` to pin the Runtime

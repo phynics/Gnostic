@@ -136,9 +136,9 @@ public struct ProjectFolderPolicy: Sendable {
     /// returned unchanged.
     private func spelledFromDefaultRoot(_ path: String) -> String {
         guard listed == nil, let defaultRoot, !Self.contains(defaultRoot, path),
-              let scratch = Self.canonical((defaultRoot as NSString).deletingLastPathComponent),
+              let scratch = Self.nearestExisting((defaultRoot as NSString).deletingLastPathComponent),
               let existing = Self.nearestExisting(path) else { return path }
-        let canonicalRoot = Self.appending([Self.defaultFolderName], to: scratch)
+        let canonicalRoot = Self.appending(scratch.missing + [Self.defaultFolderName], to: scratch.canonical)
         let location = Self.appending(existing.missing, to: existing.canonical)
         guard Self.contains(canonicalRoot, location) else { return path }
         let inside = Self.components(location).dropFirst(Self.components(canonicalRoot).count)

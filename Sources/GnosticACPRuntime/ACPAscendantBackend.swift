@@ -531,6 +531,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionStartedAt.removeValue(forKey: id)
         activeSessionIDs.remove(id)
         projects.removeValue(forKey: id)
+        clientTimelineIDs.remove(id)
         if let cwd, kind == .scratch {
             try? projectResolver.discard(.init(
                 kind: .scratch,
