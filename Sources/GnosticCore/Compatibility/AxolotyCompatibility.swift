@@ -779,7 +779,8 @@ public final class CommunicationManager {
                     isRuntimeReady = false
                     emitState(.offline)
                     ServeLogging.warn("broker connection lost", component: "transport")
-                } else if !isRuntimeReady, diagnostic.kind == .reconnected || state == .running {
+                }
+                if !isRuntimeReady, state == .running {
                     isRuntimeReady = true
                     await flushPendingAdvertisements()
                     guard isStarted, !Task.isCancelled else { return }
@@ -1328,7 +1329,7 @@ public final class CommunicationManager {
         currentAdvertisements[object.objectId.string] = nil
         Task { await dispatch.removeAdvertisedObject(id: object.objectId.string) }
         if codec.profile == .axoloty1CBOR {
-            _ = schedulePresence(for: [object.objectId.string])
+            _ = schedulePresence(for: advertiseWaitingTimelines().union([object.objectId.string]))
             return
         }
         guard let payload = try? codec.encode(["objectIds": [object.objectId.string]], family: .deadvertise) else { return }
@@ -1341,7 +1342,7 @@ public final class CommunicationManager {
         currentAdvertisements[object.objectId.string] = nil
         await dispatch.removeAdvertisedObject(id: object.objectId.string)
         if codec.profile == .axoloty1CBOR {
-            await waitForPresence(schedulePresence(for: [object.objectId.string]))
+            await waitForPresence(schedulePresence(for: advertiseWaitingTimelines().union([object.objectId.string])))
             return
         }
         guard let payload = try? codec.encode(["objectIds": [object.objectId.string]], family: .deadvertise) else { return }

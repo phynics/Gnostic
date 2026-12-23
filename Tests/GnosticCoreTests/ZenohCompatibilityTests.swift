@@ -181,6 +181,43 @@ struct ZenohCompatibilityTests {
         await owner.stopAndWait()
     }
 
+    @Test func aFailedCreateGivesItsSlotBack() async throws {
+        let endpoint = "tcp/127.0.0.1:\(try routerPort())"
+        let namespace = "gnostic-reserved-\(UUID().uuidString.lowercased())"
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let advertised = try await client.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        var seen: [String: Int] = [:]
+        let reading = Task { @MainActor in for await event in advertised { seen[event.object.name, default: 0] += 1 } }
+        let timelines = (1..<CommunicationManager.zenohProjectionCapacity).map {
+            GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+        }
+        for timeline in timelines {
+            await owner.readvertiseDiscoverableObjectAndWait(timeline)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        // The last slot is kept for the create, so another object takes the
+        // slot of a Timeline. The Timeline gets the slot of the failed create.
+        let displaced = try #require(timelines.max { $0.objectId.string < $1.objectId.string }).title
+        let other = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "other")
+        await #expect(throws: CancellationError.self) {
+            try await owner.withProjectionSlot {
+                await owner.readvertiseDiscoverableObjectAndWait(other)
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(seen[displaced] == 1)
+                throw CancellationError()
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while seen[displaced] != 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen[displaced] == 2)
+        reading.cancel()
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
     @Test func twoNodesRouteTurnsAndReplayAfterOwnerRestart() async throws {
         let port = try routerPort()
         let namespace = "gnostic-nodes-\(UUID().uuidString.lowercased())"
