@@ -427,7 +427,10 @@ struct TwoNodeMQTTIntegrationTests {
             while completedRetryCollector.received.last?.terminal != true && ContinuousClock.now < retryDeadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            #expect(completedRetryCollector.received.last == ownerTerminal)
+            #expect(
+                completedRetryCollector.received.last == ownerTerminal,
+                "Received \(completedRetryCollector.received), the owner has \(ownerTerminal)."
+            )
 
             let attributedOwners = await session.networkObjects().filter {
                 $0.objectType == GnosticObjectType.timeline && $0.objectID == owner.timelineID
@@ -758,7 +761,10 @@ struct TwoNodeMQTTIntegrationTests {
             let ownerProvider = try #require(advertised?.providerID)
             let routerProvider = try #require(await providerID(for: survivor.timelineID, session: session))
             let observedProvider = routed ? routerProvider : ownerProvider
-            let client = try session.turnClient(timeout: .seconds(3), promptTimeout: .seconds(20))
+            // The MQTT broker reports a lost Node at once. Zenoh has no such
+            // report: the Node's objects expire 45 seconds after its last refresh.
+            let detection: Duration = TestBroker.transport == .zenoh ? .seconds(60) : .seconds(8)
+            let client = try session.turnClient(timeout: .seconds(3), promptTimeout: detection + .seconds(12))
             let clientTurnID = "peer-loss-turn"
             let updates = try await client.updates(
                 for: clientTurnID,
@@ -810,7 +816,7 @@ struct TwoNodeMQTTIntegrationTests {
                 runFailure = error
             }
             let elapsed = clock.now - started
-            #expect(elapsed < .seconds(8), "The Turn waited \(elapsed) for a dead owner.")
+            #expect(elapsed < detection, "The Turn waited \(elapsed) for a dead owner.")
             let failureReason = (runFailure as? GnosticTurnClientError)?.reasonCode
             #expect(
                 failureReason == "providerOffline" || failureReason == "transportFailure",

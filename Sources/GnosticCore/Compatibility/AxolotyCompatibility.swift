@@ -485,6 +485,8 @@ public final class CommunicationManager {
     private var stateContinuations: [UUID: AsyncStream<CommunicationState>.Continuation] = [:]
     private var advertiseContinuations: [UUID: (objectType: String?, continuation: AsyncStream<AdvertiseEventSnapshot>.Continuation)] = [:]
     private var deadvertiseContinuations: [UUID: AsyncStream<DeadvertiseEventSnapshot>.Continuation] = [:]
+    private var presenceContinuations: [UUID: AsyncStream<PresenceEvent>.Continuation] = [:]
+    private var presenceOrder = PresenceOrder()
     private var responseContinuations: [UUID: (correlationID: String, continuation: AsyncStream<ResponseEventSnapshot>.Continuation)] = [:]
     private var channelContinuations: [UUID: (channelID: String, continuation: AsyncStream<ChannelEventSnapshot>.Continuation)] = [:]
     private var rawEventContinuations: [UUID: AsyncStream<GnosticRawWireEvent>.Continuation] = [:]
@@ -817,6 +819,8 @@ public final class CommunicationManager {
         relayTasks.removeAll()
         eventTasks.removeAll()
         relayedEvents.removeAll()
+        // The next runtime can count its receipt times from another start.
+        presenceOrder = PresenceOrder()
     }
 
     private func recoverConnection() async {
@@ -1440,6 +1444,7 @@ public final class CommunicationManager {
     private func emitDeadvertise(_ event: DeadvertiseEventSnapshot) {
         if usesZenoh { presenceCapacityFreed() }
         for continuation in deadvertiseContinuations.values { _ = continuation.yield(event) }
+        for continuation in presenceContinuations.values { _ = continuation.yield(.withdrawn(event)) }
     }
 
     private func subscribeAdvertise(objectType: String?) -> AsyncStream<AdvertiseEventSnapshot> {
@@ -1453,6 +1458,15 @@ public final class CommunicationManager {
         let pair = AsyncStream<DeadvertiseEventSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(64)); let id = UUID()
         deadvertiseContinuations[id] = pair.continuation
         pair.continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.deadvertiseContinuations[id] = nil } }
+        return pair.stream
+    }
+
+    /// Delivers advertisements and withdrawals in one queue, so that an
+    /// observer applies them in the order in which they took effect.
+    func observePresenceStream() -> AsyncStream<PresenceEvent> {
+        let pair = AsyncStream<PresenceEvent>.makeStream(bufferingPolicy: .bufferingNewest(1_024)); let id = UUID()
+        presenceContinuations[id] = pair.continuation
+        pair.continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.presenceContinuations[id] = nil } }
         return pair.stream
     }
 
@@ -1488,9 +1502,20 @@ public final class CommunicationManager {
         // boundary. Unsupported family values are simply not projected.
         switch family {
         case .advertise:
-            if let event = convertAdvertise(value) { advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } } }
+            if let event = convertAdvertise(value),
+               presenceOrder.admitAdvertisement(
+                   of: event.object.objectId, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS
+               ) {
+                advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } }
+                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event)) }
+            }
         case .deadvertise:
-            if let event = convertDeadvertise(value) { emitDeadvertise(event) }
+            if let event = convertDeadvertise(value) {
+                let current = event.objectIds.filter {
+                    presenceOrder.admitWithdrawal(of: $0, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS)
+                }
+                if !current.isEmpty { emitDeadvertise(.init(sourceId: event.sourceId, objectIds: current)) }
+            }
         case .resolve, .retrieve, .returnEvent:
             if let event = convertResponse(value, family: family) {
                 responseContinuations.values.forEach { if $0.correlationID == event.correlationId { _ = $0.continuation.yield(event) } }

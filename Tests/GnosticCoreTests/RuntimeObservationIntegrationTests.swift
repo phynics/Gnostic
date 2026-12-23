@@ -71,7 +71,7 @@ struct RuntimeObservationIntegrationTests {
             "transport-advertisements",
         ]
         let allowedLabels: Set<String> = [
-            "observe-runtime-instance", "observe-timeline", "observe-workspace", "observe-deadvertise", "observe-transport-state",
+            "observe-presence", "observe-transport-state",
             "turn-observation", "workspace-handler", "workspace-query-responder", "turn",
             "turn-replay", "turn-cancel", "permission-handler", "permission-observation", "timeline-status",
             "timeline-history",

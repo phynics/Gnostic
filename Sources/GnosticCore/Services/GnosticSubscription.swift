@@ -122,38 +122,52 @@ public final class GnosticSubscription {
         let observe = self.observe
         let observeDeadvertise = self.observeDeadvertise
         let catalog = self.catalog
+        let objectTypes = Self.objectTypes
         let communicationManager = self.communicationManager
         let usesZenoh = communicationManager?.usesZenoh == true
         return try await scope.withAcquisition { [self] owner in
             var acquired: [RuntimeEffectHandle] = []
-            let runtimeInstance = try await observe(GnosticObjectType.runtimeInstance)
-            acquired.append(try await owner.task(label: "observe-runtime-instance") {
-                for await event in runtimeInstance {
-                    if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
-                    else { await catalog.ingest(event) }
-                }
-            })
+            if let communicationManager {
+                let changes = await communicationManager.observePresenceStream()
+                acquired.append(try await owner.task(label: "observe-presence") {
+                    for await change in changes {
+                        switch change {
+                        case let .advertised(event):
+                            guard objectTypes.contains(event.object.objectType) else { continue }
+                            if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
+                            else { await catalog.ingest(event) }
+                        case let .withdrawn(event):
+                            await catalog.ingest(event)
+                        }
+                    }
+                })
+            } else {
+                let runtimeInstance = try await observe(GnosticObjectType.runtimeInstance)
+                acquired.append(try await owner.task(label: "observe-runtime-instance") {
+                    for await event in runtimeInstance {
+                        await catalog.ingest(event)
+                    }
+                })
 
-            let timeline = try await observe(GnosticObjectType.timeline)
-            acquired.append(try await owner.task(label: "observe-timeline") {
-                for await event in timeline {
-                    if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
-                    else { await catalog.ingest(event) }
-                }
-            })
+                let timeline = try await observe(GnosticObjectType.timeline)
+                acquired.append(try await owner.task(label: "observe-timeline") {
+                    for await event in timeline {
+                        await catalog.ingest(event)
+                    }
+                })
 
-            let workspace = try await observe(GnosticObjectType.workspace)
-            acquired.append(try await owner.task(label: "observe-workspace") {
-                for await event in workspace {
-                    if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
-                    else { await catalog.ingest(event) }
-                }
-            })
+                let workspace = try await observe(GnosticObjectType.workspace)
+                acquired.append(try await owner.task(label: "observe-workspace") {
+                    for await event in workspace {
+                        await catalog.ingest(event)
+                    }
+                })
 
-            let deadvertise = await observeDeadvertise()
-            acquired.append(try await owner.task(label: "observe-deadvertise") {
-                for await event in deadvertise { await catalog.ingest(event) }
-            })
+                let deadvertise = await observeDeadvertise()
+                acquired.append(try await owner.task(label: "observe-deadvertise") {
+                    for await event in deadvertise { await catalog.ingest(event) }
+                })
+            }
             if let communicationManager {
                 let states = await communicationManager.observeCommunicationStateStream()
                 acquired.append(try await owner.task(label: "observe-transport-state") { [weak self] in

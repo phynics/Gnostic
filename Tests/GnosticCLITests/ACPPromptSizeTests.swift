@@ -24,7 +24,10 @@ struct ACPPromptSizeTests {
             sessionId: harness.sessionID, prompt: [Block(text: text)], _meta: [ACPProtocol.turnIDMetadataKey: turnID]
         )
         let id = await harness.send("session/prompt", String(decoding: try JSONEncoder().encode(prompt), as: UTF8.self))
-        return try #require(await harness.wire.response(id: id, timeout: .seconds(60)))
+        return try #require(
+            await harness.wire.response(id: id, timeout: .seconds(60)),
+            "No response to \(turnID) with \(text.utf8.count) bytes"
+        )
     }
 
     @Test(
