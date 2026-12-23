@@ -110,6 +110,42 @@ struct EventBurstTests {
         await receiver.stopAndWait()
     }
 
+    @Test("no event is lost when three participants send at the same time", .enabled(if: brokerIsConfigured))
+    func simultaneousSendersLoseNothing() async throws {
+        let namespace = "gnostic-senders-\(UUID().uuidString.lowercased())"
+        let receiver = try Self.manager("receiver", namespace: namespace)
+        try await receiver.startAndWaitUntilReady()
+        var senders: [CommunicationManager] = []
+        for index in 0..<3 {
+            let sender = try Self.manager("sender-\(index)", namespace: namespace)
+            try await sender.startAndWaitUntilReady()
+            senders.append(sender)
+        }
+        let channel = AscendantTurnProvider.updateChannel
+        let events = try await receiver.observeChannelStream(channelId: channel)
+        let rounds = 10, perRound = 6
+        var received = Set<String>()
+        let reading = Task { @MainActor in for await event in events { received.insert(event.object?.name ?? "") } }
+        for round in 0..<rounds {
+            for (index, sender) in senders.enumerated() {
+                for number in 0..<perRound {
+                    let object = CoatyObject(
+                        coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "\(round)-\(index)-\(number)"
+                    )
+                    sender.publishChannel(try .with(object: object, channelId: channel))
+                }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        let expected = rounds * senders.count * perRound
+        let deadline = ContinuousClock.now + .seconds(3)
+        while received.count < expected, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(received.count == expected)
+        reading.cancel()
+        for sender in senders { await sender.stopAndWait() }
+        await receiver.stopAndWait()
+    }
+
     @Test("waiting Turns leave room for other requests, and one too many is refused", .enabled(if: brokerIsConfigured))
     func waitingTurnsDoNotBlockOtherRequests() async throws {
         let namespace = "gnostic-slots-\(UUID().uuidString.lowercased())"
