@@ -306,6 +306,10 @@ existing Session. A definitive rejection allows Gnostic to open a new Session
 record under the same Timeline. It reports the new Session without claiming
 that the Runtime retained its prior model context.
 
+A Session that never received a prompt has no model context. If the Runtime
+refuses to resume it, Gnostic opens a new Session. It records no loss, and the
+Timeline diagnostics report the replacement (#845).
+
 Changing the Project `cwd` always opens a new Session record and span on the
 same Timeline. The previous Session may be closed according to the Runtime's
 ACP support. The new Session starts with the selected Project, not with a

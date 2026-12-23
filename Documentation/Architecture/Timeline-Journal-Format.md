@@ -128,7 +128,10 @@ the prompt is sent, the backend commits the marker again. A transition without
 the field counts as used, which includes every record of an older journal.
 
 After a restart, the backend tries to resume an unused Session. If the Runtime
-refuses, the backend opens a new Session and records no loss. A used Session
+refuses, the backend opens a new Session and records no loss. It logs a warning,
+and the Timeline diagnostics report the replacement. If the Runtime does
+not answer in time, only that Turn fails, and the next one tries again. A Project
+change also replaces an unused Session without a `lost` record. A used Session
 whose resume fails becomes `ambiguous` and blocks its own Timeline only. A
 Session that `session/list` omits is not a proof of loss: the backend logs a
 warning, and the next Turn tries to resume the Session.

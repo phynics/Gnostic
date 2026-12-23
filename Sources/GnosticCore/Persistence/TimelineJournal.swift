@@ -153,6 +153,8 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
     public let project: Project?
     public let latestSession: TimelineJournalSessionProjection?
     public let hasLostSession: Bool
+    /// Whether a new Session replaced one that never received a prompt, so no context was lost.
+    public let hasReplacedUnusedSession: Bool
 
     public init(
         timelineID: UUID,
@@ -163,7 +165,8 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
         updatedAt: Date,
         latestSession: TimelineJournalSessionProjection?,
         project: Project? = nil,
-        hasLostSession: Bool = false
+        hasLostSession: Bool = false,
+        hasReplacedUnusedSession: Bool = false
     ) {
         self.timelineID = timelineID
         self.title = title
@@ -174,6 +177,7 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
         self.latestSession = latestSession
         self.project = project
         self.hasLostSession = hasLostSession
+        self.hasReplacedUnusedSession = hasReplacedUnusedSession
     }
 }
 
@@ -339,6 +343,7 @@ public actor TimelineJournal {
         var project: Project?
         var latestSession: TimelineJournalSessionProjection?
         var hasLostSession = false
+        var hasReplacedUnusedSession = false
 
         for record in records {
             switch record.payload {
@@ -380,6 +385,7 @@ public actor TimelineJournal {
                 if let previousSession = latestSession, previousSession.sessionID == sessionID {
                     startedAt = previousSession.startedAt
                 } else {
+                    if latestSession?.isUnused == true { hasReplacedUnusedSession = true }
                     startedAt = record.timestamp
                 }
                 latestSession = TimelineJournalSessionProjection(
@@ -407,7 +413,8 @@ public actor TimelineJournal {
             updatedAt: updatedAt,
             latestSession: latestSession,
             project: project,
-            hasLostSession: hasLostSession
+            hasLostSession: hasLostSession,
+            hasReplacedUnusedSession: hasReplacedUnusedSession
         )
     }
 

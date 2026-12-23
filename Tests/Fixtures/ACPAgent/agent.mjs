@@ -157,6 +157,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         updatedAt: new Date(0).toISOString(),
       }));
     if (process.env.GNOSTIC_ACP_FIXTURE_PAGINATED_LIST === "error") throw new Error("fixture list refused");
+    if (process.env.GNOSTIC_ACP_FIXTURE_PAGINATED_LIST === "malformed") return { sessions: [{ sessionId: 1 }] };
     if (process.env.GNOSTIC_ACP_FIXTURE_PAGINATED_LIST === "later-page") {
       return params.cursor
         ? { sessions: listedSessions }

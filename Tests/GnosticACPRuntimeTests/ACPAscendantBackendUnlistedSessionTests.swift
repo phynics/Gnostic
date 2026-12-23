@@ -74,23 +74,38 @@ extension ACPAscendantBackendTests {
             try await node.turn(.init(message: message, timelineID: timelineID, clientTurnID: UUID().uuidString)).text
         }
 
-        /// Stops the Runtime in a Turn on the first Timeline.
-        func crash(_ node: NodeRuntime) async throws {
+        /// Stops the Runtime in a Turn, which is on the first Timeline by default.
+        func crash(_ node: NodeRuntime, message: String = "crash", on timelineID: UUID? = nil) async throws {
             try FileManager.default.removeItem(at: crashMarker)
-            await #expect(throws: TurnError.self) { _ = try await turn("crash", on: first, node) }
+            await #expect(throws: TurnError.self) { _ = try await turn(message, on: timelineID ?? first, node) }
+        }
+
+        /// Reads a copy, because opening a journal appends a record, which would
+        /// interfere with the running Node.
+        func session(of timelineID: UUID) async throws -> TimelineJournalSessionProjection {
+            let copy = directory.appendingPathComponent("journal-copy-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.copyItem(
+                at: directory.appendingPathComponent("journals", isDirectory: true)
+                    .appendingPathComponent(manifest.node.id.uuidString.lowercased(), isDirectory: true),
+                to: copy
+            )
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let store = TimelineJournalStore(directoryURL: copy)
+            return try #require(try await store.timelineProjection(for: timelineID)?.latestSession)
         }
 
         /// Makes the Runtime forget the Session of one Timeline.
         func forgetSession(of timelineID: UUID) async throws {
-            let store = TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals", isDirectory: true)
-                .appendingPathComponent(manifest.node.id.uuidString.lowercased(), isDirectory: true))
-            let sessionID = try #require(try await store.timelineProjection(for: timelineID)?.latestSession?.sessionID)
+            let sessionID = try await session(of: timelineID).sessionID
             let data = try Data(contentsOf: agentState)
             var sessions = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(sessions.removeValue(forKey: sessionID) != nil)
             try JSONSerialization.data(withJSONObject: sessions).write(to: agentState)
         }
     }
+
+    /// The part of the Timeline diagnostics that reports a replaced unused Session.
+    private static let replacementNote = "A Session that never received a prompt was replaced; it had no context."
 
     @MainActor
     private func unlistedSessionNode(
@@ -136,6 +151,9 @@ extension ACPAscendantBackendTests {
             let recovery = try await node.diagnosticsTimelineSnapshot(fixture.second).sessionRecovery
             #expect(recovery?.state == .live)
             #expect(recovery?.contextWasLost == false, "An unused Session has no context to lose.")
+            #expect(recovery?.message?.contains(Self.replacementNote) == true)
+            let kept = try await node.diagnosticsTimelineSnapshot(fixture.first).sessionRecovery
+            #expect(kept?.message?.contains(Self.replacementNote) == false)
             #expect(try await fixture.turn("again", on: fixture.first, node) == "fixture reply: again")
         }
     }
@@ -153,7 +171,9 @@ extension ACPAscendantBackendTests {
             #expect(try await node.detachWorkspace(request))
             #expect(try await node.attachWorkspace(request))
             #expect(try await fixture.turn("hello", on: fixture.second, node) == "fixture reply: hello")
-            #expect(try await node.diagnosticsTimelineSnapshot(fixture.second).sessionRecovery?.contextWasLost == false)
+            let recovery = try await node.diagnosticsTimelineSnapshot(fixture.second).sessionRecovery
+            #expect(recovery?.contextWasLost == false)
+            #expect(recovery?.message?.contains(Self.replacementNote) == true)
         }
     }
 
@@ -192,17 +212,170 @@ extension ACPAscendantBackendTests {
         }
     }
 
-    @Test("a Runtime that refuses to list its Sessions keeps its Timelines")
+    @Test("a Runtime that cannot list its Sessions keeps its Timelines", arguments: ["error", "malformed"])
     @MainActor
-    func refusedSessionListKeepsTimelines() async throws {
+    func failedSessionListKeepsTimelines(_ mode: String) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
         let backend = try backend(
-            settings: fixtureSettings(stateHome: stateHome.url, paginatedListMode: "error"),
+            settings: fixtureSettings(stateHome: stateHome.url, paginatedListMode: mode),
             timelines: [.init(id: timelineID, title: "Configured")]
         )
         #expect(try await backend.operatedTimelines().map(\.id) == [timelineID])
         await backend.shutdown()
+    }
+
+    @Test("a Session whose first prompt ended in a crash counts as used and is not replaced")
+    @MainActor
+    func crashInFirstPromptCountsAsUsed() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let fixture = try unlistedSessionNode(in: stateHome.url, codex: true)
+        try await fixture.run { (node: NodeRuntime) async throws in
+            let session = try await fixture.session(of: fixture.second)
+            #expect(session.isUnused)
+            // Codex stores no Session for a command, so it refuses the resume after the crash.
+            try await fixture.crash(node, message: "/crash", on: fixture.second)
+            #expect(try await fixture.session(of: fixture.second).isUnused == false)
+
+            await #expect(throws: TurnError.self) { _ = try await fixture.turn("next", on: fixture.second, node) }
+            let blocked = try await fixture.session(of: fixture.second)
+            #expect(blocked.state == .ambiguous)
+            #expect(blocked.sessionID == session.sessionID, "The Session may have context, so it must not be replaced.")
+        }
+    }
+
+    /// A backend with a Timeline journal, and the journal's view of one Timeline.
+    @MainActor
+    private struct JournaledBackend {
+        let store: TimelineJournalStore
+        let runtimeID = UUID()
+
+        init(directory: URL) {
+            store = TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals"))
+        }
+
+        func projection(_ timelineID: UUID) async throws -> TimelineJournalTimelineProjection {
+            try #require(try await store.timelineProjection(for: timelineID))
+        }
+    }
+
+    @MainActor
+    private func start(
+        _ journaled: JournaledBackend, settings: [String: ManifestJSONValue], timelines: [NodeManifest.Timeline],
+        protocolTimeoutSeconds: TimeInterval = 30
+    ) async throws -> ACPAscendantBackend {
+        for timeline in timelines {
+            try await journaled.store.ensureTimelineCreated(
+                timelineID: timeline.id, title: timeline.title, runtimeInstanceID: journaled.runtimeID, attachments: []
+            )
+        }
+        let instance = try backend(
+            settings: settings, timelines: timelines, ascendantID: journaled.runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journaled.store)],
+            protocolTimeoutSeconds: protocolTimeoutSeconds
+        )
+        #expect(try await instance.operatedTimelines().map(\.id) == timelines.map(\.id))
+        return instance
+    }
+
+    private func waitForLine(in file: URL) async throws {
+        for _ in 0..<1_000 where !FileManager.default.fileExists(atPath: file.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test("a resume of an unused Session that times out fails only its own Turn")
+    @MainActor
+    func timedOutUnusedResumeKeepsRuntime() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let busy = NodeManifest.Timeline(id: UUID(), title: "Busy"), unused = NodeManifest.Timeline(id: UUID(), title: "Unused")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        await (try start(journaled, settings: settings, timelines: [unused])).shutdown()
+
+        let promptStarted = stateHome.url.appendingPathComponent("prompt-started")
+        settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE"] = .string(promptStarted.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("slow").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        let instance = try await start(journaled, settings: settings, timelines: [busy, unused], protocolTimeoutSeconds: 4)
+        let busyTurn = Task {
+            try await instance.runTurn(
+                .init(timelineID: busy.id, message: "[fixture:wait]", clientTurnID: "busy"), updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: promptStarted)
+
+        do {
+            _ = try await instance.runTurn(
+                .init(timelineID: unused.id, message: "hello", clientTurnID: "unused"), updates: RecordingUpdateSink()
+            )
+            Issue.record("The Turn did not report the timeout.")
+        } catch let AscendantBackendError.terminal(failure) {
+            // Only a lifecycle failure retires the Runtime.
+            #expect(failure.code == "acpSessionResumeTimedOut")
+        }
+        let session = try #require(try await journaled.projection(unused.id).latestSession)
+        #expect(session.isUnused && session.state == .live, "The next Turn can try again.")
+
+        await instance.cancelTurn(timelineID: busy.id, clientTurnID: "busy")
+        await #expect(throws: AscendantBackendError.cancelled) { try await busyTurn.value }
+        await instance.shutdown()
+    }
+
+    @Test("an unused Session that a Project change replaces is not recorded as lost")
+    @MainActor
+    func replacedUnusedSessionIsNotLost() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let project = stateHome.url.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        var timeline = NodeManifest.Timeline(id: UUID(), title: "Moved")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let settings = try fixtureSettings(stateHome: stateHome.url)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+        let first = try #require(try await journaled.projection(timeline.id).latestSession)
+
+        timeline.project = .local(project.path)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+        let moved = try await journaled.projection(timeline.id)
+        #expect(moved.latestSession?.sessionID != first.sessionID)
+        #expect(moved.latestSession?.isUnused == true)
+        #expect(!moved.hasLostSession)
+        #expect(moved.hasReplacedUnusedSession)
+    }
+
+    @Test("a first prompt that was cancelled before insertion keeps the Session unused", arguments: [true, false])
+    @MainActor
+    func cancelledFirstPromptKeepsSessionUnused(_ promptSent: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let other = NodeManifest.Timeline(id: UUID(), title: "Other"), timeline = NodeManifest.Timeline(id: UUID(), title: "Cancelled")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        await (try start(journaled, settings: settings, timelines: [other, timeline])).shutdown()
+        if !promptSent {
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        }
+        let instance = try await start(journaled, settings: settings, timelines: [other, timeline])
+        let turn = Task {
+            try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "[fixture:hold-before-insertion]", clientTurnID: "cancelled"),
+                updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: promptSent ? wireLog : slow)
+        turn.cancel()
+        await #expect(throws: AscendantBackendError.cancelled) { try await turn.value }
+        #expect(wireEvents(wireLog).isEmpty == !promptSent)
+        let session = try #require(try await journaled.projection(timeline.id).latestSession)
+        #expect(session.isUnused && session.state == .live)
+        await instance.shutdown()
     }
 }

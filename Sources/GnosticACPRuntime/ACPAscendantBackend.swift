@@ -314,8 +314,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let available: Set<String>
             do {
                 available = try await listedSessionIDs(using: connection)
-            } catch where Self.isRefusal(error) {
-                diagnosticOutput.warn("The ACP Runtime refused to list its Sessions.", component: "acp.backend")
+            } catch where !(error is ACPTransportError) {
+                diagnosticOutput.warn("The ACP Runtime did not return a usable Session list.", component: "acp.backend")
                 return timelineRegistry.operatedTimelines()
             }
             // Codex lists a Session only after its first prompt, so an unused or
@@ -1176,7 +1176,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
-            } catch where Self.isRefusal(error) { /* A new Session follows. */ }
+            } catch ACPTransportError.timeout {
+                // Only this Turn fails. A late answer changes nothing, because the
+                // Session has no context, and the next Turn sends the request again.
+                throw AscendantBackendError.terminal(.init(
+                    code: "acpSessionResumeTimedOut",
+                    message: "The ACP Runtime did not answer the request to resume the Session in time. Send the Turn again."
+                ))
+            } catch let ACPError.custom(code, _, _) {
+                diagnosticOutput.warn(
+                    "The ACP Runtime refused to resume the unused Session of Timeline \(timelineID.uuidString) (code \(code)). "
+                        + "Gnostic opens a new Session. No context is lost.",
+                    component: "acp.backend"
+                )
+            }
         }
         // Without a scratch root, a failure here does not discard the Timeline's folder.
         return try await createSession(
@@ -1519,7 +1532,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             catch { /* A cwd transition is independent of best-effort close. */ }
         }
-        if let sessionID, let cwd = sessionCwds[timelineID] {
+        // An unused Session has no context, so its replacement records no loss.
+        if unusedSessionTimelineIDs.remove(timelineID) == nil, let sessionID, let cwd = sessionCwds[timelineID] {
             try await timelineJournalRecorder?.appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: sessionID,

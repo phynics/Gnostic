@@ -189,6 +189,7 @@ struct TimelineJournalGoldenTests {
         }
         try await reopened().append(transition(unused: true))
         #expect(try await reopened().timelineProjection()?.latestSession?.isUnused == true)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains(#""unused":true"#), "Stored journals use this key.")
         try await reopened().append(transition(unused: nil))
         #expect(try await reopened().timelineProjection()?.latestSession?.isUnused == false)
     }
