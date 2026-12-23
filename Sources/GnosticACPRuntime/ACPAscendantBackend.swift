@@ -14,10 +14,10 @@ import Glibc
 ///
 /// This target owns the ACP client process, sessions, and private Timeline map.
 @MainActor
-public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCancellation, AscendantBackendWorkspaceCapability, RuntimeInstanceSnapshotProviding {
+public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCancellation, AscendantBackendWorkspaceCapability, AscendantBackendProjectSelection, RuntimeInstanceSnapshotProviding {
     private nonisolated let hasWorkspaceService: Bool
     public nonisolated var capabilities: AscendantBackendOptionalSurfaces {
-        hasWorkspaceService ? .turnCancellation.union(.workspace) : .turnCancellation
+        hasWorkspaceService ? [.turnCancellation, .projectSelection, .workspace] : [.turnCancellation, .projectSelection]
     }
     // Expected page counts are single-digit; this abusive-cursor guard truncates sessions beyond 100 pages.
     private static let maximumSessionListPages = 100
@@ -41,6 +41,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         .init(name: "args", summary: "Command-line arguments encoded as a JSON string array."),
         .init(name: "cwd", summary: "Optional working directory for the ACP agent process."),
         .init(name: "scratchRoot", summary: "Optional root directory for Gnostic-managed scratch Projects."),
+        .init(name: "projectRoots", summary: "Folders in which a client may choose a Project, as a JSON string array. Default: gnostic-projects in the scratch root; [] allows none."),
         .init(name: "env", summary: "Optional JSON object of non-secret environment-variable strings."),
         .init(name: "displayName", summary: "Optional display name for the external ACP agent."),
     ], keyFamilies: [
@@ -62,7 +63,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private let diagnosticOutput: ACPDiagnosticOutput
     private let configuredTimelines: [NodeManifest.Timeline]
     private let projectResolver: ProjectDirectoryResolver
+    private let projectPolicy: ProjectFolderPolicy
     private let explicitProjectIDs: Set<UUID>
+    /// Timelines whose Project must stay inside the folders the operator allows.
+    private var clientTimelineIDs: Set<UUID>
     private var projects: [UUID: Project]
     private var sessionIDs: [UUID: String]
     private var sessionStates: [UUID: TimelineJournalSessionState] = [:]
@@ -164,6 +168,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         projectResolver = ProjectDirectoryResolver(
             scratchRoot: configuredScratchRoot.map { URL(fileURLWithPath: $0, isDirectory: true) }
         )
+        do {
+            projectPolicy = try ProjectFolderPolicy(
+                listed: Self.optionalStringSetting("projectRoots", in: configuration.settings)
+                    .map(ProjectFolderPolicy.decodeList),
+                scratchRoot: projectResolver.absoluteScratchRoot
+            )
+        } catch is ProjectSelectionError {
+            throw Self.invalidConfiguration("The ACP backend setting 'projectRoots' must be a JSON array of absolute directory paths without '..', at most 1,000 bytes each and 1,600 bytes in total.")
+        }
         self.configuration = configuration
         self.protocolTimeoutSeconds = protocolTimeoutSeconds
         self.promptTimeoutSeconds = promptTimeoutSeconds
@@ -176,6 +189,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         hasWorkspaceService = services.workspace != nil
         self.configuredTimelines = configuredTimelines
         explicitProjectIDs = Set(configuredTimelines.filter { $0.project != nil }.map(\.id))
+        clientTimelineIDs = Set(configuredTimelines.filter {
+            $0.flags.contains(NodeManifest.Timeline.createdByClientFlag)
+        }.map(\.id))
         projects = Dictionary(uniqueKeysWithValues: configuredTimelines.map { ($0.id, $0.project ?? .scratch) })
         sessionMapURL = Self.sessionMapURL(for: ascendant.id)
         let recoveredSessions = timelineJournalRecorder == nil ? Self.loadSessionMap(at: sessionMapURL) : [:]
@@ -257,7 +273,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
         }
         for timeline in configuredTimelines {
-            guard let project = timeline.project else { continue }
+            // A client's folder can disappear. That blocks its own Timeline when
+            // a Session opens, not the Runtime.
+            guard let project = timeline.project, !clientTimelineIDs.contains(timeline.id) else { continue }
             do {
                 try project.validate()
                 if project.kind == .local { _ = try projectResolver.resolve(project) }
@@ -287,7 +305,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // NodeRuntime uses this call during startup hydration. Seed the
             // session map here so the advertised session-list intersection can
             // include configured Gnostic Timelines on the first startup.
-            try await ensureSessions(for: timelineIDs, using: connection)
+            let deferred = try await ensureSessions(for: timelineIDs, using: connection)
             var cursor: String?
             var seenCursors: Set<String> = []
             var available: Set<String> = []
@@ -306,6 +324,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 cursor = nextCursor
             }
             return timelineIDs.compactMap { id in
+                if deferred.contains(id) { return timelineRegistry.projection(id: id) }
                 guard let sessionID = sessionIDs[id], available.contains(sessionID) else { return nil }
                 return timelineRegistry.projection(id: id)
             }
@@ -329,6 +348,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             throw map(error, context: "Could not create ACP session")
         }
+    }
+
+    /// The folders in which a client may choose a local Project.
+    public var projectRoots: [String] { projectPolicy.roots }
+
+    /// Creates a Timeline whose Sessions start in the Project a client chose.
+    public func createTimeline(
+        id: UUID, title: String, project: Project
+    ) async throws -> (timeline: RuntimeInstanceTimeline, project: Project) {
+        let admitted = try projectPolicy.admit(project, creatingMissing: true)
+        let timeline = try await createTimeline(id: id, title: title)
+        projects[id] = admitted
+        clientTimelineIDs.insert(id)
+        return (timeline, admitted)
     }
 
     /// Closes its ACP session when the agent advertises session/close.
@@ -498,6 +531,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionStartedAt.removeValue(forKey: id)
         activeSessionIDs.remove(id)
         projects.removeValue(forKey: id)
+        clientTimelineIDs.remove(id)
         if let cwd, kind == .scratch {
             try? projectResolver.discard(.init(
                 kind: .scratch,
@@ -1178,6 +1212,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     : nil
             )
         }
+        if project.kind == .local, clientTimelineIDs.contains(timelineID),
+           let cwd = try projectPolicy.admit(project, creatingMissing: false).localPath {
+            // The operator can remove the folder from the list, and a link can
+            // change, after the Timeline was created.
+            return ResolvedProject(kind: .local, cwd: cwd)
+        }
         return try projectResolver.resolve(project)
     }
 
@@ -1504,10 +1544,23 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Backfills configured Gnostic Timelines as an explicit startup-hydration
     /// step before intersecting them with an agent's advertised session list.
-    private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws {
+    ///
+    /// Every Timeline of the Runtime depends on this step, so it opens no
+    /// Session in a folder a client chose: a Runtime that refuses the folder, or
+    /// stops in it, must fail only that Timeline's Turn. The Turn opens it.
+    ///
+    /// - Returns: The Timelines left without a usable Session.
+    private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws -> Set<UUID> {
+        var deferred: Set<UUID> = []
         for id in timelineIDs {
             let project = projects[id] ?? .scratch
-            let resolved = try resolvedProject(for: id, project: project)
+            let resolved: ResolvedProject
+            do {
+                resolved = try resolvedProject(for: id, project: project)
+            } catch is ProjectSelectionError {
+                deferred.insert(id)
+                continue
+            }
             if sessionIDs[id] != nil, sessionCwds[id] == resolved.cwd {
                 if sessionProjectKinds[id] != resolved.kind || sessionStartedAt[id] == nil {
                     sessionProjectKinds[id] = resolved.kind
@@ -1516,11 +1569,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
                 continue
             }
+            if project.kind == .local, clientTimelineIDs.contains(id) {
+                deferred.insert(id)
+                continue
+            }
             if sessionIDs[id] != nil {
                 try? await closeAndRetireSession(for: id, using: connection)
             }
             _ = try await createSession(for: id, project: resolved, using: connection)
         }
+        return deferred
     }
 
     private func restoreSessionBindingsFromJournal(for timelineIDs: [UUID]) async throws {
@@ -1578,6 +1636,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 code: "projectUnavailable",
                 message: launchSpec.redactingSecrets(in: projectError.localizedDescription)
             ))
+        }
+        if let selectionError = error as? ProjectSelectionError {
+            return .terminal(.init(code: selectionError.reasonCode, message: selectionError.localizedDescription))
         }
         if let projectError = error as? ProjectValidationError {
             return .terminal(.init(

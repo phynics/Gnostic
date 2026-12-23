@@ -313,6 +313,12 @@ public struct AscendantBackendConformanceSuite: Sendable {
             "declaration .turnCancellation is \(declared.contains(.turnCancellation)) but the fixture surfaces are \(fixture.surfaces)"
         )
 
+        let projectSelectionConforms = (backend as? any AscendantBackendProjectSelection) != nil
+        checks.require(
+            declared.contains(.projectSelection) == projectSelectionConforms,
+            "declaration .projectSelection is \(declared.contains(.projectSelection)) but the backend conformance is \(projectSelectionConforms)"
+        )
+
         let filesAvailable = fixture.workspaceService?.optionalFileService != nil
         checks.require(
             declared.contains(.workspaceFiles) == filesAvailable,

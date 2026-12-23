@@ -1172,6 +1172,33 @@ struct ACPAscendantBackendTests {
         #expect(workspaceService.invocations.count == 1)
     }
 
+    @Test("attaching a Workspace before the first Turn opens no Session in a client's folder")
+    @MainActor
+    func attachBeforeFirstTurnOpensNoSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let folder = stateHome.url.appendingPathComponent("work", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let reference = BackendWorkspaceReference(id: UUID(), uri: "workspace://early", status: .available, tools: [])
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["projectRoots"] = .string(String(decoding: try JSONEncoder().encode([folder.path]), as: UTF8.self))
+        let backend = try backend(settings: settings, workspace: GatewayWorkspaceService(workspaceReference: reference))
+        defer { Task { await backend.shutdown() } }
+        let timelineID = UUID()
+        _ = try await backend.createTimeline(id: timelineID, title: "Early", project: .local(folder.path))
+
+        try await backend.attachWorkspace(reference, to: timelineID)
+        let attached = try await backend.operatedTimelines().first { $0.id == timelineID }
+        #expect(attached?.attachedWorkspaceIDs == [reference.id])
+        try await backend.detachWorkspace(reference.id, from: timelineID)
+        let detached = try await backend.operatedTimelines().first { $0.id == timelineID }
+        #expect(detached?.attachedWorkspaceIDs == [])
+        #expect(backend.sessionBinding(for: timelineID) == nil)
+
+        _ = try await backend.runTurn(.init(timelineID: timelineID, message: "start"), updates: RecordingUpdateSink())
+        #expect(backend.sessionBinding(for: timelineID) != nil)
+    }
+
     @MainActor
     private func mcpRequest(
         url: URL,

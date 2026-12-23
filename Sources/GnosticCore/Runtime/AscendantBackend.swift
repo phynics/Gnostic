@@ -722,6 +722,9 @@ public struct AscendantBackendOptionalSurfaces: OptionSet, Sendable, Hashable {
     /// Consumes the type-erased Timeline store carrier from
     /// ``AscendantBackendServices/optionalCapabilities``. Core never narrows it.
     public static let timelineStore = Self(rawValue: 1 << 3)
+    /// Implements ``AscendantBackendProjectSelection``: a client chooses the
+    /// Project of a new Timeline.
+    public static let projectSelection = Self(rawValue: 1 << 4)
 }
 
 /// Structural validation common to every backend envelope. Semantic settings
@@ -818,6 +821,23 @@ public protocol RuntimeInstanceSnapshotProviding: AnyObject, Sendable {
 public protocol AscendantBackendTurnCancellation: AnyObject, Sendable {
     /// Requests cancellation of the identified Turn on this Timeline.
     func cancelTurn(timelineID: UUID, clientTurnID: String) async
+}
+
+/// Optional Project choice for a client that creates a Timeline.
+///
+/// The backend owns the operator's list of allowed folders and checks the
+/// choice against it when it creates the Timeline and when it opens a Session.
+@MainActor
+public protocol AscendantBackendProjectSelection: AnyObject, Sendable {
+    /// The folders in which a client may choose a local Project.
+    var projectRoots: [String] { get }
+    /// Creates one Timeline whose Sessions start in a client's Project.
+    ///
+    /// - Returns: The created projection and the Project the backend applied.
+    /// - Throws: ``ProjectSelectionError`` when the choice is refused. A refused
+    ///   call creates no Timeline.
+    func createTimeline(id: UUID, title: String, project: Project) async throws
+        -> (timeline: RuntimeInstanceTimeline, project: Project)
 }
 
 extension AscendantBackend {

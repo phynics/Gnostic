@@ -184,10 +184,12 @@ public final class NodeTransport {
             )
 
             let management = TimelineManagementProvider(
-                create: { [weak self] title, ascendantID in
+                create: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
-                    let selectedID = try await operations.selectAscendant(requested: ascendantID)
-                    return try await operations.createTimeline(title: title, ascendantID: selectedID)
+                    let selectedID = try await operations.selectAscendant(requested: request.runtimeInstanceID)
+                    return try await operations.createTimeline(
+                        title: request.title, ascendantID: selectedID, project: request.project
+                    )
                 },
                 list: { [weak self] in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
@@ -196,6 +198,10 @@ public final class NodeTransport {
                 update: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     return try await operations.renameTimeline(request)
+                },
+                projectRoots: { [weak self] ascendantID in
+                    guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
+                    return try await operations.projectRoots(for: try await operations.selectAscendant(requested: ascendantID))
                 }
             )
             try hooks.beforeRegistration("timeline-management")

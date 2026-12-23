@@ -9,20 +9,62 @@ public struct TimelineCreateRequest: Codable, Sendable {
     public let protocolMajor: Int
     public let title: String
     public let runtimeInstanceID: UUID?
+    /// The Project the client chose, or `nil` for a scratch Project.
+    public let project: Project?
 
-    public init(title: String, runtimeInstanceID: UUID? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    public init(title: String, runtimeInstanceID: UUID? = nil, project: Project? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.title = title
         self.runtimeInstanceID = runtimeInstanceID
+        self.project = project
     }
 
-    private enum CodingKeys: String, CodingKey { case protocolMajor, title, runtimeInstanceID }
+    private enum CodingKeys: String, CodingKey { case protocolMajor, title, runtimeInstanceID, project }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         title = GnosticWirePayload.boundedLabel(try container.decode(String.self, forKey: .title))
         runtimeInstanceID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
+        project = try container.decodeIfPresent(Project.self, forKey: .project)
+    }
+}
+
+/// The wire payload to read the folders in which a client may choose a Project.
+public struct TimelineProjectRootsRequest: Codable, Sendable {
+    public let protocolMajor: Int
+    public let runtimeInstanceID: UUID
+
+    public init(runtimeInstanceID: UUID, protocolMajor: Int = GnosticProtocol.currentMajor) {
+        self.protocolMajor = protocolMajor
+        self.runtimeInstanceID = runtimeInstanceID
+    }
+
+    private enum CodingKeys: String, CodingKey { case protocolMajor, runtimeInstanceID }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        runtimeInstanceID = try container.decode(UUID.self, forKey: .runtimeInstanceID)
+    }
+}
+
+/// The wire result of `timeline.project-roots`.
+public struct TimelineProjectRootsResult: Codable, Sendable {
+    public let protocolMajor: Int
+    public let roots: [String]
+
+    public init(roots: [String], protocolMajor: Int = GnosticProtocol.currentMajor) {
+        self.protocolMajor = protocolMajor
+        self.roots = roots
+    }
+
+    private enum CodingKeys: String, CodingKey { case protocolMajor, roots }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        roots = try container.decode([String].self, forKey: .roots)
     }
 }
 
@@ -94,34 +136,42 @@ public struct TimelineListRequest: Codable, Sendable {
 
 /// Hosts the timeline management unary operations.
 ///
-/// Thin wire adapters for three operations: `timeline.create`, `timeline.list`,
-/// and `timeline.update` (rename). Each is a generic unary Call/Return whose
+/// Thin wire adapters for four operations: `timeline.create`, `timeline.list`,
+/// `timeline.update` (rename), and `timeline.project-roots`. Each is a generic unary Call/Return whose
 /// executor is injected by the serve runtime, which owns the timeline manager.
 public struct TimelineManagementProvider: Sendable {
     public static let createOperation = "me.atkn.gnostic.timeline.create"
     public static let listOperation = "me.atkn.gnostic.timeline.list"
     public static let updateOperation = "me.atkn.gnostic.timeline.update"
+    public static let projectRootsOperation = "me.atkn.gnostic.timeline.project-roots"
+    private static let operations = [createOperation, listOperation, updateOperation, projectRootsOperation]
 
-    public typealias CreateExecutor = @Sendable (String, UUID?) async throws -> TimelineStatus
+    public typealias CreateExecutor = @Sendable (TimelineCreateRequest) async throws -> TimelineStatus
     public typealias ListExecutor = @Sendable () async throws -> [TimelineStatus]
     public typealias UpdateExecutor = @Sendable (TimelineUpdateRequest) async throws -> TimelineStatus
+    public typealias ProjectRootsExecutor = @Sendable (UUID) async throws -> [String]
 
     private let create: CreateExecutor
     private let list: ListExecutor
     private let update: UpdateExecutor
+    private let projectRoots: ProjectRootsExecutor
 
     public init(
         create: @escaping CreateExecutor,
         list: @escaping ListExecutor,
-        update: @escaping UpdateExecutor
+        update: @escaping UpdateExecutor,
+        projectRoots: @escaping ProjectRootsExecutor = { _ in
+            throw AscendantBackendError.capabilityUnavailable(.projectSelection)
+        }
     ) {
         self.create = create
         self.list = list
         self.update = update
+        self.projectRoots = projectRoots
     }
 
     public func handle(operation: String, parameters: String?) async throws -> CallHandlerResult {
-        guard [Self.createOperation, Self.listOperation, Self.updateOperation].contains(operation) else {
+        guard Self.operations.contains(operation) else {
             return .failure(code: 404, reasonCode: "unknownTimelineOperation", message: "Unknown timeline operation")
         }
         if let failure = GnosticCallHandling.protocolFailure(
@@ -137,7 +187,7 @@ public struct TimelineManagementProvider: Sendable {
                 return .failure(code: 400, reasonCode: "invalidTimelineCreatePayload", message: "Invalid timeline.create payload")
             }
             return try await run {
-                let status = try await create(request.title, request.runtimeInstanceID)
+                let status = try await create(request)
                 try GnosticProtocol.validate(status.protocolMajor)
                 return try .encoded(status, context: "timeline.create result")
             }
@@ -158,6 +208,16 @@ public struct TimelineManagementProvider: Sendable {
                 return try .encoded(
                     TimelineListResult(timelines: page.items, nextOffset: page.nextOffset),
                     context: "timeline.list result"
+                )
+            }
+        case Self.projectRootsOperation:
+            guard let request = GnosticCallHandling.decode(TimelineProjectRootsRequest.self, from: parameters) else {
+                return .failure(code: 400, reasonCode: "invalidTimelineProjectRootsPayload", message: "Invalid timeline.project-roots payload")
+            }
+            return try await run {
+                try .encoded(
+                    TimelineProjectRootsResult(roots: try await projectRoots(request.runtimeInstanceID)),
+                    context: "timeline.project-roots result"
                 )
             }
         default:
@@ -183,7 +243,7 @@ public struct TimelineManagementProvider: Sendable {
     @MainActor
     public func register(on communication: CommunicationManager, context: CoatyObject? = nil) async throws -> [CallHandlerRegistration] {
         try await GnosticCallHandling.register(
-            operations: [Self.createOperation, Self.listOperation, Self.updateOperation],
+            operations: Self.operations,
             on: communication,
             context: context
         ) { [self] operation, parameters in

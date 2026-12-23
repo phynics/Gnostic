@@ -71,6 +71,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     };
   })
   .onRequest(acp.methods.agent.session.new, async ({ params }) => {
+    if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_CRASH_CWD) process.exit(23);
+    if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD) throw new Error("fixture refuses this folder");
     // Closed Sessions leave the fixture state, but journals retain their IDs.
     const sessionId = process.env.GNOSTIC_ACP_FIXTURE_REUSE_ID === "1"
       ? "private-collision-id"

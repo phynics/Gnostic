@@ -29,6 +29,10 @@ public struct TimelineStatus: Codable, Sendable {
     public let attachedWorkspaceIDs: [UUID]
     public let isArchived: Bool
     public let isPrivate: Bool
+    /// The Project the Node applied, in the answer to a create request that
+    /// chose one. A local path is canonical, so it can differ from the requested
+    /// path. It is `nil` in every other answer.
+    public let project: Project?
 
     public init(
         timelineID: UUID,
@@ -36,6 +40,7 @@ public struct TimelineStatus: Codable, Sendable {
         attachedWorkspaceIDs: [UUID],
         isArchived: Bool = false,
         isPrivate: Bool = false,
+        project: Project? = nil,
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) {
         self.protocolMajor = protocolMajor
@@ -44,10 +49,11 @@ public struct TimelineStatus: Codable, Sendable {
         self.attachedWorkspaceIDs = GnosticWirePayload.boundedWorkspaceIDs(attachedWorkspaceIDs)
         self.isArchived = isArchived
         self.isPrivate = isPrivate
+        self.project = project
     }
 
     private enum CodingKeys: String, CodingKey {
-        case protocolMajor, timelineID, title, attachedWorkspaceIDs, isArchived, isPrivate
+        case protocolMajor, timelineID, title, attachedWorkspaceIDs, isArchived, isPrivate, project
     }
 
     public init(from decoder: Decoder) throws {
@@ -58,5 +64,6 @@ public struct TimelineStatus: Codable, Sendable {
         attachedWorkspaceIDs = GnosticWirePayload.boundedWorkspaceIDs(try container.decode([UUID].self, forKey: .attachedWorkspaceIDs))
         isArchived = try container.decode(Bool.self, forKey: .isArchived)
         isPrivate = try container.decode(Bool.self, forKey: .isPrivate)
+        project = try container.decodeIfPresent(Project.self, forKey: .project)
     }
 }

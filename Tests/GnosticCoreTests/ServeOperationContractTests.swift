@@ -436,7 +436,7 @@ struct ServeOperationContractTests {
     @Test("timeline management preserves direct cancellation for create, list, and update")
     func timelineManagementCancellationIsRethrown() async throws {
         let provider = TimelineManagementProvider(
-            create: { _, _ in throw CancellationError() },
+            create: { _ in throw CancellationError() },
             list: { throw CancellationError() },
             update: { _ in throw CancellationError() }
         )
@@ -457,7 +457,7 @@ struct ServeOperationContractTests {
     func timelineManagementUnexpectedFailureDoesNotLeakDetails() async throws {
         struct SentinelFailure: Error { let detail = "sentinel-secret-management" }
         let provider = TimelineManagementProvider(
-            create: { _, _ in throw SentinelFailure() },
+            create: { _ in throw SentinelFailure() },
             list: { throw SentinelFailure() },
             update: { _ in throw SentinelFailure() }
         )
@@ -657,7 +657,7 @@ struct ServeOperationContractTests {
     func timelineManagementContract() async throws {
         let createdID = UUID()
         let provider = TimelineManagementProvider(
-            create: { title, _ in TimelineStatus(timelineID: createdID, title: title, attachedWorkspaceIDs: []) },
+            create: { request in TimelineStatus(timelineID: createdID, title: request.title, attachedWorkspaceIDs: []) },
             list: {
                 [TimelineStatus(timelineID: createdID, title: "Existing", attachedWorkspaceIDs: [])]
             },
@@ -686,7 +686,7 @@ struct ServeOperationContractTests {
     @Test("timeline ops reject malformed payloads")
     func timelineManagementRejectsMalformed() async throws {
         let provider = TimelineManagementProvider(
-            create: { _, _ in TimelineStatus(timelineID: UUID(), title: "x", attachedWorkspaceIDs: []) },
+            create: { _ in TimelineStatus(timelineID: UUID(), title: "x", attachedWorkspaceIDs: []) },
             list: { [] },
             update: { _ in TimelineStatus(timelineID: UUID(), title: "x", attachedWorkspaceIDs: []) }
         )
@@ -702,7 +702,7 @@ struct ServeOperationContractTests {
     func timelineManagementUnexpectedFailureContract() async throws {
         struct InjectedFailure: Error {}
         let provider = TimelineManagementProvider(
-            create: { _, _ in throw InjectedFailure() },
+            create: { _ in throw InjectedFailure() },
             list: { throw InjectedFailure() },
             update: { _ in throw InjectedFailure() }
         )

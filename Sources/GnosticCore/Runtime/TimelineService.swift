@@ -37,7 +37,19 @@ public final class TimelineService {
         guard let record = await registry.timeline(id: id) else { throw NodeRuntimeError.missingTimeline(id) }
         return Self.status(record.timeline)
     }
-    func create(title: String, ascendantID: UUID) async throws -> TimelineStatus {
+
+    func projectRoots(for ascendantID: UUID) throws -> [String] {
+        guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
+        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        try backendProvider.requireCurrentSession(session)
+        return try Self.projectSelection(of: session.backend).projectRoots
+    }
+
+    private static func projectSelection(of backend: any AscendantBackend) throws -> any AscendantBackendProjectSelection {
+        try backend.requireCapability(.projectSelection, as: (any AscendantBackendProjectSelection).self)
+    }
+
+    func create(title: String, ascendantID: UUID, project: Project? = nil) async throws -> TimelineStatus {
         guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
         guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
         let adapter = session.backend
@@ -47,7 +59,16 @@ public final class TimelineService {
         let requestedID = UUID.makeVersion4()
         var projectedID = requestedID
         do {
-            let timeline = try await adapter.createTimeline(id: requestedID, title: title)
+            let timeline: AscendantRuntimeTimeline
+            var applied: Project?
+            if let project {
+                let created = try await Self.projectSelection(of: adapter)
+                    .createTimeline(id: requestedID, title: title, project: project)
+                timeline = created.timeline
+                applied = created.project
+            } else {
+                timeline = try await adapter.createTimeline(id: requestedID, title: title)
+            }
             try backendProvider.requireCurrentSession(session)
             projectedID = timeline.id
             guard timeline.id == requestedID else { throw NodeRuntimeError.missingTimeline(timeline.id) }
@@ -56,11 +77,12 @@ public final class TimelineService {
                 timeline,
                 ascendantID: ascendantID,
                 backendLease: lease,
-                generation: generation
+                generation: generation,
+                project: applied
             )
             try backendProvider.requireCurrentSession(session)
             advertise(timeline, false)
-            return Self.status(timeline)
+            return Self.status(timeline, project: applied)
         } catch {
             if let backendError = error as? AscendantBackendError,
                case let .lifecycleUnusable(failure) = backendError {
@@ -130,6 +152,7 @@ public final class TimelineService {
             throw error
         }
     }
-    static func status(_ timeline: AscendantRuntimeTimeline) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate) }
+    static func status(_ timeline: AscendantRuntimeTimeline) -> TimelineStatus { status(timeline, project: nil) }
+    private static func status(_ timeline: AscendantRuntimeTimeline, project: Project?) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, project: project) }
 
 }

@@ -22,7 +22,7 @@ struct FailureEnvelopeStatusTests {
     @Test("timeline management reports an unknown operation as 404 in its body")
     func timelineManagementUnknownOperation() async throws {
         let provider = TimelineManagementProvider(
-            create: { _, _ in throw CancellationError() },
+            create: { _ in throw CancellationError() },
             list: { [] },
             update: { _ in throw CancellationError() }
         )

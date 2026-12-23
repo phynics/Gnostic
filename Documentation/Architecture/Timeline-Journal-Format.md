@@ -126,6 +126,10 @@ placement when no explicit Project is configured. An explicit manifest Project
 takes precedence, so changing its directory starts a new Session on the same
 Timeline.
 
+When a client chooses the Project of a new Timeline, its `projectChanged` event
+precedes `timelineCreated`. A journal without `timelineCreated` holds no Timeline,
+so an interrupted creation cannot leave one in the wrong folder.
+
 The shared permission coordinator syncs decisions before publishing
 selection or releasing approval. ACP replies and Workspace gateway dispatch
 check the same idempotent decision record. A failed journal write cancels the

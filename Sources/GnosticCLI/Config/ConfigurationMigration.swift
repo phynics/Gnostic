@@ -52,7 +52,7 @@ public enum ConfigurationMigration {
 
     private static let sourceSchemaVersion = 2
     private static let supportedBackendKind = "acp-client"
-    private static let acceptedACPPSettings: Set<String> = ["command", "args", "cwd", "displayName", "env", "scratchRoot"]
+    private static let acceptedACPPSettings: Set<String> = ["command", "args", "cwd", "displayName", "env", "projectRoots", "scratchRoot"]
 
     /// Validates and converts the 0.4.2 manifest at `url`. Dry runs never write
     /// to the source or create a backup. Apply mode copies the exact source
@@ -328,6 +328,14 @@ public enum ConfigurationMigration {
                         remediation: "Set `\(key)` to a string value, then rerun migration."
                     )
                 }
+            }
+            if let projectRoots = instance.backend.settings["projectRoots"],
+               (try? projectRoots.stringValue.map(ProjectFolderPolicy.decodeList)) == nil {
+                throw ConfigurationMigrationError(
+                    reasonCode: "ambiguousRuntimeMapping",
+                    message: "ACP configuration '\(instance.name)' has an invalid `projectRoots` setting.",
+                    remediation: "Store `projectRoots` as a JSON array of absolute directory paths without `..`, then rerun migration."
+                )
             }
             if let scratchRoot = instance.backend.settings["scratchRoot"] {
                 guard let value = scratchRoot.stringValue,

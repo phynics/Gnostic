@@ -462,6 +462,25 @@ struct NodeRegistryTests {
         #expect(await registry.listTimelines().count == 2)
     }
 
+    @Test("choosing scratch keeps a Session that opened while the Timeline was being created")
+    func scratchChoiceKeepsConcurrentSession() async throws {
+        let recovered = try await RecoveredJournal(fixture: Fixture())
+        defer { try? FileManager.default.removeItem(at: recovered.directory) }
+        let timelineID = UUID()
+        try await TimelineJournalRecorder(journals: recovered.journals).appendSessionTransition(
+            timelineID: timelineID, sessionID: "session-1", runtimeInstanceID: recovered.fixture.ascendantID,
+            state: .live, projectKind: .scratch, cwd: "/scratch/one"
+        )
+
+        _ = try await recovered.registry.registerRuntimeTimeline(
+            recovered.fixture.runtimeTimeline(id: timelineID, title: "Scratch"),
+            ascendantID: recovered.fixture.ascendantID, backendLease: recovered.lease, project: .scratch
+        )
+
+        let projection = try #require(try await recovered.journals.timelineProjection(for: timelineID))
+        #expect(projection.latestSession?.sessionID == "session-1")
+    }
+
     /// A Node journal on disk that the test restarts a registry from, the way
     /// `gnostic serve` rebuilds its registry from the journal.
     private struct RecoveredJournal {

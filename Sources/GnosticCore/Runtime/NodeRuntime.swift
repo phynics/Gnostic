@@ -504,8 +504,12 @@ public final class NodeRuntime {
     /// Creates a timeline in the selected Ascendant's in-memory runtime. It
     /// is intentionally absent from the launch plan and therefore process-only.
     @discardableResult
-    public func createTimeline(title: String, ascendantID: UUID) async throws -> TimelineStatus {
-        try await timelineService.create(title: title, ascendantID: ascendantID)
+    public func createTimeline(title: String, ascendantID: UUID, project: Project? = nil) async throws -> TimelineStatus {
+        try await timelineService.create(title: title, ascendantID: ascendantID, project: project)
+    }
+
+    func projectRoots(for ascendantID: UUID) async throws -> [String] {
+        try timelineService.projectRoots(for: ascendantID)
     }
 
     public func listTimelines() async throws -> [TimelineStatus] {

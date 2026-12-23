@@ -22,7 +22,7 @@ struct ListPaginationBudgetTests {
                 )
             }
             let provider = TimelineManagementProvider(
-                create: { _, _ in throw CancellationError() },
+                create: { _ in throw CancellationError() },
                 list: { statuses },
                 update: { _ in throw CancellationError() }
             )
