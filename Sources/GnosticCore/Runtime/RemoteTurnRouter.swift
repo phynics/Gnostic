@@ -43,7 +43,7 @@ final class RemoteTurnRouter {
 
     /// The owner ends a Turn at its own limit, and the caller waits longer than
     /// this, so each side reports the failure of the side behind it.
-    static let defaultTurnTimeout: Duration = GnosticWirePayload.maximumTurnDuration + .seconds(30)
+    static let defaultTurnTimeout: Duration = GnosticWirePayload.maximumTurnDuration + .seconds(120)
 
     init(
         communication: CommunicationManager,

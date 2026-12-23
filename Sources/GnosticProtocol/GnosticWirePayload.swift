@@ -52,12 +52,13 @@ public enum GnosticWirePayload {
     /// Fixed bounds for values whose source is user- or provider-controlled.
     /// Lists use a separate query/page operation when their size is not fixed.
     public static let maximumLabelBytes = 256
-    /// The longest time a Node waits for its Runtime to end one Turn.
+    /// The longest time a Node waits for its Runtime to end one Turn, from the
+    /// prompt on. The start of the Runtime and of its Session comes before that.
     package static let maximumTurnDuration: Duration = .seconds(3_600)
     /// The time a client waits for a Turn by default. It is longer than the
-    /// Node's limit, so the client gets the Node's answer about a Turn that
-    /// reached it.
-    package static let defaultTurnCallTimeout: Duration = maximumTurnDuration + .seconds(60)
+    /// Node's limit and than the wait of a Node that relays the Turn, so the
+    /// client gets the Node's answer about a Turn that reached the limit.
+    package static let defaultTurnCallTimeout: Duration = maximumTurnDuration + .seconds(180)
     public static let maximumIdentifierBytes = 128
     public static let maximumAttachedWorkspaceIDs = 32
     public static let maximumListItems = 16

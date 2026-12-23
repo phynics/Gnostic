@@ -231,6 +231,79 @@ extension ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
+    /// Answers slowly, so that a second request would overlap the first one.
+    private actor OverlapProbePermissionService: AscendantBackendPermissionService {
+        private(set) var toolCallIDs: [String?] = []
+        private(set) var mostOpen = 0
+        private var open = 0
+
+        func requestApproval(for request: BackendPermissionRequest) async -> AscendantPermissionDecision {
+            toolCallIDs.append(request.toolCallID)
+            open += 1
+            mostOpen = max(mostOpen, open)
+            try? await Task.sleep(for: .milliseconds(500))
+            open -= 1
+            return .approved
+        }
+    }
+
+    @Test("two requests of one Turn reach the client one at a time")
+    @MainActor
+    func requestsOfOneTurnDoNotOverlap() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = OverlapProbePermissionService()
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url),
+            timelines: [.init(id: timelineID, title: "Two requests")], permission: permission
+        )
+        let text = "[fixture:permission-two] go"
+        let reply = try await backend.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: "two"), updates: RecordingUpdateSink()
+        )
+        #expect(reply == "fixture reply: \(text)")
+        #expect(Set(await permission.toolCallIDs) == ["fixture-permission-tool", "fixture-permission-second"])
+        #expect(await permission.mostOpen == 1)
+        await backend.shutdown()
+    }
+
+    @Test("a cancelled Turn answers its open request and the one that waits")
+    @MainActor
+    func cancelAnswersTheWaitingRequestToo() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let results = stateHome.url.appendingPathComponent("permission-result.json")
+        let second = stateHome.url.appendingPathComponent("permission-result.json.second")
+        let permission = DelayedPermissionService()
+        let backend = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled",
+                permissionResultFile: results
+            ),
+            timelines: [.init(id: timelineID, title: "Two requests")], permission: permission
+        )
+        let turn = Task {
+            try await backend.runTurn(
+                .init(timelineID: timelineID, message: "[fixture:permission-two] go", clientTurnID: "two"),
+                updates: RecordingUpdateSink()
+            )
+        }
+        #expect(await permission.waitForRequest() != nil)
+        // The other request has time to arrive and to wait behind this one.
+        try await Task.sleep(for: .milliseconds(300))
+        await backend.cancelTurn(timelineID: timelineID, clientTurnID: "two")
+        await #expect(throws: AscendantBackendError.cancelled) { _ = try await turn.value }
+        for file in [results, second] {
+            for _ in 0..<300 where !FileManager.default.fileExists(atPath: file.path) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(try String(contentsOf: file, encoding: .utf8) == #"{"outcome":"cancelled"}"#)
+        }
+        await backend.shutdown()
+    }
+
     @Test("a Turn on another Timeline ends while a permission request is open")
     @MainActor
     func openPermissionDoesNotBlockTheConnection() async throws {

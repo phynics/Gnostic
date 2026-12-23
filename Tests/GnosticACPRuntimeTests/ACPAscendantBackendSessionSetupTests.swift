@@ -100,6 +100,31 @@ extension ACPAscendantBackendTests {
         await instance.shutdown()
     }
 
+    @Test("a first Turn keeps its Session, whatever step of an attach it meets")
+    @MainActor
+    func firstTurnMeetsEachStepOfAnAttach() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start()
+        let before = runtime.openedSessions
+        let rounds = 40
+        for round in 0..<rounds {
+            let created = UUID()
+            try await runtime.admit(created, "Created")
+            _ = try await instance.createTimeline(id: created, title: "Created")
+            let attach = Task { _ = try await instance.operatedTimelines() }
+            // Each round starts the Turn a little later in the attach.
+            for _ in 0..<round { await Task.yield() }
+            #expect(try await runtime.turn("one", on: created, instance) == "fixture reply: one")
+            try await attach.value
+            // The next attach has the same number of steps.
+            await instance.removeTimeline(id: created)
+        }
+        #expect(runtime.openedSessions - before == rounds, "One Session per Timeline.")
+        await instance.shutdown()
+    }
+
     @Test("an attach during the resume of a Session keeps that Session")
     @MainActor
     func attachDuringResumeKeepsTheSession() async throws {

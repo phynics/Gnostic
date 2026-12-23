@@ -433,16 +433,20 @@ public final class RemoteTurnClient: Sendable {
 
     /// Runs one provider-addressed operation so a provider eviction cancels it
     /// and reports ``RemoteTurnClientError/providerOffline(_:)``.
-    private func tracked<Value: Sendable>(
+    func tracked<Value: Sendable>(
         _ providerID: String?,
         _ operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
         try ensureProviderOnline(providerID)
         let task = Task { @MainActor in try await operation() }
+        var wasEvicted = false
         let normalized = providerID?.lowercased()
         let callID = UUID()
         if let normalized {
-            inFlightCalls[normalized, default: [:]][callID] = { task.cancel() }
+            inFlightCalls[normalized, default: [:]][callID] = {
+                wasEvicted = true
+                task.cancel()
+            }
         }
         defer {
             if let normalized {
@@ -460,7 +464,9 @@ public final class RemoteTurnClient: Sendable {
             }
         } catch {
             // A provider eviction cancels this call. Report the typed offline
-            // error instead of the generic cancellation it produces.
+            // error instead of the generic cancellation it produces, also when
+            // the provider is back already.
+            if wasEvicted, let providerID { throw RemoteTurnClientError.providerOffline(providerID) }
             try ensureProviderOnline(providerID)
             throw Self.remoteError(error)
         }

@@ -190,7 +190,7 @@ struct TimelineClientFacadeTests {
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
-            let client = try session.timelineClient(timeout: .milliseconds(300))
+            let client = try session.timelineClient(timeout: .milliseconds(300), runtimeStartTimeout: .milliseconds(300))
 
             await #expect(throws: GnosticTimelineClientError
                 .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)) {

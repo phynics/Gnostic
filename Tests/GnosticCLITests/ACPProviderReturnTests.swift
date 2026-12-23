@@ -21,6 +21,29 @@ struct ACPProviderReturnTests {
         #expect(client.evictedProviderIDs == ["node-b"])
     }
 
+    @Test("a call that an outage ended reports the outage, although the provider is back")
+    @MainActor
+    func endedCallReportsTheOutage() async throws {
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: "provider-return", transport: .mqtt)
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let call = Task { @MainActor in
+            try await client.tracked("node-a") {
+                start.finish()
+                try await Task.sleep(for: .seconds(60))
+            }
+        }
+        for await _ in started {}
+        client.apply(.providerEvicted("node-a"))
+        client.apply(.advertised(NetworkCatalogEntry(
+            objectID: UUID(), objectType: GnosticObjectType.runtimeInstance, protocolMajor: GnosticProtocol.currentMajor,
+            providerID: "node-a", name: "Runtime", knownProperties: [:], dynamicProperties: [:], workspace: nil
+        )))
+        await #expect { try await call.value } throws: { error in
+            guard case RemoteTurnClientError.providerOffline("node-a") = error else { return false }
+            return true
+        }
+    }
+
     @Test("a Timeline is absent only when the Node that owns it is visible")
     func absenceNeedsTheOwningNode() {
         let timeline = UUID(), owner = UUID(), other = UUID()

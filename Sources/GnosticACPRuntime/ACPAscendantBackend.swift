@@ -657,6 +657,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // comes back below. It does not observe updates yet, because an `idle`
             // that follows a resume would end it before its prompt.
             if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
+            // One limit covers the answer to the prompt and the wait for `idle`.
+            let deadline = ContinuousClock.now + .seconds(promptTimeoutSeconds)
             let eventStream = updateRouter.beginTurn(sessionID: sessionID)
             let forwardingTask = Task {
                 await Self.forward(eventStream, to: updates, activeTurn: activeTurn)
@@ -736,7 +738,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 throw error
             }
             let idleTimeout = Task { @MainActor [updateRouter] in
-                try? await Task.sleep(for: .seconds(promptTimeoutSeconds))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 guard !Task.isCancelled else { return }
                 updateRouter.endTurn(sessionID: sessionID)
             }
@@ -1797,8 +1799,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // A Turn or a Project change takes care of this Session, and an attach
             // on another Timeline must not wait for it.
             if sessionSetups[id] != nil || activeTurns[id] != nil || !timelineRegistry.contains(id: id) { continue }
-            // A quarantined Timeline runs no Turn, and its journal cannot take a Session.
-            if try await timelineJournalRecorder?.isQuarantined(id) == true { continue }
             let project = projects[id] ?? .scratch
             let resolved: ResolvedProject
             do {
@@ -1815,7 +1815,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 continue
             }
             if project.kind == .local, clientTimelineIDs.contains(id) { continue }
+            // No suspension point lies between the checks above and the setup, so no
+            // Turn can start in between and lose its Session.
             try await withSessionSetup(of: id) { [self] in
+                // A quarantined Timeline runs no Turn, and its journal cannot take a Session.
+                if try await timelineJournalRecorder?.isQuarantined(id) == true { return }
                 if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
                 }

@@ -508,7 +508,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     });
     if (promptText.includes("[fixture:ignore-cancel]")) {
       // The prompt is inserted and answered, and the Turn never ends: `session/cancel`
-      // is recorded and ignored, so no `idle` follows.
+      // is recorded and ignored, so no `idle` follows. The answer can come late.
+      await new Promise((resolve) => setTimeout(resolve, Number(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_DELAY_MS ?? 0)));
       return { messageId: userMessageId };
     }
     if (promptText.includes("[fixture:trailing-update-ignore-cancel]")) {
@@ -624,6 +625,23 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
 
     if (process.env.GNOSTIC_ACP_FIXTURE_PERMISSION === "1" || prompt.includes("[fixture:permission")) {
       const permissionStartedAt = Date.now();
+      // `permission-two` sends a second request before the first one has an answer.
+      const second = prompt.includes("[fixture:permission-two]")
+        ? client.request(acp.methods.client.session.requestPermission, {
+            sessionId: params.sessionId,
+            title: "Inspect the second input",
+            subject: {
+              type: "tool_call",
+              toolCall: {
+                toolCallId: "fixture-permission-second", title: "Inspect the second input", kind: "read", status: "pending",
+              },
+            },
+            options: [
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+            ],
+          })
+        : undefined;
       const permission = await client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
         title: "Inspect fixture input",
@@ -675,6 +693,15 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         assert.deepEqual(permission.outcome, { outcome: "selected", optionId: outcome.slice("selected:".length) });
       } else {
         assert.deepEqual(permission.outcome, { outcome: "cancelled" });
+      }
+      if (second) {
+        const answer = await second;
+        if (process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE) {
+          await writeFile(
+            `${process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE}.second`, JSON.stringify(answer.outcome),
+          );
+        }
+        assert.deepEqual(answer.outcome, permission.outcome);
       }
       if (cancelledSessions.has(params.sessionId)) {
         await client.notify(acp.methods.client.session.update, {
