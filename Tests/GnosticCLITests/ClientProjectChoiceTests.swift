@@ -102,10 +102,19 @@ struct ClientProjectChoiceTests {
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         }
 
-        /// How many Runtime Sessions started in `folder`.
+        /// How many Runtime Sessions started in `folder`, whichever way its path
+        /// is spelled. On macOS a manifest folder loses its `/private` prefix.
         func sessions(in folder: String) throws -> Int {
-            let state = try String(contentsOfFile: base + "/agent-sessions.json", encoding: .utf8)
-            return state.replacingOccurrences(of: "\\/", with: "/").components(separatedBy: "\"\(folder)\"").count - 1
+            struct Session: Decodable { let cwd: String }
+            func canonical(_ path: String) -> String? {
+                guard let resolved = realpath(path, nil) else { return nil }
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+            let state = try Data(contentsOf: URL(fileURLWithPath: base + "/agent-sessions.json"))
+            let expected = try #require(canonical(folder))
+            return try JSONDecoder().decode([String: Session].self, from: state).values
+                .filter { canonical($0.cwd) == expected }.count
         }
 
         func tearDown() async {

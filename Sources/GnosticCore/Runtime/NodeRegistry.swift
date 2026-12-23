@@ -399,7 +399,10 @@ public actor NodeRegistry {
         guard timeline.runtimeInstanceID == ascendantID else { throw NodeRuntimeError.unknownAscendant(timeline.runtimeInstanceID ?? ascendantID) }
         // The Project comes first: without the creation event there is no
         // Timeline, so an interrupted create cannot leave one in scratch.
-        var events: [TimelineJournalPayload] = project.map { [.projectChanged(project: $0)] } ?? []
+        // Scratch is the default and needs no record. Replaying one would drop
+        // a Session that an attach opened during the create.
+        var events: [TimelineJournalPayload] = []
+        if let project, project.kind == .local { events.append(.projectChanged(project: project)) }
         events.append(.timelineCreated(title: timeline.title, runtimeInstanceID: ascendantID, attachments: []))
         try await appendJournalEvents(timelineID: timeline.id, payloads: events)
         let record = TimelineRecord(timeline: timeline, operatorID: ascendantID, provenance: .runtime)
