@@ -563,6 +563,8 @@ public final class CommunicationManager {
     /// Timelines that wait for a free slot, with their newest value.
     private var waitingTimelines: [String: [UInt8]] = [:]
     private var reservedProjections = 0
+    /// Whether the current task runs the `create` of ``withProjectionSlot(_:)``.
+    @TaskLocal private static var ownsReservedProjection = false
     /// The advertised Timelines. A Runtime instance or Workspace takes the slot
     /// of a Timeline when no slot is free, because no Turn runs without them.
     private var timelineProjectionIDs: Set<String> = []
@@ -1256,8 +1258,9 @@ public final class CommunicationManager {
                 envelope["ownerEpoch"] = Int.max
             }
             let payload = try codec.encode(envelope, family: .advertise)
-            // A slot kept for a new Timeline is not free for another kind of object.
-            let used = currentAdvertisements.count + (isTimeline ? 0 : reservedProjections)
+            // A slot kept for a new Timeline is free only for that Timeline.
+            let ownsSlot = isTimeline && Self.ownsReservedProjection
+            let used = currentAdvertisements.count + reservedProjections - (ownsSlot ? 1 : 0)
             if usesZenoh, currentAdvertisements[id] == nil, used >= Self.zenohProjectionCapacity {
                 if isTimeline {
                     if waitingTimelines.updateValue(payload, forKey: id) == nil {
@@ -1265,6 +1268,8 @@ public final class CommunicationManager {
                     }
                     return nil
                 }
+                // Without a Timeline to displace, this object takes a kept slot: it
+                // has no second chance, but the new Timeline can wait.
                 guard displaceTimelineProjection() || currentAdvertisements.count < Self.zenohProjectionCapacity else {
                     ServeLogging.warn("Zenoh projection limit (\(Self.zenohProjectionCapacity)) reached for \(id)", component: "transport")
                     return nil
@@ -1297,7 +1302,7 @@ public final class CommunicationManager {
         guard await runtime.diagnosticsSnapshot().activeObjects < zenohPresenceTableSize else {
             throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
         }
-        return try await create()
+        return try await Self.$ownsReservedProjection.withValue(true) { try await create() }
     }
 
     /// Takes the slot of a Timeline, which then waits for another one.

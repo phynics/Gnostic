@@ -213,6 +213,19 @@ struct ZenohCompatibilityTests {
         let deadline = ContinuousClock.now + .seconds(5)
         while seen[displaced] != 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(seen[displaced] == 2)
+
+        // Another Timeline does not take the slot that a create keeps.
+        await owner.publishDeadvertiseAndWait(other)
+        let rival = GnosticTimelineObject(id: .makeVersion4(), title: "rival", createdAt: .now, updatedAt: .now)
+        let created = GnosticTimelineObject(id: .makeVersion4(), title: "created", createdAt: .now, updatedAt: .now)
+        try await owner.withProjectionSlot {
+            await Task.detached { await owner.readvertiseDiscoverableObjectAndWait(rival) }.value
+            await owner.readvertiseDiscoverableObjectAndWait(created)
+        }
+        let arrival = ContinuousClock.now + .seconds(5)
+        while seen["created"] == nil, ContinuousClock.now < arrival { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen["created"] == 1)
+        #expect(seen["rival"] == nil)
         reading.cancel()
         await client.stopAndWait()
         await owner.stopAndWait()
