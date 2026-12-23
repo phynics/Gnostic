@@ -12,7 +12,7 @@ import Glibc
 
 @MainActor
 final class WorkspaceMCPGateway {
-    private struct Tool {
+    private struct Tool: Equatable {
         let workspaceID: UUID
         let providerToolID: String
         let definition: BackendWorkspaceTool
@@ -27,6 +27,13 @@ final class WorkspaceMCPGateway {
     private let activeTurn: @MainActor (UUID) -> (clientTurnID: String, sessionID: String)?
     private let connectionTimeout: TimeInterval
     private var server: WorkspaceMCPHTTPServer?
+    /// The tools in the Runtime's last `tools/list` answer, or `nil` before the first.
+    private var listedTools: [Tool]?
+    /// The tools that existed at the last ``offerChangedTools()`` that found a change.
+    private var offeredTools: [Tool]?
+    /// Counts the offers. It is part of the URL, so a Runtime that compares
+    /// server settings sees a change and connects again.
+    private var revision = 0
 
     init(
         timelineID: UUID,
@@ -49,7 +56,7 @@ final class WorkspaceMCPGateway {
     func start() throws -> ACPMcpServer {
         if let server {
             guard !server.isStopping else { throw POSIXError(.ECANCELED) }
-            return server.configuration
+            return server.configuration(revision: revision)
         }
         let token = "\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
         let server = try WorkspaceMCPHTTPServer(token: token, connectionTimeout: connectionTimeout) { [weak self] request in
@@ -58,8 +65,31 @@ final class WorkspaceMCPGateway {
         }
         server.start()
         self.server = server
-        return server.configuration
+        return server.configuration(revision: revision)
     }
+
+    /// Whether the Runtime holds an outdated tool list and has to connect again.
+    ///
+    /// Returns `true` once per change, so a Runtime that does not react is not
+    /// asked again on every Turn. A Runtime that has not listed tools yet reads
+    /// the current ones when it does. An attached Workspace that is only
+    /// unavailable is not a change: its tools stay listed, and a call says why
+    /// it failed.
+    func offerChangedTools() async -> Bool {
+        let (current, unavailable) = await currentTools()
+        guard let listedTools, current != offeredTools, !Task.isCancelled else { return false }
+        let expected = current + listedTools.filter { unavailable.contains($0.workspaceID) }
+        guard expected.sorted(by: Self.inNameOrder) != listedTools else {
+            offeredTools = nil
+            return false
+        }
+        offeredTools = current
+        revision += 1
+        return true
+    }
+
+    /// Makes the next ``offerChangedTools()`` repeat an offer whose outcome is unknown.
+    func withdrawOffer() { offeredTools = nil }
 
     /// Interrupts the gateway before its caller reaches a suspension point.
     func beginStopping() {
@@ -95,6 +125,7 @@ final class WorkspaceMCPGateway {
         case "tools/list":
             let tools = await availableTools()
             guard !Task.isCancelled else { return nil }
+            listedTools = tools
             return response(id: request.id, result: .object([
                 "tools": .array(tools.map { tool in
                     .object([
@@ -205,12 +236,19 @@ final class WorkspaceMCPGateway {
         }
     }
 
-    private func availableTools() async -> [Tool] {
+    private func availableTools() async -> [Tool] { await currentTools().available }
+
+    /// The callable tools, and the attached Workspaces that offer none because they are unavailable.
+    private func currentTools() async -> (available: [Tool], unavailable: Set<UUID>) {
         let attached = timelineRegistry.attachedWorkspaceIDs(for: timelineID)
         var tools: [Tool] = []
+        var unavailable: Set<UUID> = []
         for workspaceID in attached {
-            guard !Task.isCancelled else { return [] }
-            guard let reference = await workspaceService.reference(id: workspaceID), reference.status == .available else { continue }
+            guard !Task.isCancelled else { return ([], []) }
+            guard let reference = await workspaceService.reference(id: workspaceID), reference.status == .available else {
+                unavailable.insert(workspaceID)
+                continue
+            }
             for definition in reference.tools {
                 tools.append(Tool(
                     workspaceID: workspaceID,
@@ -220,8 +258,10 @@ final class WorkspaceMCPGateway {
                 ))
             }
         }
-        return tools.sorted { $0.gatewayName < $1.gatewayName }
+        return (tools.sorted(by: Self.inNameOrder), unavailable)
     }
+
+    private static func inNameOrder(_ first: Tool, _ second: Tool) -> Bool { first.gatewayName < second.gatewayName }
 
     /// Names the attached Workspace a tool name belongs to, so a call to a
     /// Workspace whose tools are not resolved yet fails with the cause.
@@ -293,7 +333,7 @@ private final class WorkspaceMCPHTTPServer {
     private var listenerFD: Int32
     private(set) var activeConnectionDescriptor: Int32?
     private var acceptTask: Task<Void, Never>?
-    let configuration: ACPMcpServer
+    private let port: UInt16
 
     var isStopping: Bool { acceptTask?.isCancelled == true || listenerFD < 0 }
 
@@ -308,9 +348,13 @@ private final class WorkspaceMCPHTTPServer {
         self.connectionTimeout = connectionTimeout
         self.handler = handler
         self.listenerFD = fd
-        configuration = .http(
+        self.port = port
+    }
+
+    func configuration(revision: Int) -> ACPMcpServer {
+        .http(
             name: "gnostic-workspaces",
-            url: "http://127.0.0.1:\(port)/mcp",
+            url: "http://127.0.0.1:\(port)/mcp" + (revision == 0 ? "" : "?revision=\(revision)"),
             headers: [.init(name: "Authorization", value: "Bearer \(token)")],
             meta: nil
         )
@@ -385,7 +429,7 @@ private final class WorkspaceMCPHTTPServer {
 
     private func handle(_ payload: HTTPRequest) async -> HTTPReply? {
         guard !Task.isCancelled else { return nil }
-        guard payload.path == "/mcp" else { return HTTPReply(status: 404, body: Data()) }
+        guard payload.path.prefix(while: { $0 != "?" }) == "/mcp" else { return HTTPReply(status: 404, body: Data()) }
         guard payload.method == "POST" else { return HTTPReply(status: 405, body: Data()) }
         guard payload.headers["content-type"]?.lowercased().hasPrefix("application/json") == true else {
             return HTTPReply(status: 415, body: Data())

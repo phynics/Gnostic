@@ -322,6 +322,10 @@ To attach by hand, run that command with a Timeline ID. Expected output:
 attached workspace <workspace-id> to timeline <timeline-id> (effective status: available)
 ```
 
+You can attach at any time. A Workspace attached during a Turn takes effect on the
+next Turn. How the Runtime learns about the new tools depends on the Runtime; see
+[Workspace tools that change during a session](../Compatibility/0.5.0.md#workspace-tools-that-change-during-a-session).
+
 ## Drill 1: Run the two-Node operator journey
 
 This drill checks that a client Turn on Node A reaches a Workspace on Node B and

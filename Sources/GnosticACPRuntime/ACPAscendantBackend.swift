@@ -78,6 +78,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionProjectKinds: [UUID: Project.Kind]
     private var sessionStartedAt: [UUID: Date]
     private var activeSessionIDs: Set<UUID> = []
+    /// Timelines whose Session this backend opened and has not prompted yet.
+    private var unusedSessionTimelineIDs: Set<UUID> = []
+    private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
     private var recoveredCollision: AscendantBackendError?
     private let sessionMapURL: URL
@@ -530,6 +533,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let kind = sessionProjectKinds.removeValue(forKey: id)
         sessionStartedAt.removeValue(forKey: id)
         activeSessionIDs.remove(id)
+        unusedSessionTimelineIDs.remove(id)
         projects.removeValue(forKey: id)
         clientTimelineIDs.remove(id)
         if let cwd, kind == .scratch {
@@ -608,6 +612,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 // decides whether `session/cancel` follows. Cancelling the Turn
                 // sends the cancel instead (ADR 0019 section 5), and the
                 // cancellation deadline bounds the wait.
+                unusedSessionTimelineIDs.remove(request.timelineID)
                 let promptTask = Task {
                     try await connection.prompt(
                         request: ACPPromptRequest(
@@ -1015,6 +1020,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 throw AscendantBackendError.lifecycleUnusable(failure)
             }
             sessionCapabilities = response.capabilities?.session
+            runtimeNeedsCloseToReplaceServers = Self.runtimesNeedingCloseToReplaceServers.contains(response.info.name)
             runtimeInstanceObject = GnosticRuntimeInstanceObject(
                 id: identity.id,
                 name: launchSpec.displayName ?? response.info.name,
@@ -1075,7 +1081,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 sessionStartedAt[timelineID] = sessionStartedAt[timelineID] ?? Date()
                 try persistSessionMap()
             }
-            if activeSessionIDs.contains(timelineID) { return sessionID }
+            if activeSessionIDs.contains(timelineID),
+               let current = try await refreshTools(for: timelineID, sessionID: sessionID, project: desired, connection: connection) {
+                return current
+            }
             guard sessionCapabilities?.supportsResume == true else {
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionResumeUnavailable",
@@ -1115,6 +1124,63 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             try await closeAndRetireSession(for: timelineID, using: connection)
         }
         return try await createSession(for: timelineID, project: desired, using: connection)
+    }
+
+    /// Runtimes that ignore the MCP servers of a `session/resume` while the
+    /// Session is active, although ACP v2 says the request replaces them. They
+    /// keep a closed Session, so a close before the resume is safe. Checked with
+    /// `codex-acp` 2.5.0 (#753). Do not add a Runtime without checking both.
+    private nonisolated static let runtimesNeedingCloseToReplaceServers: Set<String> = ["@agentclientprotocol/codex-acp"]
+
+    /// Makes the Runtime connect to the Workspace gateway again when the tools
+    /// changed after it listed them. Many Runtimes list tools only then.
+    ///
+    /// - Returns: The active Session to prompt, or `nil` after closing the
+    ///   Session, which the caller then resumes.
+    private func refreshTools(
+        for timelineID: UUID, sessionID: String, project: ResolvedProject, connection: ACPProtocolLayer
+    ) async throws -> String? {
+        guard sessionCapabilities?.supportsResume == true,
+              let gateway = workspaceGateways[timelineID], await gateway.offerChangedTools() else { return sessionID }
+        do {
+            guard runtimeNeedsCloseToReplaceServers else {
+                _ = try await connection.resumeSession(request: ACPResumeSessionRequest(
+                    sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
+                ))
+                return sessionID
+            }
+            let close = ACPCloseSessionRequest(sessionId: sessionID)
+            guard unusedSessionTimelineIDs.contains(timelineID) else {
+                // A cancelled Turn does not tell whether the Runtime closed the
+                // Session, so it counts as closed before the request leaves.
+                activeSessionIDs.remove(timelineID)
+                do { _ = try await connection.closeSession(request: close) }
+                catch let error as ACPError {
+                    activeSessionIDs.insert(timelineID)
+                    throw error
+                }
+                return nil
+            }
+            // Codex cannot resume a Session that never had a prompt. A new one
+            // loses nothing. Without a scratch root, a failure here does not
+            // discard the folder that the old Session still uses.
+            let replacement = try await createSession(
+                for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection
+            )
+            _ = try? await connection.closeSession(request: close)
+            return replacement
+        } catch let error as ACPError {
+            // The Runtime answered, so the Session is still active. A Turn with
+            // the old tools is better than a refused Turn.
+            diagnosticOutput.warn(
+                "The ACP Runtime did not take the changed Workspace tools of Timeline \(timelineID.uuidString) (code \(error.toJSONRPCError().code)).",
+                component: "acp.backend"
+            )
+            return sessionID
+        } catch {
+            gateway.withdrawOffer()
+            throw error
+        }
     }
 
     private func recordSessionState(
@@ -1272,6 +1338,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionProjectKinds[timelineID] = project.kind
         sessionStartedAt[timelineID] = Date()
         activeSessionIDs.insert(timelineID)
+        unusedSessionTimelineIDs.insert(timelineID)
         do {
             try persistSessionMap()
         } catch {

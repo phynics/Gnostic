@@ -35,6 +35,41 @@ const sessions = await loadSessions();
 let sessionListCount = 0;
 const cancelledSessions = new Set();
 
+// GNOSTIC_ACP_FIXTURE_TOOLS_ONCE makes the fixture list MCP tools only when it connects to a
+// server. Every prompt then offers that list and records it in the
+// GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE. With "replace", `session/resume` replaces the servers
+// of an active Session, as ACP v2 says, and connects again only if they changed. With "codex",
+// the fixture has the name and the behavior of codex-acp 2.5.0 (#753): a resume of an active
+// Session changes nothing, `session/close` keeps the Session, and a Session that was never
+// prompted cannot be resumed after a close.
+const toolsOnce = process.env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE;
+const offeredTools = new Map();
+const activeSessions = new Set();
+const promptedSessions = new Set();
+
+async function connectForTools(sessionId, servers) {
+  const names = [];
+  for (const server of servers ?? []) {
+    const post = async (id, method, params) => {
+      const response = await fetch(server.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+          ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      });
+      assert.equal(response.status, 200, `MCP ${method} returned HTTP ${response.status}`);
+      return (await response.json()).result;
+    };
+    await post(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
+    names.push(...(await post(2, "tools/list", {})).tools.map((tool) => tool.name));
+  }
+  offeredTools.set(sessionId, names);
+}
+
 // Ordered record of what the fixture received on the wire, one line per event:
 // `prompt <requestId>`, `cancel_request <requestId>`, and `session_cancel <sessionId>`.
 // A test asserts this file so cancellation order is observed, not inferred.
@@ -67,7 +102,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     return {
       protocolVersion: Number(process.env.GNOSTIC_ACP_FIXTURE_PROTOCOL_VERSION ?? acp.PROTOCOL_VERSION),
       ...(Object.keys(capabilities).length === 0 ? {} : { capabilities }),
-      info: { name: "gnostic-deterministic-acp-fixture", version: "1" },
+      info: {
+        name: toolsOnce === "codex" ? "@agentclientprotocol/codex-acp" : "gnostic-deterministic-acp-fixture",
+        version: "1",
+      },
     };
   })
   .onRequest(acp.methods.agent.session.new, async ({ params }) => {
@@ -84,6 +122,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE, `${sessionId}\n`);
     }
     await saveSessions();
+    activeSessions.add(sessionId);
+    if (toolsOnce) await connectForTools(sessionId, params.mcpServers);
     return { sessionId };
   })
   .onRequest(acp.methods.agent.session.list, async ({ params }) => {
@@ -138,16 +178,31 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     }
     if (!sessions.has(params.sessionId)) throw new Error("unknown fixture session");
     const session = sessions.get(params.sessionId);
+    if (toolsOnce === "codex") {
+      if (activeSessions.has(params.sessionId)) return {};
+      if (!promptedSessions.has(params.sessionId)) throw new Error("no rollout found");
+    }
+    const serversChanged = JSON.stringify(session.mcpServers) !== JSON.stringify(params.mcpServers);
     if (params.mcpServers?.length) session.mcpServers = params.mcpServers;
     else delete session.mcpServers;
     sessions.set(params.sessionId, session);
     await saveSessions();
+    if (toolsOnce && (serversChanged || !activeSessions.has(params.sessionId))) {
+      await connectForTools(params.sessionId, params.mcpServers);
+    }
+    activeSessions.add(params.sessionId);
     return {};
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
     if (process.env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR === "1") {
       throw new Error("fixture close error");
     }
+    activeSessions.delete(params.sessionId);
+    if (process.env.GNOSTIC_ACP_FIXTURE_SLOW_CLOSE_FILE) {
+      await appendFile(process.env.GNOSTIC_ACP_FIXTURE_SLOW_CLOSE_FILE, `${params.sessionId}\n`);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    if (toolsOnce === "codex") return {};
     sessions.delete(params.sessionId);
     await saveSessions();
     return {};
@@ -168,6 +223,14 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE, `${params.sessionId}\n`);
     }
     if (!sessions.has(params.sessionId)) throw new Error("unknown fixture session");
+    if (toolsOnce && !activeSessions.has(params.sessionId)) throw new Error("fixture session is closed");
+    promptedSessions.add(params.sessionId);
+    if (process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE) {
+      await appendFile(process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE, `${JSON.stringify({
+        sessionId: params.sessionId,
+        tools: offeredTools.get(params.sessionId) ?? [],
+      })}\n`);
+    }
     if (process.env.GNOSTIC_ACP_FIXTURE_CRASH_ON_PROMPT === "1") {
       process.stderr.write(`fixture crash diagnostic ${process.env.API_TOKEN}\n`);
       process.exit(19);
