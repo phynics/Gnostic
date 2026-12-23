@@ -394,6 +394,7 @@ extension ACPAscendantBackendTests {
 
         settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
         settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
         let instance = try await start(journaled, settings: settings, timelines: [timeline])
         let interrupted = Task {
             try await instance.runTurn(
@@ -402,7 +403,12 @@ extension ACPAscendantBackendTests {
         }
         try await waitForLine(in: slow)
         try await instance.setProject(.local(project.path), for: timeline.id)
-        await #expect(throws: AscendantBackendError.self) { try await interrupted.value }
+        do {
+            _ = try await interrupted.value
+            Issue.record("The interrupted Turn did not fail.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == "acpSessionReplaced")
+        }
         #expect(wireEvents(wireLog).isEmpty, "The prompt must not reach a Session that the Timeline no longer has.")
 
         let reply = try await instance.runTurn(
@@ -414,5 +420,32 @@ extension ACPAscendantBackendTests {
         #expect(!projection.hasLostSession)
         #expect(projection.hasReplacedUnusedSession)
         await instance.shutdown()
+    }
+
+    @Test("a shutdown while the first Turn resumes its Session keeps the Session unused")
+    @MainActor
+    func shutdownDuringResumeKeepsSessionUnused() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Stopped")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let turn = Task {
+            try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "one", clientTurnID: "one"), updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: slow)
+        await instance.shutdown()
+        await #expect(throws: AscendantBackendError.self) { try await turn.value }
+        #expect(wireEvents(wireLog).isEmpty)
+        #expect(try await journaled.projection(timeline.id).latestSession?.isUnused == true)
     }
 }

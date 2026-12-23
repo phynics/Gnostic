@@ -80,6 +80,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var activeSessionIDs: Set<UUID> = []
     /// Timelines whose Session accepted no prompt yet, so it holds no context. The journal keeps the same fact.
     private var unusedSessionTimelineIDs: Set<UUID> = []
+    /// Timelines whose old Session a Project change is retiring.
+    private var changingProjectTimelineIDs: Set<UUID> = []
     private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
     private var recoveredCollision: AscendantBackendError?
@@ -482,6 +484,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         guard projects[timelineID] != nextProject else { return }
 
+        // No Turn starts on the old Session while it is being retired.
+        guard changingProjectTimelineIDs.insert(timelineID).inserted else {
+            throw AscendantBackendError.terminal(.init(
+                code: "projectChangeInProgress",
+                message: "Another Project change of this Timeline is in progress."
+            ))
+        }
+        defer { changingProjectTimelineIDs.remove(timelineID) }
         try await timelineJournalRecorder?.appendProjectChange(timelineID: timelineID, project: nextProject)
         let oldCWD = sessionCwds[timelineID]
         let oldKind = sessionProjectKinds[timelineID]
@@ -600,10 +610,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let sessionID = try await Task {
                 try await requireSession(for: request.timelineID, connection: connection)
             }.value
-            let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
-            // Committed before the prompt: after an interruption, a Session that
-            // may have context must not count as unused.
-            if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             guard !isShuttingDown else {
                 throw AscendantBackendError.lifecycleUnusable(.init(
                     code: "acpBackendShuttingDown",
@@ -616,11 +622,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     message: "An ACP Turn is already active for this Timeline."
                 ))
             }
-            // A Project change can replace the Session until the Turn is active.
-            guard sessionIDs[request.timelineID] == sessionID else {
+            // A Project change can take the Session away until the Turn is active.
+            guard sessionIDs[request.timelineID] == sessionID, !changingProjectTimelineIDs.contains(request.timelineID) else {
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionReplaced",
-                    message: "The Session of this Timeline was replaced before the Turn started. Send the Turn again."
+                    message: "The Session of this Timeline changed before the Turn started. Gnostic sent no prompt."
                 ))
             }
             let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
@@ -631,6 +637,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 activeTurn.cancellationDeadline?.cancel()
                 activeTurns.removeValue(forKey: request.timelineID)
             }
+            let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
+            // Committed before the prompt: after an interruption, a Session that
+            // may have context must not count as unused. The Turn is already active,
+            // so a cancel or a shutdown during this write reaches it, and the marker
+            // comes back below. It does not observe updates yet, because an `idle`
+            // that follows a resume would end it before its prompt.
+            if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             let eventStream = updateRouter.beginTurn(sessionID: sessionID)
             let forwardingTask = Task {
                 await Self.forward(eventStream, to: updates, activeTurn: activeTurn)
@@ -1167,7 +1180,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         return try await createSession(for: timelineID, project: desired, using: connection)
     }
 
-    /// Resumes a Session that never had a prompt, or opens a new one if the
+    /// Resumes a Session that accepted no prompt, or opens a new one if the
     /// Runtime refuses. Codex always refuses, because it stores a Session only
     /// after the first prompt.
     ///
@@ -1229,9 +1242,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             cwd: cwd,
             unused: !used
         )
+        // The Timeline can have another Session after the write.
+        guard sessionIDs[timelineID] == sessionID else { return }
         if used {
             unusedSessionTimelineIDs.remove(timelineID)
-        } else if sessionIDs[timelineID] == sessionID {
+        } else {
             unusedSessionTimelineIDs.insert(timelineID)
         }
     }
@@ -1258,7 +1273,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             if runtimeNeedsCloseToReplaceServers {
                 if unusedSessionTimelineIDs.contains(timelineID) {
-                    // Codex cannot resume a Session that never had a prompt. A new
+                    // Codex cannot resume a Session that accepted no prompt. A new
                     // one loses nothing. Without a scratch root, a failure here does
                     // not discard the folder that the old Session still uses.
                     let replacement = try await createSession(

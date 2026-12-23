@@ -121,10 +121,11 @@ of N bytes takes more than N bytes of journal, up to six times N when it is
 mostly control characters.
 
 A Session transition can hold `unused: true`. It means that the Session accepted
-no prompt, so it has no context. The backend writes it when it opens the Session. Before it sends the first prompt, it commits a transition without
-the field. If the Runtime refuses that prompt, or the Turn is cancelled before
-the prompt is sent, the backend commits the marker again. A transition without
-the field counts as used, which includes every record of an older journal.
+no prompt, so it has no context. The backend writes it when it opens the
+Session. Before it sends the first prompt, it commits a transition without the
+field. If the Runtime refuses that prompt, or the Turn is cancelled before the
+prompt is sent, the backend commits the marker again. A transition without the
+field counts as used, which includes every record of an older journal.
 
 After a restart, the backend tries to resume an unused Session. If the Runtime
 refuses, the backend opens a new Session and records no loss. It logs a warning,
