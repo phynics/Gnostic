@@ -139,13 +139,8 @@ struct CLIConfigurationTests {
         #expect(shown.contains("<redacted>"))
     }
 
-    @Test("a build with Zenoh prefers it, and a new manifest records the transport")
+    @Test("a new manifest records the transport")
     func newManifestRecordsTheTransport() throws {
-        #if Zenoh
-        #expect(GnosticTransport.preferred == .zenoh)
-        #else
-        #expect(GnosticTransport.preferred == .mqtt)
-        #endif
         let folder = try TemporaryFolder()
         let store = self.store(folder: folder)
         try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })

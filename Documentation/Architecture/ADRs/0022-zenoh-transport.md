@@ -7,6 +7,11 @@ opt-in transport. The owner made Zenoh the default transport in
 [#843](https://github.com/phynics/Gnostic/issues/843) (D54 to D58 on
 [#551](https://github.com/phynics/Gnostic/issues/551)).
 
+The default of new configurations stays MQTT until Gnostic pins an Axoloty
+release that fixes [axoloty#1255](https://github.com/phynics/axoloty/issues/1255).
+Axoloty 1.3.0 loses Zenoh messages in a burst. Then
+`GnosticTransport.preferred` changes to Zenoh.
+
 ## Decision
 
 Gnostic Nodes and consumers choose one Axoloty transport for a session.

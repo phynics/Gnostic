@@ -9,16 +9,13 @@ public enum GnosticTransport: String, Codable, Sendable {
     /// Router-assisted Zenoh with the Axoloty 1 CBOR profile.
     case zenoh
 
-    /// The transport a new configuration uses: Zenoh, or MQTT when this build
-    /// does not include Zenoh. A stored configuration that names no transport
-    /// is from before Zenoh existed, so it always means MQTT.
-    package static let preferred: Self = {
-        #if Zenoh && (os(Linux) || os(macOS))
-        .zenoh
-        #else
-        .mqtt
-        #endif
-    }()
+    /// The transport a new configuration uses. A stored configuration that
+    /// names no transport is from before Zenoh existed, so it always means MQTT.
+    ///
+    /// The owner chose Zenoh as the default (#843). It stays MQTT until Gnostic
+    /// pins an Axoloty release that loses no Zenoh message in a burst
+    /// (phynics/axoloty#1255). A build without the Zenoh trait always uses MQTT.
+    package static let preferred: Self = .mqtt
 
     /// The usual port of the broker or router.
     package var defaultPort: Int {

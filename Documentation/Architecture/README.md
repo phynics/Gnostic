@@ -29,7 +29,7 @@ whether its decision is delivered or remains a target.
 18. [ADR 0019 — ACP v2 as Gnostic's protocol baseline](ADRs/0019-acp-v2-protocol-baseline.md) — strict ACP v2 only, with no v1 path; the 0.5.0 ACP interface is an opt-in preview, and unanswered permissions receive the v2 `cancelled` outcome. ADR 0021 replaces its Runtime queue and quiet-period idle inference with busy rejection before insertion and durable Timeline journaling. Other retained protocol rules are identified in ADR 0021.
 19. [ADR 0020 — Timeline-first primitives: no Agent, Session records, Projects, and Runtime kinds](ADRs/0020-timeline-first-primitives.md) — Timeline-first identity, Session records, and Node-scoped Runtime instances. ADR 0021 replaces scratch-only placement and the special-Node execution model with local or scratch Projects and ACP v2 stdio processes. It also makes the Timeline journal durable and fixes one owning Node per Timeline.
 20. [ADR 0021 — Gnostic v0.5 architecture reconciliation](ADRs/0021-gnostic-v0-5-architecture-reconciliation.md) — binding v0.5 contract for durable Timeline authority, the ACP v2 stdio Runtime boundary, single-active-Turn admission, local or scratch Projects, gateway Workspaces, and release and migration scope. It supersedes or amends the conflicting sections of ADRs 0017–0020. Delivery is tracked by [#640](https://github.com/phynics/Gnostic/issues/640), [Epic #602](https://github.com/phynics/Gnostic/issues/602), and [Epic #551](https://github.com/phynics/Gnostic/issues/551).
-21. [ADR 0022 — Zenoh transport](ADRs/0022-zenoh-transport.md) — Zenoh is the default transport and MQTT stays supported. A SwiftPM trait links the native library: always on Linux, on macOS where it is installed. Both transports carry the same payload limits.
+21. [ADR 0022 — Zenoh transport](ADRs/0022-zenoh-transport.md) — Zenoh becomes the default transport when Axoloty #1255 is fixed, and MQTT stays supported. A SwiftPM trait links the native library: always on Linux, on macOS where it is installed. Both transports carry the same payload limits.
 
 The [Timeline journal format reference](Timeline-Journal-Format.md) documents
 the versioned JSON-lines record, replay epochs, and recovery rules in ADR 0021 §5.
@@ -44,8 +44,8 @@ terminal observation decision listed above.
 ## Distribution responsibility
 
 Gnostic owns Timeline identity, admission and durable observations. Axoloty
-owns discovery, routing and transport frame enforcement. Zenoh is the default
-carrier and MQTT stays supported
+owns discovery, routing and transport frame enforcement. Gnostic supports
+MQTT and Zenoh as carriers
 ([ADR 0022](ADRs/0022-zenoh-transport.md)). Both use the bounded application
 envelopes of `GnosticWirePayload`. An Axoloty presence record has no authority over
 a Gnostic Timeline.
