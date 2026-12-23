@@ -45,7 +45,8 @@ const cancelledSessions = new Set();
 const toolsOnce = process.env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE;
 const offeredTools = new Map();
 const activeSessions = new Set();
-const promptedSessions = new Set();
+// Stored with the Sessions, because Codex keeps its rollouts across a restart.
+const promptedSessions = new Set([...sessions].filter(([, session]) => session.prompted).map(([sessionId]) => sessionId));
 let rejectNextPrompt = process.env.GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT === "1";
 
 // Delays each "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
@@ -155,6 +156,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         title: info.title,
         updatedAt: new Date(0).toISOString(),
       }));
+    if (process.env.GNOSTIC_ACP_FIXTURE_PAGINATED_LIST === "error") throw new Error("fixture list refused");
     if (process.env.GNOSTIC_ACP_FIXTURE_PAGINATED_LIST === "later-page") {
       return params.cursor
         ? { sessions: listedSessions }
@@ -240,7 +242,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       throw new Error("fixture prompt rejected");
     }
     // codex-acp answers a local command itself, so Codex stores nothing for the Session.
-    if (!params.prompt[0]?.text?.startsWith("/")) promptedSessions.add(params.sessionId);
+    if (!params.prompt[0]?.text?.startsWith("/") && !promptedSessions.has(params.sessionId)) {
+      promptedSessions.add(params.sessionId);
+      if (toolsOnce === "codex") {
+        sessions.get(params.sessionId).prompted = true;
+        await saveSessions();
+      }
+    }
     if (process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE, `${JSON.stringify({
         sessionId: params.sessionId,

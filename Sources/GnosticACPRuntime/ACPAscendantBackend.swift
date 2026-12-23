@@ -78,7 +78,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionProjectKinds: [UUID: Project.Kind]
     private var sessionStartedAt: [UUID: Date]
     private var activeSessionIDs: Set<UUID> = []
-    /// Timelines whose Session this backend opened and whose Runtime has not accepted a prompt yet.
+    /// Timelines whose Session got no prompt yet, so it holds no context. The journal keeps the same fact.
     private var unusedSessionTimelineIDs: Set<UUID> = []
     private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
@@ -293,7 +293,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
-    /// Returns Gnostic Timelines whose ACP sessions still exist at the agent.
+    /// Returns the Gnostic Timelines of this Runtime.
+    ///
+    /// The Node owns its Timelines, so a Session that the Runtime does not list
+    /// does not remove one, and does not stop the others. Its next Turn tries to
+    /// resume the Session and reports the result (ADR 0021).
     ///
     /// - Returns: The ordered Timeline projections owned by this backend.
     public func operatedTimelines() async throws -> [RuntimeInstanceTimeline] {
@@ -305,18 +309,25 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             guard sessionCapabilities?.supportsList == true else {
                 return timelineRegistry.operatedTimelines()
             }
-            // NodeRuntime uses this call during startup hydration. Seed the
-            // session map here so the advertised session-list intersection can
-            // include configured Gnostic Timelines on the first startup.
-            let deferred = try await ensureSessions(for: timelineIDs, using: connection)
-            let available = try await listedSessionIDs(using: connection)
-            return timelineIDs.compactMap { id in
-                // A Session that this process holds is usable even if the Runtime does
-                // not list it. Codex lists a Session only after its first prompt.
-                if deferred.contains(id) || activeSessionIDs.contains(id) { return timelineRegistry.projection(id: id) }
-                guard let sessionID = sessionIDs[id], available.contains(sessionID) else { return nil }
-                return timelineRegistry.projection(id: id)
+            // NodeRuntime uses this call during startup hydration.
+            try await ensureSessions(for: timelineIDs, using: connection)
+            let available: Set<String>
+            do {
+                available = try await listedSessionIDs(using: connection)
+            } catch where Self.isRefusal(error) {
+                diagnosticOutput.warn("The ACP Runtime refused to list its Sessions.", component: "acp.backend")
+                return timelineRegistry.operatedTimelines()
             }
+            // Codex lists a Session only after its first prompt, so an unused or
+            // active Session that is not listed is no reason for a warning.
+            for id in timelineIDs where !activeSessionIDs.contains(id) && !unusedSessionTimelineIDs.contains(id) {
+                guard let sessionID = sessionIDs[id], !available.contains(sessionID) else { continue }
+                diagnosticOutput.warn(
+                    "The ACP Runtime does not list the Session of Timeline \(id.uuidString). Its next Turn may fail.",
+                    component: "acp.backend"
+                )
+            }
+            return timelineRegistry.operatedTimelines()
         } catch {
             throw map(error, context: "Could not list ACP sessions")
         }
@@ -608,6 +619,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 activeTurn.cancellationDeadline?.cancel()
                 activeTurns.removeValue(forKey: request.timelineID)
             }
+            let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
+            // Committed before the prompt: after an interruption, a Session that
+            // may have context must not count as unused.
+            if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             let eventStream = updateRouter.beginTurn(sessionID: sessionID)
             let forwardingTask = Task {
                 await Self.forward(eventStream, to: updates, activeTurn: activeTurn)
@@ -649,7 +664,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     Task { @MainActor [weak self] in await self?.cancelActiveTurn(activeTurn) }
                 }
                 activeTurn.insertion = .inserted
-                unusedSessionTimelineIDs.remove(request.timelineID)
                 // A successful response binds the Turn to the Runtime's message.
                 await updates.bindMessage(response.messageId)
                 // The Runtime inserted the prompt although cancellation was
@@ -658,6 +672,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if activeTurn.isTurnCancelled { await sendSessionCancel(for: activeTurn) }
             } catch {
                 updateRouter.endTurn(sessionID: sessionID)
+                // The Runtime refused the first prompt, or the cancelled Turn never
+                // sent it, so the Session is still unused. If this write fails,
+                // the Session counts as used.
+                if wasUnused, Self.isRefusal(error) || Self.isCancelledBeforePrompt(error) {
+                    try? await recordSessionUse(false, sessionID: sessionID, timelineID: request.timelineID)
+                }
                 let outcome = await forwardingTask.value
                 if let updateError = outcome.error { throw updateError }
                 // `-32800` answers `$/cancel_request` and confirms that the
@@ -1098,6 +1118,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if activeSessionIDs.contains(timelineID) {
                 return try await refreshTools(for: timelineID, sessionID: sessionID, project: desired, connection: connection)
             }
+            if unusedSessionTimelineIDs.contains(timelineID) {
+                return try await reopenUnusedSession(sessionID, for: timelineID, project: desired, connection: connection)
+            }
             guard sessionCapabilities?.supportsResume == true else {
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionResumeUnavailable",
@@ -1134,6 +1157,62 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             try await closeAndRetireSession(for: timelineID, using: connection)
         }
         return try await createSession(for: timelineID, project: desired, using: connection)
+    }
+
+    /// Resumes a Session that never had a prompt, or opens a new one if the
+    /// Runtime refuses. Codex always refuses, because it stores a Session only
+    /// after the first prompt.
+    ///
+    /// The Session has no context to lose or duplicate, so the journal needs no
+    /// `ambiguous` before the request and no `lost` after a refusal.
+    private func reopenUnusedSession(
+        _ sessionID: String, for timelineID: UUID, project: ResolvedProject, connection: ACPProtocolLayer
+    ) async throws -> String {
+        if sessionCapabilities?.supportsResume == true {
+            do {
+                _ = try await connection.resumeSession(request: ACPResumeSessionRequest(
+                    sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
+                ))
+                activeSessionIDs.insert(timelineID)
+                try persistSessionMap()
+                return sessionID
+            } catch where Self.isRefusal(error) { /* A new Session follows. */ }
+        }
+        // Without a scratch root, a failure here does not discard the Timeline's folder.
+        return try await createSession(
+            for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection
+        )
+    }
+
+    /// Whether the Runtime answered a request with an error, so the request had no effect.
+    private nonisolated static func isRefusal(_ error: any Error) -> Bool {
+        if case ACPError.custom = error { return true }
+        return false
+    }
+
+    /// Whether the Turn ended at the check before its `session/prompt`.
+    private nonisolated static func isCancelledBeforePrompt(_ error: any Error) -> Bool {
+        if case AscendantBackendError.cancelled = error { return true }
+        return false
+    }
+
+    /// Commits whether a prompt may have reached the Session of a Timeline.
+    private func recordSessionUse(_ used: Bool, sessionID: String, timelineID: UUID) async throws {
+        guard sessionIDs[timelineID] == sessionID, let cwd = sessionCwds[timelineID] else { return }
+        try await timelineJournalRecorder?.appendSessionTransition(
+            timelineID: timelineID,
+            sessionID: sessionID,
+            runtimeInstanceID: identity.id,
+            state: .live,
+            projectKind: sessionProjectKinds[timelineID],
+            cwd: cwd,
+            unused: !used
+        )
+        if used {
+            unusedSessionTimelineIDs.remove(timelineID)
+        } else if sessionIDs[timelineID] == sessionID {
+            unusedSessionTimelineIDs.insert(timelineID)
+        }
     }
 
     /// Runtimes that ignore the MCP servers of a `session/resume` while the
@@ -1347,7 +1426,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 runtimeInstanceID: identity.id,
                 state: .live,
                 projectKind: project.kind,
-                cwd: project.cwd
+                cwd: project.cwd,
+                unused: true
             )
         } catch {
             if sessionCapabilities?.supportsClose == true {
@@ -1634,23 +1714,19 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         ACPDiagnosticOutput.shared.writeStderr(Data(message.utf8))
     }
 
-    /// Backfills configured Gnostic Timelines as an explicit startup-hydration
-    /// step before intersecting them with an agent's advertised session list.
+    /// Opens the missing Sessions of configured Gnostic Timelines as an explicit
+    /// startup-hydration step.
     ///
     /// Every Timeline of the Runtime depends on this step, so it opens no
     /// Session in a folder a client chose: a Runtime that refuses the folder, or
     /// stops in it, must fail only that Timeline's Turn. The Turn opens it.
-    ///
-    /// - Returns: The Timelines left without a usable Session.
-    private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws -> Set<UUID> {
-        var deferred: Set<UUID> = []
+    private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws {
         for id in timelineIDs {
             let project = projects[id] ?? .scratch
             let resolved: ResolvedProject
             do {
                 resolved = try resolvedProject(for: id, project: project)
             } catch is ProjectSelectionError {
-                deferred.insert(id)
                 continue
             }
             if sessionIDs[id] != nil, sessionCwds[id] == resolved.cwd {
@@ -1661,16 +1737,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
                 continue
             }
-            if project.kind == .local, clientTimelineIDs.contains(id) {
-                deferred.insert(id)
-                continue
-            }
+            if project.kind == .local, clientTimelineIDs.contains(id) { continue }
             if sessionIDs[id] != nil {
                 try? await closeAndRetireSession(for: id, using: connection)
             }
             _ = try await createSession(for: id, project: resolved, using: connection)
         }
-        return deferred
     }
 
     private func restoreSessionBindingsFromJournal(for timelineIDs: [UUID]) async throws {
@@ -1706,6 +1778,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             sessionProjectKinds[timelineID] = projection.projectKind ?? (projects[timelineID] ?? .scratch).kind
             sessionStartedAt[timelineID] = projection.startedAt
             activeSessionIDs.remove(timelineID)
+            if projection.isUnused, projection.state == .live { unusedSessionTimelineIDs.insert(timelineID) }
         }
         journalSessionBindingsRestored = true
     }

@@ -120,6 +120,19 @@ sets none on the size of a line, so a large frame is journaled whole. A frame
 of N bytes takes more than N bytes of journal, up to six times N when it is
 mostly control characters.
 
+A Session transition can hold `unused: true`. It means that no prompt was sent to
+the Session, so the Session has no context. The backend writes it when it opens
+the Session. Before it sends the first prompt, it commits a transition without
+the field. If the Runtime refuses that prompt, or the Turn is cancelled before
+the prompt is sent, the backend commits the marker again. A transition without
+the field counts as used, which includes every record of an older journal.
+
+After a restart, the backend tries to resume an unused Session. If the Runtime
+refuses, the backend opens a new Session and records no loss. A used Session
+whose resume fails becomes `ambiguous` and blocks its own Timeline only. A
+Session that `session/list` omits is not a proof of loss: the backend logs a
+warning, and the next Turn tries to resume the Session.
+
 A `projectChanged` event stores the desired `Project` and retires the latest
 Session projection before the old Session is closed. Recovery uses this desired
 placement when no explicit Project is configured. An explicit manifest Project

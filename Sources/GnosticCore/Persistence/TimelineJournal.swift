@@ -21,12 +21,15 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
     case projectChanged(project: Project)
     case workspaceAttached(workspaceID: UUID, uri: String, scope: NodeManifest.AttachmentScope)
     case workspaceDetached(workspaceID: UUID)
+    /// `unused` is `true` while no prompt was sent to the Session. A record
+    /// without it, as in an older journal, counts as used.
     case sessionTransition(
         sessionID: String,
         runtimeInstanceID: UUID,
         state: TimelineJournalSessionState,
         projectKind: Project.Kind?,
-        cwd: String
+        cwd: String,
+        unused: Bool? = nil
     )
     case turnAdmitted(
         clientTurnID: String,
@@ -116,6 +119,8 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
     public let projectKind: Project.Kind?
     public let cwd: String
     public let startedAt: Date
+    /// Whether the journal proves that no prompt was sent to the Session.
+    public let isUnused: Bool
 
     public init(
         sessionID: String,
@@ -123,7 +128,8 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
         state: TimelineJournalSessionState,
         projectKind: Project.Kind?,
         cwd: String,
-        startedAt: Date
+        startedAt: Date,
+        isUnused: Bool = false
     ) {
         self.sessionID = sessionID
         self.runtimeInstanceID = runtimeInstanceID
@@ -131,6 +137,7 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
         self.projectKind = projectKind
         self.cwd = cwd
         self.startedAt = startedAt
+        self.isUnused = isUnused
     }
 }
 
@@ -364,7 +371,7 @@ public actor TimelineJournal {
                 attachments.removeValue(forKey: workspaceID)
                 attachmentOrder.removeAll { $0 == workspaceID }
                 updatedAt = record.timestamp
-            case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd):
+            case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused):
                 if state == .lost { hasLostSession = true }
                 if let projectKind {
                     project = projectKind == .local ? .local(cwd) : .scratch
@@ -381,7 +388,8 @@ public actor TimelineJournal {
                     state: state,
                     projectKind: projectKind,
                     cwd: cwd,
-                    startedAt: startedAt
+                    startedAt: startedAt,
+                    isUnused: unused == true
                 )
             default:
                 break
@@ -642,7 +650,7 @@ public actor TimelineJournal {
             if title.isEmpty { return "Timeline title is empty" }
         case let .workspaceAttached(_, uri, scope):
             if !isValid(uri: uri, scope: scope) { return "Workspace attachment has an invalid scope or URI" }
-        case let .sessionTransition(sessionID, _, _, _, cwd):
+        case let .sessionTransition(sessionID, _, _, _, cwd, _):
             if sessionID.isEmpty || cwd.isEmpty { return "Session transition is missing its session ID or cwd" }
         case let .turnAdmitted(clientTurnID, digest, turnSequence, acpVersionTag, prompt):
             guard (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) == clientTurnID,
@@ -861,13 +869,16 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
     }
 
     /// Commits one Session transition to its owning Timeline journal.
+    ///
+    /// Pass `unused` only while no prompt was sent to the Session.
     public func appendSessionTransition(
         timelineID: UUID,
         sessionID: String,
         runtimeInstanceID: UUID,
         state: TimelineJournalSessionState,
         projectKind: Project.Kind?,
-        cwd: String
+        cwd: String,
+        unused: Bool = false
     ) async throws {
         let journal = try await journals.journal(for: timelineID)
         try await journal.append(.sessionTransition(
@@ -875,7 +886,8 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
             runtimeInstanceID: runtimeInstanceID,
             state: state,
             projectKind: projectKind,
-            cwd: cwd
+            cwd: cwd,
+            unused: unused ? true : nil
         ))
     }
 

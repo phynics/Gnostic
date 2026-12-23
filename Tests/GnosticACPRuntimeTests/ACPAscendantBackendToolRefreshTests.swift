@@ -18,7 +18,7 @@ extension ACPAscendantBackendTests {
         case codex
     }
 
-    private struct SearchWorkspace: LocalWorkspace {
+    struct SearchWorkspace: LocalWorkspace {
         static let tool = BackendWorkspaceTool(id: "search", name: "Search", description: "Search records")
         let reference: BackendWorkspaceReference
 
@@ -275,6 +275,8 @@ extension ACPAscendantBackendTests {
             var messages = ["one", "two"]
             if let firstMessage { messages.insert(firstMessage, at: 0) }
             if let firstMessage { _ = try await node.turn(.init(message: firstMessage, timelineID: timelineID, clientTurnID: "command")) }
+            #expect(try await node.attachWorkspace(request))
+            #expect(try await node.detachWorkspace(request))
             #expect(try await node.attachWorkspace(request))
             for message in messages.suffix(2) {
                 _ = try await node.turn(.init(message: message, timelineID: timelineID, clientTurnID: message))
