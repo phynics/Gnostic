@@ -48,7 +48,7 @@ const activeSessions = new Set();
 const promptedSessions = new Set();
 let rejectNextPrompt = process.env.GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT === "1";
 
-// Delays each "close" or "resume" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
+// Delays each "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
 // recording it, so a test can cancel or time out while the request is in flight.
 async function delayRequest(method, sessionId) {
   if (process.env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST !== method) return;
@@ -118,6 +118,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     };
   })
   .onRequest(acp.methods.agent.session.new, async ({ params }) => {
+    if (sessions.size > 0) await delayRequest("new", "");
     if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_CRASH_CWD) process.exit(23);
     if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD) throw new Error("fixture refuses this folder");
     // Closed Sessions leave the fixture state, but journals retain their IDs.
@@ -146,6 +147,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }
     }
     const listedSessions = [...sessions]
+      .filter(([sessionId]) => toolsOnce !== "codex" || promptedSessions.has(sessionId))
       .filter(([, info]) => !params.cwd || info.cwd === params.cwd)
       .map(([sessionId, info]) => ({
         sessionId,
@@ -237,7 +239,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       rejectNextPrompt = false;
       throw new Error("fixture prompt rejected");
     }
-    promptedSessions.add(params.sessionId);
+    // codex-acp answers a local command itself, so Codex stores nothing for the Session.
+    if (!params.prompt[0]?.text?.startsWith("/")) promptedSessions.add(params.sessionId);
     if (process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE, `${JSON.stringify({
         sessionId: params.sessionId,

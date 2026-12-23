@@ -44,10 +44,10 @@ extension ACPAscendantBackendTests {
             return try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
         }
 
-        func turn() async throws {
+        func turn(_ message: String = "hello") async throws {
             // The journal refuses a Turn without a client Turn ID.
             _ = try await backend.runTurn(
-                .init(timelineID: timelineID, message: "hello", clientTurnID: UUID().uuidString), updates: RecordingUpdateSink()
+                .init(timelineID: timelineID, message: message, clientTurnID: UUID().uuidString), updates: RecordingUpdateSink()
             )
         }
 
@@ -220,16 +220,55 @@ extension ACPAscendantBackendTests {
         }
     }
 
-    @Test("a Runtime that stops during the close leaves a Session that a restart can resume")
+    @Test("an interrupted or refused Codex refresh leaves a Session that recovery can resume", arguments: [
+        "GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE", "GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME", "GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR",
+    ])
     @MainActor
-    func stoppedRuntimeDuringCloseIsNotAmbiguous() async throws {
-        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE": "1"]) { fixture in
+    func interruptedCodexRefreshIsNotAmbiguous(_ fault: String) async throws {
+        try await withToolRefresh(.codex, environment: [fault: "1"]) { fixture in
             try await fixture.turn()
             try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
             await #expect(throws: (any Error).self) { try await fixture.turn() }
 
             let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
             #expect(projection.latestSession?.state == .live)
+        }
+    }
+
+    @Test("a Codex Session that saw only local commands keeps its old tools until Codex stores it")
+    @MainActor
+    func localCommandSessionWaitsForStoredSession() async throws {
+        try await withToolRefresh(.codex) { fixture in
+            try await fixture.turn("/status")
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [], [fixture.toolName]])
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+        }
+    }
+
+    @Test("a replacement Session that times out retires the Runtime")
+    @MainActor
+    func timedOutReplacementRetiresRuntime() async throws {
+        let requests = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: requests) }
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": "new",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": requests.path,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS": "30000",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            _ = try await fixture.backend.operatedTimelines()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            // The late Session could send updates that no Timeline owns.
+            let error = await #expect(throws: AscendantBackendError.self) { try await fixture.turn() }
+            guard case .lifecycleUnusable = error else {
+                Issue.record("The Runtime stayed in use: \(String(describing: error))")
+                return
+            }
+            #expect(try fixture.offers().isEmpty)
         }
     }
 

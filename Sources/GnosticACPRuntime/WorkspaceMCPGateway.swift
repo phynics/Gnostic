@@ -88,6 +88,9 @@ final class WorkspaceMCPGateway {
         return true
     }
 
+    /// Makes the next ``offerChangedTools()`` repeat an offer that the Runtime did not get.
+    func withdrawOffer() { offeredTools = nil }
+
     /// Interrupts the gateway before its caller reaches a suspension point.
     func beginStopping() {
         server?.beginStopping()
