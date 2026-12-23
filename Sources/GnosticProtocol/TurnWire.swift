@@ -160,3 +160,7 @@ public struct TurnCancellationResult: Codable, Sendable {
         self.cancelled = cancelled
     }
 }
+
+extension TurnRequest: TurnTextPayload {}
+extension TurnResult: TurnTextPayload {}
+extension TurnReplayRequest: TurnTextPayload {}

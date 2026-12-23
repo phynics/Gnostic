@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import AxolotyWire
 import Foundation
-import GnosticCore
+@testable import GnosticCore
 import Testing
 
 @Suite("Turn wire contract")
@@ -66,25 +67,60 @@ struct TurnWireContractTests {
         }
     }
 
-    @Test("A prompt whose JSON encoding overflows the envelope is refused, not truncated")
-    func escapeHeavyPromptIsRefused() throws {
-        // 1,400 quote characters stay inside the field bound but double during
-        // JSON encoding, so the request exceeds the embedded envelope.
-        let message = String(repeating: "\"", count: GnosticWirePayload.maximumTurnMessageBytes)
-        let request = TurnRequest(
-            message: message,
-            timelineID: timelineID,
-            clientTurnID: String(repeating: "c", count: 128)
+    /// 65,536 UTF-8 bytes each. One control character becomes six bytes in
+    /// JSON, which is the most that any text can grow.
+    static let largestTexts = [
+        String(repeating: "p", count: 65_536),
+        String(repeating: "\u{1F600}", count: 16_384),
+        String(repeating: "\"", count: 65_536),
+        String(repeating: "\u{1}", count: 65_536),
+    ]
+
+    @Test("The largest Turn text crosses the wire unchanged on both transports", arguments: largestTexts, [WireProfile.coaty3JSON, .axoloty1CBOR])
+    func largestTurnTextRoundTrips(text: String, profile: WireProfile) throws {
+        #expect(text.utf8.count == GnosticWirePayload.maximumTurnMessageBytes)
+        #expect(text.utf8.count == GnosticWirePayload.maximumTurnResultTextBytes)
+        let codec = AxolotyPayloadCodec(profile: profile)
+        let turnID = String(repeating: "c", count: GnosticWirePayload.maximumIdentifierBytes)
+        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: AscendantTurnProvider.turnOperation)
+
+        let request = try GnosticWirePayload.encode(
+            TurnRequest(message: text, timelineID: timelineID, clientTurnID: turnID), context: "test request"
         )
-        do {
-            _ = try GnosticWirePayload.encode(request, context: "test request")
-            Issue.record("an escape-heavy prompt was accepted")
-        } catch let error as GnosticWirePayload.Error {
-            guard case .tooLarge = error else {
-                Issue.record("unexpected payload error: \(error)")
-                return
-            }
+        let call = try codec.encode(
+            ["parameters": JSONSerialization.jsonObject(with: request), "filter": ["conditions": ["objectId", [1, UUID().uuidString]]]],
+            family: .call, maximumBytes: limit
+        )
+        #expect(call.count <= GnosticWirePayload.maximumBytes)
+        let parameters = try #require(try codec.object(call, family: .call)["parameters"])
+        let received = try JSONDecoder().decode(TurnRequest.self, from: JSONSerialization.data(withJSONObject: parameters))
+        #expect(received.message == text)
+
+        let result = try GnosticWirePayload.encode(TurnResult(clientTurnID: turnID, text: text), context: "test result")
+        let response = try codec.encodeReturn(result: String(decoding: result, as: UTF8.self), maximumBytes: limit)
+        let value = try #require(try codec.object(response, family: .returnEvent)["result"])
+        let returned = try JSONDecoder().decode(TurnResult.self, from: JSONSerialization.data(withJSONObject: value))
+        #expect(returned.text == text)
+    }
+
+    @Test("One byte over the largest prompt is refused, whatever characters it uses", arguments: largestTexts)
+    func promptOverTheLimitIsRefused(text: String) throws {
+        #expect(throws: GnosticWirePayload.Error.tooLarge(context: "turn message", actualBytes: 65_537, maximumBytes: 65_536)) {
+            try GnosticWirePayload.encode(TurnRequest(message: text + "x", timelineID: timelineID), context: "test request")
         }
+    }
+
+    @Test("Only a Turn may use the large event", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
+    func otherEventsKeepTheCommonLimit(profile: WireProfile) throws {
+        let codec = AxolotyPayloadCodec(profile: profile)
+        let value = ["parameters": ["text": String(repeating: "x", count: 4_096)]]
+        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: GnosticWorkspaceProtocol.invocationOperation)
+        #expect(limit == 2_048)
+        #expect(throws: GnosticWirePayload.Error.self) { try codec.encode(value, family: .call, maximumBytes: limit) }
+        #expect(throws: GnosticWirePayload.Error.self) { try codec.encode(value, family: .channel) }
+        let large = try codec.encode(value, family: .call, maximumBytes: GnosticWirePayload.maximumBytes)
+        #expect(throws: GnosticWirePayload.Error.self) { try codec.json(large, family: .call, maximumBytes: limit) }
+        #expect(throws: GnosticWirePayload.Error.self) { try codec.json(large, family: .channel) }
     }
 
     @Test("A long prompt replay digests the same bytes as its run")

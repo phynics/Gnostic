@@ -76,7 +76,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     nonisolated static let readToolID = "read_file"
 
     /// The most escaped-JSON bytes of tool output, trailer included. Chosen
-    /// below ``GnosticWirePayload/maximumTurnResultTextBytes`` so that the
+    /// below ``GnosticWirePayload/maximumEmbeddedValueBytes`` so that the
     /// serving side's result envelope stays inside the wire budget.
     private static let outputBudget = 1_200
     private static let trailerReserve = 96

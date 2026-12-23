@@ -3,14 +3,26 @@
 import AxolotyWire
 import Foundation
 
+/// A Turn value that carries prompt or result text, so it may use the Turn
+/// budget instead of the budget of every other embedded value.
+package protocol TurnTextPayload {}
+
 /// The payload budget shared by every Gnostic Axoloty event.
 ///
 /// Axoloty validates the complete event payload, including its small protocol
 /// envelope. Callers therefore validate the final encoded value at the
 /// transport boundary instead of relying on the size of an embedded field.
+///
+/// Only the Call and the Return of a Turn can be large. Every other event keeps
+/// the 2,048-byte limit of the common Axoloty profile.
 public enum GnosticWirePayload {
-    /// Maximum bytes accepted by the Axoloty wire configuration.
-    public static let maximumBytes = WireBufferConfig.maxPayloadSize
+    /// The largest encoded event a Node or consumer sends or accepts, which is
+    /// the Call or the Return of a Turn. JSON can spend six bytes on one byte of
+    /// text, so the longest Turn text needs up to 393,216 bytes.
+    public static let maximumBytes = 524_288
+
+    /// The largest encoded event of every operation that carries no Turn text.
+    package static let maximumStandardEventBytes = WireBufferConfig.maxPayloadSize
 
     /// Maximum Coaty topic bytes provided by the released Axoloty wire profile.
     public static let maximumTopicBytes = WireBufferConfig.maxTopicLength
@@ -19,16 +31,19 @@ public enum GnosticWirePayload {
     /// event envelope when an encoded value is embedded in a Call or Channel.
     public static let maximumEmbeddedValueBytes = 1_800
 
-    /// Shared bound for the text field in a Turn result. The same
-    /// value is used while constructing and decoding results.
-    public static let maximumTurnResultTextBytes = 1_400
+    /// The largest encoded Turn request or result. The rest of ``maximumBytes``
+    /// is for the event envelope and the provider filter.
+    package static let maximumTurnValueBytes = maximumBytes - 4_096
 
-    /// The one canonical bound for a Turn prompt. The client encoder
-    /// and the serve decoder both apply it, so an accepted prompt is
+    /// Shared bound for the text field in a Turn result, in UTF-8 bytes. The
+    /// same value is used while constructing and decoding results.
+    public static let maximumTurnResultTextBytes = 65_536
+
+    /// The one canonical bound for a Turn prompt, in UTF-8 bytes. The client
+    /// encoder and the serve decoder both apply it, so an accepted prompt is
     /// byte-identical on both sides. A larger prompt is rejected, never
-    /// truncated. The bound leaves room inside ``maximumEmbeddedValueBytes``
-    /// for the request envelope and the bounded `clientTurnID`.
-    public static let maximumTurnMessageBytes = 1_400
+    /// truncated.
+    public static let maximumTurnMessageBytes = 65_536
 
     /// Fixed bounds for values whose source is user- or provider-controlled.
     /// Lists use a separate query/page operation when their size is not fixed.
@@ -54,16 +69,19 @@ public enum GnosticWirePayload {
     /// Encodes one application value and rejects values that cannot safely be
     /// embedded in a bounded Gnostic operation payload.
     package static func encode<T: Encodable>(_ value: T, context: String) throws -> Data {
+        let limit = value is any TurnTextPayload ? maximumTurnValueBytes : maximumEmbeddedValueBytes
         let data = try JSONEncoder().encode(value)
-        guard data.count <= maximumEmbeddedValueBytes else {
-            throw Error.tooLarge(context: context, actualBytes: data.count, maximumBytes: maximumEmbeddedValueBytes)
+        guard data.count <= limit else {
+            throw Error.tooLarge(context: context, actualBytes: data.count, maximumBytes: limit)
         }
         return data
     }
 
     /// Validates a complete Axoloty event payload after its envelope has been
     /// assembled.
-    package static func validateEvent(_ data: Data, context: String) throws {
+    package static func validateEvent(
+        _ data: some Collection<UInt8>, context: String, maximumBytes: Int = maximumStandardEventBytes
+    ) throws {
         guard data.count <= maximumBytes else {
             throw Error.tooLarge(context: context, actualBytes: data.count, maximumBytes: maximumBytes)
         }
