@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
 @testable import GnosticCore
 import Testing
 
@@ -355,5 +356,96 @@ struct JournalAdmissionFitnessTests {
                 #expect(loserAdmitted.isEmpty, "Round \(round): rejected Timeline \(loser) should have no durable admission, got \(loserAdmitted)")
             }
         }
+    }
+
+    @Test("A Turn whose event log write fails after admission is recorded as failed and leaves no active entry")
+    func failedEventLogWriteRecordsAnOutcome() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
+        // Room for one, so a leaked entry or identity would refuse every later Turn.
+        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        try await ledger.enableDurability(at: eventLog)
+        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let timelineID = UUID(), runtimeID = UUID()
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Full disk", runtimeInstanceID: runtimeID, attachments: []
+        )
+
+        // A directory in place of the file makes each write of the event log fail.
+        try? FileManager.default.removeItem(at: eventLog)
+        try FileManager.default.createDirectory(at: eventLog, withIntermediateDirectories: true)
+        let blocked = TurnRequest(message: "never sent", timelineID: timelineID, clientTurnID: "blocked")
+        await #expect(throws: (any Error).self) {
+            _ = try await coordinator.execute(blocked, ascendantID: runtimeID) {
+                Issue.record("The prompt was sent.")
+                return "unexpected"
+            }
+        }
+
+        let payloads = try await journals.journal(for: timelineID).replay().map(\.payload)
+        #expect(payloads.last == .turnCompleted(clientTurnID: "blocked", outcome: .failed, messageID: nil))
+        let history = try await journals.history(.init(timelineID: timelineID, anchor: .newest, limit: 10))
+        #expect(history.entries.map(\.kind) == ["prompt", "outcome"])
+        #expect(history.entries.last?.outcome == .failed)
+        #expect(history.entries.allSatisfy { !$0.turnIsRunning })
+
+        try FileManager.default.removeItem(at: eventLog)
+        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
+            _ = try await coordinator.execute(blocked, ascendantID: runtimeID) {
+                Issue.record("A recorded Turn ran again.")
+                return "unexpected"
+            }
+        }
+        let next = TurnRequest(message: "next", timelineID: timelineID, clientTurnID: "next")
+        #expect(try await coordinator.execute(next, ascendantID: runtimeID) { "next result" }.text == "next result")
+
+        // A new Node reads the same outcome, and it does not run the Turn either.
+        let restartedJournals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
+        let restartedLedger = AscendantTurnUpdateStore(timelineJournals: restartedJournals)
+        try await restartedLedger.enableDurability(at: eventLog)
+        let restarted = AscendantTurnCoordinator(ledger: restartedLedger)
+        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
+            _ = try await restarted.execute(blocked, ascendantID: runtimeID) {
+                Issue.record("A recorded Turn ran again after a restart.")
+                return "unexpected"
+            }
+        }
+        let recovered = try await restartedJournals.history(.init(timelineID: timelineID, anchor: .newest, limit: 10))
+        #expect(recovered.entries.first { $0.kind == "outcome" }?.outcome == .failed)
+    }
+
+    @Test("A completion that the Timeline journal rejects quarantines the Timeline, and the Turn reads as insertionUnknown")
+    func failedCompletionWriteQuarantinesTheTimeline() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let timelineID = UUID()
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Full disk", runtimeInstanceID: UUID(), attachments: []
+        )
+        let journal = try await journals.journal(for: timelineID)
+        try await journal.append(.turnAdmitted(
+            clientTurnID: "blocked", admissionDigest: try TurnAdmissionDigest.hex(prompt: [], acpVersionTag: ACPv2Protocol.versionTag), turnSequence: 1,
+            acpVersionTag: ACPv2Protocol.versionTag, prompt: []
+        ))
+
+        // A directory in place of the file makes the next write fail.
+        let file = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        let saved = directory.appendingPathComponent("saved")
+        try FileManager.default.moveItem(at: file, to: saved)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        let completion = TimelineJournalPayload.turnCompleted(clientTurnID: "blocked", outcome: .failed, messageID: nil)
+        await #expect(throws: TimelineJournalError.self) { try await journal.append(completion) }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: saved, to: file)
+
+        await #expect(throws: TimelineJournalError.self, "The Timeline stays read-only until the Node restarts.") {
+            try await journal.append(completion)
+        }
+        let history = try await journals.history(.init(timelineID: timelineID, anchor: .newest, limit: 10))
+        #expect(history.journalState == .quarantined)
+        #expect(history.entries.last?.outcome == .insertionUnknown)
     }
 }
