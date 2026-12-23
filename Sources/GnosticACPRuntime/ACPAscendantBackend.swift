@@ -78,7 +78,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionProjectKinds: [UUID: Project.Kind]
     private var sessionStartedAt: [UUID: Date]
     private var activeSessionIDs: Set<UUID> = []
-    /// Timelines whose Session this backend opened and has not prompted yet.
+    /// Timelines whose Session this backend opened and whose Runtime has not accepted a prompt yet.
     private var unusedSessionTimelineIDs: Set<UUID> = []
     private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
@@ -573,7 +573,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         do {
             let connection = try await requireConnection()
-            let sessionID = try await requireSession(for: request.timelineID, connection: connection)
+            guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
+            // Cancelling this Turn does not cancel the Session setup. A lost answer
+            // to `session/new`, `session/resume` or `session/close` would leave the
+            // Session's state unknown, and an ambiguous Session blocks the Timeline.
+            // The protocol timeout bounds the wait, and the Turn ends before its prompt.
+            let sessionID = try await Task {
+                try await requireSession(for: request.timelineID, connection: connection)
+            }.value
             guard !isShuttingDown else {
                 throw AscendantBackendError.lifecycleUnusable(.init(
                     code: "acpBackendShuttingDown",
@@ -612,7 +619,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 // decides whether `session/cancel` follows. Cancelling the Turn
                 // sends the cancel instead (ADR 0019 section 5), and the
                 // cancellation deadline bounds the wait.
-                unusedSessionTimelineIDs.remove(request.timelineID)
                 let promptTask = Task {
                     try await connection.prompt(
                         request: ACPPromptRequest(
@@ -636,6 +642,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     Task { @MainActor [weak self] in await self?.cancelActiveTurn(activeTurn) }
                 }
                 activeTurn.insertion = .inserted
+                unusedSessionTimelineIDs.remove(request.timelineID)
                 // A successful response binds the Turn to the Runtime's message.
                 await updates.bindMessage(response.messageId)
                 // The Runtime inserted the prompt although cancellation was
@@ -1091,7 +1098,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     message: "The ACP agent cannot resume the session for Timeline \(timelineID.uuidString)."
                 ))
             }
-            try Task.checkCancellation()
             let mcpServers = try mcpServers(for: timelineID)
             let resumeRequest = ACPResumeSessionRequest(
                 sessionId: sessionID,
@@ -1107,14 +1113,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             } catch {
                 // ACP v2 does not define a missing-session error. No failed
                 // resume response proves that the Runtime lost this Session.
-                if Task.isCancelled { throw AscendantBackendError.cancelled }
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionRecoveryAmbiguous",
                     message: "The ACP Runtime could not confirm whether the previous Session survived. This Timeline is blocked to avoid losing or duplicating Runtime context."
                 ))
             }
             try await recordSessionState(.live, sessionID: sessionID, timelineID: timelineID, project: desired)
-            try Task.checkCancellation()
             activeSessionIDs.insert(timelineID)
             try persistSessionMap()
             return sessionID
@@ -1142,24 +1146,22 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ) async throws -> String? {
         guard sessionCapabilities?.supportsResume == true,
               let gateway = workspaceGateways[timelineID], await gateway.offerChangedTools() else { return sessionID }
+        let close = ACPCloseSessionRequest(sessionId: sessionID)
+        if runtimeNeedsCloseToReplaceServers, !unusedSessionTimelineIDs.contains(timelineID) {
+            // Codex forgets the active Session even when it answers with an
+            // error, and a resume of a Session that is still active is harmless.
+            // A stopped Runtime is different: it must not reach the resume, which
+            // would mark the Session ambiguous.
+            activeSessionIDs.remove(timelineID)
+            do { _ = try await connection.closeSession(request: close) } catch is ACPError {}
+            return nil
+        }
         do {
             guard runtimeNeedsCloseToReplaceServers else {
                 _ = try await connection.resumeSession(request: ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
                 ))
                 return sessionID
-            }
-            let close = ACPCloseSessionRequest(sessionId: sessionID)
-            guard unusedSessionTimelineIDs.contains(timelineID) else {
-                // A cancelled Turn does not tell whether the Runtime closed the
-                // Session, so it counts as closed before the request leaves.
-                activeSessionIDs.remove(timelineID)
-                do { _ = try await connection.closeSession(request: close) }
-                catch let error as ACPError {
-                    activeSessionIDs.insert(timelineID)
-                    throw error
-                }
-                return nil
             }
             // Codex cannot resume a Session that never had a prompt. A new one
             // loses nothing. Without a scratch root, a failure here does not
@@ -1169,17 +1171,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             )
             _ = try? await connection.closeSession(request: close)
             return replacement
-        } catch let error as ACPError {
-            // The Runtime answered, so the Session is still active. A Turn with
-            // the old tools is better than a refused Turn.
+        } catch where error is ACPError || error as? ACPTransportError == .timeout {
+            // The Session is still active. A Turn with the old tools is better
+            // than a refused Turn.
+            let reason = (error as? ACPError).map { "code \($0.toJSONRPCError().code)" } ?? "timeout"
             diagnosticOutput.warn(
-                "The ACP Runtime did not take the changed Workspace tools of Timeline \(timelineID.uuidString) (code \(error.toJSONRPCError().code)).",
+                "The ACP Runtime did not take the changed Workspace tools of Timeline \(timelineID.uuidString) (\(reason)).",
                 component: "acp.backend"
             )
             return sessionID
-        } catch {
-            gateway.withdrawOffer()
-            throw error
         }
     }
 

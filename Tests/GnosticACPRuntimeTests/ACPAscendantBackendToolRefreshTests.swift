@@ -61,7 +61,8 @@ extension ACPAscendantBackendTests {
     @MainActor
     private func withToolRefresh(
         _ runtime: ListOnceRuntime, attached: Bool = false, status: BackendWorkspaceStatus = .available,
-        environment: [String: String] = [:], _ body: (ToolRefreshFixture) async throws -> Void
+        environment: [String: String] = [:], protocolTimeoutSeconds: TimeInterval = 30,
+        _ body: (ToolRefreshFixture) async throws -> Void
     ) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
@@ -87,7 +88,8 @@ extension ACPAscendantBackendTests {
             )],
             ascendantID: runtimeID,
             workspace: service,
-            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)],
+            protocolTimeoutSeconds: protocolTimeoutSeconds
         )
         let fixture = ToolRefreshFixture(
             backend: backend, service: service, journals: journals, timelineID: timelineID, directory: stateHome.url
@@ -174,25 +176,107 @@ extension ACPAscendantBackendTests {
         }
     }
 
-    @Test("a Turn cancelled while the Session closes leaves the refresh to the next Turn")
+    @Test("a Turn cancelled during the refresh leaves a usable Session with the new tools", arguments: [
+        (ListOnceRuntime.replace, "resume"), (.codex, "close"), (.codex, "resume"),
+    ])
     @MainActor
-    func cancelledRefreshRunsAgain() async throws {
-        let closes = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-closes-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: closes) }
-        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_SLOW_CLOSE_FILE": closes.path]) { fixture in
+    func cancelledRefreshKeepsTimelineUsable(_ runtime: ListOnceRuntime, slowRequest: String) async throws {
+        let requests = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: requests) }
+        try await withToolRefresh(runtime, environment: [
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": slowRequest,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": requests.path,
+        ]) { fixture in
             try await fixture.turn()
             try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
             let cancelled = Task { try await fixture.turn() }
-            for _ in 0 ..< 400 where !FileManager.default.fileExists(atPath: closes.path) {
+            for _ in 0 ..< 400 where !FileManager.default.fileExists(atPath: requests.path) {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(FileManager.default.fileExists(atPath: closes.path), "The refresh did not close the Session.")
+            #expect(FileManager.default.fileExists(atPath: requests.path), "The refresh sent no \(slowRequest) request.")
             cancelled.cancel()
-            await #expect(throws: (any Error).self) { try await cancelled.value }
+            await #expect(throws: AscendantBackendError.cancelled) { try await cancelled.value }
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], [fixture.toolName]], "The cancelled Turn sends no prompt.")
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+        }
+    }
+
+    @Test("a Codex close that fails still leads to a usable Session with the new tools")
+    @MainActor
+    func failedCloseStillResumes() async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_CLOSE_ERROR": "1"]) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
             try await fixture.turn()
 
             let offers = try fixture.offers()
             #expect(offers.map(\.tools) == [[], [fixture.toolName]])
+            #expect(Set(offers.map(\.sessionId)).count == 1)
+        }
+    }
+
+    @Test("a Runtime that stops during the close leaves a Session that a restart can resume")
+    @MainActor
+    func stoppedRuntimeDuringCloseIsNotAmbiguous() async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE": "1"]) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            await #expect(throws: (any Error).self) { try await fixture.turn() }
+
+            let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
+            #expect(projection.latestSession?.state == .live)
+        }
+    }
+
+    @Test("a Codex Session whose first prompt was rejected counts as unused")
+    @MainActor
+    func rejectedFirstPromptKeepsSessionUnused() async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT": "1"]) { fixture in
+            await #expect(throws: (any Error).self) { try await fixture.turn() }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+
+            #expect(try fixture.offers().map(\.tools) == [[fixture.toolName]])
+            #expect(try fixture.resumeCount() == 0, "Codex cannot resume an unused Session.")
+        }
+    }
+
+    @Test("a tool whose definition changed is offered again")
+    @MainActor
+    func changedToolDefinitionRefreshes() async throws {
+        try await withToolRefresh(.replace, attached: true) { fixture in
+            try await fixture.turn()
+            fixture.service.workspaceReference = BackendWorkspaceReference(
+                id: fixture.reference.id, uri: fixture.reference.uri, status: .available,
+                tools: [BackendWorkspaceTool(id: "search", name: "Search", description: "Search all records")]
+            )
+            try await fixture.turn()
+            try await fixture.turn()
+            #expect(try fixture.resumeCount() == 1)
+        }
+    }
+
+    @Test("a refresh that times out keeps the Session and its old tools")
+    @MainActor
+    func timedOutRefreshKeepsSession() async throws {
+        let requests = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: requests) }
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": "resume",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": requests.path,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS": "30000",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            try await fixture.turn()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+
+            let offers = try fixture.offers()
+            #expect(offers.map(\.tools) == [[], []])
             #expect(Set(offers.map(\.sessionId)).count == 1)
         }
     }

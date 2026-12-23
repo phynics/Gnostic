@@ -46,6 +46,15 @@ const toolsOnce = process.env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE;
 const offeredTools = new Map();
 const activeSessions = new Set();
 const promptedSessions = new Set();
+let rejectNextPrompt = process.env.GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT === "1";
+
+// Delays each "close" or "resume" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
+// recording it, so a test can cancel or time out while the request is in flight.
+async function delayRequest(method, sessionId) {
+  if (process.env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST !== method) return;
+  await appendFile(process.env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE, `${sessionId}\n`);
+  await new Promise((resolve) => setTimeout(resolve, Number(process.env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS ?? 300)));
+}
 
 async function connectForTools(sessionId, servers) {
   const names = [];
@@ -178,6 +187,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     }
     if (!sessions.has(params.sessionId)) throw new Error("unknown fixture session");
     const session = sessions.get(params.sessionId);
+    await delayRequest("resume", params.sessionId);
     if (toolsOnce === "codex") {
       if (activeSessions.has(params.sessionId)) return {};
       if (!promptedSessions.has(params.sessionId)) throw new Error("no rollout found");
@@ -194,14 +204,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     return {};
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
+    // Like codex-acp, the fixture forgets the active Session even if the close then fails.
+    activeSessions.delete(params.sessionId);
+    if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE === "1") process.exit(19);
     if (process.env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR === "1") {
       throw new Error("fixture close error");
     }
-    activeSessions.delete(params.sessionId);
-    if (process.env.GNOSTIC_ACP_FIXTURE_SLOW_CLOSE_FILE) {
-      await appendFile(process.env.GNOSTIC_ACP_FIXTURE_SLOW_CLOSE_FILE, `${params.sessionId}\n`);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
+    await delayRequest("close", params.sessionId);
     if (toolsOnce === "codex") return {};
     sessions.delete(params.sessionId);
     await saveSessions();
@@ -224,6 +233,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     }
     if (!sessions.has(params.sessionId)) throw new Error("unknown fixture session");
     if (toolsOnce && !activeSessions.has(params.sessionId)) throw new Error("fixture session is closed");
+    if (rejectNextPrompt) {
+      rejectNextPrompt = false;
+      throw new Error("fixture prompt rejected");
+    }
     promptedSessions.add(params.sessionId);
     if (process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE, `${JSON.stringify({

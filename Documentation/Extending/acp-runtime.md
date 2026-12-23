@@ -78,8 +78,7 @@ must do one of these:
   this request before the next Turn and changes the server URL each time. The
   earlier URL also stays valid.
 
-The gateway does not send `notifications/tools/list_changed`. A session must also
-survive `session/close` followed by `session/resume`, which ACP v2 requires.
+The gateway does not send `notifications/tools/list_changed`.
 
 ## Host implementation boundary
 
