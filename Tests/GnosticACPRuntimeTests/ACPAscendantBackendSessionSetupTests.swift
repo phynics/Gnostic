@@ -195,6 +195,28 @@ extension ACPAscendantBackendTests {
         await instance.shutdown()
     }
 
+    @Test("a Turn that is cancelled while it waits for a Project change opens no Session")
+    @MainActor
+    func cancelledTurnDuringProjectChangeOpensNoSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "close")
+
+        let change = Task { try await instance.setProject(.local(runtime.project.path), for: runtime.first.id) }
+        try await runtime.waitForSlowRequest()
+        let turn = Task { try await runtime.turn("one", on: runtime.first.id, instance) }
+        try await Task.sleep(for: .milliseconds(100))
+        turn.cancel()
+        await #expect(throws: AscendantBackendError.cancelled) { try await turn.value }
+        try await change.value
+        #expect(runtime.openedSessions == 1, "Only the Session from the start.")
+
+        #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
+        #expect(runtime.openedSessions == 2)
+        await instance.shutdown()
+    }
+
     @Test("a Project change unblocks a Timeline whose Session is ambiguous")
     @MainActor
     func projectChangeClearsAmbiguousSession() async throws {

@@ -552,8 +552,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// authoritative.
     private func renameTimelineRemote(id _: UUID, title _: String) async throws {}
 
-    /// Closes the remote ACP session and drops its backend-private indexes.
+    /// Closes the remote ACP session and drops its backend-private indexes,
+    /// after a Session setup that is running. A cancelled caller still cleans up.
     private func deleteTimelineRemote(id: UUID) async {
+        await Task { try? await withSessionSetup(of: id) { [self] in await retireRemovedTimeline(id: id) } }.value
+    }
+
+    private func retireRemovedTimeline(id: UUID) async {
         if let sessionID = sessionIDs[id],
            let connection,
            sessionCapabilities?.supportsClose == true {
@@ -612,6 +617,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Nothing can replace the Session between its setup and the Turn, because
             // the Turn becomes active inside the setup.
             let activeTurn = try await withSessionSetup(of: request.timelineID) { [self] in
+                // The backend can stop while the Turn waits for another operation.
+                let connection = try await requireConnection()
                 guard activeTurns[request.timelineID] == nil else {
                     throw AscendantBackendError.terminal(.init(
                         code: "acpTurnAlreadyActive",
@@ -1122,7 +1129,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Timeline, after the one that runs already. Two at the same time could
     /// replace a Session that received a prompt (#851).
     ///
-    /// Cancelling the caller does not cancel the operation. A lost answer to
+    /// A caller that is cancelled before its operation starts does not run it.
+    /// Cancelling the caller later does not cancel the operation. A lost answer to
     /// `session/new`, `session/resume` or `session/close` would leave the state of
     /// the Session unknown, and an ambiguous Session blocks the Timeline. The
     /// protocol timeout bounds the wait.
@@ -1130,6 +1138,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         of timelineID: UUID, _ operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
         while let running = sessionSetups[timelineID] { await running.value }
+        guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
         let setup = Task {
             // Before a waiting operation continues, so that it finds no entry.
             defer { sessionSetups.removeValue(forKey: timelineID) }
@@ -1780,6 +1789,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// stops in it, must fail only that Timeline's Turn. The Turn opens it.
     private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws {
         for id in timelineIDs {
+            // A Turn or a Project change takes care of this Session, and an attach
+            // on another Timeline must not wait for it.
+            if sessionSetups[id] != nil || activeTurns[id] != nil { continue }
             let project = projects[id] ?? .scratch
             let resolved: ResolvedProject
             do {
@@ -1796,9 +1808,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 continue
             }
             if project.kind == .local, clientTimelineIDs.contains(id) { continue }
-            // A Turn or a Project change takes care of this Session, and an attach
-            // on another Timeline must not wait for it.
-            if sessionSetups[id] != nil || activeTurns[id] != nil { continue }
             try await withSessionSetup(of: id) { [self] in
                 if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
