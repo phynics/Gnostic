@@ -157,7 +157,7 @@ struct ACPAscendantBackendTests {
             return false
         })
         #expect(records.contains { record in
-            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd) = record.payload {
+            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _) = record.payload {
                 return recordedRuntimeID == runtimeID && state == .live && projectKind != nil && !cwd.isEmpty
             }
             return false
@@ -514,7 +514,7 @@ struct ACPAscendantBackendTests {
         var stored: [[UInt8]] = []
         for record in try await reopened.replay() {
             switch record.payload {
-            case let .sessionTransition(id, _, _, _, _): sessionID = sessionID ?? id
+            case let .sessionTransition(id, _, _, _, _, _): sessionID = sessionID ?? id
             case let .acpUpdate(_, update): stored.append(Array((update.receivedUpdate.frame ?? "").utf8))
             case let .rawACPUpdate(_, _, update): stored.append(Array((update.frame ?? "").utf8))
             default: break
@@ -1519,7 +1519,7 @@ struct ACPAscendantBackendTests {
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
         #expect(try await store.timelineProjection(for: timelineID)?.latestSession?.runtimeInstanceID == runtimeID)
         let transitions = try await store.journal(for: timelineID).replay().compactMap { record -> TimelineJournalSessionState? in
-            guard case let .sessionTransition(sessionID, _, state, _, _) = record.payload,
+            guard case let .sessionTransition(sessionID, _, state, _, _, _) = record.payload,
                   sessionID == previous.sessionID else { return nil }
             return state
         }

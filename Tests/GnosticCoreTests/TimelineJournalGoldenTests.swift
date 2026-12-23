@@ -174,6 +174,24 @@ struct TimelineJournalGoldenTests {
         #expect(projection.project == .local("/srv/golden"))
         #expect(projection.latestSession?.sessionID == "session-golden")
         #expect(projection.latestSession?.state == .live)
+        #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+    }
+
+    @Test("the unused marker of a Session survives a reopen until a later transition omits it")
+    func unusedSessionMarkerIsDurable() async throws {
+        let url = try install(try golden())
+        func reopened() throws -> TimelineJournal { try TimelineJournal(fileURL: url, timelineID: Self.timelineID) }
+        func transition(unused: Bool?) -> TimelineJournalPayload {
+            .sessionTransition(
+                sessionID: "session-new", runtimeInstanceID: UUID(), state: .live, projectKind: .local,
+                cwd: "/srv/golden", unused: unused
+            )
+        }
+        try await reopened().append(transition(unused: true))
+        #expect(try await reopened().timelineProjection()?.latestSession?.isUnused == true)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains(#""unused":true"#), "Stored journals use this key.")
+        try await reopened().append(transition(unused: nil))
+        #expect(try await reopened().timelineProjection()?.latestSession?.isUnused == false)
     }
 
     @Test("every committed record re-encodes to the committed JSON, so the writer's payload shapes cannot drift")

@@ -183,9 +183,15 @@ extension BackendLifecycleTests {
         (TimelineJournalSessionState.live, "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified. A prior Runtime Session was lost; its context was not reconstructed."),
         (.ambiguous, "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline. A prior Runtime Session was lost; its context was not reconstructed."),
         (.resumable, "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."),
-    ])
+    ], [false, true])
     @MainActor
-    func diagnosticsDiscloseContextLossOnce(state: TimelineJournalSessionState, expectedMessage: String) async throws {
+    func diagnosticsDiscloseContextLossOnce(
+        _ expectation: (state: TimelineJournalSessionState, message: String), replacedUnusedSession: Bool
+    ) async throws {
+        let state = expectation.state
+        // The whole message must fit the bounded label of the wire format.
+        let expectedMessage = expectation.message
+            + (replacedUnusedSession ? " A Session that never received a prompt was replaced; it had no context." : "")
         let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000376")!
         let nodeID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000377")!
@@ -209,6 +215,17 @@ extension BackendLifecycleTests {
             projectKind: nil,
             cwd: "/original/project"
         )
+        if replacedUnusedSession {
+            try await journalRecorder.appendSessionTransition(
+                timelineID: timelineID,
+                sessionID: "unused-runtime-session",
+                runtimeInstanceID: ascendantID,
+                state: .live,
+                projectKind: nil,
+                cwd: "/original/project",
+                unused: true
+            )
+        }
         try await journalRecorder.appendSessionTransition(
             timelineID: timelineID,
             sessionID: "previous-runtime-session",

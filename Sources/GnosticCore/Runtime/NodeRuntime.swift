@@ -379,10 +379,13 @@ public final class NodeRuntime {
             let disclosure = projection.hasLostSession && (sessionState == .live || sessionState == .ambiguous)
                 ? " A prior Runtime Session was lost; its context was not reconstructed."
                 : ""
+            let replacement = projection.hasReplacedUnusedSession
+                ? " A Session that never received a prompt was replaced; it had no context."
+                : ""
             return DiagnosticsTimelineSessionRecovery(
                 state: sessionState,
                 contextWasLost: projection.hasLostSession,
-                message: message.map { $0 + disclosure }
+                message: message.map { $0 + disclosure + replacement }
             )
         }()
         let journal: DiagnosticsTimelineJournal?
