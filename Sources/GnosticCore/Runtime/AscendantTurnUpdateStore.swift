@@ -124,9 +124,9 @@ public actor AscendantTurnUpdateStore {
     private var journal: DurableReplayJournal<TurnEventRecord>?
     private let completedCapacity: Int
     private let identityCapacity: Int
-    /// Admitted identities and their message digests. Bounded by
-    /// ``identityCapacity`` and never evicted, so an identity whose entry was
-    /// evicted or never recovered can never rerun.
+    /// Admitted identities and their message digests, bounded by
+    /// ``identityCapacity``. A finished identity leaves only when the Timeline
+    /// journals can still answer for it, so no identity ever reruns.
     private var identityDigests: [Key: String] = [:]
     /// In-flight durable admissions that have reserved an identity and entry
     /// slot while awaiting the authoritative Timeline journal append.
@@ -189,12 +189,17 @@ public actor AscendantTurnUpdateStore {
     /// The default on-disk bound for the durable Turn event log.
     public static let defaultMaxJournalBytes = 4 * 1_048_576
 
-    /// The default bound on admitted identified Turns for one serve lifetime.
+    /// The default bound on identities held in memory. Without Timeline
+    /// journals it also bounds the Turns of one serve lifetime.
     public static let defaultIdentityCapacity = 1_024
 
     /// The most assistant text a journaled outcome keeps. It matches the
     /// bounded update payload, so a longer outcome replays as unavailable.
     private static let maxJournaledTextBytes = 800
+
+    /// The most memory finished outcomes use together: 64 results of the
+    /// largest size.
+    static let maxCompletedBytes = 64 * GnosticWirePayload.maximumTurnResultTextBytes
     /// The most text one update holds. Longer assistant text continues in the
     /// next update, so this bounds an update and not the text a client receives.
     private static let maxAssistantTextBytes = 800
@@ -215,6 +220,9 @@ public actor AscendantTurnUpdateStore {
     public func enableDurability(at url: URL) throws {
         let candidate = DurableReplayJournal<TurnEventRecord>(fileURL: url)
         try candidate.recover { try applyJournalRecord($0) }
+        // No Turn from an earlier process still runs, so none may hold an
+        // active slot.
+        for key in entries.keys { entries[key]?.finished = true }
         journal = candidate
         compactJournalIfNeeded()
     }
@@ -222,6 +230,10 @@ public actor AscendantTurnUpdateStore {
     private func applyJournalRecord(_ record: TurnEventRecord) throws {
         let clientTurnID = ValidatedClientTurnID(rawValue: record.clientTurnID)
         let key = Key(timelineID: record.timelineID, clientTurnID: record.clientTurnID)
+        if entries[key] == nil, entries.count >= maxEntries, let oldest = entryOrder.first {
+            // Recovery keeps the newest Turns, and none of them is running.
+            entries[oldest]?.finished = true
+        }
         do {
             switch record.event {
             case .started(let messageDigest):
@@ -249,12 +261,30 @@ public actor AscendantTurnUpdateStore {
     /// Restores an admitted identity's digest. Recovery records identities even
     /// when their entries are skipped, so a skipped Turn still never reruns.
     private func recoverIdentity(_ key: Key, messageDigest: String?) {
-        guard let messageDigest,
-              identityDigests[key] == nil,
-              identityDigests.count + reservingAdmissions.count < identityCapacity else {
-            return
-        }
+        guard let messageDigest, identityDigests[key] == nil, makeRoomForIdentity(key) else { return }
         identityDigests[key] = messageDigest
+    }
+
+    /// Whether one more identity fits, after dropping finished ones.
+    ///
+    /// The Timeline journal records every admission, and ``admit(timelineID:clientTurnID:message:admitNew:)``
+    /// reads it for an identity it doesn't hold. Without journals nothing else
+    /// remembers an identity, so none is dropped and the bound is final.
+    private func makeRoomForIdentity(_ incoming: Key) -> Bool {
+        let reserved = reservingAdmissions.subtracting([incoming]).count
+        guard identityDigests.count + reserved >= identityCapacity else { return true }
+        guard timelineJournals != nil else { return false }
+        for key in identityDigests.keys where entries[key] == nil {
+            identityDigests.removeValue(forKey: key)
+            if identityDigests.count + reserved < identityCapacity { return true }
+        }
+        while let oldest = entryOrder.first(where: { entries[$0]?.finished == true && identityDigests[$0] != nil }) {
+            entryOrder.removeAll { $0 == oldest }
+            entries.removeValue(forKey: oldest)
+            identityDigests.removeValue(forKey: oldest)
+            if identityDigests.count + reserved < identityCapacity { return true }
+        }
+        return false
     }
 
     private func applyRecoveredOutcome(_ key: Key, _ outcome: TurnJournalOutcome) {
@@ -398,8 +428,9 @@ public actor AscendantTurnUpdateStore {
         let digest = Self.messageDigest(message)
         if let admitted = identityDigests[key] {
             guard admitted == digest else { return .conflict }
-            guard let entry = entries[key] else { return .unavailable }
-            return Self.admission(for: entry, key: key)
+            if let entry = entries[key] { return Self.admission(for: entry, key: key) }
+            // The Timeline journal knows how an evicted Turn ended.
+            guard timelineJournals != nil else { return .unavailable }
         }
         // An entry without an admitted identity came from a non-admitted path.
         // Admission never adopts it, so it fails closed.
@@ -440,7 +471,7 @@ public actor AscendantTurnUpdateStore {
             // to the authoritative Timeline journal so a definite capacity
             // rejection never records a phantom turnAdmitted or races another
             // Timeline across the await boundary (#785).
-            guard hasCapacityForNewAdmission() else { throw Error.capacityExceeded }
+            guard hasCapacityForNewAdmission(key) else { throw Error.capacityExceeded }
             reservingAdmissions.insert(key)
             defer { reservingAdmissions.remove(key) }
             try await journal.append(.turnAdmitted(
@@ -527,13 +558,10 @@ public actor AscendantTurnUpdateStore {
             ))
         }
         guard var entry = entries[key], entry.outcome == nil else { return }
-        entry.outcome = .live(outcome)
+        entry.outcome = .live(Self.retainedOutcome(outcome))
         entry.terminal = true
-        entry.finished = true
         entries[key] = entry
         touch(key)
-        enforceCompletedCapacity()
-        evictIfNeeded()
         // A dropped outcome record leaves the identity without an outcome.
         // Recovery then reports it unavailable rather than rerunning it.
         try? journalRecord(TurnEventRecord(
@@ -542,6 +570,11 @@ public actor AscendantTurnUpdateStore {
             event: .outcome(Self.journalOutcome(outcome))
         ))
         appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+        // Only a finished entry can be evicted. Before its last update that
+        // would open a second entry, which nothing ever finishes.
+        entries[key]?.finished = true
+        enforceCompletedCapacity()
+        evictIfNeeded()
     }
 
     /// Commits permission before the coordinator publishes or releases it.
@@ -632,10 +665,9 @@ public actor AscendantTurnUpdateStore {
         entries.values.reduce(0) { $0 + ($1.finished ? 0 : 1) }
     }
 
-    private func hasCapacityForNewAdmission() -> Bool {
-        let reserved = reservingAdmissions.count
-        guard identityDigests.count + reserved < identityCapacity else { return false }
-        return activeEntryCount + reserved < maxEntries
+    private func hasCapacityForNewAdmission(_ key: Key) -> Bool {
+        guard activeEntryCount + reservingAdmissions.count < maxEntries else { return false }
+        return makeRoomForIdentity(key)
     }
 
     /// Opens an entry for a new admission or a recovered start. Both identity
@@ -644,7 +676,7 @@ public actor AscendantTurnUpdateStore {
     private func insert(key: Key, timelineID: UUID, messageDigest: String?, recovered: Bool) throws {
         let reserved = reservingAdmissions.count
         if messageDigest != nil, identityDigests[key] == nil {
-            guard identityDigests.count + reserved < identityCapacity else { throw Error.capacityExceeded }
+            guard makeRoomForIdentity(key) else { throw Error.capacityExceeded }
         }
         guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
         evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
@@ -675,16 +707,27 @@ public actor AscendantTurnUpdateStore {
         }
     }
 
-    /// Keeps at most ``completedCapacity`` retained outcomes. An evicted entry
-    /// keeps its identity, so it replays as unavailable and never reruns.
+    /// Keeps at most ``completedCapacity`` retained outcomes, and at most
+    /// ``maxCompletedBytes`` of them. An evicted entry keeps its identity, so it
+    /// replays as unavailable and never reruns. The newest outcome always stays.
     private func enforceCompletedCapacity() {
-        var completed = entries.values.reduce(0) { $0 + ($1.outcome == nil ? 0 : 1) }
-        while completed > completedCapacity,
-              let oldest = entryOrder.first(where: { entries[$0]?.outcome != nil }) {
+        var sizes = entries.compactMapValues { $0.outcome.map(Self.outcomeBytes) }
+        var bytes = sizes.values.reduce(0, +)
+        while sizes.count > completedCapacity || (bytes > Self.maxCompletedBytes && sizes.count > 1),
+              let oldest = entryOrder.first(where: { sizes[$0] != nil }) {
             entryOrder.removeAll { $0 == oldest }
             entries.removeValue(forKey: oldest)
-            completed -= 1
+            bytes -= sizes.removeValue(forKey: oldest) ?? 0
         }
+    }
+
+    /// The part of an outcome a replay can send. A Turn result never carries
+    /// more text than this, so more would only use memory.
+    private static func retainedOutcome(_ outcome: TurnLedgerOutcome) -> TurnLedgerOutcome {
+        guard case let .succeeded(text) = outcome else { return outcome }
+        return .succeeded(text: GnosticWirePayload.prefix(
+            text, maximumBytes: GnosticWirePayload.maximumTurnResultTextBytes
+        ))
     }
 
     private static func admission(for entry: Entry, key: Key) -> TurnLedgerAdmission {
@@ -846,7 +889,11 @@ public actor AscendantTurnUpdateStore {
             evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
             guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         }
-        var entry = entries[key] ?? Entry(updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: false, compacted: false, messageDigest: nil)
+        // A late update for an evicted Turn must not hold an active slot.
+        var entry = entries[key] ?? Entry(
+            updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: identityDigests[key] != nil,
+            compacted: false, messageDigest: nil
+        )
         if entry.terminal, let terminalUpdate = entry.updates.last(where: \.terminal) {
             return terminalUpdate
         }
