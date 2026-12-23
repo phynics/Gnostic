@@ -772,22 +772,21 @@ public final class CommunicationManager {
             guard isStarted, !Task.isCancelled else { return }
             if await runtimeHasEnded() { return }
             if transport.capabilities.contains(.recoveryNotifications) {
-                switch diagnostic.kind {
-                case .transportFailed where isRuntimeReady:
+                // Axoloty drops diagnostics that find their stream full, so the
+                // state counts too, and not only a report of the change.
+                let state = await runtime.state()
+                if isRuntimeReady, diagnostic.kind == .transportFailed || state == .reconnecting {
                     isRuntimeReady = false
                     emitState(.offline)
                     ServeLogging.warn("broker connection lost", component: "transport")
-                case .reconnected where !isRuntimeReady:
+                } else if !isRuntimeReady, diagnostic.kind == .reconnected || state == .running {
                     isRuntimeReady = true
                     await flushPendingAdvertisements()
                     guard isStarted, !Task.isCancelled else { return }
                     emitState(.online)
                     ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker connection regained")
-                default: break
                 }
             } else {
-                // Axoloty drops diagnostics that find their stream full, so the
-                // state decides, and not only a report of the failure.
                 let state = await runtime.state()
                 guard diagnostic.kind == .transportFailed || state == .reconnecting else { continue }
                 await recoverConnection()
@@ -1256,14 +1255,16 @@ public final class CommunicationManager {
                 envelope["ownerEpoch"] = Int.max
             }
             let payload = try codec.encode(envelope, family: .advertise)
-            if usesZenoh, currentAdvertisements[id] == nil, currentAdvertisements.count >= Self.zenohProjectionCapacity {
+            // A slot kept for a new Timeline is not free for another kind of object.
+            let used = currentAdvertisements.count + (isTimeline ? 0 : reservedProjections)
+            if usesZenoh, currentAdvertisements[id] == nil, used >= Self.zenohProjectionCapacity {
                 if isTimeline {
                     if waitingTimelines.updateValue(payload, forKey: id) == nil {
                         ServeLogging.warn("Timeline \(id) is not advertised: all \(Self.zenohProjectionCapacity) Zenoh slots of this Node are in use", component: "transport")
                     }
                     return nil
                 }
-                guard displaceTimelineProjection() else {
+                guard displaceTimelineProjection() || currentAdvertisements.count < Self.zenohProjectionCapacity else {
                     ServeLogging.warn("Zenoh projection limit (\(Self.zenohProjectionCapacity)) reached for \(id)", component: "transport")
                     return nil
                 }
@@ -1287,7 +1288,10 @@ public final class CommunicationManager {
             throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
         }
         reservedProjections += 1
-        defer { reservedProjections -= 1 }
+        defer {
+            reservedProjections -= 1
+            if isRuntimeReady { _ = schedulePresence(for: advertiseWaitingTimelines()) }
+        }
         // Leases of other participants use the same table.
         guard await runtime.diagnosticsSnapshot().activeObjects < zenohPresenceTableSize else {
             throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
@@ -1396,6 +1400,7 @@ public final class CommunicationManager {
 
     private func flushPendingAdvertisements() async {
         if codec.profile == .axoloty1CBOR {
+            _ = advertiseWaitingTimelines()
             let ids = Set(currentAdvertisements.keys).union(leasedAdvertisements.keys)
             await waitForPresence(schedulePresence(for: ids))
             return

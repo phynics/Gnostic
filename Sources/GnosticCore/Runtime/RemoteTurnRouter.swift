@@ -122,7 +122,7 @@ final class RemoteTurnRouter {
             relay.owner = owner
             observation.bind(owner: owner) { [weak self] afterSequence in
                 guard let self else { throw CancellationError() }
-                return try await self.replay(key, owner: owner, afterSequence: afterSequence)
+                return try await self.replay(key, owner: owner, afterSequence: afterSequence, timeout: .seconds(5))
             }
             let result = try await callWithOwnerEviction(
                 owner: owner,
@@ -185,7 +185,7 @@ final class RemoteTurnRouter {
         await finishing.value
     }
 
-    private func replay(_ key: Key, owner: String, afterSequence: Int) async throws -> TurnReplay {
+    private func replay(_ key: Key, owner: String, afterSequence: Int, timeout: Duration? = nil) async throws -> TurnReplay {
         try Task.checkCancellation()
         return try await call(
             owner: owner,
@@ -194,6 +194,7 @@ final class RemoteTurnRouter {
                 timelineID: key.timelineID, clientTurnID: key.clientTurnID, afterSequence: afterSequence
             ),
             context: "turn.replay request",
+            timeout: timeout,
             returning: TurnReplay.self
         )
     }
@@ -253,6 +254,7 @@ final class RemoteTurnRouter {
         operation: String,
         request: Request,
         context: String,
+        timeout: Duration? = nil,
         returning _: Response.Type = Response.self
     ) async throws -> Response {
         let payload = try GnosticWirePayload.encode(request, context: context)
@@ -262,7 +264,7 @@ final class RemoteTurnRouter {
                 operation: operation,
                 parameters: String(decoding: payload, as: UTF8.self),
                 context: .provider(owner),
-                timeout: timeout
+                timeout: timeout ?? self.timeout
             )
         } catch let failure as RemoteCallFailure {
             throw RemoteTurnRouteFailure.remote(failure)
@@ -491,7 +493,11 @@ private final class RemoteTurnObservation {
                       event.timelineID == timelineID,
                       event.clientTurnID == clientTurnID,
                       event.update.sequence > lastSequence else { continue }
-                if event.update.sequence > lastSequence + 1 { await relayMissed(before: event.update.sequence) }
+                if event.update.sequence > lastSequence + 1 {
+                    // A later update would hide the gap. The next live update
+                    // or the end of the Turn asks for all of them again.
+                    guard await relayMissed(before: event.update.sequence) else { continue }
+                }
                 relay(event.update)
                 if terminalSeen { return }
             }
@@ -509,16 +515,21 @@ private final class RemoteTurnObservation {
         }
     }
 
-    /// Asks the owner for the updates that the live events skipped. The live
-    /// updates continue if the owner cannot answer.
-    private func relayMissed(before sequence: Int) async {
-        guard let recover else { return }
-        while lastSequence + 1 < sequence, !terminalSeen, !Task.isCancelled {
-            guard let replay = try? await recover(lastSequence) else { return }
-            let missed = replay.updates.filter { $0.sequence > lastSequence && $0.sequence < sequence }
-            guard !missed.isEmpty else { return }
+    /// Asks the owner for the updates that the live events skipped.
+    ///
+    /// - Returns: `false` if the owner did not answer.
+    private func relayMissed(before sequence: Int) async -> Bool {
+        guard let recover else { return false }
+        while lastSequence + 1 < sequence, !terminalSeen {
+            let cursor = lastSequence
+            guard !Task.isCancelled, let replay = try? await recover(cursor) else { return false }
+            let missed = replay.updates.filter { $0.sequence > cursor && $0.sequence < sequence }
+            // The owner no longer keeps them.
+            guard !missed.isEmpty else { return true }
+            // `finish` can relay some of these first; `relay` skips those.
             for update in missed.sorted(by: { $0.sequence < $1.sequence }) { relay(update) }
         }
+        return true
     }
 
     func finish(

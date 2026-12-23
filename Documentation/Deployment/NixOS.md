@@ -155,7 +155,7 @@ The managed router accepts connections on loopback and disables
 multicast scouting. To use an external router, leave the managed router
 disabled and set the router host and port in each manifest. Nodes that
 need to communicate use the same transport and namespace. A Zenoh Node
-can advertise up to 63 objects. Axoloty's shared 64-slot presence table
+can advertise up to 32 objects. Axoloty's shared 64-slot presence table
 includes local and peer leases, including Node identities. See
 [transport selection](../Compatibility/0.5.0.md#transport-selection) for the
 effect on a Node with many Timelines. Inspect the managed router with

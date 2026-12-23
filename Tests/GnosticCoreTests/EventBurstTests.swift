@@ -7,6 +7,7 @@ import AxolotyWire
 import AxolotyZenoh
 #endif
 import Foundation
+import Synchronization
 import Testing
 
 @testable import GnosticCore
@@ -207,8 +208,10 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
-    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [false, true])
-    func relayFillsAGap(refused: Bool) async throws {
+    enum RoutedTurn { case gap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
+
+    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
+    func relayFillsAGap(turn: RoutedTurn) async throws {
         let namespace = "gnostic-relay-\(UUID().uuidString.lowercased())"
         let timelineID = UUID.makeVersion4(), clientTurnID = "gap"
         let owner = try Self.manager("owner", namespace: namespace)
@@ -217,7 +220,7 @@ struct EventBurstTests {
         for manager in [owner, node, client] { try await manager.startAndWaitUntilReady() }
         let updates = (1...6).map { TurnUpdate(sequence: $0, kind: "status", text: "\($0)", terminal: $0 == 6) }
         let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
-            if refused {
+            if turn == .refused {
                 return .failure(code: 429, message: GnosticProtocol.failureMessage(
                     reasonCode: "turnCapacityExceeded", message: "full", statusCode: 429, retryable: true
                 ))
@@ -229,9 +232,23 @@ struct EventBurstTests {
             }
             return try .encoded(TurnResult(clientTurnID: clientTurnID, text: "done", replayed: false), context: "result")
         }
+        let replayCalls = Mutex(0)
         let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { call in
+            let count = replayCalls.withLock { $0 += 1; return $0 }
+            if turn == .gapWithoutReplay || (turn == .gapWithFailedReplay && count == 1) {
+                return .failure(code: 503, message: "not now")
+            }
             let request = try JSONDecoder().decode(TurnReplayRequest.self, from: Data((call.parameters ?? "").utf8))
-            let rest = updates.filter { $0.sequence > request.afterSequence }
+            var rest = updates.filter { $0.sequence > request.afterSequence }
+            if turn == .gapWithSlowReplay {
+                // The first reader gets its small page after the end of the Turn
+                // has started a second reader, which waits for its second page.
+                if count == 1 || count == 3 { try await Task.sleep(for: .seconds(2)) }
+                if count < 3 { rest = [rest[0]] }
+                return try .encoded(TurnReplay(
+                    updates: rest, compacted: false, terminal: true, nextSequence: count < 3 ? rest[0].sequence : nil
+                ), context: "replay")
+            }
             return try .encoded(TurnReplay(updates: rest, compacted: false, terminal: true), context: "replay")
         }
         defer { turns.cancel(); replays.cancel() }
@@ -254,14 +271,20 @@ struct EventBurstTests {
         }
         let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
         let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: clientTurnID)
-        if refused {
+        if turn == .refused {
             // No Turn ran, so nobody may see an end of it.
             await #expect(throws: TurnError.self) { _ = try await router.turn(request) }
         } else {
             #expect(try await router.turn(request).text == "done")
         }
         try await Task.sleep(for: .milliseconds(500))
-        #expect(relayed == (refused ? [] : [1, 2, 3, 4, 5, 6]))
+        let expected: [Int] = switch turn {
+        case .gap, .gapWithSlowReplay, .gapWithFailedReplay: [1, 2, 3, 4, 5, 6]
+        // The client learns that updates are missing.
+        case .gapWithoutReplay: [1, 2, TurnUpdate.observationLostSequence]
+        case .refused: []
+        }
+        #expect(relayed == expected)
         reading.cancel()
         await router.shutdown()
         await subscription.stopAndWait()

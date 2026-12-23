@@ -153,10 +153,29 @@ struct ZenohCompatibilityTests {
         #expect(!seen.contains("\(limit)"))
         await #expect(throws: NodeRuntimeError.self) { try await owner.withProjectionSlot {} }
 
+        func waitUntilSeen(_ title: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !seen.contains(title), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(seen.contains(title))
+        }
+        // It appears with its newest title.
+        let waiting = GnosticTimelineObject(
+            id: try #require(UUID(uuidString: timelines[limit].objectId.string)), title: "renamed", createdAt: .now, updatedAt: .now
+        )
+        await owner.readvertiseDiscoverableObjectAndWait(waiting)
         await owner.publishDeadvertiseAndWait(timelines[0])
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !seen.contains("\(limit)"), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(seen.contains("\(limit)"))
+        try await waitUntilSeen("renamed")
+        #expect(!seen.contains("\(limit)"))
+
+        // Another kind of object takes the slot of a Timeline, which comes back later.
+        let last = try #require(([waiting] + timelines[1..<limit]).max { $0.objectId.string < $1.objectId.string })
+        let other = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "other")
+        let others = try await client.observeAdvertiseStream(withObjectType: other.objectType)
+        await owner.readvertiseDiscoverableObjectAndWait(other)
+        for await _ in others { break }
+        seen.remove(last.title)
+        await owner.publishDeadvertiseAndWait(other)
+        try await waitUntilSeen(last.title)
         reading.cancel()
         await client.stopAndWait()
         await owner.stopAndWait()
