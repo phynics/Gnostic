@@ -94,7 +94,9 @@ public final class WorkspaceService {
     }
 
     func attach(_ request: WorkspaceOpsRequest) async throws -> Bool {
-        let (ascendantID, session) = try await operatingAdapter(for: request.timelineID)
+        let ascendantID = try await registry.requireOperatingAscendant(for: request.timelineID)
+        let session = try await backendProvider.usableSession(for: ascendantID)
+        try backendProvider.requireCurrentSession(session)
         let runtime = try Self.requireWorkspaceRuntime(session.backend, timelineID: request.timelineID)
         let reference: BackendWorkspaceReference
         if localWorkspaces[request.workspaceID] != nil, let local = references[request.workspaceID] {
@@ -200,7 +202,9 @@ public final class WorkspaceService {
     }
 
     func detach(_ request: WorkspaceOpsRequest) async throws -> Bool {
-        let (ascendantID, session) = try await operatingAdapter(for: request.timelineID)
+        let ascendantID = try await registry.requireOperatingAscendant(for: request.timelineID)
+        let session = try await backendProvider.usableSession(for: ascendantID)
+        try backendProvider.requireCurrentSession(session)
         let runtime = try Self.requireWorkspaceRuntime(session.backend, timelineID: request.timelineID)
         let prior = references[request.workspaceID]
         try await runBackendOperation(session) {
@@ -402,9 +406,10 @@ public final class WorkspaceService {
         return reference
     }
 
+    /// The session a backend's own call uses. It never starts a Runtime.
     private func operatingAdapter(for timelineID: UUID) async throws -> (UUID, AscendantBackendSession) {
         let ascendantID = try await registry.requireOperatingAscendant(for: timelineID)
-        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.notRunning }
         try backendProvider.requireCurrentSession(session)
         return (ascendantID, session)
     }

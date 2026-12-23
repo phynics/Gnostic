@@ -32,7 +32,7 @@ public actor AscendantPermissionCoordinator {
     private var acceptingResponses = true
 
     /// The default wait for a client answer. It leaves a person time to decide,
-    /// and it stays inside the 300-second Turn call limit of `gnostic acp`.
+    /// and it is much shorter than the time limit of a Turn.
     public static let defaultUnansweredBound: Duration = .seconds(120)
 
     /// Creates a coordinator.

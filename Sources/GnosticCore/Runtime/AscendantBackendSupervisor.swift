@@ -38,6 +38,25 @@ extension BackendSessionProviding {
     func requireCurrentSession(_ session: AscendantBackendSession) throws {
         guard isCurrentSession(session) else { throw NodeRuntimeError.notRunning }
     }
+
+    /// Returns the current session, and starts a failed Runtime again when there
+    /// is none, as a Turn does.
+    ///
+    /// Do not call this from an operation that a backend started: it would wait
+    /// for the reconstruction it is part of.
+    ///
+    /// - Throws: ``NodeRuntimeError/runtimeInstanceUnavailable(_:detail:)`` when
+    ///   the Runtime does not start.
+    func usableSession(for ascendantID: UUID) async throws -> AscendantBackendSession {
+        if let session = session(for: ascendantID) { return session }
+        do {
+            return try await sessionForTurn(ascendantID)
+        } catch let error as NodeRuntimeError {
+            throw error
+        } catch {
+            throw NodeRuntimeError.runtimeInstanceUnavailable(ascendantID, detail: error.localizedDescription)
+        }
+    }
 }
 
 /// Owns backend instances, health, leases, reconstruction single-flight, and

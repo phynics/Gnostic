@@ -13,6 +13,8 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
     case missingWorkspace(UUID)
     case noOperatingAscendant(UUID)
     case unknownAscendant(UUID)
+    /// The Node knows the Runtime instance, but its Runtime does not start.
+    case runtimeInstanceUnavailable(UUID, detail: String)
     case noConfiguredAscendant
     case ambiguousAscendant
     case workspaceCapabilityUnavailable(UUID)
@@ -33,6 +35,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case let .missingWorkspace(id): "Workspace \(id.uuidString) is not in the launch plan."
         case let .noOperatingAscendant(id): "Timeline \(id.uuidString) has no operating Runtime instance."
         case let .unknownAscendant(id): "Runtime instance \(id.uuidString) is not in the launch plan."
+        case let .runtimeInstanceUnavailable(id, detail): "Runtime instance \(id.uuidString) is unavailable: \(detail)"
         case .noConfiguredAscendant: "The node has no configured Runtime instance."
         case .ambiguousAscendant: "The node has multiple Runtime instances; select one explicitly."
         case let .workspaceCapabilityUnavailable(id): "Runtime instance operating Timeline \(id.uuidString) does not support Workspace operations."
@@ -52,6 +55,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case .missingWorkspace: "missingWorkspace"
         case .noOperatingAscendant: "noOperatingRuntimeInstance"
         case .unknownAscendant: "unknownRuntimeInstance"
+        case .runtimeInstanceUnavailable: "runtimeInstanceUnavailable"
         case .noConfiguredAscendant: "noConfiguredRuntimeInstance"
         case .ambiguousAscendant: "ambiguousRuntimeInstance"
         case .workspaceCapabilityUnavailable: "workspaceCapabilityUnavailable"
@@ -66,7 +70,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         switch self {
         case .missingTimeline, .missingWorkspace, .unknownAscendant: 404
         case .noOperatingAscendant, .timelineLimitReached: 409
-        case .startInProgress, .notRunning: 503
+        case .startInProgress, .notRunning, .runtimeInstanceUnavailable: 503
         case .workspaceCapabilityUnavailable: 501
         case .turnFailed: 500
         default: 400
@@ -84,6 +88,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case .missingWorkspace: "The Workspace was not found."
         case .noOperatingAscendant: "The Timeline has no operating Runtime instance."
         case .unknownAscendant: "The Runtime instance was not found."
+        case .runtimeInstanceUnavailable: "The Runtime of this Runtime instance does not start."
         case .noConfiguredAscendant: "The node has no configured Runtime instance."
         case .ambiguousAscendant: "The node has multiple Runtime instances."
         case .workspaceCapabilityUnavailable: "Workspace operations are unavailable."

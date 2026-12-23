@@ -12,6 +12,8 @@ public actor ACPProtocolLayer {
     private var notificationHandlers: [String: [@Sendable (ACPJSONRPCNotification) async -> Void]] = [:]
     private var nextRequestID: Int64 = 1
     private var readerTask: Task<Void, Never>?
+    /// The incoming requests that a handler is still answering.
+    private var requestTasks: [UUID: Task<Void, Never>] = [:]
     private var isStarted = false
     private var isClosed = false
 
@@ -40,6 +42,7 @@ public actor ACPProtocolLayer {
         guard !isClosed else { return }
         isClosed = true
         readerTask?.cancel()
+        cancelRequestTasks()
         for continuation in pendingRequests.values {
             continuation.resume(throwing: ACPTransportError.transportClosed)
         }
@@ -241,12 +244,12 @@ public actor ACPProtocolLayer {
 
         case let .request(req):
             if let handler = requestHandlers[req.method] {
-                do {
-                    let response = try await handler(req)
-                    try await transport.send(.response(response))
-                } catch {
-                    let err = (error as? ACPError)?.toJSONRPCError() ?? ACPJSONRPCError(code: ACPv2Protocol.ErrorCode.internalError, message: "\(error)")
-                    try? await transport.send(.response(ACPJSONRPCResponse(id: req.id, error: err)))
+                // An answer can take minutes, for example while a person decides
+                // about a permission. The next messages must not wait for it.
+                let id = UUID()
+                requestTasks[id] = Task {
+                    await self.answer(req, with: handler)
+                    self.requestTasks[id] = nil
                 }
             } else {
                 let notFound = ACPJSONRPCError(code: ACPv2Protocol.ErrorCode.methodNotFound, message: "Method not found: \(req.method)")
@@ -255,7 +258,26 @@ public actor ACPProtocolLayer {
         }
     }
 
+    private func answer(
+        _ request: ACPJSONRPCRequest,
+        with handler: @Sendable (ACPJSONRPCRequest) async throws -> ACPJSONRPCResponse
+    ) async {
+        do {
+            let response = try await handler(request)
+            try await transport.send(.response(response))
+        } catch {
+            let err = (error as? ACPError)?.toJSONRPCError() ?? ACPJSONRPCError(code: ACPv2Protocol.ErrorCode.internalError, message: "\(error)")
+            try? await transport.send(.response(ACPJSONRPCResponse(id: request.id, error: err)))
+        }
+    }
+
+    private func cancelRequestTasks() {
+        for task in requestTasks.values { task.cancel() }
+        requestTasks.removeAll()
+    }
+
     private func handleTransportClosed() {
+        cancelRequestTasks()
         for continuation in pendingRequests.values {
             continuation.resume(throwing: ACPTransportError.transportClosed)
         }

@@ -616,7 +616,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       throw new Error("fixture terminal error");
     }
 
-    if (process.env.GNOSTIC_ACP_FIXTURE_PERMISSION === "1") {
+    // Answers the prompt, sends no `idle`, and exits: the Runtime died during the Turn.
+    if (prompt.includes("[fixture:exit-after-insertion]")) {
+      setTimeout(() => process.exit(19), 200);
+      return { messageId: userMessageId };
+    }
+
+    if (process.env.GNOSTIC_ACP_FIXTURE_PERMISSION === "1" || prompt.includes("[fixture:permission")) {
       const permissionStartedAt = Date.now();
       const permission = await client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
@@ -635,6 +641,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
               { optionId: "allow-always", name: "Allow always", kind: "allow_always" },
               { optionId: "allow", name: "Allow", kind: "allow" },
               { optionId: "reject", name: "Reject", kind: "reject" },
+            ]
+          : prompt.includes("[fixture:permission-four]")
+          ? [
+              { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject-always", name: "Always reject", kind: "reject_always" },
+              { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
             ]
           : process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_UNSUPPORTED === "1"
           ? [

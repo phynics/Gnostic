@@ -208,6 +208,83 @@ extension ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
+    @Test("a request with persistent options too reaches the user and gets a one-time answer", arguments: [
+        (AscendantPermissionDecision.approved, "selected:allow-once"), (.denied, "selected:reject-once"),
+    ])
+    @MainActor
+    func fourOptionRequestGetsAOneTimeAnswer(_ decision: AscendantPermissionDecision, _ outcome: String) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = RecordingPermissionService(decision: decision)
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: outcome),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission
+        )
+        let text = "[fixture:permission-four] go"
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: "four"), updates: RecordingUpdateSink()
+        )
+        #expect(response == "fixture reply: \(text)")
+        #expect(await permission.requests.count == 1)
+        await backend.shutdown()
+    }
+
+    @Test("a Turn on another Timeline ends while a permission request is open")
+    @MainActor
+    func openPermissionDoesNotBlockTheConnection() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let asking = UUID(), other = UUID()
+        let permission = DelayedPermissionService()
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url),
+            timelines: [.init(id: asking, title: "Asking"), .init(id: other, title: "Other")],
+            permission: permission,
+            promptTimeoutSeconds: 10
+        )
+        let open = Task {
+            try await backend.runTurn(
+                .init(timelineID: asking, message: "[fixture:permission] ask", clientTurnID: "asking"),
+                updates: RecordingUpdateSink()
+            )
+        }
+        #expect(await permission.waitForRequest() != nil)
+        let reply = try await backend.runTurn(
+            .init(timelineID: other, message: "hello", clientTurnID: "other"), updates: RecordingUpdateSink()
+        )
+        #expect(reply == "fixture reply: hello")
+        await permission.resolve(.approved)
+        #expect(try await open.value == "fixture reply: [fixture:permission] ask")
+        await backend.shutdown()
+    }
+
+    @Test("two Runtimes that count their requests alike get different correlation IDs")
+    @MainActor
+    func correlationIDsAreUniqueAcrossRuntimes() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let permission = RecordingPermissionService(decision: .approved)
+        for name in ["one", "two"] {
+            let timelineID = UUID()
+            let state = stateHome.url.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+            let backend = try backend(
+                settings: fixtureSettings(stateHome: state, permissionPrompt: true),
+                timelines: [.init(id: timelineID, title: name)],
+                permission: permission
+            )
+            _ = try await backend.runTurn(
+                .init(timelineID: timelineID, message: name, clientTurnID: name), updates: RecordingUpdateSink()
+            )
+            await backend.shutdown()
+        }
+        let identifiers = await permission.requests.map(\.correlationID)
+        #expect(identifiers.count == 2)
+        #expect(Set(identifiers).count == 2)
+    }
+
     @Test("unavailable permission mediation cancels the ACP request instead of approving it")
     @MainActor
     func fixturePermissionRequestUnavailableFailsClosed() async throws {
