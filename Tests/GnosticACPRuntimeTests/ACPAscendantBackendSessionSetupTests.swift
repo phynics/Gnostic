@@ -217,6 +217,28 @@ extension ACPAscendantBackendTests {
         await instance.shutdown()
     }
 
+    @Test("a Turn that waits for the removal of its Timeline opens no Session")
+    @MainActor
+    func turnDuringRemovalOpensNoSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "close")
+
+        // The Turn passes its first check, and then waits for the Project change with the removal behind it.
+        let change = Task { try await instance.setProject(.local(runtime.project.path), for: runtime.first.id) }
+        try await runtime.waitForSlowRequest()
+        let turn = Task { try await runtime.turn("one", on: runtime.first.id, instance) }
+        try await Task.sleep(for: .milliseconds(100))
+        let removal = Task { await instance.removeTimeline(id: runtime.first.id) }
+        await #expect(throws: AscendantBackendError.timelineNotFound(runtime.first.id)) { try await turn.value }
+        try await change.value
+        await removal.value
+        #expect(runtime.openedSessions == 1, "Only the Session from the start.")
+        #expect(instance.sessionBinding(for: runtime.first.id) == nil)
+        await instance.shutdown()
+    }
+
     @Test("a Project change unblocks a Timeline whose Session is ambiguous")
     @MainActor
     func projectChangeClearsAmbiguousSession() async throws {

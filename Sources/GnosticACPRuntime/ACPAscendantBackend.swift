@@ -617,8 +617,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Nothing can replace the Session between its setup and the Turn, because
             // the Turn becomes active inside the setup.
             let activeTurn = try await withSessionSetup(of: request.timelineID) { [self] in
-                // The backend can stop while the Turn waits for another operation.
+                // While the Turn waits for another operation, the backend can stop
+                // and the Timeline can be removed.
                 let connection = try await requireConnection()
+                guard timelineRegistry.contains(id: request.timelineID) else {
+                    throw AscendantBackendError.timelineNotFound(request.timelineID)
+                }
                 guard activeTurns[request.timelineID] == nil else {
                     throw AscendantBackendError.terminal(.init(
                         code: "acpTurnAlreadyActive",
@@ -1791,7 +1795,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         for id in timelineIDs {
             // A Turn or a Project change takes care of this Session, and an attach
             // on another Timeline must not wait for it.
-            if sessionSetups[id] != nil || activeTurns[id] != nil { continue }
+            if sessionSetups[id] != nil || activeTurns[id] != nil || !timelineRegistry.contains(id: id) { continue }
             let project = projects[id] ?? .scratch
             let resolved: ResolvedProject
             do {
