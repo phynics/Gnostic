@@ -82,7 +82,7 @@ instance may resume its `resumable` session with its original `cwd`. A record
 becomes `lost` only when the Runtime definitively rejects resume or confirms
 deletion. A transport or process failure that leaves the result unclear marks
 the record `ambiguous`. Gnostic does not issue a new prompt or claim continuity
-from that state. A Session that never received a prompt has no context, so a new
+from that state. A Session that accepted no prompt has no context, so a new
 one can replace it without a loss. A Project change opens a new Session record on the same
 Timeline without synthetic context seeding. The Runtime session is never
 Gnostic identity (ADR 0021).

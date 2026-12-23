@@ -78,7 +78,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionProjectKinds: [UUID: Project.Kind]
     private var sessionStartedAt: [UUID: Date]
     private var activeSessionIDs: Set<UUID> = []
-    /// Timelines whose Session got no prompt yet, so it holds no context. The journal keeps the same fact.
+    /// Timelines whose Session accepted no prompt yet, so it holds no context. The journal keeps the same fact.
     private var unusedSessionTimelineIDs: Set<UUID> = []
     private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
@@ -314,7 +314,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let available: Set<String>
             do {
                 available = try await listedSessionIDs(using: connection)
-            } catch where !(error is ACPTransportError) {
+            } catch where !(error is ACPTransportError || error is CancellationError) {
                 diagnosticOutput.warn("The ACP Runtime did not return a usable Session list.", component: "acp.backend")
                 return timelineRegistry.operatedTimelines()
             }
@@ -501,6 +501,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionProjectKinds.removeValue(forKey: timelineID)
         sessionStartedAt.removeValue(forKey: timelineID)
         activeSessionIDs.remove(timelineID)
+        unusedSessionTimelineIDs.remove(timelineID)
         if oldSessionClosed, let oldCWD, oldKind == .scratch {
             try? projectResolver.discard(.init(
                 kind: .scratch,
@@ -599,6 +600,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let sessionID = try await Task {
                 try await requireSession(for: request.timelineID, connection: connection)
             }.value
+            let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
+            // Committed before the prompt: after an interruption, a Session that
+            // may have context must not count as unused.
+            if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             guard !isShuttingDown else {
                 throw AscendantBackendError.lifecycleUnusable(.init(
                     code: "acpBackendShuttingDown",
@@ -611,6 +616,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     message: "An ACP Turn is already active for this Timeline."
                 ))
             }
+            // A Project change can replace the Session until the Turn is active.
+            guard sessionIDs[request.timelineID] == sessionID else {
+                throw AscendantBackendError.terminal(.init(
+                    code: "acpSessionReplaced",
+                    message: "The Session of this Timeline was replaced before the Turn started. Send the Turn again."
+                ))
+            }
             let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
             activeTurns[request.timelineID] = activeTurn
             defer {
@@ -619,10 +631,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 activeTurn.cancellationDeadline?.cancel()
                 activeTurns.removeValue(forKey: request.timelineID)
             }
-            let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
-            // Committed before the prompt: after an interruption, a Session that
-            // may have context must not count as unused.
-            if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             let eventStream = updateRouter.beginTurn(sessionID: sessionID)
             let forwardingTask = Task {
                 await Self.forward(eventStream, to: updates, activeTurn: activeTurn)

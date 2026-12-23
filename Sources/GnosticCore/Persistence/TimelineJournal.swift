@@ -21,7 +21,7 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
     case projectChanged(project: Project)
     case workspaceAttached(workspaceID: UUID, uri: String, scope: NodeManifest.AttachmentScope)
     case workspaceDetached(workspaceID: UUID)
-    /// `unused` is `true` while no prompt was sent to the Session. A record
+    /// `unused` is `true` while the Session accepted no prompt. A record
     /// without it, as in an older journal, counts as used.
     case sessionTransition(
         sessionID: String,
@@ -119,7 +119,7 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
     public let projectKind: Project.Kind?
     public let cwd: String
     public let startedAt: Date
-    /// Whether the journal proves that no prompt was sent to the Session.
+    /// Whether the journal proves that the Session accepted no prompt.
     public let isUnused: Bool
 
     public init(
@@ -153,7 +153,7 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
     public let project: Project?
     public let latestSession: TimelineJournalSessionProjection?
     public let hasLostSession: Bool
-    /// Whether a new Session replaced one that never received a prompt, so no context was lost.
+    /// Whether a new Session replaced one that accepted no prompt, so no context was lost.
     public let hasReplacedUnusedSession: Bool
 
     public init(
@@ -344,6 +344,7 @@ public actor TimelineJournal {
         var latestSession: TimelineJournalSessionProjection?
         var hasLostSession = false
         var hasReplacedUnusedSession = false
+        var projectChangeRetiredUnusedSession = false
 
         for record in records {
             switch record.payload {
@@ -360,6 +361,7 @@ public actor TimelineJournal {
                 updatedAt = record.timestamp
             case let .projectChanged(nextProject):
                 project = nextProject
+                if latestSession?.isUnused == true { projectChangeRetiredUnusedSession = true }
                 latestSession = nil
             case let .timelineRenamed(newTitle):
                 title = newTitle
@@ -385,7 +387,7 @@ public actor TimelineJournal {
                 if let previousSession = latestSession, previousSession.sessionID == sessionID {
                     startedAt = previousSession.startedAt
                 } else {
-                    if latestSession?.isUnused == true { hasReplacedUnusedSession = true }
+                    if latestSession?.isUnused == true || projectChangeRetiredUnusedSession { hasReplacedUnusedSession = true }
                     startedAt = record.timestamp
                 }
                 latestSession = TimelineJournalSessionProjection(
@@ -877,7 +879,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
 
     /// Commits one Session transition to its owning Timeline journal.
     ///
-    /// Pass `unused` only while no prompt was sent to the Session.
+    /// Pass `unused` only while the Session accepted no prompt.
     public func appendSessionTransition(
         timelineID: UUID,
         sessionID: String,

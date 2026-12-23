@@ -362,7 +362,7 @@ public final class NodeRuntime {
         }
         let sessionRecovery: DiagnosticsTimelineSessionRecovery? = {
             guard let projection,
-                  sessionState != nil || projection.hasLostSession else { return nil }
+                  sessionState != nil || projection.hasLostSession || projection.hasReplacedUnusedSession else { return nil }
             let message: String?
             if sessionState == .ambiguous {
                 message = "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline."
@@ -380,12 +380,13 @@ public final class NodeRuntime {
                 ? " A prior Runtime Session was lost; its context was not reconstructed."
                 : ""
             let replacement = projection.hasReplacedUnusedSession
-                ? " A Session that never received a prompt was replaced; it had no context."
-                : ""
+                ? "A Session that accepted no prompt was replaced; it had no context."
+                : nil
+            let sentences = [message.map { $0 + disclosure }, replacement].compactMap { $0 }
             return DiagnosticsTimelineSessionRecovery(
                 state: sessionState,
                 contextWasLost: projection.hasLostSession,
-                message: message.map { $0 + disclosure + replacement }
+                message: sentences.isEmpty ? nil : sentences.joined(separator: " ")
             )
         }()
         let journal: DiagnosticsTimelineJournal?

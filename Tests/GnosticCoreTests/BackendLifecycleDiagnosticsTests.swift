@@ -180,18 +180,19 @@ extension BackendLifecycleTests {
     }
 
     @Test("diagnostics disclose a prior context loss once, whatever Session state follows it", arguments: [
-        (TimelineJournalSessionState.live, "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified. A prior Runtime Session was lost; its context was not reconstructed."),
-        (.ambiguous, "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline. A prior Runtime Session was lost; its context was not reconstructed."),
-        (.resumable, "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."),
+        (TimelineJournalSessionState.live, true, "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified. A prior Runtime Session was lost; its context was not reconstructed."),
+        (.ambiguous, true, "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline. A prior Runtime Session was lost; its context was not reconstructed."),
+        (.resumable, true, "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."),
+        (.resumable, false, ""),
     ], [false, true])
     @MainActor
     func diagnosticsDiscloseContextLossOnce(
-        _ expectation: (state: TimelineJournalSessionState, message: String), replacedUnusedSession: Bool
+        _ expectation: (state: TimelineJournalSessionState, contextWasLost: Bool, message: String), replacedUnusedSession: Bool
     ) async throws {
         let state = expectation.state
         // The whole message must fit the bounded label of the wire format.
-        let expectedMessage = expectation.message
-            + (replacedUnusedSession ? " A Session that never received a prompt was replaced; it had no context." : "")
+        let replacement = replacedUnusedSession ? "A Session that accepted no prompt was replaced; it had no context." : ""
+        let expectedMessage = [expectation.message, replacement].filter { !$0.isEmpty }.joined(separator: " ")
         let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000376")!
         let nodeID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000377")!
@@ -207,14 +208,16 @@ extension BackendLifecycleTests {
             runtimeInstanceID: ascendantID,
             attachments: []
         )
-        try await journalRecorder.appendSessionTransition(
-            timelineID: timelineID,
-            sessionID: "lost-runtime-session",
-            runtimeInstanceID: ascendantID,
-            state: .lost,
-            projectKind: nil,
-            cwd: "/original/project"
-        )
+        if expectation.contextWasLost {
+            try await journalRecorder.appendSessionTransition(
+                timelineID: timelineID,
+                sessionID: "lost-runtime-session",
+                runtimeInstanceID: ascendantID,
+                state: .lost,
+                projectKind: nil,
+                cwd: "/original/project"
+            )
+        }
         if replacedUnusedSession {
             try await journalRecorder.appendSessionTransition(
                 timelineID: timelineID,
@@ -255,8 +258,8 @@ extension BackendLifecycleTests {
         defer { Task { @MainActor in await runtime.shutdown() } }
 
         let timeline = try await runtime.diagnosticsTimelineSnapshot(timelineID)
-        #expect(timeline.sessionRecovery?.contextWasLost == true)
-        #expect(timeline.sessionRecovery?.message == expectedMessage)
+        #expect(timeline.sessionRecovery?.contextWasLost == expectation.contextWasLost)
+        #expect(timeline.sessionRecovery?.message == (expectedMessage.isEmpty ? nil : expectedMessage))
     }
 
     @Test("a running Node serves capability-gated diagnostics to a consumer")

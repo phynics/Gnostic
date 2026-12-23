@@ -105,7 +105,7 @@ extension ACPAscendantBackendTests {
     }
 
     /// The part of the Timeline diagnostics that reports a replaced unused Session.
-    private static let replacementNote = "A Session that never received a prompt was replaced; it had no context."
+    private static let replacementNote = "A Session that accepted no prompt was replaced; it had no context."
 
     @MainActor
     private func unlistedSessionNode(
@@ -376,6 +376,43 @@ extension ACPAscendantBackendTests {
         #expect(wireEvents(wireLog).isEmpty == !promptSent)
         let session = try #require(try await journaled.projection(timeline.id).latestSession)
         #expect(session.isUnused && session.state == .live)
+        await instance.shutdown()
+    }
+
+    @Test("a Project change that replaces an unused Session is reported, and a Turn it interrupts sends no prompt")
+    @MainActor
+    func projectChangeReplacesUnusedSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let project = stateHome.url.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Moved")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let interrupted = Task {
+            try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "one", clientTurnID: "one"), updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: slow)
+        try await instance.setProject(.local(project.path), for: timeline.id)
+        await #expect(throws: AscendantBackendError.self) { try await interrupted.value }
+        #expect(wireEvents(wireLog).isEmpty, "The prompt must not reach a Session that the Timeline no longer has.")
+
+        let reply = try await instance.runTurn(
+            .init(timelineID: timeline.id, message: "two", clientTurnID: "two"), updates: RecordingUpdateSink()
+        )
+        #expect(reply == "fixture reply: two")
+        let projection = try await journaled.projection(timeline.id)
+        #expect(projection.latestSession?.cwd == project.standardizedFileURL.path)
+        #expect(!projection.hasLostSession)
+        #expect(projection.hasReplacedUnusedSession)
         await instance.shutdown()
     }
 }

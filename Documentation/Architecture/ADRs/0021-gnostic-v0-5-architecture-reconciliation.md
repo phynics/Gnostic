@@ -306,7 +306,7 @@ existing Session. A definitive rejection allows Gnostic to open a new Session
 record under the same Timeline. It reports the new Session without claiming
 that the Runtime retained its prior model context.
 
-A Session that never received a prompt has no model context. If the Runtime
+A Session that accepted no prompt has no model context. If the Runtime
 refuses to resume it, Gnostic opens a new Session. It records no loss, and the
 Timeline diagnostics report the replacement (#845).
 
