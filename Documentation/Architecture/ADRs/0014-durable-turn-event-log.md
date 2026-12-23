@@ -52,7 +52,9 @@ dependencies.
 ```
 
 `append` opens, seeks to the end, writes, flushes, and closes per call, so the
-value is safe to hold from any actor. `recover` verifies each record. Because
+value is safe to hold from any actor. Only one writer may use the file at a
+time. Since #856, `append` first removes a final line without a newline, and
+removes its own frame if the write or the flush fails. `recover` verifies each record. Because
 the format is append-only and self-framing, a crash can only tear the final
 record: recovery returns every valid record before the first unreadable one and
 truncates the file to the valid prefix.

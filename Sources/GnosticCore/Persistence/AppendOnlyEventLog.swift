@@ -107,6 +107,8 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     public let fileURL: URL
     /// Whether each append flushes to disk before returning.
     public let synchronizeEachAppend: Bool
+    /// Flushes a file to disk. A test can make it fail.
+    var synchronize: @Sendable (FileHandle) throws -> Void = { try $0.synchronize() }
 
     public init(fileURL: URL, synchronizeEachAppend: Bool = true) {
         self.fileURL = fileURL
@@ -115,21 +117,47 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
 
     /// Appends one record and returns its decoded form.
     ///
-    /// The record is durable when this method returns.
+    /// The record is durable when this method returns. When it throws, for
+    /// example on a full disk, it removes what it wrote. Otherwise the next record
+    /// would follow a partial line, and recovery would refuse the whole log. If the
+    /// disk refuses the removal too, recovery can still read a complete record.
+    ///
+    /// Only one writer may use the file at a time. A second one could remove a
+    /// record of the first.
     @discardableResult
     public func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
         try createFileIfNeeded()
         let recordedAt = Date()
         let frame = try encodedFrame(payload, at: recordedAt)
 
-        let handle = try FileHandle(forWritingTo: fileURL)
+        let handle = try FileHandle(forUpdating: fileURL)
         defer { try? handle.close() }
-        try handle.seekToEnd()
-        try handle.write(contentsOf: frame)
-        if synchronizeEachAppend {
-            try handle.synchronize()
+        let end = try discardPartialLine(in: handle)
+        try handle.seek(toOffset: end)
+        do {
+            try handle.write(contentsOf: frame)
+            if synchronizeEachAppend { try synchronize(handle) }
+        } catch {
+            if (try? handle.truncate(atOffset: end)) != nil { try? handle.synchronize() }
+            throw error
         }
         return EventLogEnvelope(recordedAt: recordedAt, payload: payload)
+    }
+
+    /// Removes a final line without a newline, which an interrupted append left.
+    /// ``recover()`` removes such a line too, but it validates all earlier lines first.
+    ///
+    /// - Returns: The length of the file.
+    private func discardPartialLine(in handle: FileHandle) throws -> UInt64 {
+        let length = try handle.seekToEnd()
+        guard length > 0 else { return 0 }
+        try handle.seek(toOffset: length - 1)
+        guard try handle.read(upToCount: 1) != Data([0x0A]) else { return length }
+        try handle.seek(toOffset: 0)
+        let data = try handle.readToEnd() ?? Data()
+        let end = UInt64(data.lastIndex(of: 0x0A).map { $0 + 1 } ?? 0)
+        try handle.truncate(atOffset: end)
+        return end
     }
 
     /// The current size of the log file in bytes, or zero when it does not exist.

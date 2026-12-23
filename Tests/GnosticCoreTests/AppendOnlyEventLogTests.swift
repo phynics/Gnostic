@@ -247,6 +247,42 @@ struct AppendOnlyEventLogTests {
         #expect(scanned.tail == nil)
     }
 
+    @Test("an append after a partial write removes the partial line and keeps every complete record", arguments: [true, false])
+    func appendAfterPartialWrite(_ hasEarlierRecord: Bool) throws {
+        let url = makeURL()
+        let log = AppendOnlyEventLog<Record>(fileURL: url)
+        let first = Record(id: 1, message: "one"), third = Record(id: 3, message: "three")
+        try log.append(first)
+        if !hasEarlierRecord { try Data().write(to: url) }
+        // A full disk can leave the start of a line in the file (#856).
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("deadbeef 17000000".utf8))
+        try handle.close()
+
+        try log.append(third)
+
+        #expect(try log.recover().map(\.payload) == (hasEarlierRecord ? [first, third] : [third]))
+    }
+
+    @Test("a failed append leaves no record behind")
+    func failedAppendLeavesNoRecord() throws {
+        struct DiskFailure: Error {}
+        let url = makeURL()
+        let log = AppendOnlyEventLog<Record>(fileURL: url)
+        let first = Record(id: 1, message: "one"), third = Record(id: 3, message: "three")
+        try log.append(first)
+        let size = try fileSize(url)
+
+        var failing = log
+        failing.synchronize = { _ in throw DiskFailure() }
+        #expect(throws: DiskFailure.self) { try failing.append(Record(id: 2, message: "two")) }
+        #expect(try fileSize(url) == size)
+
+        try log.append(third)
+        #expect(try log.recover().map(\.payload) == [first, third])
+    }
+
     private func fileSize(_ url: URL) throws -> UInt64 {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
