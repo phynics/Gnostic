@@ -23,7 +23,8 @@ struct CLIConfigurationTests {
         let config = try store.load()
 
         #expect(config.mqttHost == "127.0.0.1")
-        #expect(config.mqttPort == 1883)
+        #expect(config.transport == .preferred)
+        #expect(config.mqttPort == GnosticTransport.preferred.defaultPort)
         #expect(config.mqttNamespace == "gnostic")
         #expect(config.mqttUsername == nil)
         #expect(config.mqttPassword == nil)
@@ -136,6 +137,93 @@ struct CLIConfigurationTests {
         #expect(!shown.contains("sk-ant-123"))
         #expect(shown.contains("mqtt.password"))
         #expect(shown.contains("<redacted>"))
+    }
+
+    @Test("a build with Zenoh prefers it, and a new manifest records the transport")
+    func newManifestRecordsTheTransport() throws {
+        #if Zenoh
+        #expect(GnosticTransport.preferred == .zenoh)
+        #else
+        #expect(GnosticTransport.preferred == .mqtt)
+        #endif
+        let folder = try TemporaryFolder()
+        let store = self.store(folder: folder)
+        try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
+        let broker = try store.loadManifest().broker
+        #expect(broker.transport == .preferred)
+        #expect(broker.port == GnosticTransport.preferred.defaultPort)
+    }
+
+    @Test("a stored manifest that names no transport keeps using MQTT")
+    func storedManifestWithoutTransportStaysOnMQTT() throws {
+        let folder = try TemporaryFolder()
+        let store = self.store(folder: folder)
+        let manifest = NodeManifest.makeDefault(broker: .init(host: "broker.example", port: 1883, namespace: "old"))
+        try JSONEncoder().encode(manifest).write(to: store.path())
+
+        let configuration = try store.load()
+        #expect(configuration.effectiveTransport == .mqtt)
+        #expect(configuration.mqttPort == 1883)
+        let plan = try ServeLaunchPlan.compile(
+            manifest: manifest, configuration: configuration,
+            overrides: .init(host: nil, port: nil, namespace: nil, approvalMode: nil, logLevel: nil)
+        )
+        #expect(plan.broker.transport == .mqtt)
+        #expect(plan.broker.port == 1883)
+        try ConfigCommandLogic.setBroker(host: "other.example", port: nil, namespace: nil, username: nil, store: store)
+        #expect(try store.loadManifest().broker.transport == nil)
+    }
+
+    @Test("a changed transport moves the default port and keeps a chosen one", arguments: [
+        (1883, nil, 7447), (2999, nil, 2999), (1883, 9000, 9000), (1883, 1883, 1883),
+    ] as [(Int, Int?, Int)])
+    func changedTransportMovesTheDefaultPort(stored: Int, option: Int?, expected: Int) throws {
+        let folder = try TemporaryFolder()
+        let manifest = NodeManifest.makeDefault(broker: .init(host: "127.0.0.1", port: stored, namespace: "ns"))
+        let path = self.store(folder: folder).path()
+        try JSONEncoder().encode(manifest).write(to: path)
+
+        // As a command option.
+        let store = CLIConfigurationStore(configPath: path, environment: [:])
+        let connected = try store.load().connecting(transport: .zenoh, host: nil, port: option, namespace: nil)
+        #expect(connected.effectiveTransport == .zenoh)
+        #expect(connected.mqttPort == expected)
+
+        // From the environment.
+        var environment = ["GNOSTIC_TRANSPORT": "zenoh"]
+        environment["GNOSTIC_MQTT_PORT"] = option.map(String.init)
+        let fromEnvironment = try CLIConfigurationStore(configPath: path, environment: environment).load()
+        #expect(fromEnvironment.effectiveTransport == .zenoh)
+        #expect(fromEnvironment.mqttPort == expected)
+
+        // Saved in the manifest.
+        try ConfigCommandLogic.setBroker(
+            transport: .zenoh, host: nil, port: option, namespace: nil, username: nil, store: store
+        )
+        #expect(try store.loadManifest().broker == .init(
+            host: "127.0.0.1", port: expected, namespace: "ns", transport: .zenoh
+        ))
+    }
+
+    @Test("an unknown transport is refused")
+    func unknownTransportIsRefused() throws {
+        let folder = try TemporaryFolder()
+        #expect(throws: CLIConfigurationError.invalidValue(key: .transport, value: "carrier-pigeon")) {
+            try CLIConfigurationStore(
+                baseDirectory: folder.url, environment: ["GNOSTIC_TRANSPORT": "carrier-pigeon"]
+            ).load()
+        }
+        #expect(throws: (any Error).self) { try ServeCommand.parse(["--transport", "carrier-pigeon"]) }
+    }
+
+    @Test("Zenoh with MQTT credentials names the conflict")
+    func zenohWithCredentialsNamesTheConflict() throws {
+        var manifest = NodeManifest.makeDefault(
+            broker: .init(host: "127.0.0.1", port: 7447, namespace: "ns", username: "alice", transport: .zenoh)
+        )
+        #expect(throws: NodeManifestError.credentialsOverZenoh) { try manifest.compileLaunchPlan() }
+        manifest.broker.username = nil
+        #expect(try manifest.compileLaunchPlan().broker.transport == .zenoh)
     }
 
     @Test("environment overrides file values")

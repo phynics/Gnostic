@@ -9,9 +9,14 @@
 # bound is exceeded.
 #
 # Invoked by `make soak`, which supplies the container and build environment.
-# Direct runs also require Linux /proc, mosquitto, node, and the pinned toolchain.
+# Direct runs also require Linux /proc, node, the pinned toolchain, and zenohd or
+# mosquitto.
 #
 # Environment:
+#   SOAK_TRANSPORT              zenoh (default) or mqtt
+#   SOAK_BROKER_HOST            router or broker host (127.0.0.1)
+#   SOAK_BROKER_PORT            its port. Without it, a Zenoh soak starts its own
+#                               zenohd on a free port, and an MQTT soak uses 1883
 #   SOAK_DURATION_SECONDS       wall-clock duration (default 60)
 #   SOAK_TURNS                  Turns the driver may run before the duration
 #                               ends (default 1000000)
@@ -34,7 +39,12 @@ max_rss_kb=${SOAK_MAX_RSS_KB:-1048576}
 max_threads=${SOAK_MAX_THREADS:-512}
 turn_timeout=${SOAK_TURN_TIMEOUT_SECONDS:-30}
 broker_host=${SOAK_BROKER_HOST:-127.0.0.1}
-broker_port=${SOAK_BROKER_PORT:-1883}
+broker_port=${SOAK_BROKER_PORT:-}
+transport=${SOAK_TRANSPORT:-zenoh}
+case "$transport" in
+    zenoh|mqtt) ;;
+    *) echo "SOAK_TRANSPORT must be zenoh or mqtt, got: $transport" >&2; exit 2 ;;
+esac
 namespace=${SOAK_NAMESPACE:-gnostic-soak}
 
 swift_cache_args=()
@@ -49,6 +59,7 @@ scratch=$(mktemp -d "$artifact_root/run-XXXXXXXX")
 echo "Soak artifacts: $scratch"
 serve_pid=""
 driver_pid=""
+router_pid=""
 stop_process() {
     local pid=$1
     [ -n "$pid" ] || return 0
@@ -71,6 +82,7 @@ cleanup() {
     trap - EXIT INT TERM
     stop_process "$driver_pid" || true
     stop_process "$serve_pid" || true
+    stop_process "$router_pid" || true
     printf '%s\n' "$status" > "$scratch/status.txt"
     echo "Soak artifacts retained: $scratch"
     exit "$status"
@@ -91,19 +103,38 @@ test -x "$driver_bin" || { echo "missing gnostic-soak-driver at $driver_bin" >&2
 cp Package.resolved "$scratch/Package.resolved"
 printf '%s\n' "${GNOSTIC_BUILD_REVISION:-unknown}" > "$scratch/revision.txt"
 
-# The container's deterministic Mosquitto when present; otherwise a private
-# anonymous listener for a direct run.
-if ! pgrep mosquitto >/dev/null 2>&1; then
-    if [ -f /etc/mosquitto/gnostic.conf ]; then
-        mosquitto -c /etc/mosquitto/gnostic.conf -d
-    else
-        printf '%s\n' \
-            "listener $broker_port $broker_host" \
-            'allow_anonymous true' \
-            'persistence false' \
-            "log_dest file $scratch/mosquitto.log" \
-            > "$scratch/mosquitto.conf"
-        mosquitto -c "$scratch/mosquitto.conf" -d
+printf '%s\n' "$transport" > "$scratch/transport.txt"
+
+accepts_connections() { ( : > "/dev/tcp/$broker_host/$broker_port" ) 2>/dev/null; }
+
+if [ "$transport" = zenoh ]; then
+    if [ -z "$broker_port" ]; then
+        broker_port=$(node -e 'const server = require("node:net").createServer(); server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close() })')
+        zenohd --no-multicast-scouting -l "tcp/$broker_host:$broker_port" > "$scratch/zenohd.log" 2>&1 &
+        router_pid=$!
+        for _ in $(seq 1 100); do
+            accepts_connections && break
+            kill -0 "$router_pid" 2>/dev/null || break
+            sleep 0.1
+        done
+    fi
+    accepts_connections || { echo "FAIL: no Zenoh router at $broker_host:$broker_port" >&2; exit 8; }
+else
+    broker_port=${broker_port:-1883}
+    # The container's deterministic Mosquitto when present; otherwise a private
+    # anonymous listener for a direct run.
+    if ! pgrep mosquitto >/dev/null 2>&1; then
+        if [ -f /etc/mosquitto/gnostic.conf ]; then
+            mosquitto -c /etc/mosquitto/gnostic.conf -d
+        else
+            printf '%s\n' \
+                "listener $broker_port $broker_host" \
+                'allow_anonymous true' \
+                'persistence false' \
+                "log_dest file $scratch/mosquitto.log" \
+                > "$scratch/mosquitto.conf"
+            mosquitto -c "$scratch/mosquitto.conf" -d
+        fi
     fi
 fi
 
@@ -122,11 +153,11 @@ driver_log="$scratch/driver.log"
 samples="$scratch/samples.tsv"
 
 node - "$manifest" "$ascendant_id" "$timeline_id" "$node_id" "$agent" "$state" \
-    "$broker_host" "$broker_port" "$namespace" "$node_bin" <<'JS'
-const [path, ascendantId, timelineId, nodeId, agentPath, statePath, host, port, namespace, nodeBin] = process.argv.slice(2);
+    "$broker_host" "$broker_port" "$namespace" "$node_bin" "$transport" <<'JS'
+const [path, ascendantId, timelineId, nodeId, agentPath, statePath, host, port, namespace, nodeBin, transport] = process.argv.slice(2);
 const manifest = {
   schemaVersion: 2,
-  broker: { host, port: Number(port), namespace },
+  broker: { transport, host, port: Number(port), namespace },
   node: { id: nodeId, kind: "node", approvalMode: "auto", logLevel: "warning" },
   ascendants: [{
     id: ascendantId,
@@ -159,7 +190,7 @@ const manifest = {
 require("fs").writeFileSync(path, JSON.stringify(manifest, null, 2));
 JS
 
-echo "Starting gnostic serve (namespace $namespace, duration ${duration}s)…" >&2
+echo "Starting gnostic serve ($transport, namespace $namespace, duration ${duration}s)…" >&2
 GNOSTIC_STATE_HOME="$scratch/state" "$serve_bin" serve --config "$manifest" --metrics-file "$metrics" --metrics-interval "$sample_interval" \
     > "$serve_log" 2>&1 &
 serve_pid=$!
@@ -180,7 +211,7 @@ test -r "$metrics" || {
 test -r "$metrics" || { echo "FAIL: serve produced no metrics" >&2; exit 7; }
 
 echo "Driving Turns…" >&2
-"$driver_bin" --host "$broker_host" --port "$broker_port" --namespace "$namespace" \
+"$driver_bin" --host "$broker_host" --port "$broker_port" --namespace "$namespace" --transport "$transport" \
     --timeline "$timeline_id" --turns "$turns" --interval-ms "$turn_interval_ms" \
     --turn-timeout "$turn_timeout" > "$driver_log" 2>&1 &
 driver_pid=$!
@@ -262,6 +293,7 @@ driver_errors=$(grep -ic "error\|failed" "$driver_log" 2>/dev/null || true)
 
 echo ""
 echo "Soak summary"
+echo "  transport           $transport"
 echo "  duration            ${duration}s"
 echo "  turns completed     $turns_run"
 echo "  samples             $(( $(wc -l < "$samples") ))"

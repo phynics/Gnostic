@@ -137,20 +137,22 @@ struct ConfigCommand: AsyncParsableCommand {
     struct Broker: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "broker",
-            abstract: "Configure the MQTT broker.",
+            abstract: "Configure the transport and its Zenoh router or MQTT broker.",
             subcommands: [BrokerSet.self, BrokerSetPassword.self]
         )
 
         struct BrokerSet: AsyncParsableCommand {
-            static let configuration = CommandConfiguration(commandName: "set", abstract: "Set broker host, port, namespace, or username.")
+            static let configuration = CommandConfiguration(commandName: "set", abstract: "Set the transport, host, port, namespace, or username.")
             @OptionGroup var configOptions: ConfigPathOptions
-            @Option(name: .long, help: "MQTT broker host.")
+            @Option(name: .long, help: "Network transport: zenoh or mqtt.")
+            var transport: GnosticTransport?
+            @Option(name: .long, help: "Zenoh router or MQTT broker host.")
             var host: String?
-            @Option(name: .long, help: "MQTT broker port.")
+            @Option(name: .long, help: "Zenoh router or MQTT broker port.")
             var port: Int?
-            @Option(name: .long, help: "MQTT topic namespace.")
+            @Option(name: .long, help: "Network namespace.")
             var namespace: String?
-            @Option(name: .long, help: "MQTT username.")
+            @Option(name: .long, help: "MQTT username. Zenoh uses none; pass an empty value to clear it.")
             var username: String?
             @Flag(name: .customLong("dry-run"), help: "Print the resulting manifest diff without writing it.")
             var dryRun = false
@@ -159,7 +161,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.setBroker(
-                        host: host, port: port, namespace: namespace, username: username,
+                        transport: transport, host: host, port: port, namespace: namespace, username: username,
                         store: target
                     )
                 }
@@ -673,9 +675,15 @@ public enum ConfigCommandLogic {
         writeOutput(store.path().path)
     }
 
-    public static func setBroker(host: String?, port: Int?, namespace: String?, username: String?, store: CLIConfigurationStore) throws {
-        guard host != nil || port != nil || namespace != nil || username != nil else { throw CLIConfigurationError.invalidArgument("Provide at least one broker field to set.") }
+    public static func setBroker(transport: GnosticTransport? = nil, host: String?, port: Int?, namespace: String?, username: String?, store: CLIConfigurationStore) throws {
+        guard transport != nil || host != nil || port != nil || namespace != nil || username != nil else { throw CLIConfigurationError.invalidArgument("Provide at least one broker field to set.") }
         _ = try store.mutateManifest { manifest in
+            if let transport {
+                manifest.broker.port = transport.port(
+                    replacing: manifest.broker.transport ?? .mqtt, port: manifest.broker.port
+                )
+                manifest.broker.transport = transport
+            }
             if let host { manifest.broker.host = host }
             if let port { manifest.broker.port = port }
             if let namespace { manifest.broker.namespace = namespace }
@@ -1016,6 +1024,7 @@ public enum ConfigCommandLogic {
             "node.id = \(manifest.node.id.uuidString.lowercased())",
             "node.approvalMode = \(manifest.node.approvalMode)",
             "node.logLevel = \(manifest.node.logLevel)",
+            "broker.transport = \((manifest.broker.transport ?? .mqtt).rawValue)",
             "broker.host = \(manifest.broker.host)",
             "broker.port = \(manifest.broker.port)",
             "broker.namespace = \(manifest.broker.namespace)",

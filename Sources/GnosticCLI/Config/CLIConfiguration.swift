@@ -30,12 +30,16 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
     public var llmFastModel: String?
     /// LLM API key (secret).
     public var llmAPIKey: String?
+    /// The selected transport. `nil` is a manifest that names none, which means MQTT.
     var transport: GnosticTransport? = nil
+
+    /// The transport to connect with.
+    var effectiveTransport: GnosticTransport { transport ?? .mqtt }
 
     /// The bundled defaults used when no file or environment supplies a value.
     public static let defaults = CLIConfiguration(
         mqttHost: "127.0.0.1",
-        mqttPort: 1883,
+        mqttPort: GnosticTransport.preferred.defaultPort,
         mqttNamespace: "gnostic",
         mqttUsername: nil,
         mqttPassword: nil,
@@ -44,8 +48,27 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
         llmModel: nil,
         llmUtilityModel: nil,
         llmFastModel: nil,
-        llmAPIKey: nil
+        llmAPIKey: nil,
+        transport: .preferred
     )
+
+    /// Applies the connection options of one command. An option wins over the
+    /// environment and the manifest.
+    func connecting(
+        transport: GnosticTransport?, host: String?, port: Int?, namespace: String?
+    ) -> CLIConfiguration {
+        var copy = self
+        if let transport { copy.select(transport) }
+        if let host { copy.mqttHost = host }
+        if let port { copy.mqttPort = port }
+        if let namespace { copy.mqttNamespace = namespace }
+        return copy
+    }
+
+    private mutating func select(_ selection: GnosticTransport) {
+        mqttPort = selection.port(replacing: effectiveTransport, port: mqttPort)
+        transport = selection
+    }
 
     /// Reads the current value for a key.
     ///
@@ -53,6 +76,7 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
     /// - Returns: The current value, or `nil` when unset.
     public func value(for key: ConfigurationKey) -> String? {
         switch key {
+        case .transport: effectiveTransport.rawValue
         case .mqttHost: mqttHost
         case .mqttPort: String(mqttPort)
         case .mqttNamespace: mqttNamespace
@@ -78,6 +102,7 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
         let validated = try key.validatedValue(value)
         var copy = self
         switch key {
+        case .transport: if let selection = GnosticTransport(rawValue: validated) { copy.select(selection) }
         case .mqttHost: copy.mqttHost = validated
         case .mqttPort: copy.mqttPort = Int(validated) ?? copy.mqttPort
         case .mqttNamespace: copy.mqttNamespace = validated

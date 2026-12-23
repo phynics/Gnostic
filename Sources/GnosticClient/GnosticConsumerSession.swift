@@ -10,10 +10,10 @@ import GnosticProtocol
 /// can pass `""` from configuration or an environment fallback without asking
 /// the broker to authenticate with a blank value.
 public struct GnosticBrokerSettings: Sendable, Equatable {
-    /// The MQTT broker host.
+    /// The Zenoh router or MQTT broker host.
     public let host: String
 
-    /// The MQTT broker port.
+    /// The Zenoh router or MQTT broker port.
     public let port: Int
 
     /// The Axoloty namespace shared with the serving Node.
@@ -28,25 +28,17 @@ public struct GnosticBrokerSettings: Sendable, Equatable {
     /// The carrier shared with the serving Node.
     public let transport: GnosticTransport
 
-    /// Creates broker settings, clearing empty credential strings.
+    /// Creates settings, clearing empty credential strings.
+    ///
+    /// The transport has no default, because it must be the one the Node uses.
     ///
     /// - Parameters:
-    ///   - host: The MQTT broker host.
-    ///   - port: The MQTT broker port.
+    ///   - host: The Zenoh router or MQTT broker host.
+    ///   - port: Its port: usually 7447 for Zenoh and 1883 for MQTT.
     ///   - namespace: The Axoloty namespace shared with the serving Node.
-    ///   - username: The broker username, or `nil` for anonymous access.
-    ///   - password: The broker password, or `nil` for anonymous access.
-    public init(
-        host: String,
-        port: Int,
-        namespace: String,
-        username: String? = nil,
-        password: String? = nil
-    ) {
-        self.init(host: host, port: port, namespace: namespace, transport: .mqtt, username: username, password: password)
-    }
-
-    /// Creates settings for an explicit carrier.
+    ///   - transport: The carrier shared with the serving Node.
+    ///   - username: The MQTT username, or `nil` for anonymous access. Zenoh uses none.
+    ///   - password: The MQTT password, or `nil` for anonymous access. Zenoh uses none.
     public init(
         host: String,
         port: Int,

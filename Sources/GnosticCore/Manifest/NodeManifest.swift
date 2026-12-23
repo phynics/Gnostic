@@ -306,15 +306,16 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         return copy
     }
 
-    /// Verifies that the broker credentials can be represented on the MQTT wire.
+    /// Verifies that the selected transport can use the broker credentials.
     ///
+    /// Zenoh uses none, so any credential is rejected instead of ignored.
     /// MQTT 3.1.1 §3.1.2.9 forbids the password flag when the username flag is
     /// clear, so a password without a username is rejected before a transport
     /// connects.
     public func validateBrokerCredentials() throws {
         let broker = broker.normalized()
         if broker.transport == .zenoh {
-            guard broker.username == nil, broker.password == nil else { throw NodeManifestError.invalidBroker }
+            guard broker.username == nil, broker.password == nil else { throw NodeManifestError.credentialsOverZenoh }
             _ = try GnosticTransport.zenohEndpoint(host: broker.host, port: broker.port)
             return
         }

@@ -11,7 +11,7 @@ public struct ACPProfileCacheKey: Codable, Equatable, Sendable {
     public let namespace: String
     public let transport: GnosticTransport
 
-    public init(host: String, port: Int, namespace: String, transport: GnosticTransport = .mqtt) {
+    public init(host: String, port: Int, namespace: String, transport: GnosticTransport) {
         self.host = host
         self.port = port
         self.namespace = namespace

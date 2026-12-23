@@ -95,10 +95,7 @@ public struct CLIConfigurationStore: Sendable {
     /// - Returns: The manifest, or an empty graph for the default broker.
     public func loadManifestOrEmpty() throws -> NodeManifest {
         guard FileManager.default.fileExists(atPath: path().path) else {
-            let defaults = CLIConfiguration.defaults
-            return NodeManifest.empty(
-                broker: .init(host: defaults.mqttHost, port: defaults.mqttPort, namespace: defaults.mqttNamespace)
-            )
+            return NodeManifest.empty(broker: defaultBroker)
         }
         return try loadManifest()
     }
@@ -236,7 +233,11 @@ public struct CLIConfigurationStore: Sendable {
     }
 
     private var defaultBroker: NodeManifest.Broker {
-        .init(host: CLIConfiguration.defaults.mqttHost, port: CLIConfiguration.defaults.mqttPort, namespace: CLIConfiguration.defaults.mqttNamespace)
+        let defaults = CLIConfiguration.defaults
+        return .init(
+            host: defaults.mqttHost, port: defaults.mqttPort, namespace: defaults.mqttNamespace,
+            transport: defaults.transport
+        )
     }
 
     private func writeManifestUnlocked(_ manifest: NodeManifest) throws {

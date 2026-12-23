@@ -81,13 +81,8 @@ test-one-repeat: require-package require-build-configuration require-filter requ
 two-node-smoke: require-package require-build-configuration require-repeat-count require-test-timeout image
 	@FILTER=TwoNodeMQTTIntegrationTests N="$(N)" TEST_TIMEOUT="$(TEST_TIMEOUT)" TEST_SETUP=integration SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-focused-tests.sh
 
-zenoh-smoke: require-package require-build-configuration image
-	@set -eu; mkdir -p .testing; run_dir=$$(mktemp -d .testing/zenoh-smoke.XXXXXXXX); \
-	trap 'rm -rf "$$run_dir"' EXIT; \
-	python3 Scripts/prepare-zenoh-artifacts.py "$$run_dir"; \
-	GNOSTIC_ZENOH_SMOKE_DIR="/workspace/$$run_dir" $(CONTAINER_RUN_ENV) \
-	EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e GNOSTIC_ZENOH_SMOKE_DIR" \
-	./.devcontainer/run.sh bash /workspace/Scripts/run-zenoh-smoke.sh $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)
+zenoh-smoke: require-package require-build-configuration require-test-timeout image
+	@FILTER="$(FILTER)" N=1 TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-zenoh-smoke.sh
 
 benchmark: require-package require-build-configuration image
 	@mkdir -p Documentation/Experiments
@@ -163,7 +158,7 @@ container-smoke: image
 # Long-running resource-bound run over the deterministic ACP fixture agent. It
 # is not part of verify; run it deliberately and read the summary.
 soak: require-package image
-	@GNOSTIC_BUILD_REVISION="$$(git rev-parse HEAD)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e SOAK_DURATION_SECONDS -e SOAK_TURNS -e SOAK_TURN_INTERVAL_MS -e SOAK_SAMPLE_INTERVAL_SECONDS -e SOAK_MAX_RSS_KB -e SOAK_MAX_THREADS -e SOAK_TURN_TIMEOUT_SECONDS -e SOAK_BROKER_HOST -e SOAK_BROKER_PORT -e SOAK_NAMESPACE -e SOAK_ARTIFACT_ROOT" ./.devcontainer/run.sh /workspace/Scripts/soak.sh
+	@GNOSTIC_BUILD_REVISION="$$(git rev-parse HEAD)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e SOAK_TRANSPORT -e SOAK_DURATION_SECONDS -e SOAK_TURNS -e SOAK_TURN_INTERVAL_MS -e SOAK_SAMPLE_INTERVAL_SECONDS -e SOAK_MAX_RSS_KB -e SOAK_MAX_THREADS -e SOAK_TURN_TIMEOUT_SECONDS -e SOAK_BROKER_HOST -e SOAK_BROKER_PORT -e SOAK_NAMESPACE -e SOAK_ARTIFACT_ROOT" ./.devcontainer/run.sh /workspace/Scripts/soak.sh
 
 macos-rlm-smoke: require-package
 	@bash Scripts/macos-rlm-smoke.sh

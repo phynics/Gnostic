@@ -58,7 +58,7 @@ public final class RemoteTurnClient: Sendable {
         host: String,
         port: Int,
         namespace: String,
-        transport: GnosticTransport = .mqtt,
+        transport: GnosticTransport,
         username: String? = nil,
         password: String? = nil,
         timeout: Duration = .seconds(5),
