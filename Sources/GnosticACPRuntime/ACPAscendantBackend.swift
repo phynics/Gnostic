@@ -78,8 +78,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionProjectKinds: [UUID: Project.Kind]
     private var sessionStartedAt: [UUID: Date]
     private var activeSessionIDs: Set<UUID> = []
-    /// Timelines whose Session got no prompt yet, so it holds no context. The journal keeps the same fact.
+    /// Timelines whose Session accepted no prompt yet, so it holds no context. The journal keeps the same fact.
     private var unusedSessionTimelineIDs: Set<UUID> = []
+    /// Timelines whose old Session a Project change is retiring.
+    private var changingProjectTimelineIDs: Set<UUID> = []
     private var runtimeNeedsCloseToReplaceServers = false
     private var journalSessionBindingsRestored = false
     private var recoveredCollision: AscendantBackendError?
@@ -314,7 +316,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let available: Set<String>
             do {
                 available = try await listedSessionIDs(using: connection)
-            } catch where !(error is ACPTransportError) {
+            } catch where !(error is ACPTransportError || error is CancellationError) {
                 diagnosticOutput.warn("The ACP Runtime did not return a usable Session list.", component: "acp.backend")
                 return timelineRegistry.operatedTimelines()
             }
@@ -480,8 +482,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             throw AscendantBackendError.invalidConfiguration(error.localizedDescription)
         }
-        guard projects[timelineID] != nextProject else { return }
 
+        // No Turn starts on the old Session while it is being retired.
+        guard changingProjectTimelineIDs.insert(timelineID).inserted else {
+            throw AscendantBackendError.terminal(.init(
+                code: "projectChangeInProgress",
+                message: "Another Project change of this Timeline is in progress."
+            ))
+        }
+        defer { changingProjectTimelineIDs.remove(timelineID) }
+        guard projects[timelineID] != nextProject else { return }
         try await timelineJournalRecorder?.appendProjectChange(timelineID: timelineID, project: nextProject)
         let oldCWD = sessionCwds[timelineID]
         let oldKind = sessionProjectKinds[timelineID]
@@ -501,6 +511,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionProjectKinds.removeValue(forKey: timelineID)
         sessionStartedAt.removeValue(forKey: timelineID)
         activeSessionIDs.remove(timelineID)
+        unusedSessionTimelineIDs.remove(timelineID)
         if oldSessionClosed, let oldCWD, oldKind == .scratch {
             try? projectResolver.discard(.init(
                 kind: .scratch,
@@ -592,6 +603,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             let connection = try await requireConnection()
             guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
+            let project = projects[request.timelineID]
             // Cancelling this Turn does not cancel the Session setup. A lost answer
             // to `session/new`, `session/resume` or `session/close` would leave the
             // Session's state unknown, and an ambiguous Session blocks the Timeline.
@@ -611,6 +623,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     message: "An ACP Turn is already active for this Timeline."
                 ))
             }
+            // Until the Turn is active, a Project change can take the Session away or
+            // leave a new one in the old Project. The next Turn replaces that one.
+            guard sessionIDs[request.timelineID] == sessionID, projects[request.timelineID] == project,
+                  !changingProjectTimelineIDs.contains(request.timelineID) else {
+                throw AscendantBackendError.terminal(.init(
+                    code: "acpSessionReplaced",
+                    message: "The Session of this Timeline changed before the Turn started. Gnostic sent no prompt."
+                ))
+            }
             let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
             activeTurns[request.timelineID] = activeTurn
             defer {
@@ -621,7 +642,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
             // Committed before the prompt: after an interruption, a Session that
-            // may have context must not count as unused.
+            // may have context must not count as unused. The Turn is already active,
+            // so a cancel or a shutdown during this write reaches it, and the marker
+            // comes back below. It does not observe updates yet, because an `idle`
+            // that follows a resume would end it before its prompt.
             if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             let eventStream = updateRouter.beginTurn(sessionID: sessionID)
             let forwardingTask = Task {
@@ -1159,7 +1183,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         return try await createSession(for: timelineID, project: desired, using: connection)
     }
 
-    /// Resumes a Session that never had a prompt, or opens a new one if the
+    /// Resumes a Session that accepted no prompt, or opens a new one if the
     /// Runtime refuses. Codex always refuses, because it stores a Session only
     /// after the first prompt.
     ///
@@ -1221,9 +1245,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             cwd: cwd,
             unused: !used
         )
+        // The Timeline can have another Session after the write.
+        guard sessionIDs[timelineID] == sessionID else { return }
         if used {
             unusedSessionTimelineIDs.remove(timelineID)
-        } else if sessionIDs[timelineID] == sessionID {
+        } else {
             unusedSessionTimelineIDs.insert(timelineID)
         }
     }
@@ -1250,7 +1276,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             if runtimeNeedsCloseToReplaceServers {
                 if unusedSessionTimelineIDs.contains(timelineID) {
-                    // Codex cannot resume a Session that never had a prompt. A new
+                    // Codex cannot resume a Session that accepted no prompt. A new
                     // one loses nothing. Without a scratch root, a failure here does
                     // not discard the folder that the old Session still uses.
                     let replacement = try await createSession(

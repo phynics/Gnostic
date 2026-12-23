@@ -47,6 +47,8 @@ const offeredTools = new Map();
 const activeSessions = new Set();
 // Stored with the Sessions, because Codex keeps its rollouts across a restart.
 const promptedSessions = new Set([...sessions].filter(([, session]) => session.prompted).map(([sessionId]) => sessionId));
+// Keeps answering for the time Gnostic allows between SIGTERM and SIGKILL.
+if (process.env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM === "1") process.on("SIGTERM", () => {});
 let rejectNextPrompt = process.env.GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT === "1";
 
 // Delays each "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after

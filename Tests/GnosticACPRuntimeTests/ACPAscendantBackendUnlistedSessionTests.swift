@@ -105,7 +105,7 @@ extension ACPAscendantBackendTests {
     }
 
     /// The part of the Timeline diagnostics that reports a replaced unused Session.
-    private static let replacementNote = "A Session that never received a prompt was replaced; it had no context."
+    private static let replacementNote = "A Session that accepted no prompt was replaced; it had no context."
 
     @MainActor
     private func unlistedSessionNode(
@@ -377,5 +377,158 @@ extension ACPAscendantBackendTests {
         let session = try #require(try await journaled.projection(timeline.id).latestSession)
         #expect(session.isUnused && session.state == .live)
         await instance.shutdown()
+    }
+
+    @Test("a Project change that replaces an unused Session is reported, and a Turn it interrupts sends no prompt")
+    @MainActor
+    func projectChangeReplacesUnusedSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let project = stateHome.url.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Moved")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let interrupted = Task {
+            try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "one", clientTurnID: "one"), updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: slow)
+        try await instance.setProject(.local(project.path), for: timeline.id)
+        do {
+            _ = try await interrupted.value
+            Issue.record("The interrupted Turn did not fail.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == "acpSessionReplaced")
+        }
+        #expect(wireEvents(wireLog).isEmpty, "The prompt must not reach a Session that the Timeline no longer has.")
+
+        let reply = try await instance.runTurn(
+            .init(timelineID: timeline.id, message: "two", clientTurnID: "two"), updates: RecordingUpdateSink()
+        )
+        #expect(reply == "fixture reply: two")
+        let projection = try await journaled.projection(timeline.id)
+        #expect(projection.latestSession?.cwd == project.standardizedFileURL.path)
+        #expect(!projection.hasLostSession)
+        #expect(projection.hasReplacedUnusedSession)
+        await instance.shutdown()
+    }
+
+    @Test("no prompt reaches the old Project if the Project changes while a Session opens")
+    @MainActor
+    func projectChangeDuringSessionSetupSendsNoPrompt() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let project = stateHome.url.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Moved")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        settings["env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE"] = .string("codex")
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+
+        // Codex refuses to resume the unused Session, so the Turn opens a new one.
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let interrupted = Task {
+            try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "one", clientTurnID: "one"), updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: slow)
+        try await instance.setProject(.local(project.path), for: timeline.id)
+        await expectFailure("acpSessionReplaced") { _ = try await interrupted.value }
+        #expect(wireEvents(wireLog).isEmpty)
+
+        _ = try await instance.runTurn(
+            .init(timelineID: timeline.id, message: "two", clientTurnID: "two"), updates: RecordingUpdateSink()
+        )
+        #expect(instance.sessionBinding(for: timeline.id)?.cwd == project.standardizedFileURL.path)
+        await instance.shutdown()
+    }
+
+    @Test("a Turn and a second Project change are refused while a Project change closes the Session")
+    @MainActor
+    func projectChangeInProgressIsExclusive() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let project = stateHome.url.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Moved", project: .scratch)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("close")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
+        let instance = try await start(JournaledBackend(directory: stateHome.url), settings: settings, timelines: [timeline])
+
+        let change = Task { try await instance.setProject(.local(project.path), for: timeline.id) }
+        try await waitForLine(in: slow)
+        await expectFailure("acpSessionReplaced") {
+            _ = try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "one", clientTurnID: "one"), updates: RecordingUpdateSink()
+            )
+        }
+        // The Timeline still has the scratch Project, but it is about to lose it.
+        await expectFailure("projectChangeInProgress") { try await instance.setProject(.scratch, for: timeline.id) }
+        try await change.value
+        #expect(wireEvents(wireLog).isEmpty)
+        await instance.shutdown()
+    }
+
+    @MainActor
+    private func expectFailure(_ code: String, _ operation: () async throws -> Void) async {
+        do {
+            try await operation()
+            Issue.record("The operation did not fail with \(code).")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == code)
+        } catch {
+            Issue.record("Expected \(code), got \(error).")
+        }
+    }
+
+    @Test("a shutdown while the first Turn resumes its Session keeps the Session unused")
+    @MainActor
+    func shutdownDuringResumeKeepsSessionUnused() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Stopped")
+        let journaled = JournaledBackend(directory: stateHome.url)
+        let wireLog = stateHome.url.appendingPathComponent("wire.log"), slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let turn = Task {
+            try await instance.runTurn(
+                .init(timelineID: timeline.id, message: "one", clientTurnID: "one"), updates: RecordingUpdateSink()
+            )
+        }
+        try await waitForLine(in: slow)
+        await instance.shutdown()
+        do {
+            _ = try await turn.value
+            Issue.record("The Turn did not fail.")
+        } catch let AscendantBackendError.lifecycleUnusable(failure) {
+            // Proves that the Runtime answered the resume before it was killed.
+            #expect(failure.code == "acpBackendShuttingDown")
+        }
+        #expect(wireEvents(wireLog).isEmpty)
+        #expect(try await journaled.projection(timeline.id).latestSession?.isUnused == true)
     }
 }
