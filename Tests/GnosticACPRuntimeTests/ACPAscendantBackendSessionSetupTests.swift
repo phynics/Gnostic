@@ -1,0 +1,260 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+import GnosticCore
+import Testing
+
+@testable import GnosticACPRuntime
+
+extension ACPAscendantBackendTests {
+    /// Only one operation at a time opens, replaces or retires the Session of a Timeline (#851).
+    ///
+    /// The fixture answers one kind of request slowly, so a second operation starts while the first one waits.
+    @MainActor
+    private struct SlowRuntime {
+        let tests: ACPAscendantBackendTests
+        let stateHome: URL, project: URL
+        let store: TimelineJournalStore
+        let runtimeID = UUID()
+        let first = NodeManifest.Timeline(id: UUID(), title: "First")
+        let slow: URL, newSessions: URL, wireLog: URL
+
+        init(_ tests: ACPAscendantBackendTests, _ stateHome: URL) throws {
+            self.tests = tests
+            self.stateHome = stateHome
+            project = stateHome.appendingPathComponent("project", isDirectory: true)
+            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+            store = TimelineJournalStore(directoryURL: stateHome.appendingPathComponent("journals"))
+            slow = stateHome.appendingPathComponent("slow")
+            newSessions = stateHome.appendingPathComponent("new-sessions")
+            wireLog = stateHome.appendingPathComponent("wire.log")
+        }
+
+        /// Starts a backend with the first Timeline, whose Session it opens.
+        func start(slowRequest: String? = nil, extra: [String: ManifestJSONValue] = [:]) async throws -> ACPAscendantBackend {
+            var settings = try tests.fixtureSettings(stateHome: stateHome, wireLogFile: wireLog).merging(extra) { $1 }
+            settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
+            if let slowRequest {
+                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string(slowRequest)
+                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
+            }
+            try await admit(first.id, first.title)
+            let instance = try tests.backend(
+                settings: settings, timelines: [first], ascendantID: runtimeID,
+                optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+            )
+            _ = try await instance.operatedTimelines()
+            return instance
+        }
+
+        func admit(_ id: UUID, _ title: String) async throws {
+            try await store.ensureTimelineCreated(timelineID: id, title: title, runtimeInstanceID: runtimeID, attachments: [])
+        }
+
+        func turn(_ message: String, on id: UUID, _ instance: ACPAscendantBackend) async throws -> String {
+            try await instance.runTurn(
+                .init(timelineID: id, message: message, clientTurnID: message), updates: RecordingUpdateSink()
+            )
+        }
+
+        func waitForSlowRequest() async throws {
+            for _ in 0..<1_000 where !FileManager.default.fileExists(atPath: slow.path) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(FileManager.default.fileExists(atPath: slow.path))
+        }
+
+        var openedSessions: Int { (try? String(contentsOf: newSessions, encoding: .utf8))?.split(separator: "\n").count ?? 0 }
+    }
+
+    @Test("an attach and a first Turn at the same time open one Session", arguments: [true, false])
+    @MainActor
+    func attachDuringFirstTurnOpensOneSession(_ turnFirst: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "new")
+        let created = UUID()
+        try await runtime.admit(created, "Created")
+        _ = try await instance.createTimeline(id: created, title: "Created")
+
+        // Each attach asks the backend for its Timelines.
+        let turn: Task<String, Error>, attach: Task<Void, Error>
+        if turnFirst {
+            turn = Task { try await runtime.turn("one", on: created, instance) }
+            try await runtime.waitForSlowRequest()
+            attach = Task { _ = try await instance.operatedTimelines() }
+        } else {
+            attach = Task { _ = try await instance.operatedTimelines() }
+            try await runtime.waitForSlowRequest()
+            turn = Task { try await runtime.turn("one", on: created, instance) }
+        }
+        #expect(try await turn.value == "fixture reply: one")
+        let prompted = instance.sessionBinding(for: created)?.sessionID
+        try await attach.value
+
+        #expect(try await runtime.turn("two", on: created, instance) == "fixture reply: two")
+        #expect(instance.sessionBinding(for: created)?.sessionID == prompted, "The second Turn must keep the context.")
+        #expect(runtime.openedSessions == 2, "One Session per Timeline.")
+        await instance.shutdown()
+    }
+
+    @Test("an attach during the resume of a Session keeps that Session")
+    @MainActor
+    func attachDuringResumeKeepsTheSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let original = try await runtime.start()
+        _ = try await runtime.turn("one", on: runtime.first.id, original)
+        let prompted = original.sessionBinding(for: runtime.first.id)?.sessionID
+        await original.shutdown()
+
+        let instance = try await runtime.start(slowRequest: "resume")
+        let turn = Task { try await runtime.turn("two", on: runtime.first.id, instance) }
+        try await runtime.waitForSlowRequest()
+        _ = try await instance.operatedTimelines()
+        #expect(try await turn.value == "fixture reply: two")
+        #expect(instance.sessionBinding(for: runtime.first.id)?.sessionID == prompted)
+        #expect(runtime.openedSessions == 1)
+        await instance.shutdown()
+    }
+
+    @Test("a slow Session of one Timeline does not delay a Turn on another one")
+    @MainActor
+    func slowSetupBlocksOnlyItsTimeline() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "new")
+        let created = UUID()
+        try await runtime.admit(created, "Created")
+        _ = try await instance.createTimeline(id: created, title: "Created")
+
+        let slowTurn = Task { try await runtime.turn("slow", on: created, instance) }
+        try await runtime.waitForSlowRequest()
+        _ = try await instance.operatedTimelines()
+        #expect(try await runtime.turn("fast", on: runtime.first.id, instance) == "fixture reply: fast")
+        #expect(runtime.openedSessions == 1, "The other Session must still be opening.")
+        #expect(try await slowTurn.value == "fixture reply: slow")
+        await instance.shutdown()
+    }
+
+    @Test("a Project change waits for the Session of a starting Turn, and the Turn then refuses it", arguments: ["new", "resume"])
+    @MainActor
+    func projectChangeWaitsForStartingTurn(_ request: String) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        var target = runtime.first.id
+        if request == "resume" { await (try runtime.start()).shutdown() }
+        let instance = try await runtime.start(slowRequest: request)
+        if request == "new" {
+            target = UUID()
+            try await runtime.admit(target, "Created")
+            _ = try await instance.createTimeline(id: target, title: "Created")
+        }
+
+        let timelineID = target
+        let turn = Task { try await runtime.turn("one", on: timelineID, instance) }
+        try await runtime.waitForSlowRequest()
+        do {
+            try await instance.setProject(.local(runtime.project.path), for: timelineID)
+            Issue.record("The Project changed during a Turn.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == "projectChangeDuringActiveTurn")
+        }
+        #expect(try await turn.value == "fixture reply: one")
+        #expect(instance.sessionBinding(for: timelineID)?.projectKind == .scratch)
+
+        try await instance.setProject(.local(runtime.project.path), for: timelineID)
+        #expect(try await runtime.turn("two", on: timelineID, instance) == "fixture reply: two")
+        #expect(instance.sessionBinding(for: timelineID)?.cwd == runtime.project.standardizedFileURL.path)
+        await instance.shutdown()
+    }
+
+    @Test("a Turn that arrives during a Project change runs in the new Project, and the replacement is reported")
+    @MainActor
+    func turnWaitsForProjectChange() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "close")
+
+        let change = Task { try await instance.setProject(.local(runtime.project.path), for: runtime.first.id) }
+        try await runtime.waitForSlowRequest()
+        #expect(try await runtime.turn("one", on: runtime.first.id, instance) == "fixture reply: one")
+        try await change.value
+        #expect(instance.sessionBinding(for: runtime.first.id)?.cwd == runtime.project.standardizedFileURL.path)
+
+        let projection = try #require(try await runtime.store.timelineProjection(for: runtime.first.id))
+        #expect(projection.latestSession?.cwd == runtime.project.standardizedFileURL.path)
+        #expect(!projection.hasLostSession)
+        #expect(projection.hasReplacedUnusedSession)
+        await instance.shutdown()
+    }
+
+    @Test("a Turn that is cancelled while it waits for a Project change opens no Session")
+    @MainActor
+    func cancelledTurnDuringProjectChangeOpensNoSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "close")
+
+        let change = Task { try await instance.setProject(.local(runtime.project.path), for: runtime.first.id) }
+        try await runtime.waitForSlowRequest()
+        let turn = Task { try await runtime.turn("one", on: runtime.first.id, instance) }
+        try await Task.sleep(for: .milliseconds(100))
+        turn.cancel()
+        await #expect(throws: AscendantBackendError.cancelled) { try await turn.value }
+        try await change.value
+        #expect(runtime.openedSessions == 1, "Only the Session from the start.")
+
+        #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
+        #expect(runtime.openedSessions == 2)
+        await instance.shutdown()
+    }
+
+    @Test("a Turn that waits for the removal of its Timeline opens no Session")
+    @MainActor
+    func turnDuringRemovalOpensNoSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(slowRequest: "close")
+
+        // The Turn passes its first check, and then waits for the Project change with the removal behind it.
+        let change = Task { try await instance.setProject(.local(runtime.project.path), for: runtime.first.id) }
+        try await runtime.waitForSlowRequest()
+        let turn = Task { try await runtime.turn("one", on: runtime.first.id, instance) }
+        try await Task.sleep(for: .milliseconds(100))
+        let removal = Task { await instance.removeTimeline(id: runtime.first.id) }
+        await #expect(throws: AscendantBackendError.timelineNotFound(runtime.first.id)) { try await turn.value }
+        try await change.value
+        await removal.value
+        #expect(runtime.openedSessions == 1, "Only the Session from the start.")
+        #expect(instance.sessionBinding(for: runtime.first.id) == nil)
+        await instance.shutdown()
+    }
+
+    @Test("a Project change unblocks a Timeline whose Session is ambiguous")
+    @MainActor
+    func projectChangeClearsAmbiguousSession() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let original = try await runtime.start()
+        _ = try await runtime.turn("one", on: runtime.first.id, original)
+        await original.shutdown()
+
+        let instance = try await runtime.start(extra: ["env.GNOSTIC_ACP_FIXTURE_REJECT_RESUME": .string("1")])
+        await #expect(throws: AscendantBackendError.self) {
+            _ = try await runtime.turn("blocked", on: runtime.first.id, instance)
+        }
+        try await instance.setProject(.local(runtime.project.path), for: runtime.first.id)
+        #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
+        await instance.shutdown()
+    }
+}

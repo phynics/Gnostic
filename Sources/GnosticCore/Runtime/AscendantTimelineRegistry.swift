@@ -177,10 +177,10 @@ public final class AscendantTimelineRegistry {
     ///
     /// - Parameter id: The Timeline to remove.
     public func remove(id: UUID) async {
-        guard projections[id] != nil else { return }
-        await remote.delete(id)
-        projections.removeValue(forKey: id)
+        guard projections.removeValue(forKey: id) != nil else { return }
         order.removeAll { $0 == id }
+        // The Timeline is gone before the remote work, so nothing starts on it meanwhile.
+        await remote.delete(id)
     }
 
     /// Renames a known Timeline.
