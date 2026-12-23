@@ -37,7 +37,6 @@ const ISSUE_URL_PATTERN = /^https:\/\/github\.com\/phynics\/Gnostic\/issues\/(\d
 // Unambiguous names from CONTEXT.md. Context-dependent terms such as Agent,
 // Atlas, and TurnUpdateKind still have valid meanings in current guidance.
 const DEPRECATED_TERMS = /\b(?:\w*ascendant\w*|ACPProfile|FileTimelineRuntimeRepository|PositronicContribution\w*|GnosticCapability|InteroperabilityCapability|missingCapability|Positronic Backend|Gnostic harness agent|Native Runtimes?|special-Node Runtimes?)\b/gi;
-const COMPATIBILITY_COMMAND = /\bgnostic (?:config ascendant|inspect (?:ascendant|list --type ascendant))(?=$|[\s`"'])/g;
 
 function parseArguments(argv) {
   const options = { root: process.cwd(), cliPath: null, selfTest: false };
@@ -169,8 +168,7 @@ function validateTerminology(root, failures) {
 
       const prose = line
         .replace(/\[ADR \d{4}[^\]]*\]\((?:[.\w-]+\/)*ADRs\/\d{4}-[^)]+\)/g, " ")
-        .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1")
-        .replace(COMPATIBILITY_COMMAND, " ");
+        .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1");
       const guidance = /\bmake scenario-live(?=$|[\s`])/.test(prose)
         ? prose.replace(/(^|[\s"'])--ascendant(?=$|[\s="'])/g, "$1")
         : prose;
@@ -770,19 +768,16 @@ async function selfTest() {
     assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
     writeFileSync(join(root, "README.md"), [
       readText(root, "README.md"),
-      "Use `gnostic config ascendant` to manage Runtime instances.",
-      "gnostic inspect ascendant <runtime-uuid>",
-      "gnostic inspect list --type ascendant",
       'make scenario-live ARGS="--stage pilot --ascendant <runtime-uuid>"',
     ].join("\n"));
     assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
     await expectFailure(root, options, () => {
       writeFileSync(join(root, "README.md"), `${readText(root, "README.md")}\nChoose an Ascendant.\n`);
-    }, "README.md:13: deprecated Gnostic term 'Ascendant'");
+    }, "README.md:10: deprecated Gnostic term 'Ascendant'");
     writeFixture(root);
     await expectFailure(root, options, () => {
-      writeFileSync(join(root, "Documentation/Extending/acp-runtime.md"), "# Runtime integration\n\n`gnostic config ascendant add --id <ASCENDANT_UUID>`\n");
-    }, "Documentation/Extending/acp-runtime.md:3: deprecated Gnostic term 'ASCENDANT_UUID'");
+      writeFileSync(join(root, "Documentation/Extending/acp-runtime.md"), "# Runtime integration\n\n`gnostic config ascendant add`\n");
+    }, "Documentation/Extending/acp-runtime.md:3: deprecated Gnostic term 'ascendant'");
     writeFixture(root);
     await expectFailure(root, options, () => {
       writeFileSync(join(root, "CONTEXT.md"), `${readText(root, "CONTEXT.md")}\n## Runtime\n\nEach Native Runtime has an ID.\n`);

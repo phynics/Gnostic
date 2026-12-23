@@ -238,7 +238,7 @@ final class RemoteTurnRouter {
     private func remoteOwner(_ owner: String, for timelineID: UUID) throws -> String {
         guard owner.caseInsensitiveCompare(localProviderID) != .orderedSame else {
             throw NodeRuntimeError.turnFailed(
-                "Timeline \(timelineID.uuidString.lowercased()) is local but has no operating Ascendant; refusing to route to self."
+                "Timeline \(timelineID.uuidString.lowercased()) is local but has no operating Runtime instance; refusing to route to self."
             )
         }
         return owner

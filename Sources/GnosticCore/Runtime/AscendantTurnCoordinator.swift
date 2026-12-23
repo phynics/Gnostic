@@ -456,7 +456,7 @@ public actor AscendantTurnCoordinator {
         .backendUnavailable(
             timelineID: request.timelineID,
             clientTurnID: request.clientTurnID ?? "",
-            detail: "The Ascendant turn coordinator is shutting down."
+            detail: "The Turn coordinator is shutting down."
         )
     }
 

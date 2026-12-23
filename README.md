@@ -60,11 +60,11 @@ attachment requests.
 ## Manage resources
 
 The CLI manages Runtime instances, Timelines, and Workspaces in the manifest.
-Use the compatibility command `gnostic config ascendant` to manage Runtime
-instances. Resource updates preserve IDs and validate references before writing:
+Use `gnostic config runtime-instance` to manage Runtime instances. Resource
+updates preserve IDs and validate references before writing:
 
 ```sh
-gnostic config ascendant add --name "Research"
+gnostic config runtime-instance add --name "Research"
 gnostic config timeline add --title "Research notes"
 ```
 
@@ -113,7 +113,7 @@ Inspect the objects that a running Node advertises:
 
 ```sh
 gnostic inspect list
-gnostic inspect list --type ascendant
+gnostic inspect list --type runtime-instance
 gnostic inspect object 00000000-0000-0000-0000-000000000000
 ```
 
@@ -128,12 +128,12 @@ when it advertises at least one Runtime instance:
 
 ```sh
 gnostic inspect node
-gnostic inspect ascendant 00000000-0000-0000-0000-000000000000
+gnostic inspect runtime-instance 00000000-0000-0000-0000-000000000000
 gnostic inspect timeline 00000000-0000-0000-0000-000000000000
 gnostic inspect events
 ```
 
-`gnostic inspect node`, `gnostic inspect ascendant`, and `gnostic inspect
+`gnostic inspect node`, `gnostic inspect runtime-instance`, and `gnostic inspect
 timeline` report backend health and quarantine, in-flight and completed Turn
 counts, Workspace effective status, and observer drain statistics. They never
 print a Turn body or a secret value. `gnostic inspect events` renders the

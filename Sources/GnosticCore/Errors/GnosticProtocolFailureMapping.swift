@@ -92,19 +92,19 @@ extension GnosticProtocol {
     private static func backendPublicMessage(for error: AscendantBackendError) -> String {
         switch error {
         case .invalidConfiguration:
-            "The Ascendant backend configuration is invalid."
+            "The Runtime instance backend configuration is invalid."
         case .timelineNotFound:
             "The Timeline was not found."
         case .terminal:
-            "The Ascendant backend reported a terminal failure."
+            "The Runtime instance backend reported a terminal failure."
         case .cancelled:
-            "The Ascendant turn was cancelled."
+            "The Turn was cancelled."
         case .lifecycleUnusable:
-            "The Ascendant backend lifecycle is unavailable."
+            "The Runtime instance backend lifecycle is unavailable."
         case .insertionUnknown:
             "The Runtime did not confirm whether it inserted the prompt."
         case .capabilityUnavailable:
-            "The Ascendant backend does not provide the requested optional capability."
+            "The Runtime instance backend does not provide the requested optional capability."
         }
     }
 }

@@ -71,7 +71,7 @@ serve_ready() {
     "$runtime" logs "$serve" 2>&1 | grep -q 'gnostic serve online at'
 }
 
-# Prints one "id  name" line per Ascendant profile discovered on the stack.
+# Prints one "id  name" line per Runtime instance discovered on the stack.
 list_profiles() {
     json=$("$runtime" run --rm --network host -v "$build_root:/workspace/.build:ro" "$image" \
         "$binary" acp profiles --json --refresh --host 127.0.0.1 --port "$port" --namespace "$namespace") || return 1
@@ -152,7 +152,7 @@ up() {
         profiles=$(list_profiles) || profiles=""
         attempts=$((attempts + 1))
     done
-    test -n "$profiles" || die "gnostic serve is online but no Ascendant profile was discovered on $namespace"
+    test -n "$profiles" || die "gnostic serve is online but no Runtime instance was discovered on $namespace"
 
     cat >"$stack_dir/acp-profiles.json" <<EOF
 {
@@ -196,7 +196,7 @@ status() {
         printf '  %-20s %s\n' "$container" "$state"
     done
     profiles=$(list_profiles) || die "profile discovery failed"
-    test -n "$profiles" || die "no Ascendant profile was discovered on $namespace"
+    test -n "$profiles" || die "no Runtime instance was discovered on $namespace"
     echo "profiles"
     echo "$profiles"
     echo "PI_ACP_CONFIG=$stack_dir/acp-profiles.json pi"

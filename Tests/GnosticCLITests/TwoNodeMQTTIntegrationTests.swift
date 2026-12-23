@@ -46,7 +46,7 @@ struct TwoNodeMQTTIntegrationTests {
             }
 
             let runtime = try await inspectDiagnostics(
-                ["ascendant", runtimeID.uuidString], as: RuntimeInstanceDiagnostics.self,
+                ["runtime-instance", runtimeID.uuidString], as: RuntimeInstanceDiagnostics.self,
                 binary: binary, config: store.path(), namespace: namespace, scratch: scratch
             )
             let expected = manifest.timelines.filter { $0.operatingAscendantID == runtimeID }.map(\.id)

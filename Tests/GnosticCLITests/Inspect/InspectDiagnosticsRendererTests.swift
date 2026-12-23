@@ -187,7 +187,7 @@ struct InspectDiagnosticsRendererTests {
         #expect(noNode.errorDescription?.contains("advertises a Runtime instance") == true)
 
         let unavailable = InspectError(.runtimeInstanceUnavailable(ascendantID))
-        #expect(unavailable.reasonCode == "ascendantUnavailable")
+        #expect(unavailable.reasonCode == "runtimeInstanceUnavailable")
 
         let failed = InspectError(.callFailed(reasonCode: "diagnosticsConflict", statusCode: 409, retryable: false))
         #expect(failed.reasonCode == "diagnosticsUnavailable")

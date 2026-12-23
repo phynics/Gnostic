@@ -253,7 +253,7 @@ public enum ConfigurationMigration {
                 if backendKind == "positronic" || backendKind == "letta" {
                     remediation = "Install or select an ACP v2 Runtime process, configure it as a local command, and migrate again. Historical backend state is not converted."
                 } else {
-                    remediation = "Configure this resource as an ACP v2 Runtime process using `gnostic config ascendant add --kind acp-client`, then migrate again."
+                    remediation = "Configure this resource as an ACP v2 Runtime process using `gnostic config runtime-instance add --kind acp-client`, then migrate again."
                 }
                 throw ConfigurationMigrationError(
                     reasonCode: "unsupportedRuntimeMapping",

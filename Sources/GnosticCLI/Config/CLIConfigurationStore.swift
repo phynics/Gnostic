@@ -179,7 +179,7 @@ public struct CLIConfigurationStore: Sendable {
     public func setValue(_ value: String, for key: ConfigurationKey) throws {
         switch key {
         case .llmProvider, .llmEndpoint, .llmModel, .llmUtilityModel, .llmFastModel, .llmAPIKey:
-            throw CLIConfigurationError.invalidArgument("Use `gnostic config backend` with an explicit Ascendant ID.")
+            throw CLIConfigurationError.invalidArgument("Use `gnostic config backend` with an explicit Runtime instance ID.")
         default:
             break
         }

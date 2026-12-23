@@ -12,7 +12,7 @@ public enum InspectError: Error, Sendable, LocalizedError {
     case connectionFailed(String)
     case diagnosticsUnavailable(String)
     case diagnosticsAmbiguous(String)
-    case ascendantUnavailable(UUID)
+    case runtimeInstanceUnavailable(UUID)
     case timelineUnavailable(UUID)
 
     /// A stable, human-readable description of the failure.
@@ -25,7 +25,7 @@ public enum InspectError: Error, Sendable, LocalizedError {
         case let .connectionFailed(detail): "Connection failed: \(detail)"
         case let .diagnosticsUnavailable(detail): "Live diagnostics are unavailable: \(detail)"
         case let .diagnosticsAmbiguous(target): "Live diagnostics target '\(target)' is served by more than one provider."
-        case let .ascendantUnavailable(id): "Ascendant \(id.uuidString.lowercased()) was not discovered."
+        case let .runtimeInstanceUnavailable(id): "Runtime instance \(id.uuidString.lowercased()) was not discovered."
         case let .timelineUnavailable(id): "Timeline \(id.uuidString.lowercased()) was not discovered."
         }
     }
@@ -40,7 +40,7 @@ public enum InspectError: Error, Sendable, LocalizedError {
         case .connectionFailed: "connectionFailed"
         case .diagnosticsUnavailable: "diagnosticsUnavailable"
         case .diagnosticsAmbiguous: "diagnosticsAmbiguous"
-        case .ascendantUnavailable: "ascendantUnavailable"
+        case .runtimeInstanceUnavailable: "runtimeInstanceUnavailable"
         case .timelineUnavailable: "timelineUnavailable"
         }
     }
@@ -54,7 +54,7 @@ extension InspectError {
         switch error {
         case .nodeUnavailable: self = .diagnosticsUnavailable("no discovered Node advertises a Runtime instance")
         case .nodeAmbiguous: self = .diagnosticsAmbiguous("node")
-        case let .runtimeInstanceUnavailable(id): self = .ascendantUnavailable(id)
+        case let .runtimeInstanceUnavailable(id): self = .runtimeInstanceUnavailable(id)
         case let .runtimeInstanceAmbiguous(id): self = .diagnosticsAmbiguous(id.uuidString.lowercased())
         case let .timelineUnavailable(id): self = .timelineUnavailable(id)
         case let .timelineAmbiguous(id): self = .diagnosticsAmbiguous(id.uuidString.lowercased())

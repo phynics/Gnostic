@@ -209,7 +209,7 @@ public enum DoctorLogic {
         probe: some DoctorProbing
     ) -> [DoctorFinding] {
         let id = ascendant.id.uuidString.lowercased()
-        let backendPath = "ascendants[\(id)].backend"
+        let backendPath = "runtimeInstances[\(id)].backend"
         var findings: [DoctorFinding] = []
         let configuration = ProviderBackendConfiguration(backend: ascendant.backend)
 
@@ -234,7 +234,7 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "backendConfig",
                         severity: .error,
-                        message: "Ascendant '\(ascendant.name)' has no Runtime command configured.",
+                        message: "Runtime instance '\(ascendant.name)' has no Runtime command configured.",
                         path: "\(backendPath).settings.command",
                         hint: "Run `gnostic config backend set \(id) command <path-to-acp-runtime>`."
                     )
@@ -244,7 +244,7 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "backendConfig",
                         severity: .ok,
-                        message: "Ascendant '\(ascendant.name)' Runtime command is configured.",
+                        message: "Runtime instance '\(ascendant.name)' Runtime command is configured.",
                         path: "\(backendPath).settings.command"
                     )
                 )
@@ -275,13 +275,13 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "provider",
                         severity: .error,
-                        message: "Ascendant '\(ascendant.name)' has no provider configured.",
+                        message: "Runtime instance '\(ascendant.name)' has no provider configured.",
                         path: "\(backendPath).settings.provider",
                         hint: "Run `config backend set \(id) provider <name>`."
                     )
                 )
             } else {
-                findings.append(DoctorFinding(check: "provider", severity: .ok, message: "Ascendant '\(ascendant.name)' provider is '\(provider)'.", path: "\(backendPath).settings.provider"))
+                findings.append(DoctorFinding(check: "provider", severity: .ok, message: "Runtime instance '\(ascendant.name)' provider is '\(provider)'.", path: "\(backendPath).settings.provider"))
             }
         }
 
@@ -294,7 +294,7 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "modelTier",
                         severity: .error,
-                        message: "Model tier '\(tier)' is set but empty on Ascendant '\(ascendant.name)'.",
+                        message: "Model tier '\(tier)' is set but empty on Runtime instance '\(ascendant.name)'.",
                         path: "\(backendPath).settings.\(tier)",
                         hint: "Set a model name with `config backend set \(id) \(tier) <model>`, or clear the key."
                     )
@@ -311,7 +311,7 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "secret",
                         severity: .warning,
-                        message: "Secret '\(secretName)' is not set on Ascendant '\(ascendant.name)'.",
+                        message: "Secret '\(secretName)' is not set on Runtime instance '\(ascendant.name)'.",
                         path: "\(backendPath).secrets.\(secretName)",
                         hint: "Set it only when the provider needs it."
                     )

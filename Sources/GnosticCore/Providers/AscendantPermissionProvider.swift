@@ -24,10 +24,10 @@ public struct AscendantPermissionProvider: Sendable {
         } catch let error as GnosticProtocolError {
             return .failure(error)
         } catch {
-            return .failure(code: 400, reasonCode: "invalidPermissionResponse", message: "Invalid Ascendant permission response")
+            return .failure(code: 400, reasonCode: "invalidPermissionResponse", message: "Invalid permission response")
         }
         guard !response.correlationID.isEmpty, !response.clientTurnID.isEmpty else {
-            return .failure(code: 400, reasonCode: "invalidPermissionResponse", message: "Invalid Ascendant permission response")
+            return .failure(code: 400, reasonCode: "invalidPermissionResponse", message: "Invalid permission response")
         }
         let accepted = await coordinator.respond(
             correlationID: response.correlationID,

@@ -117,7 +117,7 @@ public enum ConfigConsoleLogic {
             path = id.uuidString.lowercased()
             hint = "Set a non-empty kind and name for this object."
         case let .invalidBackend(id):
-            path = "ascendants[\(id.uuidString.lowercased())].backend"
+            path = "runtimeInstances[\(id.uuidString.lowercased())].backend"
             hint = "Clear and reconfigure the backend envelope with `config backend`."
         case let .invalidAttachment(id):
             path = "timelines[\(id.uuidString.lowercased())].attachments"
@@ -127,7 +127,7 @@ public enum ConfigConsoleLogic {
             hint = "Use a local Project with an absolute path, or a scratch Project without a path."
         case let .duplicateID(id):
             path = id.uuidString.lowercased()
-            hint = "Give every Node, Ascendant, Timeline, and Workspace a unique UUID."
+            hint = "Give every Node, Runtime instance, Timeline, and Workspace a unique UUID."
         case let .duplicateAttachment(timeline, workspace):
             path = "timelines[\(timeline.uuidString.lowercased())].attachments[\(workspace.uuidString.lowercased())]"
             hint = "Detach the duplicate Workspace attachment."
@@ -135,8 +135,8 @@ public enum ConfigConsoleLogic {
             path = "\(from.uuidString.lowercased()) -> \(to.uuidString.lowercased())"
             hint = "Create the referenced object or update the reference."
         case let .invalidDefaultTimeline(ascendant, _):
-            path = "ascendants[\(ascendant.uuidString.lowercased())].defaultTimelineID"
-            hint = "Point the Ascendant at a Timeline it operates."
+            path = "runtimeInstances[\(ascendant.uuidString.lowercased())].defaultTimelineID"
+            hint = "Point the Runtime instance at a Timeline it operates."
         case let .immutableIdentity(id):
             path = id.uuidString.lowercased()
             hint = "Remove and recreate the object instead of changing its ID or kind."

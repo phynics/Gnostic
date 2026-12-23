@@ -474,8 +474,8 @@ public final class RemoteTurnClient: Sendable {
             if case .tooLarge = error { RemoteTurnClientError.promptTooLarge } else { error }
         case let error as GnosticTimelineClientError:
             switch error {
-            case let .runtimeInstanceUnavailable(id): RemoteTurnClientError.ascendantUnavailable(id)
-            case .runtimeInstanceAmbiguous: RemoteTurnClientError.ambiguousAscendant
+            case let .runtimeInstanceUnavailable(id): RemoteTurnClientError.runtimeUnavailable(id)
+            case .runtimeInstanceAmbiguous: RemoteTurnClientError.ambiguousRuntime
             case let .timelineUnavailable(id): RemoteTurnClientError.timelineUnavailable(id)
             case let .timelineAmbiguous(id): RemoteTurnClientError.timelineAmbiguous(id)
             case .providerMismatch: RemoteTurnClientError.providerMismatch
