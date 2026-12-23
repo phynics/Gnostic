@@ -14,6 +14,24 @@ does not migrate schema v1 or convert old Turns, Sessions, Timeline databases,
 or experiment traces. Those state files are left in place and are not used by
 v0.5.
 
+## Before you migrate a default 0.4.2 configuration
+
+`gnostic config init` of 0.4.2 wrote a `positronic` configuration. The command
+refuses it, because v0.5 has no such backend, and it does not change the file.
+Choose the ACP v2 Runtime that replaces it first:
+
+1. Copy the manifest to a safe place, for example
+   `cp ~/.gnostic/config.json ~/.gnostic/config-0.4.2.json`. The command makes
+   its own backup only when it changes the manifest.
+2. In the manifest, change the entry in `ascendants`. Set its `kind` and the
+   `kind` of its `backend` to `acp-client`. Replace the backend's `settings`
+   with the `command` that starts the Runtime, for example
+   `{"command": "codex-acp"}`, and set its `secrets` to `{}`. Keep the `id`, because
+   the Timelines name it.
+3. Continue with the preview below.
+
+Old Turns of the `positronic` backend are not converted.
+
 ## Preview and apply
 
 First preview the structured diff. The source file remains unchanged and no

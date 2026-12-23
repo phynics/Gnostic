@@ -408,7 +408,12 @@ enum POSIXTCPProbe {
                 if errno == EINPROGRESS {
                     var pollDescriptor = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
                     let ready = poll(&pollDescriptor, 1, Int32(timeout * 1_000))
-                    if ready > 0, pollDescriptor.revents & Int16(POLLOUT) != 0 {
+                    // A refused connection also makes the socket writable, so
+                    // only its error state tells whether it is connected.
+                    var failure: Int32 = 0
+                    var length = socklen_t(MemoryLayout<Int32>.size)
+                    if ready > 0,
+                       getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &failure, &length) == 0, failure == 0 {
                         close(descriptor)
                         return true
                     }

@@ -162,6 +162,13 @@ struct NodeAssembly {
                         runtimeInstanceID: timeline.operatingAscendantID,
                         attachments: timeline.attachments
                     )
+                    let ignored = try await timelineJournals.ignoredManifestChanges(of: timeline)
+                    if !ignored.isEmpty {
+                        logger.warning("""
+                        Timeline \(timeline.id.uuidString.lowercased()) already exists, so the Node ignores these \
+                        changes in the manifest: \(ignored.joined(separator: ", ")).
+                        """)
+                    }
                 }
                 journalProjections = try await timelineJournals.timelineProjections()
             }
