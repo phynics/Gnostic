@@ -2177,13 +2177,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         to sink: any AscendantBackendUpdateSink,
         activeTurn: ACPActiveTurn
     ) async -> ForwardOutcome {
-        var assistantText = ""
+        var assistantText = ACPAssistantTextFold()
         var appendError: (any Error)?
         var seenToolCalls: Set<String> = []
         for await event in events {
             if case let .stateUpdate(state) = event, state.isIdle {
                 return ForwardOutcome(
-                    text: assistantText,
+                    text: assistantText.text,
                     idleReported: true,
                     stopReason: state.idleStopReason,
                     error: appendError
@@ -2204,25 +2204,25 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 appendError = error
             }
         }
-        return ForwardOutcome(text: assistantText, idleReported: false, stopReason: nil, error: appendError)
+        return ForwardOutcome(text: assistantText.text, idleReported: false, stopReason: nil, error: appendError)
     }
 
     private nonisolated static func backendUpdate(
         for event: ACPSessionUpdate,
-        assistantText: inout String,
+        assistantText: inout ACPAssistantTextFold,
         seenToolCalls: inout Set<String>
     ) -> AscendantBackendUpdate? {
+        assistantText.apply(event)
         switch event {
         case .agentMessageChunk(let chunk):
             guard case let .text(text) = chunk.content else { return nil }
-            assistantText += text.text
             return .init(kind: .assistantText, text: text.text)
         case .agentMessage(let message):
-            // A whole-message update is an upsert: it replaces the text
-            // accumulated for that message, so it does not append.
-            let text = messageText(in: message.content)
+            // A whole-message update replaces the text of its message in the Turn
+            // result. The live stream has no replace, so it gets the new text
+            // after the old one (owner decision D43 on #551).
+            let text = ACPAssistantTextFold.text(in: message.content ?? [])
             guard !text.isEmpty else { return nil }
-            assistantText = text
             return .init(kind: .assistantText, text: text)
         case .agentThoughtChunk(let chunk):
             // A thought is never assistant text, so it stays out of `assistantText`,
@@ -2253,18 +2253,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         default:
             return nil
         }
-    }
-
-    /// The text of a whole message, with the text blocks concatenated.
-    private nonisolated static func messageText(in content: [ACPContentBlock]?) -> String {
-        guard let content else { return "" }
-        var text = ""
-        for block in content {
-            if case let .text(textContent) = block {
-                text += textContent.text
-            }
-        }
-        return text
     }
 
     private nonisolated static func toolStatus(
