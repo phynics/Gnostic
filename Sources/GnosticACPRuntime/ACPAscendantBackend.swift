@@ -482,7 +482,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             throw AscendantBackendError.invalidConfiguration(error.localizedDescription)
         }
-        guard projects[timelineID] != nextProject else { return }
 
         // No Turn starts on the old Session while it is being retired.
         guard changingProjectTimelineIDs.insert(timelineID).inserted else {
@@ -492,6 +491,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             ))
         }
         defer { changingProjectTimelineIDs.remove(timelineID) }
+        guard projects[timelineID] != nextProject else { return }
         try await timelineJournalRecorder?.appendProjectChange(timelineID: timelineID, project: nextProject)
         let oldCWD = sessionCwds[timelineID]
         let oldKind = sessionProjectKinds[timelineID]
@@ -603,6 +603,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             let connection = try await requireConnection()
             guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
+            let project = projects[request.timelineID]
             // Cancelling this Turn does not cancel the Session setup. A lost answer
             // to `session/new`, `session/resume` or `session/close` would leave the
             // Session's state unknown, and an ambiguous Session blocks the Timeline.
@@ -622,8 +623,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     message: "An ACP Turn is already active for this Timeline."
                 ))
             }
-            // A Project change can take the Session away until the Turn is active.
-            guard sessionIDs[request.timelineID] == sessionID, !changingProjectTimelineIDs.contains(request.timelineID) else {
+            // Until the Turn is active, a Project change can take the Session away or
+            // leave a new one in the old Project. The next Turn replaces that one.
+            guard sessionIDs[request.timelineID] == sessionID, projects[request.timelineID] == project,
+                  !changingProjectTimelineIDs.contains(request.timelineID) else {
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionReplaced",
                     message: "The Session of this Timeline changed before the Turn started. Gnostic sent no prompt."
