@@ -10,7 +10,7 @@ import Foundation
 struct GnosticCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "gnostic",
-        abstract: "Inspect Axoloty objects, configure MQTT and Ascendant details, and expose ACP.",
+        abstract: "Inspect Axoloty objects, configure the broker and Runtime instances, and expose ACP.",
         version: "0.5.0",
         subcommands: [ConfigCommand.self, InspectCommand.self, ServeCommand.self, ACPCommand.self, ExperimentCommand.self, DoctorCommand.self, TurnLogCommand.self]
     )

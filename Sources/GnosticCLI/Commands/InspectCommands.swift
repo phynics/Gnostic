@@ -10,7 +10,7 @@ struct InspectCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "inspect",
         abstract: "Inspect advertised Gnostic objects on the broker.",
-        subcommands: [List.self, Object.self, Node.self, Ascendant.self, Timeline.self, Events.self]
+        subcommands: [List.self, Object.self, Node.self, RuntimeInstance.self, AscendantAlias.self, Timeline.self, Events.self]
     )
 
     /// Common broker connection options, overridable per invocation.
@@ -51,7 +51,7 @@ struct InspectCommand: AsyncParsableCommand {
 
         @OptionGroup var connection: ConnectionOptions
 
-        @Option(name: .long, help: "Filter by object type: ascendant (a Runtime instance), timeline, or workspace.")
+        @Option(name: .long, help: "Filter by object type: runtime-instance, timeline, or workspace.")
         var type: String?
 
         @OptionGroup var formatOptions: OutputFormatOptions
@@ -74,7 +74,7 @@ struct InspectCommand: AsyncParsableCommand {
 
         static func canonicalType(for alias: String) -> String {
             switch alias.lowercased() {
-            // `ascendant` stays an alias until after rc.1 (D20); it names the Runtime instance.
+            // `ascendant` is the name before 0.5.0 (D41).
             case "ascendant", "runtime-instance", "runtimeinstance": GnosticObjectType.runtimeInstance
             case "timeline": GnosticObjectType.timeline
             case "workspace": GnosticObjectType.workspace
@@ -152,25 +152,20 @@ struct InspectCommand: AsyncParsableCommand {
         }
     }
 
-    /// `gnostic inspect ascendant <uuid>` — payload-free live Ascendant diagnostics.
-    struct Ascendant: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "ascendant",
-            abstract: "Show live, payload-free diagnostics for one Ascendant."
-        )
-
+    /// The arguments and the action of `inspect runtime-instance`, which its old name shares.
+    struct RuntimeInstanceInspection: ParsableArguments {
         @OptionGroup var connection: ConnectionOptions
 
-        @Argument(help: "The Ascendant UUID to inspect.")
+        @Argument(help: "The Runtime instance UUID to inspect.")
         var uuid: String
 
-        @Option(name: .long, help: "Expected provider identity that owns the Ascendant.")
+        @Option(name: .long, help: "Expected provider identity that owns the Runtime instance.")
         var provider: String?
 
         @OptionGroup var formatOptions: OutputFormatOptions
 
         @MainActor
-        func run() async throws {
+        func printDiagnostics() async throws {
             let format = try formatOptions.resolved()
             guard let id = UUID(uuidString: uuid) else {
                 throw InspectError.malformedUUID(uuid)
@@ -183,6 +178,37 @@ struct InspectCommand: AsyncParsableCommand {
             case .json:
                 print(try InspectRenderer.diagnosticsJSON(snapshot), terminator: "")
             }
+        }
+    }
+
+    /// `gnostic inspect runtime-instance <uuid>` — payload-free live Runtime instance diagnostics.
+    struct RuntimeInstance: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "runtime-instance",
+            abstract: "Show live, payload-free diagnostics for one Runtime instance."
+        )
+
+        @OptionGroup var inspection: RuntimeInstanceInspection
+
+        @MainActor
+        func run() async throws {
+            try await inspection.printDiagnostics()
+        }
+    }
+
+    /// The name of `inspect runtime-instance` before 0.5.0. It works, but help does not show it.
+    struct AscendantAlias: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "ascendant",
+            abstract: "Old name of 'inspect runtime-instance'.",
+            shouldDisplay: false
+        )
+
+        @OptionGroup var inspection: RuntimeInstanceInspection
+
+        @MainActor
+        func run() async throws {
+            try await inspection.printDiagnostics()
         }
     }
 

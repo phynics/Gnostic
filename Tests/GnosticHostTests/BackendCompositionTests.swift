@@ -35,7 +35,7 @@ struct BackendCompositionTests {
                 )
                 Issue.record("production host accepted removed backend kind '\(kind)'")
             } catch let error as NodeRuntimeError {
-                #expect(error.reasonCode == "unsupportedAscendantKind")
+                #expect(error.reasonCode == "unsupportedRuntimeInstanceKind")
                 #expect(error.errorDescription?.contains(kind) == true)
                 #expect(error.errorDescription?.contains("Configure an ACP v2 Runtime") == true)
             }

@@ -24,16 +24,16 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         switch self {
         case let .unsupportedAscendantKind(kind) where kind == "positronic" || kind == "letta":
             "Backend kind '\(kind)' was removed. Configure an ACP v2 Runtime process; historical execution state is not converted."
-        case let .unsupportedAscendantKind(kind): "No Ascendant adapter is registered for '\(kind)'."
+        case let .unsupportedAscendantKind(kind): "No Runtime instance adapter is registered for '\(kind)'."
         case let .unsupportedWorkspaceKind(kind): "No Workspace adapter is registered for '\(kind)'."
         case let .invalidWorkspaceURI(id): "Workspace \(id.uuidString) has an invalid URI."
         case let .missingTimeline(id): "Timeline \(id.uuidString) is not in the launch plan."
         case let .missingWorkspace(id): "Workspace \(id.uuidString) is not in the launch plan."
-        case let .noOperatingAscendant(id): "Timeline \(id.uuidString) has no operating Ascendant."
-        case let .unknownAscendant(id): "Ascendant \(id.uuidString) is not in the launch plan."
-        case .noConfiguredAscendant: "The node has no configured Ascendant."
-        case .ambiguousAscendant: "The node has multiple Ascendants; select one explicitly."
-        case let .workspaceCapabilityUnavailable(id): "Ascendant operating Timeline \(id.uuidString) does not support Workspace operations."
+        case let .noOperatingAscendant(id): "Timeline \(id.uuidString) has no operating Runtime instance."
+        case let .unknownAscendant(id): "Runtime instance \(id.uuidString) is not in the launch plan."
+        case .noConfiguredAscendant: "The node has no configured Runtime instance."
+        case .ambiguousAscendant: "The node has multiple Runtime instances; select one explicitly."
+        case let .workspaceCapabilityUnavailable(id): "Runtime instance operating Timeline \(id.uuidString) does not support Workspace operations."
         case let .turnFailed(detail): detail
         case .startInProgress: "The node runtime is already starting."
         case .notRunning: "The node runtime is not running."
@@ -42,15 +42,15 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
 
     public var reasonCode: String {
         switch self {
-        case .unsupportedAscendantKind: "unsupportedAscendantKind"
+        case .unsupportedAscendantKind: "unsupportedRuntimeInstanceKind"
         case .unsupportedWorkspaceKind: "unsupportedWorkspaceKind"
         case .invalidWorkspaceURI: "invalidWorkspaceURI"
         case .missingTimeline: "missingTimeline"
         case .missingWorkspace: "missingWorkspace"
-        case .noOperatingAscendant: "noOperatingAscendant"
-        case .unknownAscendant: "unknownAscendant"
-        case .noConfiguredAscendant: "noConfiguredAscendant"
-        case .ambiguousAscendant: "ambiguousAscendant"
+        case .noOperatingAscendant: "noOperatingRuntimeInstance"
+        case .unknownAscendant: "unknownRuntimeInstance"
+        case .noConfiguredAscendant: "noConfiguredRuntimeInstance"
+        case .ambiguousAscendant: "ambiguousRuntimeInstance"
         case .workspaceCapabilityUnavailable: "workspaceCapabilityUnavailable"
         case .turnFailed: "turnFailed"
         case .startInProgress: "startInProgress"
@@ -73,17 +73,17 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
     /// available to local diagnostics but never cross the wire.
     public var publicMessage: String {
         switch self {
-        case .unsupportedAscendantKind: "The Ascendant kind is not supported."
+        case .unsupportedAscendantKind: "The Runtime instance kind is not supported."
         case .unsupportedWorkspaceKind: "The Workspace kind is not supported."
         case .invalidWorkspaceURI: "The Workspace URI is invalid."
         case .missingTimeline: "The Timeline was not found."
         case .missingWorkspace: "The Workspace was not found."
-        case .noOperatingAscendant: "The Timeline has no operating Ascendant."
-        case .unknownAscendant: "The Ascendant was not found."
-        case .noConfiguredAscendant: "The node has no configured Ascendant."
-        case .ambiguousAscendant: "The node has multiple Ascendants."
+        case .noOperatingAscendant: "The Timeline has no operating Runtime instance."
+        case .unknownAscendant: "The Runtime instance was not found."
+        case .noConfiguredAscendant: "The node has no configured Runtime instance."
+        case .ambiguousAscendant: "The node has multiple Runtime instances."
         case .workspaceCapabilityUnavailable: "Workspace operations are unavailable."
-        case .turnFailed: "The Ascendant turn failed."
+        case .turnFailed: "The Turn failed."
         case .startInProgress: "The node runtime is already starting."
         case .notRunning: "The node runtime is not running."
         }

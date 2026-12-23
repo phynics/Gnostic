@@ -296,8 +296,8 @@ public actor JSONRPCSession {
         }
         let code: JSONRPCErrorCode = switch error {
         case .brokerUnreachable: .internalError
-        case .noServedAscendant, .noRuntime, .workspaceUnavailable, .workspaceAmbiguous, .timelineNotAttached,
-             .ambiguousAscendant, .ambiguousRuntime, .ascendantUnavailable, .runtimeUnavailable, .providerUnavailable, .providerOffline,
+        case .noRuntime, .workspaceUnavailable, .workspaceAmbiguous, .timelineNotAttached,
+             .ambiguousRuntime, .runtimeUnavailable, .providerUnavailable, .providerOffline,
              .nodeUnavailable, .timelineUnavailable, .timelineAmbiguous, .providerMismatch,
              .insertionUnknown, .timelineQuarantined, .timelineBusy: .invalidState
         case .approvalRequired, .toolNotAdvertised, .invalidWorkspaceURI, .promptTooLarge: .invalidParams

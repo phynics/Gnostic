@@ -119,7 +119,7 @@ struct ProtocolV2Tests {
         #expect(!mapped.message.contains("backend-secret-detail"))
         let envelope = try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(mapped.message.utf8))
         #expect(envelope.reasonCode == "providerUnavailable")
-        #expect(envelope.message == "The Ascendant backend reported a terminal failure.")
+        #expect(envelope.message == "The Runtime instance backend reported a terminal failure.")
     }
 
     @Test("ordinary provider failures carry the protocol major envelope")

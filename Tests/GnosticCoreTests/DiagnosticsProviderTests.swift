@@ -322,7 +322,7 @@ struct DiagnosticsProviderTests {
             return
         }
         #expect(code == 404)
-        #expect(message.contains("unknownAscendant"))
+        #expect(message.contains("unknownRuntimeInstance"))
     }
 
     private func encoded<T: Encodable>(_ value: T) -> String {

@@ -92,7 +92,7 @@ struct CLIConfigurationTests {
         let manifest = try JSONDecoder().decode(NodeManifest.self, from: Data(contentsOf: path))
         #expect(manifest.workspaces.isEmpty)
         #expect(result.stdout.contains("node: \(manifest.node.id.uuidString.lowercased())"))
-        #expect(result.stdout.contains("ascendant: \(manifest.ascendants[0].id.uuidString.lowercased())"))
+        #expect(result.stdout.contains("runtime-instance: \(manifest.ascendants[0].id.uuidString.lowercased())"))
         #expect(result.stdout.contains("timeline: \(manifest.timelines[0].id.uuidString.lowercased())"))
         #expect(!result.stdout.contains("workspace:"))
     }

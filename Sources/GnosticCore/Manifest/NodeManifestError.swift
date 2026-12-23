@@ -16,13 +16,13 @@ public enum NodeManifestError: Error, Sendable, Equatable, LocalizedError {
         case .invalidNodeSettings: "The manifest node approval mode or log level is invalid."
         case let .invalidUUID(id): "Manifest object \(id.uuidString) must be a version 4 RFC 4122 UUID."
         case let .invalidKind(kind, id): "Manifest object \(id.uuidString) has invalid kind '\(kind)'."
-        case let .invalidBackend(id): "Ascendant \(id.uuidString) has an invalid backend configuration envelope."
+        case let .invalidBackend(id): "Runtime instance \(id.uuidString) has an invalid backend configuration envelope."
         case let .invalidAttachment(id): "Timeline \(id.uuidString) has an invalid Workspace attachment."
         case let .invalidProject(id): "Timeline \(id.uuidString) has an invalid Project placement."
         case let .duplicateID(id): "Manifest object ID \(id.uuidString) is not unique."
         case let .duplicateAttachment(timeline, workspace): "Timeline \(timeline.uuidString) attaches Workspace \(workspace.uuidString) more than once."
         case let .missingReference(from, to): "Manifest object \(from.uuidString) references missing object \(to.uuidString)."
-        case let .invalidDefaultTimeline(ascendant, timeline): "Ascendant \(ascendant.uuidString)'s default Timeline \(timeline.uuidString) is not operated by that Ascendant."
+        case let .invalidDefaultTimeline(ascendant, timeline): "Runtime instance \(ascendant.uuidString)'s default Timeline \(timeline.uuidString) is not operated by that Runtime instance."
         case let .immutableIdentity(id): "Manifest object \(id.uuidString) changed its immutable identity or kind."
         }
     }

@@ -31,7 +31,7 @@ struct InspectConfigOptionTests {
         #expect(try InspectCommand.Node.parse(["--config", path]).connection.values().configPath?.path == path)
         #expect(try InspectCommand.Events.parse(["--config", path]).connection.values().configPath?.path == path)
         #expect(
-            try InspectCommand.Ascendant.parse([UUID().uuidString, "--config", path]).connection.values().configPath?.path == path
+            try InspectCommand.RuntimeInstance.parse([UUID().uuidString, "--config", path]).inspection.connection.values().configPath?.path == path
         )
         #expect(
             try InspectCommand.Timeline.parse([UUID().uuidString, "--config", path]).connection.values().configPath?.path == path

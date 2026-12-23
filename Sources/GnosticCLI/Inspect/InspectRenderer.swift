@@ -127,7 +127,7 @@ public enum InspectRenderer {
             "node  \(snapshot.nodeID?.uuidString.lowercased() ?? "<unassigned>")  protocolMajor=\(snapshot.protocolMajor)",
             "turns  inFlight=\(snapshot.turns.inFlight) completed=\(snapshot.turns.completed) observationPending=\(snapshot.turns.observationPending) observationClosed=\(snapshot.turns.observationClosed)",
             "observer  live=\(snapshot.observer.liveObservations) cleanupFailures=\(snapshot.observer.cleanupFailures) retainedInFlight=\(snapshot.observer.retainedInFlight) retainedCompleted=\(snapshot.observer.retainedCompleted) retainedTombstones=\(snapshot.observer.retainedTombstones)",
-            "ascendants  \(snapshot.runtimeInstances.count)",
+            "runtime-instances  \(snapshot.runtimeInstances.count)",
         ]
         for ascendant in snapshot.runtimeInstances {
             lines.append("  \(ascendantSummaryLine(ascendant))")
@@ -149,7 +149,7 @@ public enum InspectRenderer {
     /// - Returns: Newline-terminated text.
     public static func ascendantText(_ snapshot: RuntimeInstanceDiagnostics) -> String {
         var lines: [String] = [
-            "ascendant  \(snapshot.runtimeInstance.id.uuidString.lowercased())  \(snapshot.runtimeInstance.name)",
+            "runtime-instance  \(snapshot.runtimeInstance.id.uuidString.lowercased())  \(snapshot.runtimeInstance.name)",
             "health=\(snapshot.runtimeInstance.health.rawValue) quarantined=\(snapshot.runtimeInstance.quarantined)",
             "timelines  \(snapshot.timelines.count)",
         ]

@@ -5,7 +5,6 @@ import Foundation
 /// Failures produced by the remote Turn client.
 public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     case brokerUnreachable(String)
-    case noServedAscendant
     case noRuntime
     case workspaceUnavailable
     case workspaceAmbiguous
@@ -13,9 +12,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     case approvalRequired
     case toolNotAdvertised
     case invalidWorkspaceURI
-    case ambiguousAscendant
     case ambiguousRuntime
-    case ascendantUnavailable(UUID)
     case runtimeUnavailable(UUID)
     case providerUnavailable(String)
     case providerOffline(String)
@@ -37,7 +34,6 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .brokerUnreachable(detail): "Could not reach the MQTT broker: \(detail)"
-        case .noServedAscendant: "No served Ascendant was discovered. Start `gnostic serve` first."
         case .noRuntime: "No Runtime instance was discovered. Start `gnostic serve` first."
         case .workspaceUnavailable: "The workspace is not currently available."
         case .workspaceAmbiguous: "The workspace is advertised by more than one provider."
@@ -45,9 +41,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case .approvalRequired: "This tool requires explicit approval."
         case .toolNotAdvertised: "The requested tool is not advertised by the workspace."
         case .invalidWorkspaceURI: "The workspace advertised an invalid URI."
-        case .ambiguousAscendant: "More than one Ascendant was discovered; select one explicitly."
         case .ambiguousRuntime: "More than one Runtime instance was discovered; select one explicitly."
-        case let .ascendantUnavailable(id): "Ascendant \(id.uuidString.lowercased()) was not discovered."
         case let .runtimeUnavailable(id): "Runtime instance \(id.uuidString.lowercased()) was not discovered."
         case let .providerUnavailable(id): "Provider \(id.lowercased()) was not discovered."
         case let .providerOffline(id): "Provider \(id.lowercased()) went offline."
@@ -69,7 +63,6 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     public var gnosticCode: String {
         switch self {
         case .brokerUnreachable: "brokerUnreachable"
-        case .noServedAscendant: "noServedAscendant"
         case .noRuntime: "noRuntime"
         case .workspaceUnavailable: "workspaceUnavailable"
         case .workspaceAmbiguous: "workspaceAmbiguous"
@@ -77,9 +70,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case .approvalRequired: "approvalRequired"
         case .toolNotAdvertised: "toolNotAdvertised"
         case .invalidWorkspaceURI: "invalidWorkspaceURI"
-        case .ambiguousAscendant: "ambiguousAscendant"
         case .ambiguousRuntime: "ambiguousRuntime"
-        case .ascendantUnavailable: "ascendantUnavailable"
         case .runtimeUnavailable: "runtimeUnavailable"
         case .providerUnavailable: "providerUnavailable"
         case .providerOffline: "providerOffline"

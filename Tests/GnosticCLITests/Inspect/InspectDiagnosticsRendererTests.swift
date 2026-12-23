@@ -38,6 +38,7 @@ struct InspectDiagnosticsRendererTests {
     @Test("node text renders health, quarantine, and counts deterministically")
     func nodeTextRendersLiveState() {
         let text = InspectRenderer.nodeText(nodeSnapshot())
+        #expect(text.contains("runtime-instances  1\n"))
         #expect(text.contains("health=failed quarantined=true"))
         #expect(text.contains("turns  inFlight=2 completed=5 observationPending=1 observationClosed=false"))
         #expect(text.contains("observer  live=3 cleanupFailures=1 retainedInFlight=1 retainedCompleted=4 retainedTombstones=2"))
@@ -65,6 +66,7 @@ struct InspectDiagnosticsRendererTests {
             timelines: []
         )
         let ascendantText = InspectRenderer.ascendantText(ascendant)
+        #expect(ascendantText.hasPrefix("runtime-instance  \(ascendantID.uuidString.lowercased())"))
         #expect(ascendantText.contains("health=healthy quarantined=false"))
         #expect(!ascendantText.contains("capabilities"))
 
@@ -187,7 +189,7 @@ struct InspectDiagnosticsRendererTests {
         #expect(noNode.errorDescription?.contains("advertises a Runtime instance") == true)
 
         let unavailable = InspectError(.runtimeInstanceUnavailable(ascendantID))
-        #expect(unavailable.reasonCode == "ascendantUnavailable")
+        #expect(unavailable.reasonCode == "runtimeInstanceUnavailable")
 
         let failed = InspectError(.callFailed(reasonCode: "diagnosticsConflict", statusCode: 409, retryable: false))
         #expect(failed.reasonCode == "diagnosticsUnavailable")
