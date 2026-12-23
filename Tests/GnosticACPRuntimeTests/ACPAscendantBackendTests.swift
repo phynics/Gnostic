@@ -2556,6 +2556,26 @@ struct ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
+    @Test("a whole-message update replaces only its own message in the Turn result")
+    @MainActor
+    func wholeAgentMessageKeepsOtherMessages() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let backend = try fixtureBackend(timelines: [.init(id: timelineID, title: "Configured")], stateHome: stateHome.url)
+        let sink = RecordingUpdateSink()
+
+        let result = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "[fixture:replace-first-message]"),
+            updates: sink
+        )
+
+        #expect(result == "final second")
+        // The live stream only appends, so it holds the draft too (D43 on #551).
+        #expect(await sink.updates.compactMap(\.text).prefix(3) == ["draft", " second", "final"])
+        await backend.shutdown()
+    }
+
     @Test("prompt deadline exceeds the shorter protocol default")
     @MainActor
     func promptDeadlineIsSeparateFromProtocolDefault() async throws {

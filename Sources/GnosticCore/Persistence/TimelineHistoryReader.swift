@@ -262,7 +262,7 @@ struct TimelineHistoryReader: Sendable {
             ))
         }
         let textBytes = Self.entryContentBytes - Self.encodedBytes(of: turn.clientTurnID)
-        for piece in Self.pieces(of: Self.text(in: turn.prompt), maximumBytes: textBytes) {
+        for piece in Self.pieces(of: ACPAssistantTextFold.text(in: turn.prompt), maximumBytes: textBytes) {
             append(.prompt, text: piece, at: turn.admission.timestamp)
         }
         guard let end = turn.end else { return entries }
@@ -276,39 +276,16 @@ struct TimelineHistoryReader: Sendable {
     }
 
     /// The Turn's assistant text and the time of its last change.
-    ///
-    /// A chunk extends its message, and a whole-message update replaces that
-    /// message. The messages join in the order the Runtime started them.
     private func assistantText(of turn: Turn) -> (String, Date)? {
-        var order: [String] = []
-        var messages: [String: String] = [:]
+        var fold = ACPAssistantTextFold()
         var timestamp: Date?
         for index in turn.body {
             guard case let .acpUpdate(_, journaled) = records[index].payload,
-                  journaled.clientTurnID == turn.clientTurnID else { continue }
-            let messageID: String
-            switch journaled.update {
-            case let .agentMessageChunk(chunk)?:
-                guard case let .text(content) = chunk.content else { continue }
-                messageID = chunk.messageId
-                messages[messageID, default: ""] += content.text
-            case let .agentMessage(message)?:
-                guard let content = message.content else { continue }
-                messageID = message.messageId
-                messages[messageID] = Self.text(in: content)
-            default:
-                continue
-            }
-            if !order.contains(messageID) { order.append(messageID) }
+                  journaled.clientTurnID == turn.clientTurnID,
+                  let update = journaled.update, fold.apply(update) else { continue }
             timestamp = records[index].timestamp
         }
-        return timestamp.map { (order.map { messages[$0] ?? "" }.joined(), $0) }
-    }
-
-    private static func text(in blocks: [ACPContentBlock]) -> String {
-        blocks.reduce(into: "") { text, block in
-            if case let .text(content) = block { text += content.text }
-        }
+        return timestamp.map { (fold.text, $0) }
     }
 
     // MARK: - Splitting

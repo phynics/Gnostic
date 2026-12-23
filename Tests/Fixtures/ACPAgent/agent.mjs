@@ -739,6 +739,14 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           ? { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } }
           : { sessionUpdate: "agent_message", messageId, content: [{ type: "text", text }] },
       });
+    } else if (prompt.includes("[fixture:replace-first-message]")) {
+      // Two messages, then a whole-message upsert that replaces the first one only.
+      const text = (value) => ({ type: "text", text: value });
+      for (const update of [
+        { sessionUpdate: "agent_message_chunk", messageId: `${messageId}-a`, content: text("draft") },
+        { sessionUpdate: "agent_message_chunk", messageId: `${messageId}-b`, content: text(" second") },
+        { sessionUpdate: "agent_message", messageId: `${messageId}-a`, content: [text("final")] },
+      ]) await client.notify(acp.methods.client.session.update, { sessionId: params.sessionId, update });
     } else if (prompt.includes("[fixture:agent-message]")) {
       // A whole-message upsert replaces the accumulated text of its message.
       await client.notify(acp.methods.client.session.update, {
