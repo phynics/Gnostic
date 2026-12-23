@@ -4,7 +4,8 @@
 // Usage:
 //   node render.mjs --work <dir> --repo <repository root> [--runtime fixture|reference]
 //                   [--pk-runtime <path to gnostic-pk-runtime>] [--node <node executable>]
-//                   [--broker-host 127.0.0.1] [--broker-port 1883] [--namespace <name>]
+//                   [--transport zenoh|mqtt] [--broker-host 127.0.0.1] [--broker-port <port>]
+//                   [--namespace <name>]
 //                   [--extra-timelines <n>] [--print-env]
 //
 // It writes, under <dir>:
@@ -31,8 +32,9 @@ const { values } = parseArgs({
     runtime: { type: "string", default: "fixture" },
     "pk-runtime": { type: "string" },
     node: { type: "string", default: "node" },
+    transport: { type: "string", default: "zenoh" },
     "broker-host": { type: "string", default: "127.0.0.1" },
-    "broker-port": { type: "string", default: "1883" },
+    "broker-port": { type: "string" },
     namespace: { type: "string" },
     "extra-timelines": { type: "string", default: "0" },
     "print-env": { type: "boolean", default: false },
@@ -41,6 +43,8 @@ const { values } = parseArgs({
 if (!values.work || !values.repo) fail("--work and --repo are required.");
 if (!["fixture", "reference"].includes(values.runtime)) fail("--runtime must be fixture or reference.");
 if (values.runtime === "reference" && !values["pk-runtime"]) fail("--runtime reference needs --pk-runtime.");
+if (!["zenoh", "mqtt"].includes(values.transport)) fail("--transport must be zenoh or mqtt.");
+values["broker-port"] ??= values.transport === "zenoh" ? "7447" : "1883";
 const work = resolve(values.work);
 const repo = resolve(values.repo);
 await mkdir(work, { recursive: true });
@@ -109,7 +113,8 @@ for (const [variant, extra] of Object.entries(variants)) {
         RUNTIME_ENV: fixtureEnv(extra),
       };
   const manifest = fill(template, {
-    BROKER_HOST: values["broker-host"], BROKER_PORT: Number(values["broker-port"]), NAMESPACE: ids.namespace, ...ids, ...runtime,
+    TRANSPORT: values.transport, BROKER_HOST: values["broker-host"], BROKER_PORT: Number(values["broker-port"]),
+    NAMESPACE: ids.namespace, ...ids, ...runtime,
   });
   // Extra manifest Timelines share the Runtime instance. They load at start, each with its own session.
   ids.EXTRA_TIMELINE_IDS.forEach((id, index) => manifest.timelines.push({
@@ -122,8 +127,8 @@ for (const [variant, extra] of Object.entries(variants)) {
   await writeFile(join(work, variant ? `node-a.${variant}.json` : "node-a.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 const nodeB = fill(JSON.parse(await readFile(join(here, "manifests", "node-b.template.json"), "utf8")), {
-  BROKER_HOST: values["broker-host"], BROKER_PORT: Number(values["broker-port"]), NAMESPACE: ids.namespace,
-  ...ids, WORKSPACE_ROOT: dirs.workspaceRoot,
+  TRANSPORT: values.transport, BROKER_HOST: values["broker-host"], BROKER_PORT: Number(values["broker-port"]),
+  NAMESPACE: ids.namespace, ...ids, WORKSPACE_ROOT: dirs.workspaceRoot,
 });
 await writeFile(join(work, "node-b.json"), `${JSON.stringify(nodeB, null, 2)}\n`);
 
@@ -131,7 +136,7 @@ if (values["print-env"]) {
   const exported = {
     T4_WORK: work, T4_NAMESPACE: ids.namespace, T4_NODE_A_ID: ids.NODE_A_ID, T4_NODE_B_ID: ids.NODE_B_ID,
     T4_RUNTIME_ID: ids.RUNTIME_ID, T4_DEFAULT_TIMELINE_ID: ids.TIMELINE_ID, T4_WORKSPACE_ID: ids.WORKSPACE_ID,
-    T4_BROKER_HOST: values["broker-host"], T4_BROKER_PORT: values["broker-port"],
+    T4_TRANSPORT: values.transport, T4_BROKER_HOST: values["broker-host"], T4_BROKER_PORT: values["broker-port"],
   };
   for (const [name, value] of Object.entries(exported)) console.log(`export ${name}='${value}'`);
 } else {

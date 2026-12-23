@@ -30,8 +30,9 @@ The reference Runtime is the `gnostic-pk-runtime` product. The attach tool is th
 | `--runtime fixture\|reference` | `fixture` | Which Runtime Node A launches. |
 | `--pk-runtime <path>` | none | Path to `gnostic-pk-runtime`. Required for `--runtime reference`. |
 | `--node <command>` | `node` | The command that runs `agent.mjs`. |
-| `--broker-host`, `--broker-port` | `127.0.0.1`, `1883` | The broker address. |
-| `--namespace <name>` | random `t4-xxxxxxxx` | The MQTT namespace, so a stale Node on a shared broker cannot interfere. |
+| `--transport zenoh\|mqtt` | `zenoh` | The transport of every process. |
+| `--broker-host`, `--broker-port` | `127.0.0.1`, `7447` (`1883` for MQTT) | The address of the Zenoh router or MQTT broker. |
+| `--namespace <name>` | random `t4-xxxxxxxx` | The namespace, so a stale Node on a shared broker cannot interfere. |
 | `--extra-timelines <n>` | `0` | Add `n` Timelines to the Node A manifests. They share the Runtime instance, and they let you check that a Node with many Timelines stays responsive. |
 | `--print-env` | off | Print `export` lines for the shell instead of a summary. |
 

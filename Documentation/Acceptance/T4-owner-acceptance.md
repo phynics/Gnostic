@@ -67,7 +67,8 @@ already provides.
 | Swift 6.4.0 toolchain | In the container image `swift:6.4.0-noble` | Install Swift 6.4.0 from swift.org. `Package.swift` declares `swift-tools-version: 6.4` and macOS 26. Not run on current code. |
 | Container runtime | `podman` or `docker`, for `container-shell.sh` | Not needed |
 | Node.js 22 | In the container (22.18.0) | `brew install node@22`. Not run on current code. |
-| Mosquitto broker and `mosquitto_pub` | In the container | `brew install mosquitto`. Not run on current code. |
+| Zenoh C library and `zenohd` 1.10.0 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.0` before you build. Not run on current code. |
+| Mosquitto broker, only for an MQTT run | In the container | `brew install mosquitto`. Not run on current code. |
 | Git | From your distribution | Xcode command line tools |
 
 Run `swift --version` and confirm that it prints `Swift version 6.4`. In the
@@ -174,19 +175,21 @@ metadata for a worktree, so run `git rev-parse HEAD` on the host.
    ```
 
 4. Render the manifests and load the helpers. If another process already listens
-   on port 1883 (a macOS host, for example; the Linux container has its own
-   network), add `--broker-port 1884`:
+   on port 7447 (a macOS host, for example; the Linux container has its own
+   network), add `--broker-port 7448`. To run the acceptance on MQTT, add
+   `--transport mqtt`; the usual port is then 1883:
 
    ```sh
    eval "$(node "$T4_FIXTURES/render.mjs" --work "$T4_WORK" --repo "$REPO" --print-env)"
    . "$T4_FIXTURES/t4.sh"
    ```
 
-   `render.mjs` generates fresh UUIDs and an MQTT namespace such as `t4-4843e2a0`,
+   `render.mjs` generates fresh UUIDs and a namespace such as `t4-4843e2a0`,
    so the run cannot meet a stale Node on a shared broker. It writes the files
    described in [Manifests and startup order](#manifests-and-startup-order) and
    exports `T4_NODE_A_ID`, `T4_NODE_B_ID`, `T4_RUNTIME_ID`, `T4_WORKSPACE_ID`,
-   `T4_NAMESPACE`, and the broker address.
+   `T4_NAMESPACE`, the transport, and the broker address. In this runbook, "broker"
+   means the Zenoh router, or Mosquitto in an MQTT run.
 
 5. Check both manifests before you start anything:
 
@@ -260,7 +263,7 @@ t4_node_start a "$T4_WORK/node-a.json" "$T4_WORK/state-a"
 Expected output:
 
 ```text
-broker online at 127.0.0.1:1883 (pid <pid>)
+zenoh broker online at 127.0.0.1:7447 (pid <pid>)
 node b online (pid <pid>)
 node a online (pid <pid>)
 ```
@@ -313,7 +316,7 @@ mechanisms exist, and only one fits this journey.
 `T4_SESSION_TIMELINE_ID`, and `$T4_ATTACH_CMD` expands to:
 
 ```sh
-gnostic-workspace-attach --host 127.0.0.1 --port 1883 --namespace <T4_NAMESPACE> --workspace <T4_WORKSPACE_ID> --timeline "$T4_SESSION_TIMELINE_ID"
+gnostic-workspace-attach --transport zenoh --host 127.0.0.1 --port 7447 --namespace <T4_NAMESPACE> --workspace <T4_WORKSPACE_ID> --timeline "$T4_SESSION_TIMELINE_ID"
 ```
 
 To attach by hand, run that command with a Timeline ID. Expected output:
@@ -859,7 +862,7 @@ Turn, and that Gnostic never runs an admitted Turn twice.
 
    ```text
    broker stopped
-   broker online at 127.0.0.1:1883 (pid <pid>)
+   zenoh broker online at 127.0.0.1:7447 (pid <pid>)
    client exit: 1
    [+  5s] initialize: protocolVersion=2
    [+  5s] session/resume: sessionId=<session-id> timeline=<timeline-id>
@@ -867,7 +870,7 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] update user_message: "broker turn [fixture:wait]"
    [+  5s] update state_update: state=running
    [+  5s] update state_update: state=idle stopReason=error
-   Error: The MQTT broker connection was lost.
+   Error: The Zenoh router connection was lost.
    [+  5s] session/prompt 1: FAILED code= message="ACP connection closed"
    [+  5s] summary: permissionRequests=0 failed=true elapsedSeconds=5
    prompts.log lines before and after: <n> / <n+1>
@@ -995,11 +998,11 @@ The live client received all 2,463 bytes, in five chunks, and the journal holds 
 same 2,463 bytes in two records. A Runtime message longer than the wire limit is
 split on the live path and kept whole in the journal. Nothing is cut.
 
-Then send a prompt over the 1,400-byte limit:
+Then send a prompt over the 65,536-byte limit:
 
 ```sh
 t4_client --resume "$T4_WORK/session.json" \
-	--prompt "$(node -e 'process.stdout.write("q".repeat(3000))')" \
+	--prompt "$(node -e 'process.stdout.write("q".repeat(70000))')" \
 	--client-turn-id big-1 --print-max 40 --timeout-ms 30000 --no-close
 cat "$T4_WORK/fixture/prompts.log"
 ```
@@ -1007,8 +1010,8 @@ cat "$T4_WORK/fixture/prompts.log"
 Expected output:
 
 ```text
-session/prompt 1: "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…(3000 chars)" clientTurnID=big-1
-update user_message: "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…(3000 chars)"
+session/prompt 1: "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…(70000 chars)" clientTurnID=big-1
+update user_message: "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq…(70000 chars)"
 update state_update: state=running
 update state_update: state=idle stopReason=error
 session/prompt 1: FAILED code=-32602 message="The prompt exceeds the maximum size the …(80 chars)" data={"gnosticCode":"promptTooLarge"}
@@ -1027,7 +1030,7 @@ What the drill shows:
 
 | Content | Limit | Behavior |
 | --- | --- | --- |
-| A prompt | 1,400 bytes | Gnostic rejects a larger prompt with `promptTooLarge` (-32602) before it admits or sends the Turn. It does not truncate. |
+| A prompt | 65,536 bytes | Gnostic rejects a larger prompt with `promptTooLarge` (-32602) before it admits or sends the Turn. It does not truncate. |
 | A Workspace tool result | 1,200 bytes | The `filesystem` Workspace cuts its output and ends it with `[truncated: showing the first 1070 of 6200 bytes]`. The model sees the marker. |
 | A Runtime update | About 800 bytes of text per live update | Node A journals the whole update (2,455 bytes here). The live stream splits the text into several updates of about 800 bytes each, and the client receives all of it. See finding 3. |
 
@@ -1134,8 +1137,8 @@ Paste these into #552 under T4:
 - Whether Node A stayed responsive with more live sessions than cores (Drill 1
   step 4).
 - The output of each drill, and which findings you reproduced.
-- Axoloty and MQTT versions from `Package.resolved`, and the MQTT `coaty/3`
-  profile the Nodes used.
+- The transport, and the versions of Axoloty and of the Zenoh router (`zenohd
+  --version`) or MQTT broker.
 - The Runtime: fixture, reference with a scripted model, or reference with a live
   provider and the model name.
 

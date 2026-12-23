@@ -88,7 +88,7 @@ state() { ps -o stat= -p "$1" 2> /dev/null | cut -c1; }
 
 # t4env <dir>: a private work directory and the variables t4.sh reads.
 t4env() {
-	export T4_WORK="$work/$1" T4_BIN="$work/t4bin" T4_BROKER_HOST=127.0.0.1 T4_BROKER_PORT=1 T4_NAMESPACE=selftest T4_WORKSPACE_ID=none T4_WAIT_SECONDS=2
+	export T4_WORK="$work/$1" T4_BIN="$work/t4bin" T4_TRANSPORT=${T4_TEST_TRANSPORT:-zenoh} T4_BROKER_HOST=127.0.0.1 T4_BROKER_PORT=1 T4_NAMESPACE=selftest T4_WORKSPACE_ID=none T4_WAIT_SECONDS=2
 	mkdir -p "$T4_WORK/pids" "$T4_WORK/fixture"
 }
 
@@ -194,28 +194,35 @@ check "a recorded process keeps its identity in another time zone or locale" tes
 ) && ok=0 || ok=1
 check "a recorded process keeps its identity in a terminal of another width" test "$ok" = 0
 
-# The broker guard.
-(
-	t4env broker
-	mkdir -p "$work/fakebin"
-	printf '#!/bin/sh\necho launched >> "$T4_WORK/broker-launches"\nexec sleep 60\n' > "$work/fakebin/mosquitto"
-	printf '#!/bin/sh\nexit 0\n' > "$work/fakebin/mosquitto_pub"
-	chmod +x "$work/fakebin/mosquitto" "$work/fakebin/mosquitto_pub"
-	PATH="$work/fakebin:$PATH"
-	. "$t4sh"
-	printf '#!/bin/sh\nsleep 60\n' > "$work/mosquitto-live"; chmod +x "$work/mosquitto-live"
-	"$work/mosquitto-live" & live=$!
-	echo "$live" > "$T4_WORK/pids/broker"; _t4_record broker "$live"
-	t4_broker_start > "$work/broker.out" 2>&1
-	refused=$?
-	kill "$live" 2> /dev/null
-	[ "$refused" = 1 ] && grep -q "broker is already running (pid $live)" "$work/broker.out" \
-		&& [ "$(cat "$T4_WORK/pids/broker")" = "$live" ] && [ ! -e "$T4_WORK/broker-launches" ] || exit 1
-	rm -f "$T4_WORK/pids/broker" "$T4_WORK/pids/broker.id"
-	t4_broker_start > "$work/broker.out" 2>&1 && [ -e "$T4_WORK/broker-launches" ] || exit 1
-	t4_broker_stop > /dev/null 2>&1
-) && ok=0 || ok=1
-check "t4_broker_start refuses while the recorded broker is alive, and starts when it is gone" test "$ok" = 0
+# The broker guard, for the Zenoh router and for Mosquitto.
+mkdir -p "$work/fakebin"
+for program in zenohd mosquitto; do
+	printf '#!/bin/sh\necho %s >> "$T4_WORK/broker-launches"\nexec sleep 60\n' "$program" > "$work/fakebin/$program"
+	chmod +x "$work/fakebin/$program"
+done
+printf '#!/bin/sh\nsleep 60\n' > "$work/broker-live"; chmod +x "$work/broker-live"
+for transport in zenoh mqtt; do
+	(
+		T4_TEST_TRANSPORT=$transport
+		t4env "broker-$transport"
+		PATH="$work/fakebin:$PATH"
+		. "$t4sh"
+		_t4_port_open() { [ -e "$T4_WORK/broker-launches" ]; }
+		"$work/broker-live" & live=$!
+		echo "$live" > "$T4_WORK/pids/broker"; _t4_record broker "$live"
+		t4_broker_start > "$work/broker.out" 2>&1
+		refused=$?
+		kill "$live" 2> /dev/null
+		[ "$refused" = 1 ] && grep -q "broker is already running (pid $live)" "$work/broker.out" \
+			&& [ "$(cat "$T4_WORK/pids/broker")" = "$live" ] && [ ! -e "$T4_WORK/broker-launches" ] || exit 1
+		rm -f "$T4_WORK/pids/broker" "$T4_WORK/pids/broker.id"
+		t4_broker_start > "$work/broker.out" 2>&1 || exit 1
+		t4_broker_stop > /dev/null 2>&1
+		case $transport in zenoh) expected=zenohd ;; *) expected=mosquitto ;; esac
+		[ "$(cat "$T4_WORK/broker-launches")" = "$expected" ]
+	) && ok=0 || ok=1
+	check "t4_broker_start ($transport) refuses while the recorded broker is alive, and starts when it is gone" test "$ok" = 0
+done
 
 # t4_kill_during_call and t4_wait_prompts are bounded and never strand a frozen Node.
 (
