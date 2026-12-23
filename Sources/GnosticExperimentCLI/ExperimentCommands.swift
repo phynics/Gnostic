@@ -14,7 +14,7 @@ enum ExperimentCommandError: Error, Equatable, CustomStringConvertible {
         case let .unknownScenario(module, scenario, known):
             "no runnable scenario '\(scenario)' for module '\(module)'. Known scenarios: \(known.isEmpty ? "none" : known.joined(separator: ", "))."
         case let .regimeRequired(scenario):
-            "scenario '\(scenario)' needs --regime naming the Ascendant whose provider and models it uses."
+            "scenario '\(scenario)' needs --regime naming the Runtime instance whose provider and models it uses."
         case let .invalidArguments(reason):
             reason
         }
@@ -49,8 +49,12 @@ struct ExperimentCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Stage to run: pilot (Stage 2) or matrix (Stage 3).")
         var stage: String
 
-        @Option(name: .long, help: "UUID of the Ascendant whose provider, models, and key are used.")
-        var ascendant: String
+        @Option(name: .long, help: "UUID of the Runtime instance whose provider, models, and key are used. Required.")
+        var runtimeInstance: String?
+
+        /// The name of `--runtime-instance` before 0.5.0.
+        @Option(name: .long, help: .hidden)
+        var ascendant: String?
 
         @Option(name: .customLong("config"), help: "Manifest path retained for scenario planning.")
         var configPath: String?
@@ -93,6 +97,14 @@ struct ExperimentCommand: AsyncParsableCommand {
 
         @Flag(name: .long, help: "Allow a run outside the pinned image (recorded as unpinned).")
         var allowUnpinnedHost = false
+
+        func validate() throws {
+            switch (runtimeInstance, ascendant) {
+            case (nil, nil): throw ValidationError("Missing expected argument '--runtime-instance <runtime-instance>'")
+            case (.some, .some): throw ValidationError("Use --runtime-instance only. --ascendant is its old name.")
+            default: break
+            }
+        }
 
         func run() async throws {
             throw RLMScenarioError.configuration(

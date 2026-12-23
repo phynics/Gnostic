@@ -60,18 +60,51 @@ struct RuntimeInstanceCommandTests {
     func inspectCommand(_ names: Names) throws {
         let id = UUID().uuidString
         let parsed = try GnosticCLI.parseAsRoot(["inspect", names.command, id, "--provider", "node", "--host", "broker", "--format", "json"])
-        let command = try #require(parsed as? InspectCommand.RuntimeInstance ?? (parsed as? InspectCommand.AscendantAlias)?.command)
-        #expect(command.uuid == id)
-        #expect(command.provider == "node")
-        #expect(command.connection.host == "broker")
-        #expect(try command.formatOptions.resolved() == .json)
+        let inspection = try #require(
+            (parsed as? InspectCommand.RuntimeInstance)?.inspection ?? (parsed as? InspectCommand.AscendantAlias)?.inspection
+        )
+        #expect(inspection.uuid == id)
+        #expect(inspection.provider == "node")
+        #expect(inspection.connection.host == "broker")
+        #expect(try inspection.formatOptions.resolved() == .json)
         #expect(InspectCommand.List.canonicalType(for: names.command) == GnosticObjectType.runtimeInstance)
+    }
+
+    @Test("a dry run leaves the manifest unchanged", arguments: names)
+    func dryRun(_ names: Names) async throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
+        try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
+        let before = try Data(contentsOf: store.path())
+        try await run(["config", names.command, "add", "Atlas", "--dry-run"], store)
+        #expect(try Data(contentsOf: store.path()) == before)
+    }
+
+    @Test("help and errors show the usage of the command that was given", arguments: names)
+    func usage(_ names: Names) throws {
+        for path in [["inspect", names.command], ["config", names.command, "add"]] {
+            for flag in ["--help", "--bogus"] {
+                do {
+                    // `--help` parses to a command that throws the help text when it runs.
+                    var parsed = try GnosticCLI.parseAsRoot(path + [UUID().uuidString, flag])
+                    try #require(flag == "--help" && !(parsed is any AsyncParsableCommand), "\(path) \(flag) was accepted.")
+                    try parsed.run()
+                    Issue.record("\(path) \(flag) printed no help.")
+                } catch {
+                    let message = GnosticCLI.fullMessage(for: error, columns: 400)
+                    #expect(message.contains("gnostic \(path.joined(separator: " ")) "), "\(message)")
+                }
+            }
+        }
     }
 
     @Test("two options that disagree about the operator are refused", arguments: [
         ["--runtime-instance", "A", "--operating-ascendant", "B"],
         ["--runtime-instance", "A", "--clear-operating-ascendant"],
         ["--operating-ascendant", "A", "--clear-runtime-instance"],
+        ["--runtime-instance", "A", "--clear-runtime-instance"],
+        ["--operating-ascendant", "A", "--clear-operating-ascendant"],
     ])
     func conflictingOptions(_ options: [String]) async throws {
         let folder = try TemporaryFolder()
@@ -79,6 +112,51 @@ struct RuntimeInstanceCommandTests {
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         await #expect(throws: ValidationError.self) {
             try await run(["config", "timeline", "update", UUID().uuidString] + options, store)
+        }
+    }
+
+    @Test("command output, validation and doctor name Runtime instances")
+    func outputNames() throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
+        var output = ""
+        try ConfigCommandLogic.initialize(store: store) { output += $0 + "\n" }
+        try ConfigCommandLogic.addAscendant(name: "Atlas", description: "", store: store) { output += $0 + "\n" }
+        try ConfigCommandLogic.show(store: store) { output += $0 + "\n" }
+        var manifest = try store.loadManifest()
+        let first = manifest.ascendants[0]
+        let id = first.id.uuidString.lowercased()
+        #expect(output.contains("\nruntime-instance: \(id)\n"))
+        #expect(output.contains("Added runtime-instance: "))
+        #expect(output.contains("\nruntime-instance \(id) = "))
+        #expect(!output.lowercased().contains("ascendant"))
+
+        let findings = DoctorLogic.run(store: store).findings
+        #expect(findings.contains { $0.path?.hasPrefix("runtimeInstances[\(id)].backend") == true })
+        #expect(!findings.contains { "\($0)".lowercased().contains("ascendant") })
+
+        let timeline = try #require(manifest.timelines.firstIndex { $0.id == first.defaultTimelineID })
+        manifest.timelines[timeline].operatingAscendantID = nil
+        try JSONEncoder().encode(manifest).write(to: store.path())
+        let issue = try #require(ConfigConsoleLogic.validationReport(store: store).issues.first)
+        #expect(issue.path == "runtimeInstances[\(id)].defaultTimelineID")
+        #expect(!"\(issue)".lowercased().contains("ascendant"))
+    }
+
+    @Test("Node failure codes and messages name Runtime instances")
+    func nodeFailureCodes() {
+        let id = UUID()
+        let codes: [(NodeRuntimeError, String)] = [
+            (.unsupportedAscendantKind("other"), "unsupportedRuntimeInstanceKind"),
+            (.noOperatingAscendant(id), "noOperatingRuntimeInstance"),
+            (.unknownAscendant(id), "unknownRuntimeInstance"),
+            (.noConfiguredAscendant, "noConfiguredRuntimeInstance"),
+            (.ambiguousAscendant, "ambiguousRuntimeInstance"),
+        ]
+        for (error, code) in codes {
+            #expect(error.reasonCode == code)
+            #expect(!(error.publicMessage + (error.errorDescription ?? "")).contains("Ascendant"))
         }
     }
 

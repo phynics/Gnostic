@@ -538,7 +538,7 @@ supported Runtime, run through the container so each run records the pinned
 image:
 
 ```sh
-make scenario-live CONFIG=path/to/manifest.json ARGS="--stage pilot --ascendant <uuid>"
+make scenario-live CONFIG=path/to/manifest.json ARGS="--stage pilot --runtime-instance <uuid>"
 ```
 
 Validate the handoff without spending first. This synthesises a throwaway

@@ -152,13 +152,8 @@ struct InspectCommand: AsyncParsableCommand {
         }
     }
 
-    /// `gnostic inspect runtime-instance <uuid>` — payload-free live Runtime instance diagnostics.
-    struct RuntimeInstance: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "runtime-instance",
-            abstract: "Show live, payload-free diagnostics for one Runtime instance."
-        )
-
+    /// The arguments and the action of `inspect runtime-instance`, which its old name shares.
+    struct RuntimeInstanceInspection: ParsableArguments {
         @OptionGroup var connection: ConnectionOptions
 
         @Argument(help: "The Runtime instance UUID to inspect.")
@@ -170,7 +165,7 @@ struct InspectCommand: AsyncParsableCommand {
         @OptionGroup var formatOptions: OutputFormatOptions
 
         @MainActor
-        func run() async throws {
+        func printDiagnostics() async throws {
             let format = try formatOptions.resolved()
             guard let id = UUID(uuidString: uuid) else {
                 throw InspectError.malformedUUID(uuid)
@@ -186,6 +181,21 @@ struct InspectCommand: AsyncParsableCommand {
         }
     }
 
+    /// `gnostic inspect runtime-instance <uuid>` — payload-free live Runtime instance diagnostics.
+    struct RuntimeInstance: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "runtime-instance",
+            abstract: "Show live, payload-free diagnostics for one Runtime instance."
+        )
+
+        @OptionGroup var inspection: RuntimeInstanceInspection
+
+        @MainActor
+        func run() async throws {
+            try await inspection.printDiagnostics()
+        }
+    }
+
     /// The name of `inspect runtime-instance` before 0.5.0. It works, but help does not show it.
     struct AscendantAlias: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
@@ -194,11 +204,11 @@ struct InspectCommand: AsyncParsableCommand {
             shouldDisplay: false
         )
 
-        @OptionGroup var command: RuntimeInstance
+        @OptionGroup var inspection: RuntimeInstanceInspection
 
         @MainActor
         func run() async throws {
-            try await command.run()
+            try await inspection.printDiagnostics()
         }
     }
 

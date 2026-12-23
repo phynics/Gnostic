@@ -38,4 +38,20 @@ struct ACPQuarantinedTimelineTests {
         #expect(error.message == RemoteTurnClientError.timelineQuarantined.errorDescription)
         #expect(!error.message.contains("/"), "The error message names a path.")
     }
+
+    @Test("a Timeline call and a Turn report a missing Runtime instance with the same codes")
+    @MainActor
+    func runtimeInstanceErrorCodes() throws {
+        let id = UUID()
+        let errors: [(any Error, String)] = [
+            (GnosticTimelineClientError.runtimeInstanceUnavailable(id), "runtimeUnavailable"),
+            (GnosticTurnClientError.runtimeInstanceUnavailable(id), "runtimeUnavailable"),
+            (GnosticTimelineClientError.runtimeInstanceAmbiguous(id), "ambiguousRuntime"),
+        ]
+        for (error, code) in errors {
+            let mapped = try #require(RemoteTurnClient.remoteError(error) as? RemoteTurnClientError)
+            #expect(mapped.gnosticCode == code)
+            #expect(mapped.errorDescription?.contains("Ascendant") == false)
+        }
+    }
 }

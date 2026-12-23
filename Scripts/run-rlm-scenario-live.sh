@@ -4,7 +4,7 @@
 # live run records the image ID it executed against (#354 manifest §7).
 #
 #   make scenario-live CONFIG=~/.config/gnostic/manifest.json \
-#       ARGS="--stage pilot --ascendant <uuid> --input-price 3 --output-price 15 --prices-date 2026-09-25"
+#       ARGS="--stage pilot --runtime-instance <uuid> --input-price 3 --output-price 15 --prices-date 2026-09-25"
 #
 # Without --confirm-spend in ARGS the command only prints the plan.
 
@@ -15,7 +15,7 @@ cd "$repo_root"
 image=${IMAGE:-gnostic-dev:$("$repo_root/.devcontainer/image-fingerprint.sh" "$repo_root")}
 
 if [[ -z "${CONFIG:-}" || ! -f "${CONFIG}" ]]; then
-    echo "CONFIG=<path to the node manifest holding the Ascendant's provider and key> is required" >&2
+    echo "CONFIG=<path to the node manifest holding the Runtime instance's provider and key> is required" >&2
     exit 2
 fi
 if [[ -z "${CONTAINER_RUNTIME:-}" ]]; then

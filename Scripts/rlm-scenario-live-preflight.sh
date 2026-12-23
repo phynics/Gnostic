@@ -2,7 +2,7 @@
 
 # Validates the #354 live-stage handoff without contacting a provider.
 #
-# The live stages need a configured Positronic Ascendant and spend money. Run
+# The live stages need a configured Runtime instance and spend money. Run
 # this first: it synthesises a throwaway Ollama-backed manifest, runs the
 # scenario's dry-run path inside the pinned image, and fails unless the run
 # reaches the dry-run stop. Ollama is used because it needs no API key; the
@@ -16,9 +16,9 @@ set -euo pipefail
 repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
 
-# One fixed, version-4 Ascendant identity so the generated manifest is valid
+# One fixed, version-4 Runtime instance identity so the generated manifest is valid
 # and the dry run always resolves the same resources.
-ascendant=a21d0000-0000-4000-8000-000000000002
+runtime_instance=a21d0000-0000-4000-8000-000000000002
 stage=${STAGE:-pilot}
 if [[ "$stage" != "pilot" && "$stage" != "matrix" ]]; then
     echo "STAGE must be pilot or matrix, got: $stage" >&2
@@ -58,7 +58,7 @@ cat > "$scratch/manifest.json" <<'JSON'
 }
 JSON
 
-args="--stage ${stage} --ascendant ${ascendant}"
+args="--stage ${stage} --runtime-instance ${runtime_instance}"
 
 if ! CONFIG="$scratch/manifest.json" ARGS="$args" \
         bash "$repo_root/Scripts/run-rlm-scenario-live.sh" >"$log" 2>&1; then

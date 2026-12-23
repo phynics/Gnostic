@@ -169,10 +169,7 @@ function validateTerminology(root, failures) {
       const prose = line
         .replace(/\[ADR \d{4}[^\]]*\]\((?:[.\w-]+\/)*ADRs\/\d{4}-[^)]+\)/g, " ")
         .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1");
-      const guidance = /\bmake scenario-live(?=$|[\s`])/.test(prose)
-        ? prose.replace(/(^|[\s"'])--ascendant(?=$|[\s="'])/g, "$1")
-        : prose;
-      for (const [term] of guidance.matchAll(DEPRECATED_TERMS)) {
+      for (const [term] of prose.matchAll(DEPRECATED_TERMS)) {
         failures.push(`${file}:${index + 1}: deprecated Gnostic term '${term}'; see CONTEXT.md#deprecated-terms`);
       }
     }
@@ -766,14 +763,9 @@ async function selfTest() {
       },
     };
     assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
-    writeFileSync(join(root, "README.md"), [
-      readText(root, "README.md"),
-      'make scenario-live ARGS="--stage pilot --ascendant <runtime-uuid>"',
-    ].join("\n"));
-    assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
     await expectFailure(root, options, () => {
       writeFileSync(join(root, "README.md"), `${readText(root, "README.md")}\nChoose an Ascendant.\n`);
-    }, "README.md:10: deprecated Gnostic term 'Ascendant'");
+    }, "README.md:9: deprecated Gnostic term 'Ascendant'");
     writeFixture(root);
     await expectFailure(root, options, () => {
       writeFileSync(join(root, "Documentation/Extending/acp-runtime.md"), "# Runtime integration\n\n`gnostic config ascendant add`\n");

@@ -5,7 +5,7 @@ import GnosticCore
 
 /// One validation problem with a manifest path and a remediation hint.
 public struct ValidationIssue: Codable, Sendable, Equatable {
-    /// The manifest path the problem belongs to, for example `ascendants[<id>].backend`.
+    /// The manifest path the problem belongs to, for example `runtimeInstances[<id>].backend`.
     public let path: String
     /// The stable machine-readable reason label.
     public let reasonCode: String
