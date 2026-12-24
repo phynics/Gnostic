@@ -2,8 +2,7 @@
 // Renders the T4 acceptance manifests and fixture files into a work directory.
 //
 // Usage:
-//   node render.mjs --work <dir> --repo <repository root> [--runtime fixture|reference]
-//                   [--pk-runtime <path to gnostic-pk-runtime>] [--node <node executable>]
+//   node render.mjs --work <dir> --repo <repository root> [--node <node executable>]
 //                   [--transport zenoh|mqtt] [--broker-host 127.0.0.1] [--broker-port <port>]
 //                   [--namespace <name>]
 //                   [--extra-timelines <n>] [--print-env]
@@ -29,8 +28,6 @@ const { values } = parseArgs({
   options: {
     work: { type: "string" },
     repo: { type: "string" },
-    runtime: { type: "string", default: "fixture" },
-    "pk-runtime": { type: "string" },
     node: { type: "string", default: "node" },
     transport: { type: "string", default: "zenoh" },
     "broker-host": { type: "string", default: "127.0.0.1" },
@@ -41,8 +38,6 @@ const { values } = parseArgs({
   },
 });
 if (!values.work || !values.repo) fail("--work and --repo are required.");
-if (!["fixture", "reference"].includes(values.runtime)) fail("--runtime must be fixture or reference.");
-if (values.runtime === "reference" && !values["pk-runtime"]) fail("--runtime reference needs --pk-runtime.");
 if (!["zenoh", "mqtt"].includes(values.transport)) fail("--transport must be zenoh or mqtt.");
 values["broker-port"] ??= values.transport === "zenoh" ? "7447" : "1883";
 const work = resolve(values.work);
@@ -67,7 +62,7 @@ await writeFile(idsPath, `${JSON.stringify(ids, null, 2)}\n`);
 const dirs = {
   workspaceRoot: join(work, "workspace-root"),
   stateA: join(work, "state-a"), stateB: join(work, "state-b"),
-  clientState: join(work, "client-state"), fixture: join(work, "fixture"), pk: join(work, "pk-state"),
+  clientState: join(work, "client-state"), fixture: join(work, "fixture"),
 };
 for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
 
@@ -93,7 +88,7 @@ const fixtureEnv = (extra = {}) => ({
 });
 
 // Each variant changes only the Runtime's environment.
-const variants = values.runtime === "reference" ? { "": {} } : {
+const variants = {
   "": {},
   "permission-approve": { GNOSTIC_ACP_FIXTURE_PERMISSION: "1", GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME: "selected:allow-once" },
   "permission-deny": { GNOSTIC_ACP_FIXTURE_PERMISSION: "1", GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME: "selected:reject-once" },
@@ -103,15 +98,10 @@ const variants = values.runtime === "reference" ? { "": {} } : {
 
 const template = JSON.parse(await readFile(join(here, "manifests", "node-a.template.json"), "utf8"));
 for (const [variant, extra] of Object.entries(variants)) {
-  const runtime = values.runtime === "reference"
-    ? {
-        RUNTIME_COMMAND: resolve(values["pk-runtime"]), RUNTIME_ARGS: [],
-        RUNTIME_ENV: { GNOSTIC_PK_SCRIPTED: "1", GNOSTIC_PK_STATE_DIR: dirs.pk, GNOSTIC_PK_FIXTURE_TOOL_NAME: `workspace_${ids.WORKSPACE_ID.replaceAll("-", "")}__read_file` },
-      }
-    : {
-        RUNTIME_COMMAND: values.node, RUNTIME_ARGS: [join(repo, "Tests/Fixtures/ACPAgent/agent.mjs")],
-        RUNTIME_ENV: fixtureEnv(extra),
-      };
+  const runtime = {
+    RUNTIME_COMMAND: values.node, RUNTIME_ARGS: [join(repo, "Tests/Fixtures/ACPAgent/agent.mjs")],
+    RUNTIME_ENV: fixtureEnv(extra),
+  };
   const manifest = fill(template, {
     TRANSPORT: values.transport, BROKER_HOST: values["broker-host"], BROKER_PORT: Number(values["broker-port"]),
     NAMESPACE: ids.namespace, ...ids, ...runtime,

@@ -30,15 +30,8 @@ ADR 0021). Gnostic has no separate in-process Runtime kind.
 ## ACP Runtime
 
 An ACP Runtime is a harness process that Gnostic controls through ACP v2
-JSON-RPC over stdio. A Runtime process may be external or built in this
-repository. Both use the same process boundary (ADR 0021).
-
-## Reference Runtime
-
-The reference Runtime is the standalone PositronicKit 7 implementation shipped
-with Gnostic. It is an ACP Runtime process supervised by a Gnostic Node. It
-does not join Axoloty or connect to MQTT, and PositronicKit types stay private
-to its executable (ADR 0021).
+JSON-RPC over stdio. This repository contains no Runtime. Its test fixtures use
+the same process boundary (ADR 0021).
 
 ## Runtime instance
 
@@ -392,13 +385,13 @@ their original vocabulary.
 
 | Deprecated term | Use instead | Why (decision) |
 | --- | --- | --- |
-| Positronic Backend | Standalone reference Runtime | The v0.5 host uses ACP processes and keeps PositronicKit in the separate reference Runtime executable (ADR 0021). |
+| Positronic Backend, reference Runtime | ACP Runtime | The in-process backend is removed in v0.5 (#611), and so is the standalone `gnostic-pk-runtime` (#883). |
 | Backend kind `positronic`, backend kind `letta` | ACP Runtime instance | The in-process kinds are removed in v0.5 (#611). |
 | Backend transcript (as Timeline history) | Timeline record | History that crossed the boundary is Gnostic-owned; model context stays backend-owned (ADR 0017). |
 | Timeline runtime repository (`FileTimelineRuntimeRepository`) | Timeline record | Superseded with ADR 0015 once the in-process backend is removed. |
 | Backend envelope model keys (`provider`, `endpoint`, `model`, `utilityModel`, `fastModel`, `apiKey`) | Session configuration options of the Runtime instance | Model choice belongs to the Runtime and is set through ACP session config options. |
 | `extensions` (Positronic extension selection) | An outer consumer or a separate ACP Runtime | Research code is not required by the host (ADR 0021). |
-| Positronic contribution (`PositronicContribution`) | ACP Runtime process | The reference Runtime uses the ACP v2 stdio boundary (#609, ADR 0021). |
+| Positronic contribution (`PositronicContribution`) | ACP Runtime process | Every Runtime uses the ACP v2 stdio boundary (ADR 0021). |
 | Backend hook, as a carrier for Modules in the host | Outer consumer or separate ACP Runtime | Research code has no mandatory host integration (ADR 0021). |
 | Narrative | Atlas | Superseded earlier (ADR 0004). |
 | Ascendant | Timeline and Runtime instance | No Agent-like primitive remains (ADR 0020, ADR 0021). Code, wire, and manifest drop it with #629. |
@@ -412,6 +405,6 @@ their original vocabulary.
 | `session/load`, "loaded" span | `session/resume` with `replayFrom`, "resumed" span | ACP v2 is the protocol baseline (ADR 0019). |
 | Agent (Gnostic-owned), Agent definition | Timeline and Runtime instance | A harness carries its own identity and instructions (ADR 0020, ADR 0021). |
 | Native Runtime, special-Node Runtime | ACP Runtime process | Every Runtime uses ACP v2 over stdio; no separate in-process Runtime kind exists (ADR 0021). |
-| Gnostic harness agent | Standalone reference Runtime | The reference Runtime is a separate ACP process, not a Gnostic Agent or special Node (ADR 0021). |
+| Gnostic harness agent | ACP Runtime | A Runtime is a separate ACP process, not a Gnostic Agent or special Node (ADR 0021). |
 | Gnostic interoperability capability as an advertised list, `GnosticCapability`, `InteroperabilityCapability`, `missingCapability`, backend optional capability | The Runtime instance's ACP `initialize` capabilities, as discovery data | The Node advertises no capability list and Gnostic defines no capability names (ADR 0020; removed in #723). A missing Runtime instance is `runtimeInstanceUnavailable`; see Capability. |
 | `ACPProfile`, `gnostic acp profiles` | Runtime instances and their Timelines (compatibility CLI helper remains until replaced) | ADR 0020, O7. |

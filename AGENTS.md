@@ -219,12 +219,10 @@ Do not use XCTest. Use ErrorKit-compatible structured errors at public
 boundaries.
 
 Keep Axoloty free of Gnostic, Workspace, filesystem, and tool types. Axoloty
-provides discovery and routing between Gnostic Nodes. Every Runtime, including
-the in-repository PositronicKit reference Runtime, uses ACP v2 over stdio.
-Only the standalone reference Runtime executable may depend on or import
-PositronicKit. No host target, test target, or Runtime supervisor target may
-depend on it. Keep Gnostic-owned contracts free of PositronicKit values. Do not
-add Gnostic-specific APIs to PositronicKit. Build an experiment that needs a
+provides discovery and routing between Gnostic Nodes. Every Runtime is a
+separate process that uses ACP v2 over stdio. This repository contains no
+Runtime and has no PositronicKit dependency (#883). Keep Gnostic-owned contracts
+free of the types of any Runtime implementation. Build an experiment that needs a
 model loop as an independent ACP Runtime process. Build other experiments as
 Gnostic consumers that work with every Runtime (ADR 0021).
 

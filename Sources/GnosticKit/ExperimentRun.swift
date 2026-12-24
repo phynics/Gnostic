@@ -9,7 +9,7 @@ import Foundation
 /// manifest envelope already encodes it; a named regime profile is deferred
 /// until a run compares regimes.
 public struct ExperimentRegime: Codable, Sendable, Equatable {
-    /// The Ascendant backend kind, for example `positronic`.
+    /// The Ascendant backend kind, for example `acp-client`.
     public let backendKind: String
     /// The selected module names.
     public let modules: [String]

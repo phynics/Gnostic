@@ -4,9 +4,8 @@ import Foundation
 
 /// Executes one scenario case under a regime.
 ///
-/// The kit owns the contract; a consumer owns the driver. The Positronic driver
-/// runs through the kit's model seam; a future executor module brings its own
-/// driver. The kit never names a backend.
+/// The kit owns the contract; a consumer owns the driver. The kit never names a
+/// backend.
 public protocol ExperimentScenarioDriver: Sendable {
     /// The scenario's cases.
     var cases: [ExperimentScenarioCase] { get }

@@ -10,6 +10,19 @@ historical rationale. Its owner issue is
 [Epic #602](https://github.com/phynics/Gnostic/issues/602). The release gate is
 [Epic #551](https://github.com/phynics/Gnostic/issues/551).
 
+**Amended by owner decision D59 on #551 (2026-12-24, [#883](https://github.com/phynics/Gnostic/issues/883)).**
+Gnostic contains no Runtime. The standalone PositronicKit 7 reference Runtime
+(`gnostic-pk-runtime`) is removed, and no target depends on PositronicKit, with
+no exception. Every statement below about the reference Runtime is historical.
+The Runtime boundary does not change: a Runtime is a separate process that
+speaks ACP v2 over stdio. The reasons are that PositronicKit gets no feature
+release after 7.0.0
+([PositronicKit#454](https://github.com/phynics/PositronicKit/issues/454)) and
+that an external ACP Runtime can take the place of this one. Rejected
+alternative: move the Runtime to another model library now. That is new code to
+maintain for a part that Gnostic does not need. If Gnostic needs its own Runtime
+later, it is a new decision.
+
 This decision changes no code, wire contract, manifest, or stored format by
 itself. Delivery is tracked by the #602 and #551 child issues named below.
 

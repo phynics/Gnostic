@@ -1,7 +1,7 @@
 ARG GNOSTIC_BASE_IMAGE
 FROM ${GNOSTIC_BASE_IMAGE}
 
-COPY gnostic gnostic-pk-runtime gnostic-workspace-attach /usr/local/bin/
+COPY gnostic gnostic-workspace-attach /usr/local/bin/
 ENV HOME=/var/lib/gnostic \
     GNOSTIC_STATE_HOME=/var/lib/gnostic
 WORKDIR /var/lib/gnostic

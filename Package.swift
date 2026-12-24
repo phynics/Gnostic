@@ -36,7 +36,6 @@ let package = Package(
         .executable(name: "gnostic-workspace-attach", targets: ["GnosticWorkspaceAttach"]),
         .executable(name: "gnostic", targets: ["GnosticCLI"]),
         .executable(name: "gnostic-experiment", targets: ["GnosticExperimentCLI"]),
-        .executable(name: "gnostic-pk-runtime", targets: ["GnosticPositronicRuntime"]),
     ],
     traits: [
         .default(enabledTraits: defaultTraits),
@@ -48,7 +47,6 @@ let package = Package(
             exact: "1.4.0",
             traits: [.defaults, .trait(name: "Zenoh", condition: .when(traits: ["Zenoh"]))]
         ),
-        .package(url: "https://github.com/phynics/PositronicKit.git", exact: "7.0.0-rc.3"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
     ],
@@ -223,11 +221,6 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "GnosticPositronicRuntimeTests",
-            dependencies: ["GnosticACPWire"],
-            path: "Tests/GnosticPositronicRuntimeTests"
-        ),
-        .testTarget(
             name: "GnosticClientTests",
             dependencies: [
                 "GnosticClient",
@@ -273,16 +266,6 @@ let package = Package(
         .executableTarget(
             name: "GnosticACPLiveSmoke",
             dependencies: ["GnosticACPRuntime", "GnosticCore"]
-        ),
-        .executableTarget(
-            name: "GnosticPositronicRuntime",
-            dependencies: [
-                "GnosticACPWire",
-                .product(name: "PositronicKit", package: "PositronicKit"),
-                .product(name: "PKContracts", package: "PositronicKit"),
-                .product(name: "PKOpenAIProvider", package: "PositronicKit"),
-                .product(name: "PKOpenRouterProvider", package: "PositronicKit"),
-            ]
         ),
         .executableTarget(
             name: "GnosticSoakDriver",

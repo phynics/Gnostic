@@ -52,7 +52,6 @@ if [[ "$setup" == integration ]]; then
 
     run_logged "$setup_log" "$timeout_seconds" "$(dirname -- "${BASH_SOURCE[0]}")/ensure-acp-agent-fixture.sh" || exit $?
     run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic || exit $?
-    run_logged "$setup_log" "$timeout_seconds" swift build "${swift_flags[@]}" --product gnostic-pk-runtime || exit $?
 
     bin_dir_status=0
     bin_dir=$(timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" swift build "${swift_flags[@]}" --show-bin-path 2>>"$setup_log") || bin_dir_status=$?
@@ -72,12 +71,6 @@ if [[ "$setup" == integration ]]; then
     export GNOSTIC_CLI_BINARY="$bin"
 
     export GNOSTIC_ACP_BINARY="$bin"
-    runtime_bin_dir=$(timeout --signal=TERM --kill-after=5s "${timeout_seconds}s" swift build "${swift_flags[@]}" --product gnostic-pk-runtime --show-bin-path 2>>"$setup_log") || exit $?
-    export GNOSTIC_PK_RUNTIME_BINARY="$runtime_bin_dir/gnostic-pk-runtime"
-    if [[ ! -x "$GNOSTIC_PK_RUNTIME_BINARY" ]]; then
-        echo "Could not locate gnostic-pk-runtime at $GNOSTIC_PK_RUNTIME_BINARY; diagnostics: $setup_log" >&2
-        exit 1
-    fi
 fi
 
 for ((iteration = 1; iteration <= repeat_count; iteration++)); do
