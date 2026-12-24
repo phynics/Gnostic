@@ -248,7 +248,10 @@ struct ZenohCompatibilityTests {
             // This task outlives the create, so the slot is no longer its own.
             straggler = Task {
                 for await _ in createEnded {}
+                let started = ContinuousClock.now
                 await owner.readvertiseDiscoverableObjectAndWait(late)
+                // It waits for a free slot and does not try again and again.
+                #expect(ContinuousClock.now - started < .milliseconds(500))
             }
         }
         endCreate.finish()

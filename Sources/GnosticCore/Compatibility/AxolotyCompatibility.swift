@@ -560,7 +560,7 @@ public final class CommunicationManager {
     /// finds no frame is lost, and its caller waits for the whole deadline.
     nonisolated static let zenohProjectionCapacity = 32
     /// How many objects of all participants the runtime can track on Zenoh.
-    private let zenohPresenceTableSize: Int
+    private let objectTableSize: Int
     /// Timelines that wait for a free slot, with their newest value.
     private var waitingTimelines: [String: [UInt8]] = [:]
     private var reservedProjections = 0
@@ -645,7 +645,7 @@ public final class CommunicationManager {
                 protocolMaximumTopicBytes: GnosticWirePayload.maximumTopicBytes
             )
         )
-        zenohPresenceTableSize = capacities.protocolMaximumObjects
+        objectTableSize = capacities.protocolMaximumObjects
         let transport = try makeTransport()
         let codec = AxolotyPayloadCodec(profile: transport.wireProfile)
         self.codec = codec
@@ -1092,7 +1092,8 @@ public final class CommunicationManager {
         announcer?.cancel()
         pendingAnnouncements.removeAll()
         announcedPayloads.removeAll()
-        announcedAt.removeAll()
+        unplacedAnnouncements.removeAll()
+        advertisedAt.removeAll()
         pendingPresenceIDs.removeAll()
         leasedAdvertisements.removeAll()
         deferredPresenceIDs.removeAll()
@@ -1306,61 +1307,105 @@ public final class CommunicationManager {
 
     private var pendingAnnouncements: Set<String> = []
     private var announcer: Task<Void, Never>?
-    /// What peers on MQTT know of each object.
-    private var announcedPayloads: [String: [UInt8]] = [:]
-    private var announcedAt: [String: ContinuousClock.Instant] = [:]
-    /// The least time between the last Advertise of an object and its removal.
-    /// Peers read a withdrawal that arrives in the same millisecond as an
-    /// Advertise as the first half of a change. See ``PresenceOrder``.
-    private static let removalDelay: Duration = .milliseconds(50)
+    /// The objects that Axoloty holds for this Node on MQTT, with what peers
+    /// know of them. The value is `nil` if a lost connection makes that unknown.
+    private var announcedPayloads: [String: [UInt8]?] = [:]
+    /// Objects that found no place among those that Axoloty holds.
+    private var unplacedAnnouncements: Set<String> = []
     /// Counts connections, so that a receipt from an earlier one is not recorded.
     private var announcementEpoch = 0
 
     private func sendAnnouncements() async {
         defer { announcer = nil }
         while isRuntimeReady, !Task.isCancelled, let id = pendingAnnouncements.popFirst() {
-            let epoch = announcementEpoch
-            let payload = currentAdvertisements[id]
-            if let payload, announcedPayloads[id] == payload { continue }
-            var receipt: RuntimeReceipt
-            if let payload {
-                receipt = await runtime.publish(.advertise(payload))
-                if receipt == .accepted {
-                    announcedAt[id] = .now
-                    if epoch == announcementEpoch { announcedPayloads[id] = payload }
-                }
-            } else {
-                if let sentAt = announcedAt.removeValue(forKey: id), .now - sentAt < Self.removalDelay {
-                    do { try await Task.sleep(until: sentAt + Self.removalDelay, clock: .continuous) } catch { return }
-                    pendingAnnouncements.insert(id)
-                    continue
-                }
-                receipt = .rejected(.protocol(.duplicate))
-            }
-            // Axoloty refuses a second Advertise of an object that was not withdrawn.
-            if receipt == .rejected(.protocol(.duplicate)) {
-                guard let withdrawal = try? codec.encode(["objectIds": [id]], family: .deadvertise) else { continue }
-                receipt = await runtime.publish(.deadvertise(withdrawal))
-                if receipt == .accepted {
-                    announcedPayloads[id] = nil
-                    if currentAdvertisements[id] != nil { pendingAnnouncements.insert(id) }
-                }
-            }
-            guard receipt != .accepted else { continue }
-            guard case .rejected(let rejection) = receipt else { continue }
-            switch rejection {
-            case .notRunning:
+            guard await sendAnnouncement(of: id) else {
                 // The next connection announces every object.
                 pendingAnnouncements.insert(id)
                 return
-            case .capacityExceeded, .staleTransport:
-                // A full send queue drains soon.
-                pendingAnnouncements.insert(id)
-                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
-            default:
-                ServeLogging.warn("the change of object \(id) was not announced: \(receipt)", component: "transport")
+            }
+            // A removed object leaves its place to one that waits.
+            if currentAdvertisements[id] == nil, let next = unplacedAnnouncements.popFirst() {
+                pendingAnnouncements.insert(next)
             }
         }
+    }
+
+    /// Finishes one object before the next one starts. Otherwise another object
+    /// could take the place of a changed one between its two halves.
+    ///
+    /// - Returns: `false` when the connection ended first.
+    private func sendAnnouncement(of id: String) async -> Bool {
+        var isDuplicate = false
+        while isRuntimeReady, !Task.isCancelled {
+            let desired = currentAdvertisements[id]
+            let held = announcedPayloads[id]
+            // Axoloty refuses a second Advertise of an object that was not withdrawn.
+            let withdraws: Bool
+            switch (desired, held) {
+            case (nil, nil): return true
+            case (nil, _): withdraws = true
+            case (_, nil), (_, .some(nil)): withdraws = isDuplicate
+            case let (desired?, .some(known?)):
+                if desired == known { return true }
+                withdraws = true
+            }
+            let receipt: RuntimeReceipt
+            if withdraws {
+                guard await waitToWithdraw(id) else { return false }
+                guard currentAdvertisements[id] == desired else { continue }
+                guard let withdrawal = try? codec.encode(["objectIds": [id]], family: .deadvertise) else { return true }
+                receipt = await runtime.publish(.deadvertise(withdrawal))
+            } else if let desired {
+                let epoch = announcementEpoch
+                receipt = await runtime.publish(.advertise(desired))
+                if receipt == .accepted {
+                    advertisedAt[id] = .now
+                    announcedPayloads[id] = .some(epoch == announcementEpoch ? desired : nil)
+                }
+            } else {
+                return true
+            }
+            switch receipt {
+            case .accepted:
+                if withdraws {
+                    announcedPayloads[id] = nil
+                    isDuplicate = false
+                }
+            case .rejected(.protocol(.duplicate)) where !withdraws:
+                isDuplicate = true
+            case .rejected(.protocol(.malformedFrame)) where withdraws && !isDuplicate:
+                // Axoloty does not hold the object, for example in a new runtime.
+                announcedPayloads[id] = nil
+            case .rejected(.notRunning):
+                return false
+            case .rejected(.capacityExceeded) where !withdraws && announcedPayloads.count + 1 >= objectTableSize:
+                // The identity of this Node takes a place too.
+                unplacedAnnouncements.insert(id)
+                ServeLogging.warn("object \(id) is not advertised until another one goes: a Node can advertise \(objectTableSize - 1)", component: "transport")
+                return true
+            case .rejected(.capacityExceeded), .rejected(.staleTransport):
+                // A full send queue drains soon.
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
+            default:
+                ServeLogging.warn("the change of object \(id) was not announced: \(receipt)", component: "transport")
+                return true
+            }
+        }
+        return false
+    }
+
+    private var advertisedAt: [String: ContinuousClock.Instant] = [:]
+    /// The least time between an Advertise of an object and its withdrawal.
+    /// Peers read a withdrawal that arrives in the same millisecond as an
+    /// Advertise as the first half of a change. See ``PresenceOrder``.
+    private static let withdrawalDelay: Duration = .milliseconds(50)
+
+    /// - Returns: `false` when the connection ended first.
+    private func waitToWithdraw(_ id: String) async -> Bool {
+        if let sentAt = advertisedAt.removeValue(forKey: id), .now - sentAt < Self.withdrawalDelay {
+            do { try await Task.sleep(until: sentAt + Self.withdrawalDelay, clock: .continuous) } catch { return false }
+        }
+        return isRuntimeReady && !Task.isCancelled
     }
 
     private func stageAdvertisement(_ object: CoatyObject) -> [UInt8]? {
@@ -1418,7 +1463,7 @@ public final class CommunicationManager {
             if isRuntimeReady { _ = schedulePresence(for: advertiseWaitingTimelines()) }
         }
         // Leases of other participants use the same table.
-        guard await runtime.diagnosticsSnapshot().activeObjects < zenohPresenceTableSize else {
+        guard await runtime.diagnosticsSnapshot().activeObjects < objectTableSize else {
             throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
         }
         return try await Self.$ownsReservedProjection.withValue(true) { try await create() }
@@ -1530,7 +1575,8 @@ public final class CommunicationManager {
         }
         // Peers can have dropped every object during an outage.
         announcementEpoch += 1
-        announcedPayloads.removeAll()
+        announcedPayloads = announcedPayloads.mapValues { _ in nil }
+        unplacedAnnouncements.removeAll()
         await waitForPresence(announce(Set(currentAdvertisements.keys)))
     }
 
@@ -1580,6 +1626,9 @@ public final class CommunicationManager {
     /// Axoloty accepts it or the binding goes offline.
     private func reconcilePresence(for id: String) async -> Bool {
         guard let objectID = UUID(uuidString: id) else { return false }
+        if let published = leasedAdvertisements[id], currentAdvertisements[id] != published {
+            guard await waitToWithdraw(id) else { return true }
+        }
         let desired = currentAdvertisements[id]
         let published = leasedAdvertisements[id]
         guard desired != published else { return false }
@@ -1601,6 +1650,7 @@ public final class CommunicationManager {
         guard receipt == .accepted else { return await retryPresence(receipt, rejectedAdvertisementID: id) }
         if !Task.isCancelled {
             leasedAdvertisements[id] = desired
+            advertisedAt[id] = .now
             if currentAdvertisements[id] == desired {
                 await dispatch.storeAdvertisedObject(id: id, payload: desired)
             }
@@ -1614,7 +1664,7 @@ public final class CommunicationManager {
             guard let id = rejectedAdvertisementID else { return true }
             let generation = presenceCapacityGeneration
             let active = await runtime.diagnosticsSnapshot().activeObjects
-            if active >= zenohPresenceTableSize, generation == presenceCapacityGeneration {
+            if active >= objectTableSize, generation == presenceCapacityGeneration {
                 // Leases of other participants fill the table too.
                 if !timelineProjectionIDs.contains(id), displaceTimelineProjection(leasedOnly: true) { return true }
                 deferredPresenceIDs.insert(id)

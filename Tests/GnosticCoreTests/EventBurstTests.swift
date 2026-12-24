@@ -166,8 +166,7 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
-    /// On Zenoh, the end of its lease also removes an object.
-    @Test("an object that goes right after it was advertised does not stay visible", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    @Test("an object that goes right after it was advertised does not stay visible", .enabled(if: brokerIsConfigured))
     func objectRemovedAtOnceIsGone() async throws {
         let namespace = "gnostic-brief-\(UUID().uuidString.lowercased())"
         let owner = try Self.manager("owner", namespace: namespace)
@@ -188,6 +187,49 @@ struct EventBurstTests {
         let deadline = ContinuousClock.now + .seconds(10)
         while await names() != ["last"], ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         #expect(await names() == ["last"])
+        await subscription.stopAndWait()
+        await peer.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    /// Zenoh has its own limit, which `ZenohCompatibilityTests` covers.
+    @Test("more objects than Axoloty can hold do not push out a changed one", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func changedObjectKeepsItsPlace() async throws {
+        let namespace = "gnostic-crowd-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        let ids = (0..<70).map { _ in UUID.makeVersion4() }
+        func announce(_ index: Int, _ title: String) async {
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticTimelineObject(id: ids[index], title: title, createdAt: .now, updatedAt: .now)
+            )
+        }
+        func visible() async -> [UUID: String] {
+            await catalog.networkObjects(includeIncompatible: true).reduce(into: [:]) { $0[$1.objectID] = $1.name }
+        }
+        let started = ContinuousClock.now
+        for index in ids.indices { await announce(index, "first") }
+        for index in 0..<10 { await announce(index, "changed") }
+        // Without a place, an object waits. It does not hold up the others.
+        #expect(ContinuousClock.now - started < .seconds(5))
+        // The identity of the Node takes one of the 64 places.
+        let expected = Dictionary(uniqueKeysWithValues: (0..<63).map { (ids[$0], $0 < 10 ? "changed" : "first") })
+        var deadline = ContinuousClock.now + .seconds(10)
+        while await visible() != expected, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(await visible() == expected)
+
+        // Each removal makes room for an object that waits.
+        for index in 0..<7 {
+            await owner.publishDeadvertiseAndWait(GnosticTimelineObject(id: ids[index], title: "", createdAt: .now, updatedAt: .now))
+        }
+        deadline = .now + .seconds(10)
+        while await Set(visible().keys) != Set(ids[7...]), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(await Set(visible().keys) == Set(ids[7...]))
         await subscription.stopAndWait()
         await peer.stopAndWait()
         await owner.stopAndWait()
