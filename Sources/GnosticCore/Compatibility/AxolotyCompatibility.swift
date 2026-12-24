@@ -1014,7 +1014,7 @@ public final class CommunicationManager {
     func emit(_ expiry: RuntimePresenceExpiry) {
         let sourceID = uuid(expiry.sourceID).uuidString.lowercased()
         let objectID = uuid(expiry.objectID).uuidString.lowercased()
-        guard presenceOrder.admitWithdrawal(of: objectID, from: sourceID, receivedAtMS: expiry.atMS) else { return }
+        guard presenceOrder.admitExpiry(of: objectID, from: sourceID, expiredAtMS: expiry.atMS) else { return }
         let event = DeadvertiseEventSnapshot(sourceId: sourceID, objectIds: [objectID])
         emitDeadvertise(event, as: .expired(event))
     }

@@ -12,6 +12,7 @@ struct PresenceOrderTests {
     private enum Change {
         case advertise(String, from: String = "node", at: UInt32)
         case withdraw(String, from: String = "node", at: UInt32)
+        case expire(String, at: UInt32)
     }
 
     /// Whether each change was admitted, in order of arrival.
@@ -21,6 +22,7 @@ struct PresenceOrderTests {
             switch change {
             case let .advertise(id, source, time): order.admitAdvertisement(of: id, from: source, receivedAtMS: time)
             case let .withdraw(id, source, time): order.admitWithdrawal(of: id, from: source, receivedAtMS: time)
+            case let .expire(id, time): order.admitExpiry(of: id, from: "node", expiredAtMS: time)
             }
         }
     }
@@ -52,6 +54,29 @@ struct PresenceOrderTests {
     func wrappingClock() {
         let result = admitted([.advertise("a", at: .max), .withdraw("a", at: 5), .advertise("a", at: .max)])
         #expect(result == [true, true, false])
+    }
+
+    /// Axoloty does not deliver an unchanged refresh, so the last change of an
+    /// object can be weeks old. Half the range of the clock is 24.9 days.
+    @Test("a change after weeks is not taken for an older one", arguments: [UInt32(0x8000_0001), 2_592_000_000, 0xFFF0_0000])
+    func rareChange(later: UInt32) {
+        #expect(admitted([.advertise("a", at: 0), .withdraw("a", at: later)]) == [true, true])
+        #expect(admitted([.withdraw("node", at: 0), .advertise("a", at: later)]) == [true, true])
+    }
+
+    /// Axoloty can process an advertisement after the expiry of the old lease,
+    /// although it received the advertisement before.
+    @Test("an advertisement that waited while the old lease ran out is newer than the expiry")
+    func advertisementAcrossExpiry() {
+        #expect(admitted([.advertise("a", at: 99_000), .expire("a", at: 100_000)]) == [true, false])
+        #expect(admitted([.expire("a", at: 100_000), .advertise("a", at: 99_000)]) == [true, true])
+        #expect(admitted([.expire("node", at: 100_000), .advertise("a", at: 99_000)]) == [true, true])
+    }
+
+    @Test("an expiry is newer than the advertisement of the lease that ran out")
+    func expiryOfOldLease() {
+        #expect(admitted([.advertise("a", at: 55_000), .expire("a", at: 100_000)]) == [true, true])
+        #expect(admitted([.expire("a", at: 100_000), .advertise("a", at: 55_000)]) == [true, false])
     }
 
     @Test("old changes are forgotten")
