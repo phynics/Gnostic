@@ -38,12 +38,12 @@ public enum TimelineHistoryError: Error, Sendable, Equatable, LocalizedError {
 /// A page needs all entries of a Turn, and a large Turn takes many pages. Without
 /// the cache, each page reads all records of the Turn from the file. If the first
 /// read takes longer than a client waits, it still fills the cache, so a retry
-/// succeeds.
+/// after the end of that read succeeds.
 ///
-/// A Node has one cache. It holds one Turn, so it takes no more memory than the
-/// text of the largest Turn. A finished Turn never changes, so an entry of the
-/// cache is never out of date.
-final class TimelineHistoryCache: @unchecked Sendable {
+/// A Node has one cache. It holds the prompt and answer text of one Turn, split
+/// into entries, until a read folds another large Turn. A finished Turn never
+/// changes, so the cache is never out of date.
+final class TimelineHistoryCache: @unchecked Sendable { // SAFETY: every access to `turn` holds `lock`.
     /// Names one finished Turn and its content, as a history cursor does.
     struct Key: Equatable {
         let timelineID: UUID

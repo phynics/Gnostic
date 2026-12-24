@@ -198,7 +198,8 @@ This memory grows with the number of Turns and has no limit.
 
 A Node also keeps the history entries of the last Turn it read that has 1 MB or
 more of records. The pages of that Turn then read the file once and not once for
-each page. The cache holds one Turn for the complete Node.
+each page. The cache holds the text of one Turn for the complete Node, until a
+page needs another large Turn. A Turn has no size limit, so the cache has none.
 
 The index depends on the positions of the records in the file. If the file does
 not end where the Node left it, the Node writes nothing and quarantines the
