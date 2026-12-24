@@ -13,6 +13,8 @@ trap 'rm -f -- "$config"' EXIT
 set -euo pipefail
 cfg=/tmp/config.json
 gnostic config init --config "$cfg" >&2
+# The smoke test starts Mosquitto.
+gnostic config broker set --transport mqtt --config "$cfg" >&2
 runtime_id=$(node -p 'require("/tmp/config.json").runtimeInstances[0].id')
 gnostic config backend set "$runtime_id" command /usr/local/bin/gnostic-pk-runtime --config "$cfg" >&2
 gnostic config backend set "$runtime_id" env '{"GNOSTIC_PK_SCRIPTED":"1","GNOSTIC_PK_STATE_DIR":"/var/lib/gnostic/reference-runtime"}' --config "$cfg" >&2

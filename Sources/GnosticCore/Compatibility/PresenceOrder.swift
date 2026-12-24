@@ -10,7 +10,7 @@ enum PresenceEvent: Sendable {
 ///
 /// Axoloty delivers the two event families through separate streams, so a
 /// withdrawal can reach Gnostic after the advertisement that followed it. A
-/// peer on Zenoh withdraws an object before each change, and the late
+/// peer withdraws an object before each change, and the late
 /// withdrawal would then remove the changed object for good.
 struct PresenceOrder {
     private struct Key: Hashable {
@@ -31,14 +31,10 @@ struct PresenceOrder {
     /// An event waits in a stream for much less than this time.
     static let retentionMS: Int32 = 60_000
 
-    private let withdrawsBeforeChange: Bool
     private let pruningThreshold: Int
     private var newest: [Key: Change] = [:]
 
-    /// - Parameter withdrawsBeforeChange: Whether peers withdraw an object
-    ///   before each change of it, as they do on Zenoh.
-    init(withdrawsBeforeChange: Bool, pruningThreshold: Int = 1_024) {
-        self.withdrawsBeforeChange = withdrawsBeforeChange
+    init(pruningThreshold: Int = 1_024) {
         self.pruningThreshold = pruningThreshold
     }
 
@@ -55,8 +51,8 @@ struct PresenceOrder {
     /// Returns `false` when a later change of the object was already seen.
     ///
     /// A withdrawal and an advertisement can have the same receipt time. The
-    /// advertisement is the later one if peers withdraw before each change.
-    /// Otherwise a peer withdraws only to remove, so the withdrawal is.
+    /// advertisement is the later one, because peers withdraw an object before
+    /// each change of it, and wait a moment before they remove one for good.
     mutating func admitWithdrawal(of objectID: String, from sourceID: String?, receivedAtMS: UInt32) -> Bool {
         admit(Change(receivedAtMS: receivedAtMS, isAdvertisement: false), objectID, sourceID)
     }
@@ -65,7 +61,7 @@ struct PresenceOrder {
         let key = Key(sourceID: sourceID, objectID: objectID)
         if let last = newest[key] {
             let age = Self.elapsed(from: last.receivedAtMS, to: change.receivedAtMS)
-            let isEarlierHalf = last.isAdvertisement != change.isAdvertisement && change.isAdvertisement != withdrawsBeforeChange
+            let isEarlierHalf = last.isAdvertisement && !change.isAdvertisement
             if age < 0 || (age == 0 && isEarlierHalf) { return false }
         }
         newest[key] = change

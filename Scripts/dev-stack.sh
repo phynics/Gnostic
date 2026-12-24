@@ -74,7 +74,7 @@ serve_ready() {
 # Prints one "id  name" line per Runtime instance discovered on the stack.
 list_profiles() {
     json=$("$runtime" run --rm --network host -v "$build_root:/workspace/.build:ro" "$image" \
-        "$binary" acp profiles --json --refresh --host 127.0.0.1 --port "$port" --namespace "$namespace") || return 1
+        "$binary" acp profiles --json --refresh --transport mqtt --host 127.0.0.1 --port "$port" --namespace "$namespace") || return 1
     printf '%s' "$json" | node -e '
         let input = "";
         process.stdin.on("data", (chunk) => input += chunk).on("end", () => {
@@ -141,9 +141,10 @@ up() {
     fi
 
     "$runtime" run -d --init --name "$serve" --network host \
-        -v "$build_root:/workspace/.build:ro" -v "$stack_dir:/stack" "$image" \
+        -v "$build_root:/workspace/.build:ro" -v "$stack_dir:/stack" \
+        -e GNOSTIC_STATE_HOME=/stack/state "$image" \
         stdbuf -oL "$binary" serve --config /stack/config.json \
-        --host 127.0.0.1 --port "$port" --namespace "$namespace" >/dev/null
+        --transport mqtt --host 127.0.0.1 --port "$port" --namespace "$namespace" >/dev/null
     wait_for "gnostic serve" 60 "$serve" serve_ready
 
     profiles=""
@@ -161,7 +162,7 @@ up() {
   "sources": [
     {
       "command": "gnostic",
-      "args": ["acp", "profiles", "--json", "--host", "127.0.0.1", "--port", "$port", "--namespace", "$namespace"]
+      "args": ["acp", "profiles", "--json", "--transport", "mqtt", "--host", "127.0.0.1", "--port", "$port", "--namespace", "$namespace"]
     }
   ]
 }

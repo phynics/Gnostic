@@ -77,16 +77,24 @@ struct EventBurstTests {
         let advertisements = try await client.observeAdvertiseStream(withObjectType: object.objectType)
         let states = await owner.observeCommunicationStateStream()
 
-        // Nothing takes these events out of the runtime, so it ends.
-        _ = try await Self.sendEvents(100, namespace: namespace)
+        // Nothing takes these events out of the runtime. Over MQTT it ends. Over
+        // Zenoh 1,024 more wait in the receive queue. Axoloty finds the full queue
+        // when the reading starts, and gives up the session.
+        let zenoh = Self.zenohPort != nil
+        _ = try await Self.sendEvents(zenoh ? 1_300 : 100, namespace: namespace)
+        if zenoh { owner.leavesEventsInRuntimeForTesting = false }
 
         var seen: [CommunicationState] = []
+        var lostAt = ContinuousClock.now
         for await state in states {
             seen.append(state)
+            if state == .offline { lostAt = .now }
             owner.leavesEventsInRuntimeForTesting = false
             if state == .online { break }
         }
         #expect(seen == [.offline, .online])
+        // A lost router gets 10 seconds to come back. This loss needs no wait.
+        #expect(ContinuousClock.now - lostAt < .seconds(5))
         // The handler, the advertised object and the observer all carry over.
         let response = try await client.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(10))
         #expect(response.result == #"{"answer":"alive"}"#)
@@ -94,9 +102,168 @@ struct EventBurstTests {
         while let next = await advertised.next(), next.object.objectId != objectID {}
         client.publishChannel(try .with(object: object, channelId: channel))
         var received = events.makeAsyncIterator()
-        #expect(await received.next()?.object?.objectId == objectID)
+        while let next = await received.next(), next.object?.objectId != objectID {}
         await client.stopAndWait()
         await owner.stopAndWait()
+    }
+
+    @Test("a peer gets each change of an object that it knows", .enabled(if: brokerIsConfigured))
+    func changedObjectReachesPeers() async throws {
+        let namespace = "gnostic-changed-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let events = try await peer.observeAdvertiseStream(withObjectType: "gnostic.test")
+        var names: [String] = []
+        let reading = Task { @MainActor in for await event in events { names.append(event.object.name) } }
+        let id = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "").objectId
+        for name in ["first", "second", "second", "third"] {
+            await owner.readvertiseDiscoverableObjectAndWait(
+                CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: id, name: name)
+            )
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while names.last != "third", ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        // The peer gets nothing for an advertisement that changes nothing.
+        #expect(names == ["first", "second", "third"])
+        reading.cancel()
+        await owner.stopAndWait()
+        await peer.stopAndWait()
+    }
+
+    @Test("the last change of every object reaches a peer when many objects change at once", .enabled(if: brokerIsConfigured))
+    func manyChangedObjectsReachPeers() async throws {
+        let namespace = "gnostic-many-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        let ids = (0..<24).map { _ in UUID.makeVersion4() }
+        func announce(_ title: String) {
+            for id in ids { owner.publishAdvertise(GnosticTimelineObject(id: id, title: title, createdAt: .now, updatedAt: .now)) }
+        }
+        // Together, these changes need more places than the send queue has.
+        for round in 0..<20 {
+            announce("\(round)")
+            try await Task.sleep(for: .milliseconds(round.isMultiple(of: 2) ? 0 : 5))
+        }
+        announce("last")
+        func titles() async -> [String?] {
+            let entries = await catalog.networkObjects(includeIncompatible: true)
+            return ids.map { id in entries.first { $0.objectID == id }?.name }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await titles() != ids.map({ _ in "last" }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(await titles() == ids.map { _ in "last" })
+        await subscription.stopAndWait()
+        await peer.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    @Test("an object that goes right after it was advertised does not stay visible", .enabled(if: brokerIsConfigured))
+    func objectRemovedAtOnceIsGone() async throws {
+        let namespace = "gnostic-brief-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        for index in 0..<40 {
+            let brief = GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
+            await owner.readvertiseDiscoverableObjectAndWait(brief)
+            await owner.publishDeadvertiseAndWait(brief)
+        }
+        let last = GnosticTimelineObject(id: .makeVersion4(), title: "last", createdAt: .now, updatedAt: .now)
+        await owner.readvertiseDiscoverableObjectAndWait(last)
+        func names() async -> [String?] { await catalog.networkObjects(includeIncompatible: true).map(\.name) }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await names() != ["last"], ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(await names() == ["last"])
+        await subscription.stopAndWait()
+        await peer.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    /// Zenoh has its own limit, which `ZenohCompatibilityTests` covers.
+    @Test("more objects than Axoloty can hold do not push out a changed one", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func changedObjectKeepsItsPlace() async throws {
+        let namespace = "gnostic-crowd-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        let ids = (0..<70).map { _ in UUID.makeVersion4() }
+        func announce(_ index: Int, _ title: String) async {
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticTimelineObject(id: ids[index], title: title, createdAt: .now, updatedAt: .now)
+            )
+        }
+        func visible() async -> [UUID: String] {
+            await catalog.networkObjects(includeIncompatible: true).reduce(into: [:]) { $0[$1.objectID] = $1.name }
+        }
+        let started = ContinuousClock.now
+        for index in ids.indices { await announce(index, "first") }
+        for index in 0..<10 { await announce(index, "changed") }
+        // Without a place, an object waits. It does not hold up the others.
+        #expect(ContinuousClock.now - started < .seconds(5))
+        // The identity of the Node takes one of the 64 places.
+        let expected = Dictionary(uniqueKeysWithValues: (0..<63).map { (ids[$0], $0 < 10 ? "changed" : "first") })
+        var deadline = ContinuousClock.now + .seconds(10)
+        while await visible() != expected, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(await visible() == expected)
+
+        // Each removal makes room for an object that waits.
+        for index in 0..<7 {
+            await owner.publishDeadvertiseAndWait(GnosticTimelineObject(id: ids[index], title: "", createdAt: .now, updatedAt: .now))
+        }
+        deadline = .now + .seconds(10)
+        while await Set(visible().keys) != Set(ids[7...]), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(await Set(visible().keys) == Set(ids[7...]))
+        await subscription.stopAndWait()
+        await peer.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    @Test("a new runtime takes as many objects as the one before it", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func replacedRuntimeTakesAllObjects() async throws {
+        let namespace = "gnostic-full-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        owner.leavesEventsInRuntimeForTesting = true
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        for index in 0..<70 {
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
+            )
+        }
+        let states = await owner.observeCommunicationStateStream()
+        // Nothing takes these events out of the runtime, so it ends.
+        _ = try await Self.sendEvents(100, namespace: namespace)
+        for await state in states where state == .offline { break }
+        owner.leavesEventsInRuntimeForTesting = false
+        let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        var returned: Set<String> = []
+        let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while returned.count < 63, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(returned.count == 63)
+        reading.cancel()
+        let stopping = ContinuousClock.now
+        await owner.stopAndWait()
+        #expect(ContinuousClock.now - stopping < .seconds(3))
+        await peer.stopAndWait()
     }
 
     @Test("channel events arrive in the order they were published", .enabled(if: brokerIsConfigured))

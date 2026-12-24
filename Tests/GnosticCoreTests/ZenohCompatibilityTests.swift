@@ -144,11 +144,7 @@ struct ZenohCompatibilityTests {
         }
         var seen: Set<String> = []
         let reading = Task { @MainActor in for await event in advertised { seen.insert(event.object.name) } }
-        // One at a time, because Axoloty 1.3.0 loses events in a burst.
-        for timeline in timelines {
-            await owner.readvertiseDiscoverableObjectAndWait(timeline)
-            try await Task.sleep(for: .milliseconds(30))
-        }
+        for timeline in timelines { await owner.readvertiseDiscoverableObjectAndWait(timeline) }
         #expect(!seen.contains("\(limit)"))
         await #expect(throws: NodeRuntimeError.self) { try await owner.withProjectionSlot {} }
 
@@ -176,6 +172,32 @@ struct ZenohCompatibilityTests {
         await owner.publishDeadvertiseAndWait(other)
         try await waitUntilSeen(last.title)
         reading.cancel()
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    @Test func aTimelineGetsTheSlotOfAnObjectThatWasNeverSent() async throws {
+        let endpoint = "tcp/127.0.0.1:\(try routerPort())"
+        let namespace = "gnostic-unsent-\(UUID().uuidString.lowercased())"
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let advertised = try await client.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        let fillers = (1..<CommunicationManager.zenohProjectionCapacity).map {
+            GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+        }
+        for filler in fillers {
+            await owner.readvertiseDiscoverableObjectAndWait(filler)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        // The last slot goes to an object that is withdrawn before it is sent.
+        let unsent = GnosticTimelineObject(id: .makeVersion4(), title: "unsent", createdAt: .now, updatedAt: .now)
+        let waiting = GnosticTimelineObject(id: .makeVersion4(), title: "waiting", createdAt: .now, updatedAt: .now)
+        owner.publishAdvertise(unsent)
+        owner.publishAdvertise(waiting)
+        owner.publishDeadvertise(unsent)
+        #expect(await first(in: advertised) { $0.object.name == "waiting" } != nil)
         await client.stopAndWait()
         await owner.stopAndWait()
     }
@@ -217,14 +239,29 @@ struct ZenohCompatibilityTests {
         await owner.publishDeadvertiseAndWait(other)
         let rival = GnosticTimelineObject(id: .makeVersion4(), title: "rival", createdAt: .now, updatedAt: .now)
         let created = GnosticTimelineObject(id: .makeVersion4(), title: "created", createdAt: .now, updatedAt: .now)
+        let late = GnosticTimelineObject(id: .makeVersion4(), title: "late", createdAt: .now, updatedAt: .now)
+        let (createEnded, endCreate) = AsyncStream<Void>.makeStream()
+        var straggler: Task<Void, Never>?
         try await owner.withProjectionSlot {
             await Task.detached { await owner.readvertiseDiscoverableObjectAndWait(rival) }.value
             await owner.readvertiseDiscoverableObjectAndWait(created)
+            // This task outlives the create, so the slot is no longer its own.
+            straggler = Task {
+                for await _ in createEnded {}
+                let started = ContinuousClock.now
+                await owner.readvertiseDiscoverableObjectAndWait(late)
+                // It waits for a free slot and does not try again and again.
+                #expect(ContinuousClock.now - started < .milliseconds(500))
+            }
         }
+        endCreate.finish()
+        await straggler?.value
         let arrival = ContinuousClock.now + .seconds(5)
         while seen["created"] == nil, ContinuousClock.now < arrival { try await Task.sleep(for: .milliseconds(20)) }
         #expect(seen["created"] == 1)
         #expect(seen["rival"] == nil)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(seen["late"] == nil)
         reading.cancel()
         await client.stopAndWait()
         await owner.stopAndWait()
@@ -328,7 +365,10 @@ struct ZenohCompatibilityTests {
         let catalog: [String]
     }
 
-    @Test func clientsResumeCallsAfterRouterRestart() async throws {
+    /// The transport recovers from a short outage by itself. After 10 seconds
+    /// each participant starts a new runtime.
+    @Test(arguments: [Duration.zero, .seconds(12)])
+    func clientsResumeCallsAfterRouterRestart(outage: Duration) async throws {
         let environment = ProcessInfo.processInfo.environment
         let executable = try #require(environment["GNOSTIC_TEST_ZENOHD"])
         let portString = try #require(environment["GNOSTIC_TEST_ZENOH_RESTART_PORT"])
@@ -387,6 +427,15 @@ struct ZenohCompatibilityTests {
             }
             defer { registration.cancel() }
             _ = try await client.call(operation: operation, timeout: .seconds(5))
+            // All slots are in use, and one Timeline waits for the next free one.
+            let fillers = (1..<CommunicationManager.zenohProjectionCapacity).map {
+                GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+            }
+            for filler in fillers { await owner.readvertiseDiscoverableObjectAndWait(filler) }
+            let waitingID = UUID.makeVersion4()
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticTimelineObject(id: waitingID, title: "waiting", createdAt: .now, updatedAt: .now)
+            )
             let clientStates = await client.observeCommunicationStateStream()
             let ownerStates = await owner.observeCommunicationStateStream()
 
@@ -398,13 +447,20 @@ struct ZenohCompatibilityTests {
                 return false
             } != nil)
             #expect(await catalogClient.networkObjects(includeIncompatible: true).isEmpty)
+            // The Timeline gets a slot that becomes free without a connection.
+            owner.publishDeadvertise(fillers[0])
+            try await Task.sleep(for: outage)
             router = try await startRouter()
-            try #require(await first(in: clientStates, timeout: .seconds(15)) { $0 == .online } == .online)
-            try #require(await first(in: ownerStates, timeout: .seconds(15)) { $0 == .online } == .online)
+            try #require(await first(in: clientStates, timeout: .seconds(25)) { $0 == .online } == .online)
+            try #require(await first(in: ownerStates, timeout: .seconds(25)) { $0 == .online } == .online)
             let response = try await client.call(operation: operation, timeout: .seconds(5))
             #expect(response.result == #"{"answer":"ready"}"#)
             try #require(await first(in: catalogChanges, timeout: .seconds(18), matching: isTimeline) != nil)
             #expect(await catalogClient.networkObjects(includeIncompatible: true).contains { $0.objectID == timelineID })
+            let deadline = ContinuousClock.now + .seconds(10)
+            while await !catalogClient.networkObjects(includeIncompatible: true).contains(where: { $0.objectID == waitingID }),
+                  ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(await catalogClient.networkObjects(includeIncompatible: true).contains { $0.objectID == waitingID })
         } catch {
             await catalogClient.stop()
             await client.stopAndWait()

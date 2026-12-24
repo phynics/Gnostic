@@ -12,8 +12,8 @@ struct PresenceOrderTests {
     }
 
     /// Whether each change was admitted, in order of arrival.
-    private func admitted(_ changes: [Change], withdrawsBeforeChange: Bool = true) -> [Bool] {
-        var order = PresenceOrder(withdrawsBeforeChange: withdrawsBeforeChange)
+    private func admitted(_ changes: [Change]) -> [Bool] {
+        var order = PresenceOrder()
         return changes.map { change in
             switch change {
             case let .advertise(id, source, time): order.admitAdvertisement(of: id, from: source, receivedAtMS: time)
@@ -39,14 +39,6 @@ struct PresenceOrderTests {
         #expect(result == [true, false, true, true, true])
     }
 
-    @Test("on MQTT an object that is removed at once stays removed, in both orders of arrival")
-    func removalAtTheSameTime() {
-        let inOrder = admitted([.advertise("a", at: 1_000), .withdraw("a", at: 1_000)], withdrawsBeforeChange: false)
-        #expect(inOrder == [true, true])
-        let reversed = admitted([.withdraw("a", at: 1_000), .advertise("a", at: 1_000)], withdrawsBeforeChange: false)
-        #expect(reversed == [true, false])
-    }
-
     @Test("a peer that left does not come back with an older advertisement")
     func departedPeer() {
         let result = admitted([.withdraw("node", at: 1_000), .advertise("a", at: 999), .advertise("a", at: 1_001)])
@@ -61,7 +53,7 @@ struct PresenceOrderTests {
 
     @Test("old changes are forgotten")
     func pruning() {
-        var order = PresenceOrder(withdrawsBeforeChange: true, pruningThreshold: 2)
+        var order = PresenceOrder(pruningThreshold: 2)
         for (id, time) in [("a", UInt32(0)), ("b", 1), ("c", 120_000)] {
             _ = order.admitAdvertisement(of: id, from: "node", receivedAtMS: time)
         }
