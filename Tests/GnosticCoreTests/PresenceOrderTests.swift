@@ -88,16 +88,63 @@ struct PresenceOrderTests {
         #expect(order.trackedObjectCount == 1)
     }
 
+    @MainActor
+    private func manager() throws -> CommunicationManager {
+        try CommunicationManager(
+            identity: Identity(name: "client"),
+            communicationOptions: CommunicationOptions(namespace: "late-expiry", mqttClientOptions: MQTTClientOptions()),
+            commonOptions: nil
+        )
+    }
+
+    @Test("a live Node stays when its advertisement waited while the old lease ran out", arguments: [true, false])
+    @MainActor
+    func advertisementProcessedAfterExpiry(expiryArrivesFirst: Bool) async throws {
+        let manager = try manager()
+        let changes = manager.observePresenceStream()
+        let source = UUID16(bytes: UUID().uuid), object = UUID(), last = UUID()
+        let now = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        func advertise() {
+            let id = object.uuidString.lowercased()
+            let json = #"{"object":{"objectId":"\#(id)","coreType":"CoatyObject","objectType":"gnostic.test","name":"live"}}"#
+            manager.emit(RuntimeEventValue(
+                family: .advertise,
+                context: RuntimeEventContext(sourceID: source, namespace: "late-expiry", receiptTimeMS: now &- 1),
+                value: Array(json.utf8)
+            ), family: .advertise)
+        }
+        func expire(_ id: UUID) async {
+            await manager.settle(RuntimePresenceExpiry(sourceID: source, objectID: UUID16(bytes: id.uuid), atMS: now))
+        }
+        if expiryArrivesFirst {
+            let expiry = Task { await expire(object) }
+            try await Task.sleep(for: .milliseconds(20))
+            advertise()
+            await expiry.value
+        } else {
+            advertise()
+            await expire(object)
+        }
+        await expire(last)
+
+        var advertised = 0
+        for await change in changes {
+            switch change {
+            case .advertised: advertised += 1
+            case let .expired(event) where event.objectIds == [last.uuidString.lowercased()]:
+                #expect(advertised == 1)
+                return
+            default: Issue.record("The live Node was reported as lost.")
+            }
+        }
+    }
+
     /// The two expiries share a stream here. In the network, an advertisement
     /// takes the place of the first one and arrives before an older expiry.
     @Test("an expired lease that is older than the last change of the object is ignored")
     @MainActor
     func lateExpiry() async throws {
-        let manager = try CommunicationManager(
-            identity: Identity(name: "client"),
-            communicationOptions: CommunicationOptions(namespace: "late-expiry", mqttClientOptions: MQTTClientOptions()),
-            commonOptions: nil
-        )
+        let manager = try manager()
         let changes = manager.observePresenceStream()
         let source = UUID16(bytes: UUID().uuid), object = UUID16(bytes: UUID().uuid)
         let last = UUID()
