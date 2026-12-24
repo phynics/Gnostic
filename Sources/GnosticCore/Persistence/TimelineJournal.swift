@@ -65,6 +65,10 @@ public struct TimelineJournalWorkspaceAttachment: Codable, Sendable, Equatable {
         self.uri = uri
         self.scope = scope
     }
+
+    init(_ attachment: NodeManifest.WorkspaceAttachment) {
+        self.init(workspaceID: attachment.workspaceID, uri: attachment.uri, scope: attachment.scope)
+    }
 }
 
 /// The Gnostic-owned state recorded when a Runtime Session changes.
@@ -269,6 +273,7 @@ public actor TimelineJournal {
     private let log: AppendOnlyEventLog<TimelineJournalRecord>
     private var records: [TimelineJournalRecord]
     private var availability: TimelineJournalAvailability
+    private let onQuarantine: @Sendable (TimelineJournalDiagnostic) -> Void
 
     /// Opens the journal for `timelineID` and starts a new replay epoch.
     ///
@@ -276,6 +281,19 @@ public actor TimelineJournal {
     ///   if a committed event uses a newer storage format, or a file-system
     ///   error if a new epoch cannot be committed.
     public init(fileURL: URL, timelineID: UUID) throws {
+        try self.init(fileURL: fileURL, timelineID: timelineID) { diagnostic in
+            ServeLogging.warn(
+                "\(diagnostic.localizedDescription). It stays readable, but it accepts no new Turn.",
+                component: "timeline-journal"
+            )
+        }
+    }
+
+    /// - Parameter onQuarantine: Called once, when the journal opens or becomes
+    ///   quarantined.
+    init(
+        fileURL: URL, timelineID: UUID, onQuarantine: @escaping @Sendable (TimelineJournalDiagnostic) -> Void
+    ) throws {
         let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
         let scan = try log.scan()
         // Validate the committed prefix before changing any bytes. An unknown
@@ -321,6 +339,8 @@ public actor TimelineJournal {
         self.log = log
         records = recovered
         self.availability = availability
+        self.onQuarantine = onQuarantine
+        if case let .quarantined(diagnostic) = availability { onQuarantine(diagnostic) }
     }
 
     /// The current write status, including a diagnostic when quarantined.
@@ -459,11 +479,13 @@ public actor TimelineJournal {
             _ = try log.append(record)
         } catch {
             let reason = error.localizedDescription
-            availability = .quarantined(TimelineJournalDiagnostic(
+            let diagnostic = TimelineJournalDiagnostic(
                 timelineID: timelineID,
                 validThroughSequence: last.sequence,
                 reason: "append failed: \(reason)"
-            ))
+            )
+            availability = .quarantined(diagnostic)
+            onQuarantine(diagnostic)
             throw TimelineJournalError.writeFailed(reason)
         }
         records.append(record)
@@ -740,13 +762,7 @@ public actor TimelineJournalStore {
         try await journal.append(.timelineCreated(
             title: title,
             runtimeInstanceID: runtimeInstanceID,
-            attachments: attachments.map {
-                TimelineJournalWorkspaceAttachment(
-                    workspaceID: $0.workspaceID,
-                    uri: $0.uri,
-                    scope: $0.scope
-                )
-            }
+            attachments: attachments.map(TimelineJournalWorkspaceAttachment.init)
         ))
     }
 
@@ -761,6 +777,31 @@ public actor TimelineJournalStore {
             }
         }
         return projections
+    }
+
+    /// The manifest values of an existing Timeline that changed since the
+    /// Timeline was created and that have no effect, because its journal decides.
+    ///
+    /// A title or an attachment that a client changed is not such a value.
+    func ignoredManifestChanges(of timeline: NodeManifest.Timeline) async throws -> [String] {
+        let journal = try journal(for: timeline.id)
+        guard case .writable = await journal.status(), let current = await journal.timelineProjection() else { return [] }
+        for record in try await journal.replay() {
+            guard case let .timelineCreated(title, _, attachments) = record.payload else { continue }
+            var changes: [String] = []
+            if timeline.title != title, timeline.title != current.title { changes.append("title") }
+            let configured = Self.byWorkspace(timeline.attachments.map(TimelineJournalWorkspaceAttachment.init))
+            if configured != Self.byWorkspace(attachments),
+               configured != Self.byWorkspace(current.attachments) { changes.append("Workspace attachments") }
+            return changes
+        }
+        return []
+    }
+
+    private static func byWorkspace(
+        _ attachments: [TimelineJournalWorkspaceAttachment]
+    ) -> [UUID: TimelineJournalWorkspaceAttachment] {
+        Dictionary(attachments.map { ($0.workspaceID, $0) }) { _, last in last }
     }
 
     /// Rebuilds one Timeline projection without opening unrelated journal files.
@@ -919,6 +960,12 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
     /// Reads desired placement and Session state from the authoritative journal.
     public func timelineProjection(for timelineID: UUID) async throws -> TimelineJournalTimelineProjection? {
         try await journals.timelineProjection(for: timelineID)
+    }
+
+    /// Whether the Timeline's journal is read-only, so that it takes no Session.
+    public func isQuarantined(_ timelineID: UUID) async throws -> Bool {
+        if case .quarantined = try await journals.journal(for: timelineID).status() { return true }
+        return false
     }
 
     /// Reads the latest Session binding from the authoritative Timeline journal.

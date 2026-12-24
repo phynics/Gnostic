@@ -487,6 +487,32 @@ extension ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
+    @Test("the wait for the prompt answer and the wait for idle share one limit")
+    @MainActor
+    func promptAnswerAndIdleShareOneLimit() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_DELAY_MS"] = .string("5000")
+        let backend = try backend(
+            settings: settings, timelines: [.init(id: timelineID, title: "One limit")], promptTimeoutSeconds: 6
+        )
+        // Opens the Session, so that the measured Turn contains only the prompt.
+        _ = try await backend.operatedTimelines()
+        let start = ContinuousClock.now
+        await #expect(throws: AscendantBackendError.self) {
+            _ = try await backend.runTurn(
+                .init(timelineID: timelineID, message: "[fixture:ignore-cancel]", clientTurnID: "one-limit"),
+                updates: RecordingUpdateSink()
+            )
+        }
+        let duration = ContinuousClock.now - start
+        #expect(duration > .seconds(5), "The Runtime answered the prompt before the limit.")
+        #expect(duration < .seconds(10), "Two limits would end the Turn after 11 seconds.")
+        await backend.shutdown()
+    }
+
     @Test("a prompt that times out without a response is insertionUnknown and is not sent again")
     @MainActor
     func promptTimeoutIsInsertionUnknown() async throws {

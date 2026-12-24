@@ -82,6 +82,21 @@ struct FailureEnvelopeStatusTests {
         }
     }
 
+    @Test("a refusal while a Runtime starts is retryable, and other Node refusals are not")
+    func runtimeStartRefusalIsRetryable() throws {
+        let failures: [(NodeRuntimeError, Bool)] = [
+            (.runtimeInstanceUnavailable(UUID(), detail: "private"), true), (.unknownAscendant(UUID()), false),
+        ]
+        for (error, retryable) in failures {
+            let mapped = GnosticProtocol.publicFailure(
+                for: error, fallbackCode: 500, fallbackReasonCode: "internalError", fallbackMessage: "failed"
+            )
+            #expect(mapped.retryable == retryable)
+            #expect(try body(mapped.message).retryable == retryable)
+            #expect(!mapped.message.contains("private"))
+        }
+    }
+
     private func expectAgreeing(_ result: CallHandlerResult, code expected: Int) throws {
         guard case let .failure(code, message, _) = result else {
             Issue.record("expected a failure, got \(result)")

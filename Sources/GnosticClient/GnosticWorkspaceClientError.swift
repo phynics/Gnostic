@@ -32,7 +32,8 @@ public enum GnosticWorkspaceClientError: Error, Sendable, Equatable, LocalizedEr
     ///
     /// `reasonCode` is the serve's stable code, `statusCode` its HTTP-like
     /// status, and `retryable` whether the serve marked the failure retryable.
-    case callFailed(reasonCode: String, statusCode: Int, retryable: Bool)
+    /// `message` is the serve's explanation for a person, when it sent one.
+    case callFailed(reasonCode: String, statusCode: Int, retryable: Bool, message: String? = nil)
 
     /// A stable, machine-readable reason label.
     public var reasonCode: String {
@@ -44,7 +45,7 @@ public enum GnosticWorkspaceClientError: Error, Sendable, Equatable, LocalizedEr
         case .timelineUnavailable: "timelineUnavailable"
         case .timelineAmbiguous: "timelineAmbiguous"
         case .providerMismatch: "providerMismatch"
-        case let .callFailed(reasonCode, _, _): reasonCode
+        case let .callFailed(reasonCode, _, _, _): reasonCode
         }
     }
 
@@ -65,8 +66,8 @@ public enum GnosticWorkspaceClientError: Error, Sendable, Equatable, LocalizedEr
             "Timeline \(id.uuidString.lowercased()) is advertised by more than one provider."
         case .providerMismatch:
             "The provider does not own the requested target, or the response came from another provider."
-        case let .callFailed(reasonCode, statusCode, _):
-            "The serve rejected the operation: \(reasonCode) (status \(statusCode))."
+        case let .callFailed(reasonCode, statusCode, _, message):
+            "The serve rejected the operation: \(message.map { "\($0) (\(reasonCode), status \(statusCode))" } ?? "\(reasonCode) (status \(statusCode))")."
         }
     }
 }

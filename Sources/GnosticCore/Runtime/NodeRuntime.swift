@@ -513,7 +513,7 @@ public final class NodeRuntime {
     }
 
     func projectRoots(for ascendantID: UUID) async throws -> [String] {
-        try timelineService.projectRoots(for: ascendantID)
+        try await timelineService.projectRoots(for: ascendantID)
     }
 
     public func listTimelines() async throws -> [TimelineStatus] {

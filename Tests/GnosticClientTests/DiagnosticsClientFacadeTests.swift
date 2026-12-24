@@ -252,7 +252,10 @@ struct DiagnosticsClientFacadeTests {
                 _ = try await client.node(providerID: provider.providerID)
                 Issue.record("a failed diagnostics read did not throw")
             } catch let error as GnosticDiagnosticsClientError {
-                #expect(error == .callFailed(reasonCode: "diagnosticsConflict", statusCode: 409, retryable: false))
+                #expect(error == .callFailed(
+                    reasonCode: "diagnosticsConflict", statusCode: 409, retryable: false,
+                    message: "The diagnostics read conflicted with a lifecycle change."
+                ))
                 #expect(error.reasonCode == "diagnosticsConflict")
             }
         }

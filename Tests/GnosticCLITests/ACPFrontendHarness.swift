@@ -190,6 +190,12 @@ final class ACPFrontendHarness {
         return connection
     }
 
+    /// Ends the connection as `gnostic acp` does at the end of its input.
+    func stopClient() async {
+        await session.finish()
+        await client.stop()
+    }
+
     /// Sends a request and returns the ID its response will carry.
     @discardableResult
     func send(_ method: String, _ params: String) async -> Int {
@@ -199,6 +205,11 @@ final class ACPFrontendHarness {
             #"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)","params":\#(params)}"#.utf8 + [0x0A]
         ))
         return id
+    }
+
+    /// Sends a notification: a message without an ID, which gets no answer.
+    func notify(_ method: String, _ params: String) async {
+        await session.receive(Data(#"{"jsonrpc":"2.0","method":"\#(method)","params":\#(params)}"#.utf8 + [0x0A]))
     }
 
     /// Sends `session/prompt` for `text`, optionally under a client Turn ID.

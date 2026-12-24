@@ -38,9 +38,9 @@ public final class TimelineService {
         return Self.status(record.timeline)
     }
 
-    func projectRoots(for ascendantID: UUID) throws -> [String] {
+    func projectRoots(for ascendantID: UUID) async throws -> [String] {
         guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
-        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        let session = try await backendProvider.usableSession(for: ascendantID)
         try backendProvider.requireCurrentSession(session)
         return try Self.projectSelection(of: session.backend).projectRoots
     }
@@ -51,7 +51,7 @@ public final class TimelineService {
 
     func create(title: String, ascendantID: UUID, project: Project? = nil) async throws -> TimelineStatus {
         guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
-        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        let session = try await backendProvider.usableSession(for: ascendantID)
         let adapter = session.backend
         let generation = session.generation
         let lease = backendProvider.lease(for: ascendantID, backend: adapter)
@@ -106,7 +106,7 @@ public final class TimelineService {
     }
     func rename(_ request: TimelineUpdateRequest) async throws -> TimelineStatus {
         let ascendantID = try await registry.requireOperatingAscendant(for: request.timelineID)
-        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        let session = try await backendProvider.usableSession(for: ascendantID)
         let adapter = session.backend
         let generation = session.generation
         let lease = backendProvider.lease(for: ascendantID, backend: adapter)

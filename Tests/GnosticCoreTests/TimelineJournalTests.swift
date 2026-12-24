@@ -269,6 +269,63 @@ struct TimelineJournalTests {
         #expect(try fileSize(url) == corruptSize)
     }
 
+    @Test("a journal reports its quarantine once")
+    func reportsQuarantineOnce() async throws {
+        let timelineID = UUID()
+        let url = makeURL()
+        do {
+            let journal = try TimelineJournal(fileURL: url, timelineID: timelineID) { _ in Issue.record("A sound journal is writable.") }
+            try await journal.append(.timelineCreated(title: "work", runtimeInstanceID: nil, attachments: []))
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("0000000000000000 1700000000000 {}\n".utf8))
+        try handle.close()
+        let reports = Reports()
+        let reopened = try TimelineJournal(fileURL: url, timelineID: timelineID) { reports.add($0) }
+        _ = try? await reopened.append(.timelineRenamed(title: "refused"))
+        _ = try? await reopened.append(.timelineRenamed(title: "refused"))
+        let seen = reports.all
+        #expect(seen.map(\.timelineID) == [timelineID])
+        #expect(seen.first?.localizedDescription.contains("is quarantined after sequence 2") == true)
+    }
+
+    private final class Reports: @unchecked Sendable { // SAFETY: `lock` guards the one stored value.
+        private let lock = NSLock()
+        private var values: [TimelineJournalDiagnostic] = []
+        func add(_ value: TimelineJournalDiagnostic) { lock.withLock { values.append(value) } }
+        var all: [TimelineJournalDiagnostic] { lock.withLock { values } }
+    }
+
+    @Test("manifest changes that a journal overrides are named, and a client's rename is not one")
+    func namesIgnoredManifestChanges() async throws {
+        let store = TimelineJournalStore(directoryURL: makeURL().deletingPathExtension())
+        let id = UUID(), workspace = UUID()
+        try await store.ensureTimelineCreated(timelineID: id, title: "First", runtimeInstanceID: nil, attachments: [])
+        #expect(try await store.ignoredManifestChanges(of: .init(id: id, title: "First")) == [])
+        try await store.journal(for: id).append(.timelineRenamed(title: "Renamed"))
+        #expect(try await store.ignoredManifestChanges(of: .init(id: id, title: "First")) == [])
+        #expect(try await store.ignoredManifestChanges(of: .init(id: id, title: "Renamed")) == [])
+        #expect(try await store.ignoredManifestChanges(
+            of: .init(id: id, title: "Other", attachments: [.local(workspace)])
+        ) == ["title", "Workspace attachments"])
+
+        // The same Workspace with another address or scope is a change too.
+        let attached = UUID()
+        try await store.ensureTimelineCreated(
+            timelineID: attached, title: "First", runtimeInstanceID: nil,
+            attachments: [.network(workspace, uri: "gnostic://one")]
+        )
+        #expect(try await store.ignoredManifestChanges(
+            of: .init(id: attached, title: "First", attachments: [.network(workspace, uri: "gnostic://one")])
+        ) == [])
+        for changed in [NodeManifest.WorkspaceAttachment.network(workspace, uri: "gnostic://two"), .local(workspace)] {
+            #expect(try await store.ignoredManifestChanges(
+                of: .init(id: attached, title: "First", attachments: [changed])
+            ) == ["Workspace attachments"])
+        }
+    }
+
     @Test("unknown storage versions are rejected instead of reinterpreted")
     func rejectsUnknownFormatVersion() throws {
         let timelineID = UUID()

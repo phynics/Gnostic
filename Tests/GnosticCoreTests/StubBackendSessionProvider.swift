@@ -13,6 +13,8 @@ import Foundation
 final class StubBackendSessionProvider: BackendSessionProviding {
     private var sessions: [UUID: AscendantBackendSession] = [:]
     private(set) var lifecycleFailures: [AscendantBackendLifecycleFailure] = []
+    /// How long a missing session takes to start. Cancellation does not end it.
+    var startDuration: Duration?
 
     var isRunning: Bool
     var lifecycleGeneration: UInt64
@@ -52,6 +54,7 @@ final class StubBackendSessionProvider: BackendSessionProviding {
 
     func sessionForTurn(_ ascendantID: UUID) async throws -> AscendantBackendSession {
         guard isRunning else { throw NodeRuntimeError.notRunning }
+        if let startDuration { await Task.detached { try? await Task.sleep(for: startDuration) }.value }
         guard let session = session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
         return session
     }

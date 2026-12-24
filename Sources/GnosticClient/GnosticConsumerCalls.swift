@@ -8,12 +8,12 @@ import GnosticProtocol
 /// The failure vocabulary every public consumer client error shares.
 ///
 /// A client error enum conforms through its `providerMismatch` and
-/// `callFailed(reasonCode:statusCode:retryable:)` cases, so
+/// `callFailed(reasonCode:statusCode:retryable:message:)` cases, so
 /// ``GnosticCallChannel`` throws the caller's own public error type without a
 /// per-client mapping.
 protocol GnosticClientCallFailure: Error {
     static var providerMismatch: Self { get }
-    static func callFailed(reasonCode: String, statusCode: Int, retryable: Bool) -> Self
+    static func callFailed(reasonCode: String, statusCode: Int, retryable: Bool, message: String?) -> Self
 }
 
 extension GnosticTurnClientError: GnosticClientCallFailure {}
@@ -28,8 +28,8 @@ extension GnosticDiagnosticsClientError: GnosticClientCallFailure {}
 /// call to the addressed provider, rejects a response from any other provider,
 /// and decodes the result. Failures are normalized into `Failure`:
 ///
-/// - a serve's ``GnosticProtocolFailure`` keeps its reason, status, and
-///   retryability; a bare remote failure is `callFailed` with its status;
+/// - a serve's ``GnosticProtocolFailure`` keeps its reason, status,
+///   retryability, and message; a bare remote failure is `callFailed` with its status;
 /// - a transport timeout is `callTimedOut` (504, retryable), a cancellation is
 ///   `callCancelled` (499), and any other transport failure is
 ///   `transportFailure` (503, retryable);
@@ -72,7 +72,7 @@ struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
         do {
             return try JSONDecoder().decode(Response.self, from: Data(response.result.utf8))
         } catch {
-            throw Failure.callFailed(reasonCode: "invalidResponse", statusCode: 502, retryable: false)
+            throw Failure.callFailed(reasonCode: "invalidResponse", statusCode: 502, retryable: false, message: nil)
         }
     }
 
@@ -81,26 +81,35 @@ struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
         return .callFailed(
             reasonCode: decoded?.reasonCode ?? "callFailed",
             statusCode: decoded?.statusCode ?? failure.code,
-            retryable: decoded?.retryable ?? false
+            retryable: decoded?.retryable ?? false,
+            message: decoded.flatMap { readable($0.message) }
         )
     }
 
+    /// The Node's explanation as one bounded line without control characters.
+    private static func readable(_ message: String) -> String? {
+        let line = String(message.unicodeScalars.prefix(1_024).map { scalar in
+            CharacterSet.controlCharacters.contains(scalar) ? " " : Character(scalar)
+        }).trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : line
+    }
+
     static func notSent(_ error: RequestNotSentError) -> Failure {
-        .callFailed(reasonCode: "callNotSent", statusCode: error.retryable ? 503 : 400, retryable: error.retryable)
+        .callFailed(reasonCode: "callNotSent", statusCode: error.retryable ? 503 : 400, retryable: error.retryable, message: nil)
     }
 
     static func transportFailure(_ error: AxolotyError) -> Failure {
         if case let .runtime(code, _) = error {
             switch code {
             case .timedOut:
-                return .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)
+                return .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true, message: nil)
             case .cancelled:
-                return .callFailed(reasonCode: "callCancelled", statusCode: 499, retryable: false)
+                return .callFailed(reasonCode: "callCancelled", statusCode: 499, retryable: false, message: nil)
             default:
                 break
             }
         }
-        return .callFailed(reasonCode: "transportFailure", statusCode: 503, retryable: true)
+        return .callFailed(reasonCode: "transportFailure", statusCode: 503, retryable: true, message: nil)
     }
 }
 

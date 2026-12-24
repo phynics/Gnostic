@@ -81,6 +81,81 @@ struct ACPPromptBusyTests {
         await harness.tearDown()
     }
 
+    enum Ending: CaseIterable { case close, cancelNotification }
+
+    @Test(
+        "closing a session, or a cancel right before the end, cancels the running Turn at the Runtime",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        ),
+        arguments: Ending.allCases
+    )
+    @MainActor
+    func endingASessionCancelsItsTurn(_ ending: Ending) async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-close-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let started = scratch.appendingPathComponent("started"), cancelled = scratch.appendingPathComponent("cancelled")
+        guard let harness = try await ACPFrontendHarness.start(environment: [
+            "GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": started.path,
+            "GNOSTIC_ACP_FIXTURE_CANCEL_FILE": cancelled.path,
+        ]) else { return }
+        _ = await harness.prompt("[fixture:wait]")
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: started.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let params = #"{"sessionId":"\#(harness.sessionID)"}"#
+        switch ending {
+        case .close:
+            let closeID = await harness.send("session/close", params)
+            let closed = try #require(await harness.wire.response(id: closeID, timeout: .seconds(20)))
+            #expect(closed.error == nil)
+        case .cancelNotification:
+            await harness.notify("session/cancel", params)
+        }
+        // A client can end `gnostic acp` as soon as it has the answer.
+        await harness.stopClient()
+        for _ in 0..<500 where promptCount(cancelled) == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(promptCount(cancelled) == 1, "The Runtime never got the cancel.")
+        await harness.tearDown()
+    }
+
+    @Test(
+        "a cancel or a close right after a prompt keeps the prompt from the Runtime",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        ),
+        arguments: ["session/cancel", "session/close"]
+    )
+    @MainActor
+    func earlyCancelStopsThePrompt(_ method: String) async throws {
+        let prompts = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-early-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: prompts) }
+        guard let harness = try await ACPFrontendHarness.start(
+            environment: ["GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompts.path]
+        ) else { return }
+        // A prompt with its own Turn ID first asks the Node for that Turn, so the
+        // other request arrives before the prompt starts a Turn.
+        // The end of an identical retry must not clear the cancellation.
+        let promptIDs = [
+            await harness.prompt("[fixture:wait]", clientTurnID: "early"),
+            await harness.prompt("[fixture:wait]", clientTurnID: "early"),
+        ]
+        let endID = await harness.send(method, #"{"sessionId":"\#(harness.sessionID)"}"#)
+        #expect(await harness.wire.response(id: endID, timeout: .seconds(10))?.error == nil)
+        for promptID in promptIDs {
+            #expect(await harness.wire.response(id: promptID, timeout: .seconds(10)) != nil, "The prompt must end.")
+        }
+        #expect(promptCount(prompts) == 0, "The Runtime got a prompt that was cancelled before.")
+        await harness.tearDown()
+    }
+
     @Test(
         "the Node rejects a prompt that reaches a busy Timeline through a second connection, and the Runtime sees one prompt",
         .timeLimit(.minutes(2)),

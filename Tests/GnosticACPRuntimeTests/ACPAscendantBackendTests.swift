@@ -2244,6 +2244,129 @@ struct ACPAscendantBackendTests {
         })
     }
 
+    @Test("a Runtime that exits during a Turn ends it, and Timeline requests start the Runtime again or say that it does not start", arguments: [true, false])
+    @MainActor
+    func runtimeExitEndsTheTurn(restarts: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let ascendantID = UUID(), timelineID = UUID()
+        let configuration = AscendantBackendConfiguration(
+            kind: ACPAscendantBackend.kind, settings: try fixtureSettings(stateHome: stateHome.url)
+        )
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-exit-\(UUID().uuidString.lowercased())"),
+            node: .init(id: UUID()),
+            ascendants: [.init(id: ascendantID, name: "Exit fixture", defaultTimelineID: timelineID, backend: configuration)],
+            timelines: [.init(id: timelineID, title: "Exit", operatingAscendantID: ascendantID)]
+        )
+        let factoryCount = BackendFactoryCount()
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(
+            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
+        ) { ascendant, backendConfiguration, services, timelines in
+            await factoryCount.increment()
+            if await factoryCount.value > 1, !restarts {
+                throw AscendantBackendError.invalidConfiguration("private detail")
+            }
+            return try ACPAscendantBackend(
+                ascendant: ascendant, configuration: backendConfiguration, services: services, timelines: timelines
+            )
+        }
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters,
+            timelineJournalDirectory: stateHome.url.appendingPathComponent("journals")
+        )
+        try await runtime.start()
+        let started = ContinuousClock.now
+        do {
+            _ = try await runtime.turn(.init(
+                message: "[fixture:exit-after-insertion]", timelineID: timelineID, clientTurnID: "exits"
+            ))
+            Issue.record("The Turn of a Runtime that exited must fail.")
+        } catch let error as TurnError {
+            #expect(error.reasonCode == "backendLifecycleUnusable")
+            #expect(error.statusCode == 503)
+        }
+        #expect(ContinuousClock.now - started < .seconds(30))
+        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        if restarts {
+            let created = try await runtime.createTimeline(title: "After", ascendantID: ascendantID)
+            #expect(created.title == "After")
+            #expect(await runtime.backendHealth(for: ascendantID) == .healthy)
+        } else {
+            do {
+                _ = try await runtime.createTimeline(title: "After", ascendantID: ascendantID)
+                Issue.record("A Timeline needs a Runtime that starts.")
+            } catch let error as NodeRuntimeError {
+                #expect(error.reasonCode == "runtimeInstanceUnavailable")
+                #expect(error.statusCode == 503)
+                #expect(!error.publicMessage.contains("private detail"))
+            }
+        }
+        await runtime.shutdown()
+    }
+
+    @Test("a Node with a corrupt journal starts and serves its other Timelines", arguments: [true, false])
+    @MainActor
+    func corruptJournalDoesNotStopTheNode(hasSession: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let ascendantID = UUID(), corrupt = UUID(), sound = UUID()
+        let scratchRoot = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["scratchRoot"] = .string(scratchRoot.path)
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-corrupt-\(UUID().uuidString.lowercased())"),
+            node: .init(id: UUID()),
+            ascendants: [.init(
+                id: ascendantID, name: "Corrupt journal", defaultTimelineID: sound,
+                backend: .init(kind: ACPAscendantBackend.kind, settings: settings)
+            )],
+            timelines: [
+                .init(id: sound, title: "Sound", operatingAscendantID: ascendantID),
+                .init(id: corrupt, title: "Corrupt", operatingAscendantID: ascendantID),
+            ]
+        )
+        let journals = stateHome.url.appendingPathComponent("journals")
+        let directory = journals.appendingPathComponent(manifest.node.id.uuidString.lowercased())
+        do {
+            let store = TimelineJournalStore(directoryURL: directory)
+            try await store.ensureTimelineCreated(
+                timelineID: corrupt, title: "Corrupt", runtimeInstanceID: ascendantID, attachments: []
+            )
+            if hasSession {
+                try await TimelineJournalRecorder(journals: store).appendSessionTransition(
+                    timelineID: corrupt, sessionID: "old", runtimeInstanceID: ascendantID,
+                    state: .live, projectKind: .scratch, cwd: stateHome.url.path
+                )
+            }
+        }
+        let handle = try FileHandle(forWritingTo: TimelineJournalStore.fileURL(for: corrupt, in: directory))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("0000000000000000 1700000000000 {}\n".utf8))
+        try handle.close()
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(
+            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
+        ) { ascendant, backendConfiguration, services, timelines in
+            try ACPAscendantBackend(
+                ascendant: ascendant, configuration: backendConfiguration, services: services, timelines: timelines
+            )
+        }
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters, timelineJournalDirectory: journals
+        )
+        try await runtime.start()
+        let reply = try await runtime.turn(.init(message: "hello", timelineID: sound, clientTurnID: "sound"))
+        #expect(reply.text == "fixture reply: hello")
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.turn(.init(message: "hello", timelineID: corrupt, clientTurnID: "corrupt"))
+        }
+        let folders = try FileManager.default.contentsOfDirectory(atPath: scratchRoot.path)
+        #expect(folders.count == 1, "The read-only Timeline must get no scratch folder.")
+        await runtime.shutdown()
+    }
+
     @Test("runtime-created Timeline does not prevent NodeRuntime restart")
     @MainActor
     func runtimeTimelineDoesNotPreventRestart() async throws {

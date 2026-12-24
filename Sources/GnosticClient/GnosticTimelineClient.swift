@@ -21,12 +21,17 @@ public final class GnosticTimelineClient {
     private let resolver: CatalogTargetResolver
     private let channel: GnosticCallChannel<GnosticTimelineClientError>
     private let timeout: Duration
+    /// The bound of a call for which the Node may first start a stopped Runtime
+    /// again. A client that gives up earlier can miss a Timeline that the Node
+    /// creates.
+    private let runtimeStartTimeout: Duration
 
     init(
         manager: CommunicationManager,
         catalog: NetworkCatalog,
         subscription: GnosticSubscription,
-        timeout: Duration
+        timeout: Duration,
+        runtimeStartTimeout: Duration
     ) {
         resolver = CatalogTargetResolver(lookup: GnosticCatalogLookup(
             manager: manager,
@@ -36,6 +41,7 @@ public final class GnosticTimelineClient {
         ))
         channel = GnosticCallChannel(manager: manager)
         self.timeout = timeout
+        self.runtimeStartTimeout = max(timeout, runtimeStartTimeout)
     }
 
     /// Creates a Timeline under a discovered Runtime instance.
@@ -68,7 +74,7 @@ public final class GnosticTimelineClient {
             request: TimelineCreateRequest(title: title, runtimeInstanceID: runtimeInstanceID, project: project),
             context: "timeline.create request",
             providerID: providerID,
-            timeout: timeout,
+            timeout: runtimeStartTimeout,
             returning: TimelineStatus.self
         )
     }
@@ -92,7 +98,7 @@ public final class GnosticTimelineClient {
             request: TimelineProjectRootsRequest(runtimeInstanceID: runtimeInstanceID),
             context: "timeline.project-roots request",
             providerID: providerID,
-            timeout: timeout,
+            timeout: runtimeStartTimeout,
             returning: TimelineProjectRootsResult.self
         ).roots
     }
@@ -114,7 +120,7 @@ public final class GnosticTimelineClient {
             request: TimelineUpdateRequest(timelineID: timelineID, title: title),
             context: "timeline.update request",
             providerID: providerID,
-            timeout: timeout,
+            timeout: runtimeStartTimeout,
             returning: TimelineStatus.self
         )
     }

@@ -38,6 +38,41 @@ extension BackendSessionProviding {
     func requireCurrentSession(_ session: AscendantBackendSession) throws {
         guard isCurrentSession(session) else { throw NodeRuntimeError.notRunning }
     }
+
+    /// Returns the current session, and starts a failed Runtime again when there
+    /// is none, as a Turn does.
+    ///
+    /// Do not call this from an operation that a backend started: it would wait
+    /// for the reconstruction it is part of.
+    ///
+    /// The wait ends before the client gives up. Otherwise the Node could create a
+    /// Timeline after its client reported a failure. The start goes on, so a later
+    /// operation can succeed.
+    ///
+    /// - Throws: ``NodeRuntimeError/runtimeInstanceUnavailable(_:detail:)`` when
+    ///   the Runtime does not start within `limit`.
+    func usableSession(
+        for ascendantID: UUID, within limit: Duration = AscendantBackendSupervisor.operationStartLimit
+    ) async throws -> AscendantBackendSession {
+        if let session = session(for: ascendantID) { return session }
+        let outcome: Result<Void, any Error>? = await BoundedWait.run(timeout: limit) { [self] in
+            do {
+                _ = try await sessionForTurn(ascendantID)
+                return .success(())
+            } catch { return .failure(error) }
+        }
+        switch outcome {
+        case .success?:
+            guard let session = session(for: ascendantID) else { throw NodeRuntimeError.notRunning }
+            return session
+        case let .failure(error as NodeRuntimeError)?:
+            throw error
+        case let .failure(error)?:
+            throw NodeRuntimeError.runtimeInstanceUnavailable(ascendantID, detail: error.localizedDescription)
+        case nil:
+            throw NodeRuntimeError.runtimeInstanceUnavailable(ascendantID, detail: "its Runtime is still starting")
+        }
+    }
 }
 
 /// Owns backend instances, health, leases, reconstruction single-flight, and
@@ -45,6 +80,10 @@ extension BackendSessionProviding {
 /// it; Timeline, Workspace, and Turn operations never inspect backend slots.
 @MainActor
 final class AscendantBackendSupervisor: BackendSessionProviding {
+    /// How long a Timeline or Workspace operation waits for a Runtime to start.
+    /// A client waits 65 seconds for such an operation by default.
+    nonisolated static let operationStartLimit: Duration = .seconds(45)
+
     struct BackendSpec {
         let ascendant: NodeManifest.Ascendant
         let configuration: AscendantBackendConfiguration

@@ -47,7 +47,8 @@ public final class GnosticTurnClient {
     private let resolver: CatalogTargetResolver
     private let channel: GnosticCallChannel<GnosticTurnClientError>
     private let timeout: Duration
-    private let promptTimeout: Duration
+    private let turnTimeout: Duration
+    var promptTimeout: Duration { turnTimeout }
 
     init(
         manager: CommunicationManager,
@@ -66,7 +67,7 @@ public final class GnosticTurnClient {
         ))
         channel = GnosticCallChannel(manager: manager)
         self.timeout = timeout
-        self.promptTimeout = promptTimeout
+        turnTimeout = promptTimeout
     }
 
     /// Runs an identified Turn and returns its result.
@@ -97,7 +98,7 @@ public final class GnosticTurnClient {
                 request: TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID),
                 context: "turn request",
                 providerID: target,
-                timeout: self.promptTimeout,
+                timeout: self.turnTimeout,
                 returning: TurnResult.self
             )
         }
@@ -135,7 +136,7 @@ public final class GnosticTurnClient {
                 request: TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID),
                 context: "turn request",
                 providerID: routerID,
-                timeout: self.promptTimeout,
+                timeout: self.turnTimeout,
                 returning: TurnResult.self
             )
         }

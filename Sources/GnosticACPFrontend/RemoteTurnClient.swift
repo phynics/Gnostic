@@ -42,18 +42,25 @@ public final class RemoteTurnClient: Sendable {
     private let session: GnosticConsumerSession
     var transport: GnosticTransport { session.broker.transport }
     private let timeout: Duration
-    private let promptTimeout: Duration
+    private let promptTimeout: Duration?
     private var turns: GnosticTurnClient?
     private var timelines: GnosticTimelineClient?
     private var providerEvictionTask: Task<Void, Never>?
     private var offlineProviders: Set<String> = []
     private var inFlightCalls: [String: [UUID: @MainActor () -> Void]] = [:]
+    private var cancellations: [UUID: Task<Void, Never>] = [:]
     private(set) var runtimeDiscoveryDiagnostics = "Discovery has not run."
 
     /// Creates a client bound to a broker namespace.
     ///
     /// Empty credential strings are treated as absent so the client never asks
     /// the broker to authenticate with a blank username or password.
+    ///
+    /// - Parameters:
+    ///   - timeout: The bounded window for discovery and short calls.
+    ///   - promptTimeout: The bounded window for a whole Turn. By default the
+    ///     client waits as ``GnosticConsumerSession/turnClient(timeout:promptTimeout:)``
+    ///     does.
     public init(
         host: String,
         port: Int,
@@ -78,7 +85,7 @@ public final class RemoteTurnClient: Sendable {
         self.username = broker.username
         self.password = broker.password
         self.timeout = timeout
-        self.promptTimeout = promptTimeout ?? timeout
+        self.promptTimeout = promptTimeout
         session = try GnosticConsumerSession(
             broker: broker,
             identityName: "gnostic-turn-client",
@@ -110,20 +117,33 @@ public final class RemoteTurnClient: Sendable {
 
     /// Stops the client's session with ordered cleanup.
     public func stop() async {
+        // The Node would go on with a Turn whose cancellation is lost here. The
+        // call timeout bounds the wait.
+        if !hasLostConnection {
+            for cancellation in cancellations.values { await cancellation.value }
+        }
         providerEvictionTask?.cancel()
         providerEvictionTask = nil
         await session.stop()
     }
 
-    /// Observes catalog provider evictions so their in-flight and later calls
-    /// fail without waiting for the call or prompt timeout.
+    /// Follows which providers are online, so that the calls to a provider that
+    /// left fail without waiting for the call or prompt timeout.
     private func startProviderEvictionMonitor(_ changes: AsyncStream<NetworkCatalogChange>) {
         providerEvictionTask?.cancel()
         providerEvictionTask = Task { @MainActor [weak self] in
             for await change in changes {
-                guard case let .providerEvicted(providerID) = change else { continue }
-                self?.providerEvicted(providerID)
+                self?.apply(change)
             }
+        }
+    }
+
+    func apply(_ change: NetworkCatalogChange) {
+        switch change {
+        case let .providerEvicted(providerID): providerEvicted(providerID)
+        // The provider was unreachable for a while and advertises again.
+        case let .advertised(entry): offlineProviders.remove(entry.providerID.lowercased())
+        case .deadvertised: break
         }
     }
 
@@ -141,7 +161,8 @@ public final class RemoteTurnClient: Sendable {
     /// Whether the underlying broker connection has been lost since connect.
     public var hasLostConnection: Bool { session.hasLostConnection }
 
-    /// Providers observed offline through a lifecycle identity deadvertisement.
+    /// Providers that left through a lifecycle identity deadvertisement and did
+    /// not advertise again.
     /// Diagnostic surface for tests and inspection; not part of the ACP contract.
     var evictedProviderIDs: Set<String> { offlineProviders }
 
@@ -192,6 +213,19 @@ public final class RemoteTurnClient: Sendable {
                 clientTurnID: clientTurnID,
                 providerID: providerID
             )
+        }
+    }
+
+    /// Sends a cancellation without a wait for the answer. ``stop()`` waits for it.
+    func requestCancellation(
+        timelineID: UUID, clientTurnID: String, providerID: String, onFailure: @escaping @MainActor () -> Void
+    ) {
+        let id = UUID()
+        cancellations[id] = Task { @MainActor in
+            defer { cancellations[id] = nil }
+            do {
+                _ = try await cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID, providerID: providerID)
+            } catch { onFailure() }
         }
     }
 
@@ -391,7 +425,7 @@ public final class RemoteTurnClient: Sendable {
         }
         return TimelinePresenceSnapshot(
             providersByTimeline: providersByTimeline,
-            hasDiscoveredNode: entries.contains { $0.objectType == GnosticObjectType.runtimeInstance }
+            nodeIDs: Set(entries.lazy.filter { $0.objectType == GnosticObjectType.runtimeInstance }.compactMap(Self.nodeID(of:)))
         )
     }
 
@@ -402,8 +436,8 @@ public final class RemoteTurnClient: Sendable {
     }
 
     /// Reports whether one Timeline is discoverable on a live Node.
-    public func timelinePresence(of timelineID: UUID) async -> TimelinePresence {
-        await timelinePresenceSnapshot().presence(of: timelineID)
+    public func timelinePresence(of timelineID: UUID, ownedBy nodeID: UUID?) async -> TimelinePresence {
+        await timelinePresenceSnapshot().presence(of: timelineID, ownedBy: nodeID)
     }
 
     private func connectedTurns() throws -> GnosticTurnClient {
@@ -418,16 +452,20 @@ public final class RemoteTurnClient: Sendable {
 
     /// Runs one provider-addressed operation so a provider eviction cancels it
     /// and reports ``RemoteTurnClientError/providerOffline(_:)``.
-    private func tracked<Value: Sendable>(
+    func tracked<Value: Sendable>(
         _ providerID: String?,
         _ operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
         try ensureProviderOnline(providerID)
         let task = Task { @MainActor in try await operation() }
+        var wasEvicted = false
         let normalized = providerID?.lowercased()
         let callID = UUID()
         if let normalized {
-            inFlightCalls[normalized, default: [:]][callID] = { task.cancel() }
+            inFlightCalls[normalized, default: [:]][callID] = {
+                wasEvicted = true
+                task.cancel()
+            }
         }
         defer {
             if let normalized {
@@ -445,7 +483,9 @@ public final class RemoteTurnClient: Sendable {
             }
         } catch {
             // A provider eviction cancels this call. Report the typed offline
-            // error instead of the generic cancellation it produces.
+            // error instead of the generic cancellation it produces, also when
+            // the provider is back already.
+            if wasEvicted, let providerID { throw RemoteTurnClientError.providerOffline(providerID) }
             try ensureProviderOnline(providerID)
             throw Self.remoteError(error)
         }
@@ -461,7 +501,7 @@ public final class RemoteTurnClient: Sendable {
             case let .timelineAmbiguous(id): RemoteTurnClientError.timelineAmbiguous(id)
             case .providerMismatch: RemoteTurnClientError.providerMismatch
             case let .runtimeInstanceUnavailable(id): RemoteTurnClientError.runtimeUnavailable(id)
-            case let .callFailed(reasonCode, _, _):
+            case let .callFailed(reasonCode, _, _, _):
                 switch reasonCode {
                 case "promptTooLarge": RemoteTurnClientError.promptTooLarge
                 case "timelineBusy": RemoteTurnClientError.timelineBusy

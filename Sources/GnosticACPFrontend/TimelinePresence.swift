@@ -6,8 +6,8 @@ import Foundation
 ///
 /// ADR 0008 lets ACP end a durable session record only on positive evidence
 /// that the Timeline is gone. ``absent`` carries that evidence; ``indeterminate``
-/// means discovery found no Node at all, which is the provider-liveness problem
-/// tracked by #249 and never grounds for ending a record.
+/// means discovery did not find the Node that owns the Timeline. That Node can
+/// just be offline, which is never grounds for ending a record.
 public enum TimelinePresence: Sendable, Equatable {
     case present(providerID: String)
     case ambiguous
@@ -18,17 +18,24 @@ public enum TimelinePresence: Sendable, Equatable {
 /// One discovery refresh, reusable for every Timeline identifier in a registry.
 public struct TimelinePresenceSnapshot: Sendable, Equatable {
     private let providersByTimeline: [UUID: Set<String>]
-    private let hasDiscoveredNode: Bool
+    private let nodeIDs: Set<UUID>
 
-    public init(providersByTimeline: [UUID: Set<String>], hasDiscoveredNode: Bool) {
+    /// - Parameters:
+    ///   - providersByTimeline: The providers that advertise each Timeline.
+    ///   - nodeIDs: The Nodes that advertise a Runtime instance.
+    public init(providersByTimeline: [UUID: Set<String>], nodeIDs: Set<UUID>) {
         self.providersByTimeline = providersByTimeline
-        self.hasDiscoveredNode = hasDiscoveredNode
+        self.nodeIDs = nodeIDs
     }
 
     /// Classifies one Timeline against this snapshot.
-    public func presence(of timelineID: UUID) -> TimelinePresence {
+    ///
+    /// - Parameter nodeID: The Node that owns the Timeline. Without it, a missing
+    ///   Timeline is ``TimelinePresence/indeterminate``.
+    public func presence(of timelineID: UUID, ownedBy nodeID: UUID?) -> TimelinePresence {
         guard let providers = providersByTimeline[timelineID], !providers.isEmpty else {
-            return hasDiscoveredNode ? .absent : .indeterminate
+            guard let nodeID, nodeIDs.contains(nodeID) else { return .indeterminate }
+            return .absent
         }
         guard providers.count == 1, let providerID = providers.first else { return .ambiguous }
         return .present(providerID: providerID)

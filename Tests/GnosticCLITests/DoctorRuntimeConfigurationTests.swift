@@ -31,6 +31,33 @@ struct DoctorRuntimeConfigurationTests {
         #expect(argsFinding.hint?.contains("[]") == true)
     }
 
+    @Test("the online probe reports a refused connection as unreachable")
+    func refusedConnectionIsUnreachable() throws {
+        // A bound socket that does not listen refuses connections, and no other
+        // process can take its port meanwhile.
+        #if canImport(Glibc)
+        let descriptor = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        try #require(descriptor >= 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        try #require(bound)
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        #expect(!POSIXTCPProbe.connect(host: "127.0.0.1", port: port, timeout: 2))
+        try #require(listen(descriptor, 1) == 0)
+        #expect(POSIXTCPProbe.connect(host: "127.0.0.1", port: port, timeout: 2))
+    }
+
     @Test("ACP command configuration does not require host provider or model settings")
     func acpRuntimeDoesNotRequireHostModelSettings() throws {
         let folder = try TemporaryFolder()

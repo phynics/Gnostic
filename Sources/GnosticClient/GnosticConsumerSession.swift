@@ -155,7 +155,8 @@ public final class GnosticConsumerSession {
     private var connectionMonitor: Task<Void, Never>?
 
     /// Whether the transport has gone offline since ``start()`` brought it
-    /// online. A session never reconnects, so once set this stays `true`.
+    /// online. The transport reconnects on its own, but messages from the time
+    /// in between can be missing, so once set this stays `true`.
     public private(set) var hasLostConnection = false
 
     /// Creates a session bound to a broker namespace.
@@ -348,8 +349,9 @@ public final class GnosticConsumerSession {
     ///
     /// - Parameters:
     ///   - timeout: The bounded window for replay and provider discovery.
-    ///   - promptTimeout: The bounded window for a Turn call. Defaults to
-    ///     `timeout`.
+    ///   - promptTimeout: The bounded window for a whole Turn. By default the
+    ///     client waits a little longer than a Node lets a Turn run, one hour,
+    ///     so it gets the Node's answer.
     /// - Returns: A turn client bound to this session's transport.
     /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
     ///   not running.
@@ -363,7 +365,7 @@ public final class GnosticConsumerSession {
             catalog: catalog,
             subscription: subscription,
             timeout: timeout,
-            promptTimeout: promptTimeout ?? timeout
+            promptTimeout: promptTimeout ?? GnosticWirePayload.defaultTurnCallTimeout
         )
     }
 
@@ -375,18 +377,25 @@ public final class GnosticConsumerSession {
     /// detaches, and invokes Workspace tools without a second connection or a
     /// hosted Node; neither the session nor the client advertises.
     ///
-    /// - Parameter timeout: The bounded window for discovery refreshes and each
-    ///   workspace call.
+    /// - Parameters:
+    ///   - timeout: The bounded window for discovery refreshes and each Workspace
+    ///     call that needs no Runtime.
+    ///   - runtimeStartTimeout: The bounded window for an attach and a detach. The
+    ///     Node may first start a stopped Runtime again. A value below `timeout`
+    ///     has no effect.
     /// - Returns: A workspace client bound to this session's transport.
     /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
     ///   not running.
-    public func workspaceClient(timeout: Duration = .seconds(5)) throws -> GnosticWorkspaceClient {
+    public func workspaceClient(
+        timeout: Duration = .seconds(5), runtimeStartTimeout: Duration = .seconds(65)
+    ) throws -> GnosticWorkspaceClient {
         guard state == .running else { throw GnosticConsumerSessionError.notStarted }
         return GnosticWorkspaceClient(
             manager: manager,
             catalog: catalog,
             subscription: subscription,
-            timeout: timeout
+            timeout: timeout,
+            runtimeStartTimeout: runtimeStartTimeout
         )
     }
 
@@ -397,18 +406,26 @@ public final class GnosticConsumerSession {
     /// remote Timelines without a second connection or a hosted Node; neither
     /// the session nor the client advertises.
     ///
-    /// - Parameter timeout: The bounded window for discovery refreshes and
-    ///   each Timeline call.
+    /// - Parameters:
+    ///   - timeout: The bounded window for discovery refreshes and each Timeline
+    ///     call that needs no Runtime.
+    ///   - runtimeStartTimeout: The bounded window for a create, a rename and a
+    ///     read of the Project folders. The Node may first start a stopped Runtime
+    ///     again, and a create whose answer comes too late still makes a Timeline.
+    ///     A value below `timeout` has no effect.
     /// - Returns: A Timeline client bound to this session's transport.
     /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
     ///   not running.
-    public func timelineClient(timeout: Duration = .seconds(5)) throws -> GnosticTimelineClient {
+    public func timelineClient(
+        timeout: Duration = .seconds(5), runtimeStartTimeout: Duration = .seconds(65)
+    ) throws -> GnosticTimelineClient {
         guard state == .running else { throw GnosticConsumerSessionError.notStarted }
         return GnosticTimelineClient(
             manager: manager,
             catalog: catalog,
             subscription: subscription,
-            timeout: timeout
+            timeout: timeout,
+            runtimeStartTimeout: runtimeStartTimeout
         )
     }
 

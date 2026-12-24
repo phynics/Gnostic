@@ -92,18 +92,23 @@ public final class GnosticWorkspaceClient {
     private let resolver: CatalogTargetResolver
     private let channel: GnosticCallChannel<GnosticWorkspaceClientError>
     private let timeout: Duration
+    /// The bound of an attach or a detach, for which the Node may first start a
+    /// stopped Runtime again.
+    private let runtimeStartTimeout: Duration
 
     init(
         manager: CommunicationManager,
         catalog: NetworkCatalog,
         subscription: GnosticSubscription,
-        timeout: Duration
+        timeout: Duration,
+        runtimeStartTimeout: Duration
     ) {
         self.catalog = catalog
         lookup = GnosticCatalogLookup(manager: manager, catalog: catalog, subscription: subscription, timeout: timeout)
         resolver = CatalogTargetResolver(lookup: lookup)
         channel = GnosticCallChannel(manager: manager)
         self.timeout = timeout
+        self.runtimeStartTimeout = max(timeout, runtimeStartTimeout)
     }
 
     /// Returns whether a discovered Workspace can be attached without ambiguity.
@@ -151,7 +156,7 @@ public final class GnosticWorkspaceClient {
             request: WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID),
             context: "workspace.attach request",
             providerID: target,
-            timeout: timeout,
+            timeout: runtimeStartTimeout,
             returning: WorkspaceMutationResult.self
         )
         guard result.accepted else {
@@ -187,7 +192,7 @@ public final class GnosticWorkspaceClient {
             request: WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID),
             context: "workspace.detach request",
             providerID: target,
-            timeout: timeout,
+            timeout: runtimeStartTimeout,
             returning: WorkspaceMutationResult.self
         )
         guard result.accepted else {

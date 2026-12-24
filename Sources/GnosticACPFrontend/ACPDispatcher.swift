@@ -50,8 +50,8 @@ final class ACPDispatcher: Sendable {
     private var requestedPermissionIDs: Set<String> = []
     private var activePrompts: [String: ActivePrompt] = [:]
     /// The Turn that holds each session's single foreground slot, from the
-    /// moment its prompt is accepted until it ends.
-    private var promptReservations: [String: (turnID: String, token: UUID)] = [:]
+    /// moment its prompt is accepted until that prompt and its identical retries end.
+    private var promptReservations: [String: (turnID: String, prompts: Int)] = [:]
     private var activePermissionRequests: [String: ActivePermissionRequest] = [:]
     private var cancelledSessions: Set<String> = []
 
@@ -204,7 +204,7 @@ final class ACPDispatcher: Sendable {
         // stays open: provider liveness is the separate problem in #249.
         if !unresolved.isEmpty {
             let presence = await client.timelinePresenceSnapshot()
-            for record in unresolved where presence.presence(of: record.timelineID) == .absent {
+            for record in unresolved where presence.presence(of: record.timelineID, ownedBy: record.nodeID) == .absent {
                 _ = try? await registry.markEnded(id: record.id)
             }
         }
@@ -215,7 +215,12 @@ final class ACPDispatcher: Sendable {
         let input: ACPCloseParameters = try decode(params)
         _ = try await requireSession(id: input.sessionID, cwd: nil)
         activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
-        await activePrompts.removeValue(forKey: input.sessionID)?.close()
+        if let prompt = activePrompts.removeValue(forKey: input.sessionID) {
+            forwardCancellation(of: prompt)
+            await prompt.close()
+        } else {
+            cancelPromptInPreparation(input.sessionID)
+        }
         _ = try await registry.close(id: input.sessionID)
         return .dictionary([:])
     }
@@ -223,24 +228,32 @@ final class ACPDispatcher: Sendable {
     private func cancelSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPCloseParameters = try decode(params)
         _ = try await requireSession(id: input.sessionID, cwd: nil)
-        guard let prompt = activePrompts[input.sessionID] else { return .dictionary([:]) }
+        guard let prompt = activePrompts[input.sessionID] else {
+            cancelPromptInPreparation(input.sessionID)
+            return .dictionary([:])
+        }
         cancelledSessions.insert(input.sessionID)
         activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
-        Task { @MainActor [client] in
-            do {
-                _ = try await client.cancelTurn(
-                    timelineID: prompt.timelineID,
-                    clientTurnID: prompt.clientTurnID,
-                    providerID: prompt.providerID
-                )
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "ACP session cancellation could not be forwarded to the serving runtime.\n".utf8
-                ))
-            }
-        }
+        forwardCancellation(of: prompt)
         await prompt.cancel()
         return .dictionary([:])
+    }
+
+    /// A prompt that is not yet at the Node has no Turn to cancel. The mark keeps
+    /// it from starting one, and the end of the prompt removes the mark.
+    private func cancelPromptInPreparation(_ sessionID: String) {
+        if promptReservations[sessionID] != nil { cancelledSessions.insert(sessionID) }
+    }
+
+    /// Asks the Node to cancel the Turn. Ending the local wait does not stop it.
+    private func forwardCancellation(of prompt: ActivePrompt) {
+        client.requestCancellation(
+            timelineID: prompt.timelineID, clientTurnID: prompt.clientTurnID, providerID: prompt.providerID
+        ) {
+            FileHandle.standardError.write(Data(
+                "ACP session cancellation could not be forwarded to the serving runtime.\n".utf8
+            ))
+        }
     }
 
     private func prompt(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
@@ -262,22 +275,19 @@ final class ACPDispatcher: Sendable {
         // and before anything is published. It is not queued, and it must not
         // replace the active prompt's cancellation handle. An identical retry
         // of the active Turn proceeds and is attached by the Node.
-        let reservation: UUID?
-        if let held = promptReservations[input.sessionID] {
-            guard held.turnID == turnID else { throw RemoteTurnClientError.timelineBusy }
-            reservation = nil
-        } else {
-            let token = UUID()
-            promptReservations[input.sessionID] = (turnID, token)
-            reservation = token
-        }
-        // Only a prompt that holds the slot owns the session's cancellation flag.
-        // A rejected prompt leaves it alone, so it cannot erase a cancel that is
-        // still unwinding the active Turn.
+        let held = promptReservations[input.sessionID]
+        guard held == nil || held?.turnID == turnID else { throw RemoteTurnClientError.timelineBusy }
+        promptReservations[input.sessionID] = (turnID, (held?.prompts ?? 0) + 1)
+        // The last prompt of the Turn frees the slot and the session's cancellation
+        // flag. A rejected prompt leaves both alone, so it cannot erase a cancel
+        // that is still unwinding the active Turn.
         defer {
-            cancelledSessions.remove(input.sessionID)
-            if let reservation, promptReservations[input.sessionID]?.token == reservation {
+            let remaining = (promptReservations[input.sessionID]?.prompts ?? 1) - 1
+            if remaining == 0 {
                 promptReservations.removeValue(forKey: input.sessionID)
+                cancelledSessions.remove(input.sessionID)
+            } else {
+                promptReservations[input.sessionID] = (turnID, remaining)
             }
         }
         let record = try await knownSession(id: input.sessionID, cwd: nil)
@@ -429,6 +439,8 @@ final class ACPDispatcher: Sendable {
     ) async throws -> (result: TurnResult, lastSequence: Int, endedUnspecified: Bool) {
         let providerID = try await boundProviderID(for: record)
         let channel = try await client.turnUpdates(for: turnID, timelineID: record.timelineID, providerID: providerID)
+        // The last suspension before the Turn starts is above.
+        guard !cancelledSessions.contains(record.id) else { throw CancellationError() }
         let inbox = TurnUpdateInbox()
         let collector = Task {
             // A lost observation ends the stream with an error, not with an
@@ -823,7 +835,7 @@ final class ACPDispatcher: Sendable {
     /// passes through untouched.
     private func orphanAwareError(_ error: any Error, for record: ACPSessionRecord) async -> any Error {
         if case RemoteTurnClientError.providerOffline = error { return error }
-        guard await client.timelinePresence(of: record.timelineID) == .absent else { return error }
+        guard await client.timelinePresence(of: record.timelineID, ownedBy: record.nodeID) == .absent else { return error }
         _ = try? await registry.markEnded(id: record.id)
         return RemoteTurnClientError.timelineUnavailable(record.timelineID)
     }

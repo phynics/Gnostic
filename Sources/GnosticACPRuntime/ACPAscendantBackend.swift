@@ -27,7 +27,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private nonisolated static let processGroupLauncherPath = "/usr/bin/perl"
     private nonisolated static let defaultProtocolTimeoutSeconds: TimeInterval = 30
     // #418: allow long Turns; revisit if Turns exceed 1h and consider a settings key.
-    private nonisolated static let defaultPromptTimeoutSeconds: TimeInterval = 60 * 60
+    private nonisolated static let defaultPromptTimeoutSeconds = TimeInterval(
+        GnosticWirePayload.maximumTurnDuration.components.seconds
+    )
     /// How long a cancelled Turn waits for the Runtime to settle: an answer to
     /// `$/cancel_request`, or an `idle` after `session/cancel`. When it expires
     /// the Turn ends without the Runtime's confirmation and the backend is
@@ -645,6 +647,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 activeTurn.isCancelled = true
                 activeTurn.isFinished = true
                 activeTurn.cancellationDeadline?.cancel()
+                activeTurn.endPermissionRequests()
                 activeTurns.removeValue(forKey: request.timelineID)
             }
             let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
@@ -654,6 +657,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // comes back below. It does not observe updates yet, because an `idle`
             // that follows a resume would end it before its prompt.
             if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
+            // One limit covers the answer to the prompt and the wait for `idle`.
+            let deadline = ContinuousClock.now + .seconds(promptTimeoutSeconds)
             let eventStream = updateRouter.beginTurn(sessionID: sessionID)
             let forwardingTask = Task {
                 await Self.forward(eventStream, to: updates, activeTurn: activeTurn)
@@ -733,7 +738,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 throw error
             }
             let idleTimeout = Task { @MainActor [updateRouter] in
-                try? await Task.sleep(for: .seconds(promptTimeoutSeconds))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 guard !Task.isCancelled else { return }
                 updateRouter.endTurn(sessionID: sessionID)
             }
@@ -744,6 +749,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Turn ends, and the failure retires the backend rather than
             // claiming the Runtime stopped.
             if let failure = activeTurn.cancellationFailure { throw AscendantBackendError.lifecycleUnusable(failure) }
+            // The Runtime stopped before it reported `idle`.
+            if !outcome.idleReported, let failure = activeTurn.transportFailure {
+                throw AscendantBackendError.lifecycleUnusable(failure)
+            }
             if activeTurn.isTurnCancelled { throw AscendantBackendError.cancelled }
             if let streamError = outcome.error { throw streamError }
             // The Runtime may still be working, and a later Turn must not start
@@ -907,6 +916,25 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         updateRouter.endTurn(sessionID: activeTurn.sessionID)
     }
 
+    /// Records that the Runtime's transport stopped, and ends the active Turns.
+    ///
+    /// No `idle` can arrive for them any more. The transport enqueued every
+    /// update it read before it reported the failure, so a Turn still gets those,
+    /// and an `idle` among them ends it as usual.
+    private func transportDidFail() {
+        let failure = AscendantBackendLifecycleFailure(
+            code: "acpTransportUnusable",
+            message: "The ACP process transport stopped unexpectedly."
+        )
+        lifecycleFailure = failure
+        // Shutdown stops the process itself and ends the Turns as cancelled.
+        guard !isShuttingDown else { return }
+        for activeTurn in activeTurns.values {
+            activeTurn.transportFailure = failure
+            updateRouter.endTurn(sessionID: activeTurn.sessionID)
+        }
+    }
+
     /// Closes the ACP transport and terminates the child process.
     public func shutdown() async {
         if let shutdownTask {
@@ -1043,12 +1071,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     }
                 },
                 onFailure: { [weak self] in
-                    Task { @MainActor [weak self] in
-                        self?.lifecycleFailure = AscendantBackendLifecycleFailure(
-                            code: "acpTransportUnusable",
-                            message: "The ACP process transport stopped unexpectedly."
-                        )
-                    }
+                    Task { @MainActor [weak self] in self?.transportDidFail() }
                 },
                 onDiagnostic: { [diagnosticOutput] in diagnosticOutput.warn($0, component: "acp.transport") }
             )
@@ -1661,8 +1684,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
 
         let permissionService = self.permissionService
+        // The default correlation ID is a new UUID. A JSON-RPC request ID is
+        // unique only within one Runtime's connection.
         let backendPermissionRequest = BackendPermissionRequest(
-            correlationID: "acp-\(request.id)",
             timelineID: timelineID,
             clientTurnID: activeTurn.clientTurnID,
             toolCallID: toolCallID,
@@ -1711,46 +1735,25 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
-    /// Maps a recognized ACP permission option set to the option Gnostic selects
-    /// for an approved or denied decision.
+    /// Picks the options that answer an approval and a denial.
     ///
-    /// Two sets are in contract: the ACP allow-once/reject-once pair, and the
-    /// broader `allow_always`/`allow`/`reject` set the Claude Agent adapter
-    /// advertises. Approval selects the narrowest offered allow option
-    /// (`allow_once`, else `allow`) and never the persistent `allow_always`
-    /// option; denial selects `reject_once`, else `reject`. Any other set fails
-    /// closed, so an unknown or out-of-contract advertisement never reaches the
-    /// permission service.
+    /// An approval is for one use, so it selects the first `allow_once` option,
+    /// else the first `allow` option, and a denial selects the first
+    /// `reject_once` option, else the first `reject` option. A Runtime may offer
+    /// more: Gnostic never selects a persistent option (`allow_always`,
+    /// `reject_always`) or a kind it does not know. The request fails closed when
+    /// it offers no option for one of the two answers, or when two options have
+    /// the same ID.
     private nonisolated static func permissionSelection(
         for options: [ACPPermissionOption]
     ) -> (allow: String, reject: String)? {
-        let optionIds = options.map(\.optionId)
-        guard Set(optionIds).count == optionIds.count else { return nil }
-        let allowOnce = options.first { $0.kind == "allow_once" }
-        let rejectOnce = options.first { $0.kind == "reject_once" }
-        let allow = options.first { $0.kind == "allow" }
-        let reject = options.first { $0.kind == "reject" }
-        let allowAlwaysCount = options.filter { $0.kind == "allow_always" }.count
-        let rejectAlwaysCount = options.filter { $0.kind == "reject_always" }.count
-        let isAllowOnceSet = options.count == 2
-            && allowOnce != nil
-            && rejectOnce != nil
-            && allow == nil
-            && reject == nil
-            && allowAlwaysCount == 0
-            && rejectAlwaysCount == 0
-        let isClaudeSet = options.count == 3
-            && allowAlwaysCount == 1
-            && allow != nil
-            && reject != nil
-            && allowOnce == nil
-            && rejectOnce == nil
-            && rejectAlwaysCount == 0
-        guard isAllowOnceSet || isClaudeSet else { return nil }
-        let selectedAllow = isAllowOnceSet ? allowOnce : allow
-        let selectedReject = isAllowOnceSet ? rejectOnce : reject
-        guard let selectedAllow, let selectedReject else { return nil }
-        return (allow: selectedAllow.optionId, reject: selectedReject.optionId)
+        guard Set(options.map(\.optionId)).count == options.count else { return nil }
+        func first(_ kinds: String...) -> String? {
+            kinds.lazy.compactMap { kind in options.first { $0.kind == kind }?.optionId }.first
+        }
+        guard let allow = first("allow_once", "allow"),
+              let reject = first("reject_once", "reject") else { return nil }
+        return (allow: allow, reject: reject)
     }
 
     private nonisolated static func permissionResponse(
@@ -1793,6 +1796,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// stops in it, must fail only that Timeline's Turn. The Turn opens it.
     private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws {
         for id in timelineIDs {
+            // A quarantined Timeline runs no Turn, and its journal cannot take a
+            // Session. This check comes first: it suspends, and a Turn can start then.
+            if try await timelineJournalRecorder?.isQuarantined(id) == true { continue }
             // A Turn or a Project change takes care of this Session, and an attach
             // on another Timeline must not wait for it.
             if sessionSetups[id] != nil || activeTurns[id] != nil || !timelineRegistry.contains(id: id) { continue }
@@ -1812,6 +1818,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 continue
             }
             if project.kind == .local, clientTimelineIDs.contains(id) { continue }
+            // No suspension point lies between the checks above and the setup, so no
+            // Turn can start in between and lose its Session.
             try await withSessionSetup(of: id) { [self] in
                 if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
@@ -2331,11 +2339,15 @@ private final class ACPActiveTurn {
     var cancellationDeadline: Task<Void, Never>?
     /// Set when that deadline expired on an inserted prompt.
     var cancellationFailure: AscendantBackendLifecycleFailure?
+    /// Set when the Runtime's transport stopped while the Turn was active.
+    var transportFailure: AscendantBackendLifecycleFailure?
     var isFinished = false
     private var sessionCancelSent = false
     private var hasExtendedBound = false
     private var permissionContinuations: [UUID: CheckedContinuation<AscendantPermissionDecision, Never>] = [:]
     private var permissionTasks: [UUID: Task<Void, Never>] = [:]
+    /// The newest permission request. The next one waits for it.
+    private var lastPermissionTask: Task<Void, Never>?
 
     init(clientTurnID: String, sessionID: String) {
         self.clientTurnID = clientTurnID
@@ -2382,6 +2394,12 @@ private final class ACPActiveTurn {
     func cancelTurn() {
         isCancelled = true
         isTurnCancelled = true
+        endPermissionRequests()
+    }
+
+    /// Answers the open permission requests as unavailable. An ended or
+    /// cancelled Turn cannot use a decision.
+    func endPermissionRequests() {
         let continuations = permissionContinuations.values
         permissionContinuations.removeAll()
         let tasks = permissionTasks.values
@@ -2390,6 +2408,10 @@ private final class ACPActiveTurn {
         continuations.forEach { $0.resume(returning: .unavailable(reason: "turnCancelled")) }
     }
 
+    /// Puts one permission request to the client.
+    ///
+    /// A client gets the requests of one Turn one at a time, each with its own
+    /// time to answer. The requests of another Turn do not wait for them.
     func requestPermission(
         _ operation: @escaping @Sendable () async -> AscendantPermissionDecision
     ) async -> AscendantPermissionDecision {
@@ -2397,10 +2419,15 @@ private final class ACPActiveTurn {
         let requestID = UUID()
         return await withCheckedContinuation { continuation in
             permissionContinuations[requestID] = continuation
-            permissionTasks[requestID] = Task { @MainActor [weak self] in
+            let previous = lastPermissionTask
+            let task = Task { @MainActor [weak self] in
+                await previous?.value
+                guard !Task.isCancelled else { return }
                 let decision = await operation()
                 self?.resolvePermission(requestID, decision: decision)
             }
+            permissionTasks[requestID] = task
+            lastPermissionTask = task
         }
     }
 

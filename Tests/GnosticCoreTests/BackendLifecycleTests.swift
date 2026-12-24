@@ -206,7 +206,7 @@ struct BackendLifecycleTests {
         #expect(await probe.factoryCount == 1)
     }
 
-    @Test("Timeline mutations quarantine a backend after lifecycle failure")
+    @Test("a Timeline change after a lifecycle failure uses a new backend, never the failed one")
     @MainActor
     func timelineMutationQuarantinesFailedBackend() async throws {
         let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000316")!
@@ -227,10 +227,12 @@ struct BackendLifecycleTests {
         }
         #expect(await runtime.backendHealth(for: ascendantID) == .failed)
         #expect(await probe.renameCount == 1)
-        await #expect(throws: NodeRuntimeError.unknownAscendant(ascendantID)) {
-            _ = try await runtime.renameTimeline(.init(timelineID: timelineID, title: "Still rejected"))
+        #expect(await probe.factoryCount == 1)
+        await #expect(throws: AscendantBackendError.self) {
+            _ = try await runtime.renameTimeline(.init(timelineID: timelineID, title: "Rejected by the new backend"))
         }
-        #expect(await probe.renameCount == 1)
+        #expect(await probe.renameCount == 2)
+        #expect(await probe.factoryCount == 2)
     }
 
     @Test("network Workspace resolution cannot install a descriptor across backend restart")
@@ -378,7 +380,7 @@ struct BackendLifecycleTests {
         #expect(await service.reference(id: workspaceID) == nil)
     }
 
-    @Test("Workspace mutations quarantine a backend after lifecycle failure")
+    @Test("a Workspace change after a lifecycle failure uses a new backend, never the failed one")
     @MainActor
     func workspaceMutationQuarantinesFailedBackend() async throws {
         let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000318")!
@@ -403,10 +405,12 @@ struct BackendLifecycleTests {
         }
         #expect(await runtime.backendHealth(for: ascendantID) == .failed)
         #expect(await probe.workspaceAttachCount == 1)
-        await #expect(throws: NodeRuntimeError.unknownAscendant(ascendantID)) {
+        #expect(await probe.factoryCount == 1)
+        await #expect(throws: AscendantBackendError.self) {
             _ = try await runtime.attachWorkspace(.init(workspaceID: workspaceID, timelineID: timelineID))
         }
-        #expect(await probe.workspaceAttachCount == 1)
+        #expect(await probe.workspaceAttachCount == 2)
+        #expect(await probe.factoryCount == 2)
     }
 
     @Test("an in-flight Timeline mutation is fenced by a same-instance backend replacement")
@@ -840,5 +844,18 @@ struct BackendLifecycleTests {
             ascendants: ascendants,
             timelines: timelines
         )
+    }
+
+    @Test("an operation does not wait longer for the start of a Runtime than its client does")
+    @MainActor
+    func operationsBoundTheirWaitForARuntimeStart() async throws {
+        #expect(AscendantBackendSupervisor.operationStartLimit < .seconds(65), "The client waits 65 seconds.")
+        let provider = StubBackendSessionProvider()
+        provider.startDuration = .seconds(20)
+        let id = UUID(), start = ContinuousClock.now
+        await #expect {
+            _ = try await provider.usableSession(for: id, within: .milliseconds(200))
+        } throws: { ($0 as? NodeRuntimeError)?.reasonCode == "runtimeInstanceUnavailable" }
+        #expect(ContinuousClock.now - start < .seconds(10))
     }
 }
