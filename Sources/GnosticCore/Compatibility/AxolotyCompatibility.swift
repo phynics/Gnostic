@@ -561,14 +561,16 @@ public final class CommunicationManager {
     nonisolated static let zenohProjectionCapacity = 32
     /// How many objects of all participants the runtime can track on Zenoh.
     private let objectTableSize: Int
-    /// Timelines that wait for a free slot, with their newest value.
+    /// How many objects this participant advertises. On MQTT, its identity takes
+    /// a place in the table too.
+    private var projectionCapacity: Int { usesZenoh ? Self.zenohProjectionCapacity : objectTableSize - 1 }
+    /// Timelines that are not advertised, with their newest value. The newest
+    /// Timelines are advertised, and clients reach the others through the Node.
     private var waitingTimelines: [String: [UInt8]] = [:]
-    private var reservedProjections = 0
-    /// Whether the current task runs the `create` of ``withProjectionSlot(_:)``.
-    @TaskLocal private static var ownsReservedProjection = false
-    /// The advertised Timelines. A Runtime instance or Workspace takes the slot
-    /// of a Timeline when no slot is free, because no Turn runs without them.
-    private var timelineProjectionIDs: Set<String> = []
+    /// The last change or use of each Timeline of this Node. A Runtime instance
+    /// or Workspace takes the place of the oldest Timeline when no place is
+    /// free, because no Turn runs without them.
+    private var timelineDates: [String: Date] = [:]
     private var isRuntimeReady = false
     private var isStarted = false
 
@@ -1275,26 +1277,27 @@ public final class CommunicationManager {
     }
 
     public func publishAdvertise(_ object: CoatyObject) {
-        guard let payload = stageAdvertisement(object) else { return }
-        if usesZenoh {
-            guard isRuntimeReady else { return }
-            _ = schedulePresence(for: [object.objectId.string])
-        } else {
-            Task { [isRuntimeReady] in
-                await dispatch.storeAdvertisedObject(id: object.objectId.string, payload: payload)
-                if isRuntimeReady { announce([object.objectId.string]) }
-            }
-        }
+        _ = publishProjections(stageAdvertisement(object))
     }
 
     func readvertiseDiscoverableObjectAndWait(_ object: CoatyObject) async {
-        guard let payload = stageAdvertisement(object) else { return }
-        if usesZenoh {
-            guard isRuntimeReady else { return }
-            await waitForPresence(schedulePresence(for: [object.objectId.string]))
-        } else {
-            await dispatch.storeAdvertisedObject(id: object.objectId.string, payload: payload)
-            if isRuntimeReady { await waitForPresence(announce([object.objectId.string])) }
+        await waitForPresence(publishProjections(stageAdvertisement(object)))
+    }
+
+    /// Advertises each of these objects with its newest value, or withdraws it
+    /// if this Node does not advertise it any more.
+    private func publishProjections(_ ids: Set<String>) -> Task<Void, Never> {
+        guard !ids.isEmpty else { return Task {} }
+        if usesZenoh { return schedulePresence(for: ids) }
+        return Task {
+            for id in ids {
+                if let payload = currentAdvertisements[id] {
+                    await dispatch.storeAdvertisedObject(id: id, payload: payload)
+                } else {
+                    await dispatch.removeAdvertisedObject(id: id)
+                }
+            }
+            await announce(ids).value
         }
     }
 
@@ -1325,7 +1328,10 @@ public final class CommunicationManager {
 
     private func sendAnnouncements() async {
         defer { announcer = nil }
-        while isRuntimeReady, !Task.isCancelled, let id = pendingAnnouncements.popFirst() {
+        // Withdrawals free places, so they go first.
+        while isRuntimeReady, !Task.isCancelled,
+              let id = pendingAnnouncements.first(where: { currentAdvertisements[$0] == nil }) ?? pendingAnnouncements.first {
+            pendingAnnouncements.remove(id)
             guard await sendAnnouncement(of: id) else {
                 // The next connection announces every object.
                 pendingAnnouncements.insert(id)
@@ -1418,10 +1424,9 @@ public final class CommunicationManager {
         return isRuntimeReady && !Task.isCancelled
     }
 
-    private func stageAdvertisement(_ object: CoatyObject) -> [UInt8]? {
+    /// - Returns: The objects to publish or withdraw.
+    private func stageAdvertisement(_ object: CoatyObject) -> Set<String> {
         let id = object.objectId.string
-        let isTimeline = object.objectType == GnosticObjectType.timeline
-        if isTimeline { timelineProjectionIDs.insert(id) }
         do {
             let raw = try JSONSerialization.jsonObject(with: Data(jsonRaw(object)))
             var envelope = ["object": raw]
@@ -1431,100 +1436,103 @@ public final class CommunicationManager {
                 envelope["ownerEpoch"] = Int.max
             }
             let payload = try codec.encode(envelope, family: .advertise)
-            // A slot kept for a new Timeline is free only for that Timeline.
-            let ownsSlot = isTimeline && Self.ownsReservedProjection
-            // A task that outlives its create keeps the marker, but not the slot.
-            let used = currentAdvertisements.count + max(0, reservedProjections - (ownsSlot ? 1 : 0))
-            if usesZenoh, currentAdvertisements[id] == nil, used >= Self.zenohProjectionCapacity {
-                if isTimeline {
-                    if waitingTimelines.updateValue(payload, forKey: id) == nil {
-                        ServeLogging.warn("Timeline \(id) is not advertised: all \(Self.zenohProjectionCapacity) Zenoh slots of this Node are in use or reserved", component: "transport")
-                    }
-                    return nil
-                }
-                // Without a Timeline to displace, this object takes a kept slot: it
-                // has no second chance, but the new Timeline can wait.
-                guard displaceTimelineProjection() || currentAdvertisements.count < Self.zenohProjectionCapacity else {
-                    ServeLogging.warn("Zenoh projection limit (\(Self.zenohProjectionCapacity)) reached for \(id)", component: "transport")
-                    return nil
-                }
+            if object.objectType == GnosticObjectType.timeline {
+                let changedAt = (object as? GnosticTimelineObject)?.updatedAt ?? .now
+                timelineDates[id] = max(changedAt, timelineDates[id] ?? .distantPast)
             }
-            waitingTimelines[id] = nil
-            currentAdvertisements[id] = payload
-            return payload
+            return place(payload, for: id)
         } catch {
             if usesZenoh {
                 ServeLogging.warn("Zenoh projection \(id) could not be encoded: \(error)", component: "transport")
             }
-            return nil
+            return []
         }
     }
 
-    /// Runs `create` if another object can be advertised, and keeps the slot
-    /// free for it meanwhile. Zenoh leases are limited.
-    func withProjectionSlot<Value: Sendable>(_ create: @MainActor () async throws -> Value) async throws -> Value {
-        guard usesZenoh else { return try await create() }
-        guard currentAdvertisements.count + reservedProjections < Self.zenohProjectionCapacity else {
-            throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
-        }
-        reservedProjections += 1
-        defer {
-            reservedProjections -= 1
-            if isRuntimeReady { _ = schedulePresence(for: advertiseWaitingTimelines()) }
-        }
-        // Leases of other participants use the same table.
-        guard await runtime.diagnosticsSnapshot().activeObjects < objectTableSize else {
-            throw NodeRuntimeError.timelineLimitReached(Self.zenohProjectionCapacity)
-        }
-        return try await Self.$ownsReservedProjection.withValue(true) { try await create() }
-    }
-
-    /// Takes the slot of a Timeline, which then waits for another one.
+    /// Gives an object a place among the advertised ones. A Timeline waits if
+    /// all places belong to newer Timelines or to other objects.
     ///
-    /// - Parameter leasedOnly: Only a Timeline that Axoloty holds a lease for
-    ///   frees a place in the table that all participants share.
-    private func displaceTimelineProjection(leasedOnly: Bool = false) -> Bool {
-        let candidates = timelineProjectionIDs.filter {
+    /// - Returns: The objects to publish or withdraw.
+    private func place(_ payload: [UInt8], for id: String) -> Set<String> {
+        var changed: Set = [id]
+        if currentAdvertisements[id] == nil, currentAdvertisements.count >= projectionCapacity {
+            if let displaced = displaceOldestTimeline(for: id) {
+                changed.insert(displaced)
+            } else if timelineDates[id] != nil {
+                waitingTimelines[id] = payload
+                return []
+            } else if usesZenoh {
+                ServeLogging.warn("Zenoh projection limit (\(projectionCapacity)) reached for \(id)", component: "transport")
+                return []
+            }
+        }
+        waitingTimelines[id] = nil
+        currentAdvertisements[id] = payload
+        return changed
+    }
+
+    private func isOlder(_ first: String, than second: String) -> Bool {
+        (timelineDates[first] ?? .distantPast, first) < (timelineDates[second] ?? .distantPast, second)
+    }
+
+    /// Takes the place of the oldest advertised Timeline, which then waits.
+    ///
+    /// - Parameters:
+    ///   - id: The object that needs the place. A Timeline takes only the place
+    ///     of an older one.
+    ///   - leasedOnly: Only a Timeline that Axoloty holds a lease for frees a
+    ///     place in the table that all participants share.
+    /// - Returns: The Timeline to withdraw.
+    private func displaceOldestTimeline(for id: String, leasedOnly: Bool = false) -> String? {
+        let candidates = timelineDates.keys.filter {
             currentAdvertisements[$0] != nil && (!leasedOnly || leasedAdvertisements[$0] != nil)
         }
-        guard let id = candidates.max() else { return false }
-        ServeLogging.warn("Timeline \(id) is not advertised for now: a Runtime instance or Workspace needs its Zenoh slot", component: "transport")
-        waitingTimelines[id] = currentAdvertisements.removeValue(forKey: id)
-        if isRuntimeReady { _ = schedulePresence(for: [id]) }
-        return true
+        guard let oldest = candidates.min(by: isOlder),
+              timelineDates[id] == nil || isOlder(oldest, than: id) else { return nil }
+        waitingTimelines[oldest] = currentAdvertisements.removeValue(forKey: oldest)
+        return oldest
     }
 
-    /// Gives free slots to Timelines that wait for one.
+    /// Gives free places to the newest Timelines that wait for one.
     private func advertiseWaitingTimelines() -> Set<String> {
-        let free = Self.zenohProjectionCapacity - currentAdvertisements.count - reservedProjections
-        let ids = waitingTimelines.keys.sorted().prefix(max(0, free))
+        let free = max(0, projectionCapacity - currentAdvertisements.count)
+        let ids = waitingTimelines.keys.sorted { isOlder($1, than: $0) }.prefix(free)
         for id in ids { currentAdvertisements[id] = waitingTimelines.removeValue(forKey: id) }
         return Set(ids)
     }
 
+    /// The objects that this Node advertises, or will advertise once it connects.
+    var advertisedObjectIDs: Set<String> { Set(currentAdvertisements.keys) }
+
+    /// Counts a Timeline as the newest one, because a Turn starts on it.
+    func timelineIsInUse(_ timelineID: UUID) {
+        let id = timelineID.uuidString.lowercased()
+        guard timelineDates[id] != nil else { return }
+        timelineDates[id] = .now
+        guard let payload = waitingTimelines[id] else { return }
+        _ = publishProjections(place(payload, for: id))
+    }
+
     func publishDeadvertise(_ object: CoatyObject) {
-        timelineProjectionIDs.remove(object.objectId.string)
-        waitingTimelines[object.objectId.string] = nil
-        currentAdvertisements[object.objectId.string] = nil
+        let changed = unstageAdvertisement(of: object.objectId.string)
         Task { await dispatch.removeAdvertisedObject(id: object.objectId.string) }
-        if codec.profile == .axoloty1CBOR {
-            _ = schedulePresence(for: advertiseWaitingTimelines().union([object.objectId.string]))
-            return
-        }
-        announce([object.objectId.string])
+        _ = publishProjections(changed)
     }
 
     func publishDeadvertiseAndWait(_ object: CoatyObject) async {
-        timelineProjectionIDs.remove(object.objectId.string)
-        waitingTimelines[object.objectId.string] = nil
-        currentAdvertisements[object.objectId.string] = nil
+        let changed = unstageAdvertisement(of: object.objectId.string)
         await dispatch.removeAdvertisedObject(id: object.objectId.string)
-        if codec.profile == .axoloty1CBOR {
-            await waitForPresence(schedulePresence(for: advertiseWaitingTimelines().union([object.objectId.string])))
-            return
-        }
-        await waitForPresence(announce([object.objectId.string]))
+        await waitForPresence(publishProjections(changed))
     }
+
+    /// - Returns: The objects to publish or withdraw.
+    private func unstageAdvertisement(of id: String) -> Set<String> {
+        timelineDates[id] = nil
+        waitingTimelines[id] = nil
+        currentAdvertisements[id] = nil
+        return advertiseWaitingTimelines().union([id])
+    }
+
     /// Publishes channel events one at a time, in the order of these calls.
     public func publishChannel(_ event: ChannelEvent) {
         guard let payload = try? channelPayload(event, codec: codec) else { return }
@@ -1612,12 +1620,13 @@ public final class CommunicationManager {
             let pending = pendingPresenceIDs
             pendingPresenceIDs.removeAll()
             var retry = false
-            // Withdrawals free slots, so they go first; Timelines go last.
+            // Withdrawals free slots, so they go first. Timelines go last, the
+            // newest before the others.
             func rank(_ id: String) -> Int {
                 if currentAdvertisements[id] == nil { return 0 }
-                return timelineProjectionIDs.contains(id) ? 2 : 1
+                return timelineDates[id] == nil ? 1 : 2
             }
-            for id in pending.sorted(by: { (rank($0), $0) < (rank($1), $1) }) {
+            for id in pending.sorted(by: { rank($0) == rank($1) ? isOlder($1, than: $0) : rank($0) < rank($1) }) {
                 guard isRuntimeReady, !Task.isCancelled else {
                     pendingPresenceIDs.formUnion(pending)
                     return
@@ -1676,7 +1685,12 @@ public final class CommunicationManager {
             let active = await runtime.diagnosticsSnapshot().activeObjects
             if active >= objectTableSize, generation == presenceCapacityGeneration {
                 // Leases of other participants fill the table too.
-                if !timelineProjectionIDs.contains(id), displaceTimelineProjection(leasedOnly: true) { return true }
+                // A Timeline stays reachable through the Node, so it takes no
+                // place here: another participant could get that place first.
+                if timelineDates[id] == nil, let displaced = displaceOldestTimeline(for: id, leasedOnly: true) {
+                    _ = schedulePresence(for: [displaced])
+                    return true
+                }
                 deferredPresenceIDs.insert(id)
                 ServeLogging.warn("Zenoh presence table is full for projection \(id)", component: "transport")
                 return false

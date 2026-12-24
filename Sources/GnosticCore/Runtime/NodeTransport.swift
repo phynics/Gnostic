@@ -187,13 +187,9 @@ public final class NodeTransport {
                 create: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     let selectedID = try await operations.selectAscendant(requested: request.runtimeInstanceID)
-                    guard let communication = self.communication else { throw NodeRuntimeError.notRunning }
-                    // A client can't find a Timeline that is not advertised.
-                    return try await communication.withProjectionSlot {
-                        try await operations.createTimeline(
-                            title: request.title, ascendantID: selectedID, project: request.project
-                        )
-                    }
+                    return try await operations.createTimeline(
+                        title: request.title, ascendantID: selectedID, project: request.project
+                    )
                 },
                 list: { [weak self] in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
@@ -304,6 +300,9 @@ public final class NodeTransport {
         if replacing { lifecycle.readvertiseDiscoverableObject(object: object) }
         else { lifecycle.advertiseDiscoverableObject(object: object) }
     }
+
+    /// Keeps a Timeline visible that a client uses.
+    func timelineIsInUse(_ timelineID: UUID) { communication?.timelineIsInUse(timelineID) }
 
     func projectRuntimeInstance(_ instance: GnosticRuntimeInstanceObject, replacing: Bool) {
         guard isAvailable(), let lifecycle, advertisementTeardownInstalled else { return }

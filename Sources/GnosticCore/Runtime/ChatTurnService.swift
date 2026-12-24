@@ -12,19 +12,22 @@ public final class TurnService {
     private let updates: AscendantTurnUpdateStore
     private let backendProvider: any BackendSessionProviding
     private let remoteRouter: RemoteTurnRouter
+    private let timelineIsInUse: @MainActor (UUID) -> Void
 
     init(
         registry: NodeRegistry,
         coordinator: AscendantTurnCoordinator,
         updates: AscendantTurnUpdateStore,
         backendProvider: any BackendSessionProviding,
-        remoteRouter: RemoteTurnRouter
+        remoteRouter: RemoteTurnRouter,
+        timelineIsInUse: @escaping @MainActor (UUID) -> Void
     ) {
         self.registry = registry
         self.coordinator = coordinator
         self.updates = updates
         self.backendProvider = backendProvider
         self.remoteRouter = remoteRouter
+        self.timelineIsInUse = timelineIsInUse
     }
 
     func turn(_ request: TurnRequest) async throws -> TurnResult {
@@ -60,6 +63,7 @@ public final class TurnService {
                 "An identified clientTurnID is required for durable Timeline admission."
             )
         }
+        timelineIsInUse(turnRequest.timelineID)
         let sink = BackendTurnUpdateSink(store: updates, request: turnRequest, clientTurnID: validatedClientTurnID)
         return try await coordinator.execute(
             turnRequest,

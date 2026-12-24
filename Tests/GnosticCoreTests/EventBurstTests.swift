@@ -193,8 +193,8 @@ struct EventBurstTests {
     }
 
     /// Zenoh has its own limit, which `ZenohCompatibilityTests` covers.
-    @Test("more objects than Axoloty can hold do not push out a changed one", .enabled(if: brokerIsConfigured && zenohPort == nil))
-    func changedObjectKeepsItsPlace() async throws {
+    @Test("of more Timelines than Axoloty can hold, peers see the ones that changed last", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func newestTimelinesAreVisible() async throws {
         let namespace = "gnostic-crowd-\(UUID().uuidString.lowercased())"
         let owner = try Self.manager("owner", namespace: namespace)
         let peer = try Self.manager("peer", namespace: namespace)
@@ -215,10 +215,10 @@ struct EventBurstTests {
         let started = ContinuousClock.now
         for index in ids.indices { await announce(index, "first") }
         for index in 0..<10 { await announce(index, "changed") }
-        // Without a place, an object waits. It does not hold up the others.
+        // A Timeline that waits does not hold up the others.
         #expect(ContinuousClock.now - started < .seconds(5))
         // The identity of the Node takes one of the 64 places.
-        let expected = Dictionary(uniqueKeysWithValues: (0..<63).map { (ids[$0], $0 < 10 ? "changed" : "first") })
+        let expected = Dictionary(uniqueKeysWithValues: (Array(0..<10) + Array(17..<70)).map { (ids[$0], $0 < 10 ? "changed" : "first") })
         var deadline = ContinuousClock.now + .seconds(10)
         while await visible() != expected, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         #expect(await visible() == expected)
