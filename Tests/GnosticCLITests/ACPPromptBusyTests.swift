@@ -106,6 +106,8 @@ struct ACPPromptBusyTests {
         let closeID = await harness.send("session/close", #"{"sessionId":"\#(harness.sessionID)"}"#)
         let closed = try #require(await harness.wire.response(id: closeID, timeout: .seconds(20)))
         #expect(closed.error == nil)
+        // A client can end `gnostic acp` as soon as it has the answer.
+        await harness.stopClient()
         for _ in 0..<500 where promptCount(cancelled) == 0 {
             try await Task.sleep(for: .milliseconds(20))
         }

@@ -336,6 +336,7 @@ try await workspaces.attach(
 
 let status = await workspaces.effectiveStatus(workspaceID: workspaceID)
 let result = try await workspaces.invoke(
+    timelineID: timelineID,
     workspaceID: workspaceID,
     toolID: "echo",
     arguments: ["message": .string("hello")]

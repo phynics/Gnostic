@@ -190,6 +190,12 @@ final class ACPFrontendHarness {
         return connection
     }
 
+    /// Ends the connection as `gnostic acp` does at the end of its input.
+    func stopClient() async {
+        await session.finish()
+        await client.stop()
+    }
+
     /// Sends a request and returns the ID its response will carry.
     @discardableResult
     func send(_ method: String, _ params: String) async -> Int {

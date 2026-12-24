@@ -103,7 +103,6 @@ public enum GnosticTimelineClientError : Swift::Error, Swift::Sendable, Swift::E
   @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticTimelineClientError, _ b: GnosticClient::GnosticTimelineClientError) -> Swift::Bool
 }
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticTurnClient {
-  @_Concurrency::MainActor final internal let promptTimeout: Swift::Duration
   @_Concurrency::MainActor final public func run(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String? = nil, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnResult
   @_Concurrency::MainActor final public func runRouted(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, routerID: Swift::String) async throws -> GnosticProtocol::TurnResult
   @_Concurrency::MainActor final public func cancelRouted(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, routerID: Swift::String) async throws -> Swift::Bool

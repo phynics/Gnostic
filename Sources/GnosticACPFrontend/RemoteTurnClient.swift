@@ -48,6 +48,7 @@ public final class RemoteTurnClient: Sendable {
     private var providerEvictionTask: Task<Void, Never>?
     private var offlineProviders: Set<String> = []
     private var inFlightCalls: [String: [UUID: @MainActor () -> Void]] = [:]
+    private var cancellations: [UUID: Task<Void, Never>] = [:]
     private(set) var runtimeDiscoveryDiagnostics = "Discovery has not run."
 
     /// Creates a client bound to a broker namespace.
@@ -116,6 +117,11 @@ public final class RemoteTurnClient: Sendable {
 
     /// Stops the client's session with ordered cleanup.
     public func stop() async {
+        // The Node would go on with a Turn whose cancellation is lost here. The
+        // call timeout bounds the wait.
+        if !hasLostConnection {
+            for cancellation in cancellations.values { await cancellation.value }
+        }
         providerEvictionTask?.cancel()
         providerEvictionTask = nil
         await session.stop()
@@ -207,6 +213,19 @@ public final class RemoteTurnClient: Sendable {
                 clientTurnID: clientTurnID,
                 providerID: providerID
             )
+        }
+    }
+
+    /// Sends a cancellation without a wait for the answer. ``stop()`` waits for it.
+    func requestCancellation(
+        timelineID: UUID, clientTurnID: String, providerID: String, onFailure: @escaping @MainActor () -> Void
+    ) {
+        let id = UUID()
+        cancellations[id] = Task { @MainActor in
+            defer { cancellations[id] = nil }
+            do {
+                _ = try await cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID, providerID: providerID)
+            } catch { onFailure() }
         }
     }
 

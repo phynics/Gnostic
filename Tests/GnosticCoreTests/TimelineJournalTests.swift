@@ -309,6 +309,21 @@ struct TimelineJournalTests {
         #expect(try await store.ignoredManifestChanges(
             of: .init(id: id, title: "Other", attachments: [.local(workspace)])
         ) == ["title", "Workspace attachments"])
+
+        // The same Workspace with another address or scope is a change too.
+        let attached = UUID()
+        try await store.ensureTimelineCreated(
+            timelineID: attached, title: "First", runtimeInstanceID: nil,
+            attachments: [.network(workspace, uri: "gnostic://one")]
+        )
+        #expect(try await store.ignoredManifestChanges(
+            of: .init(id: attached, title: "First", attachments: [.network(workspace, uri: "gnostic://one")])
+        ) == [])
+        for changed in [NodeManifest.WorkspaceAttachment.network(workspace, uri: "gnostic://two"), .local(workspace)] {
+            #expect(try await store.ignoredManifestChanges(
+                of: .init(id: attached, title: "First", attachments: [changed])
+            ) == ["Workspace attachments"])
+        }
     }
 
     @Test("unknown storage versions are rejected instead of reinterpreted")

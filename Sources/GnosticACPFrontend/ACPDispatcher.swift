@@ -236,18 +236,12 @@ final class ACPDispatcher: Sendable {
 
     /// Asks the Node to cancel the Turn. Ending the local wait does not stop it.
     private func forwardCancellation(of prompt: ActivePrompt) {
-        Task { @MainActor [client] in
-            do {
-                _ = try await client.cancelTurn(
-                    timelineID: prompt.timelineID,
-                    clientTurnID: prompt.clientTurnID,
-                    providerID: prompt.providerID
-                )
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "ACP session cancellation could not be forwarded to the serving runtime.\n".utf8
-                ))
-            }
+        client.requestCancellation(
+            timelineID: prompt.timelineID, clientTurnID: prompt.clientTurnID, providerID: prompt.providerID
+        ) {
+            FileHandle.standardError.write(Data(
+                "ACP session cancellation could not be forwarded to the serving runtime.\n".utf8
+            ))
         }
     }
 

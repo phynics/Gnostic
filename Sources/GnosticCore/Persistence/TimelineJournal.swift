@@ -65,6 +65,10 @@ public struct TimelineJournalWorkspaceAttachment: Codable, Sendable, Equatable {
         self.uri = uri
         self.scope = scope
     }
+
+    init(_ attachment: NodeManifest.WorkspaceAttachment) {
+        self.init(workspaceID: attachment.workspaceID, uri: attachment.uri, scope: attachment.scope)
+    }
 }
 
 /// The Gnostic-owned state recorded when a Runtime Session changes.
@@ -758,13 +762,7 @@ public actor TimelineJournalStore {
         try await journal.append(.timelineCreated(
             title: title,
             runtimeInstanceID: runtimeInstanceID,
-            attachments: attachments.map {
-                TimelineJournalWorkspaceAttachment(
-                    workspaceID: $0.workspaceID,
-                    uri: $0.uri,
-                    scope: $0.scope
-                )
-            }
+            attachments: attachments.map(TimelineJournalWorkspaceAttachment.init)
         ))
     }
 
@@ -792,12 +790,18 @@ public actor TimelineJournalStore {
             guard case let .timelineCreated(title, _, attachments) = record.payload else { continue }
             var changes: [String] = []
             if timeline.title != title, timeline.title != current.title { changes.append("title") }
-            let configured = Set(timeline.attachments.map(\.workspaceID))
-            if configured != Set(attachments.map(\.workspaceID)),
-               configured != Set(current.attachments.map(\.workspaceID)) { changes.append("Workspace attachments") }
+            let configured = Self.byWorkspace(timeline.attachments.map(TimelineJournalWorkspaceAttachment.init))
+            if configured != Self.byWorkspace(attachments),
+               configured != Self.byWorkspace(current.attachments) { changes.append("Workspace attachments") }
             return changes
         }
         return []
+    }
+
+    private static func byWorkspace(
+        _ attachments: [TimelineJournalWorkspaceAttachment]
+    ) -> [UUID: TimelineJournalWorkspaceAttachment] {
+        Dictionary(attachments.map { ($0.workspaceID, $0) }) { _, last in last }
     }
 
     /// Rebuilds one Timeline projection without opening unrelated journal files.
