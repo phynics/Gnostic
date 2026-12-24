@@ -94,7 +94,8 @@ struct ACPUnadvertisedTimelineTests {
             // `gnostic acp` does not start while two providers offer its Runtime.
             let restarted = try await harness.openSecondConnection(restarted: true)
             try await harness.addSilentProvider()
-            #expect(try await Set(sessions(in: restarted)) == [harness.sessionID, lost])
+            // The list leaves out a session that it cannot check, but does not end it.
+            #expect(try await sessions(in: restarted) == [harness.sessionID])
             #expect(try await !harness.isEnded(lost))
         } catch {
             await harness.tearDown()
