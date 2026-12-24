@@ -210,7 +210,7 @@ final class ACPFrontendHarness {
         provider.publishAdvertise(GnosticRuntimeInstanceObject(
             id: runtimeID, name: "Old provider", kind: "fixture", nodeID: nodeID, rawCapabilities: ["session": .dictionary([:])]
         ))
-        try await TestBroker.start(provider)
+        try await provider.startAndWaitUntilReady()
         for _ in 0..<100 {
             if await client.timelinePresenceSnapshot().providers(of: nodeID).count == 2 { return }
             try await Task.sleep(for: .milliseconds(100))
