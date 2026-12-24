@@ -1,9 +1,8 @@
 # Gnostic
 
 Gnostic hosts Runtime processes and exposes Timeline orchestration over
-Axoloty. Every Runtime uses ACP v2 over stdio. The standalone reference Runtime
-uses PositronicKit privately; the host does not. The 0.5.0 line is in
-development
+Axoloty. Every Runtime is a separate process that uses ACP v2 over stdio. This
+repository contains no Runtime. The 0.5.0 line is in development
 ([#551](https://github.com/phynics/Gnostic/issues/551)).
 
 The [0.5.0 compatibility declaration](Documentation/Compatibility/0.5.0.md)

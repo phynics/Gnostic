@@ -15,6 +15,10 @@ The Workspace network contract uses `GnosticJSONValue`, not `ManifestJSONValue`,
 for tool arguments and schemas, so integers keep their exact value.
 `ManifestJSONValue` is manifest vocabulary in `GnosticCore`.
 
+**Amended by owner decision D59 on #551 (2026-12-24, [#883](https://github.com/phynics/Gnostic/issues/883)).**
+No target depends on PositronicKit. The reference Runtime executable, the last
+exception, is removed. See ADR 0021.
+
 **Amended by owner decision D19 on #551 (2026-11-02, issue #675).**
 `GnosticProtocol` no longer re-exports the ACP v2 declarations. The 87 public
 typealiases are removed, because ACP v2 is a preview outside the 0.5.x

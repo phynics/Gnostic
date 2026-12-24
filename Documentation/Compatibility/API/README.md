@@ -21,7 +21,7 @@ The target builds both modules in the pinned development container, takes the
 compiler's `.swiftinterface` output, and compares it with the baseline. A
 difference fails the target. It prints a unified diff (`-` is the baseline, `+`
 is the current build) and the command to regenerate the baseline. `make verify`
-runs it before the test suite. It does not need `gnostic-pk-runtime`.
+runs it before the test suite.
 
 The first run in a build directory compiles the package dependencies a second
 time, in `.build/api-interface`, because the interface flag changes every

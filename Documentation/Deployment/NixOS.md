@@ -30,11 +30,11 @@ nix run .#build-node-image -- localhost/gnostic:0.5-test .testing/gnostic-0.5-te
 nix run .#node-image-smoke -- localhost/gnostic:0.5-test
 ```
 
-The image contains `gnostic`, `gnostic-pk-runtime`, and
-`gnostic-workspace-attach`. It derives from the development container, so
-it is a test deployment image. The image smoke starts a disposable broker
-and verifies that a Node advertises the reference Runtime without
-provider credentials.
+The image contains `gnostic` and `gnostic-workspace-attach`. It contains no
+Runtime: add yours in an image that derives from this one, or mount it. The image
+derives from the development container, so it is a test deployment image. The
+image smoke starts a disposable broker and a stand-in ACP process, and verifies
+that a Node advertises its Runtime instance without provider credentials.
 
 An image built as your user is in your rootless image store. The NixOS
 service uses the system Podman store. Import the tested archive there with
@@ -80,11 +80,9 @@ The service mounts each manifest read-only. By default it runs as numeric
 UID and GID `65532` and writes durable state under
 `/var/lib/gnostic/<name>`. Ensure that UID can read the manifest and any
 Workspace mounts. Use container paths in manifests, such as
-`/workspace-data` for the example Workspace. To run the reference Runtime,
-set its command to `/usr/local/bin/gnostic-pk-runtime` and set
-`GNOSTIC_PK_STATE_DIR` in the Runtime's manifest environment to a directory
-under `/var/lib/gnostic`. Each Runtime instance should have its own state
-directory. Use Gnostic's Runtime secret settings for provider credentials.
+`/workspace-data` for the example Workspace. Set the Runtime's command to its
+path in the container. If the Runtime stores state, point it to a directory under
+`/var/lib/gnostic`, and give each Runtime instance its own directory. Use Gnostic's Runtime secret settings for provider credentials.
 Podman's `environmentFiles` configure the Node process. The ACP supervisor
 forwards only its allowlist and the Runtime's configured environment.
 

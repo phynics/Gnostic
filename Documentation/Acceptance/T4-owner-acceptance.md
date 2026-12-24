@@ -18,8 +18,7 @@ with the fixtures from this change applied. Linux outputs were captured on
 6.4.0).
 
 **How the Linux run was made.** A script extracted every `sh` code block from this
-file and ran them in order, from the build through the reference Runtime and the
-clean-up, in one container shell session: the shell was opened once with
+file and ran them in order, from the build through the clean-up, in one container shell session: the shell was opened once with
 `container-shell.sh`, and every Node and the broker were started and stopped only
 by the commands in the blocks. The replay ran the file as it stands apart from
 the prose and expected outputs, which were corrected from the replay. It did not run:
@@ -27,7 +26,12 @@ the prose and expected outputs, which were corrected from the replay. It did not
 - the macOS commands (no Mac was available);
 - the by-hand `gnostic-workspace-attach` command, which has placeholders (the
   `--on-session` hook runs the same command in every drill);
-- the live-provider recipe at the end of the reference Runtime section.
+- [the run with an external Runtime](#repeat-drill-1-with-an-external-runtime),
+  which was added later.
+
+That run also repeated Drill 1 with the reference Runtime `gnostic-pk-runtime` and
+its scripted model. That Runtime and its section are removed
+([#883](https://github.com/phynics/Gnostic/issues/883)).
 
 The replay fed each block to the shell from a file, with standard input closed,
 and did not type it. Run IDs, process IDs, and times differ on each run, and so
@@ -38,10 +42,10 @@ model provider.
 
 | Part | Linux, dev container | macOS | Live provider |
 | --- | --- | --- | --- |
-| Release build of `gnostic`, `gnostic-pk-runtime`, `gnostic-workspace-attach` | Run | Not run on current code | Not applicable |
+| Release build of `gnostic`, `gnostic-workspace-attach` | Run | Not run on current code | Not applicable |
 | Broker, two Nodes, Workspace attach | Run | Not run on current code | Not applicable |
 | Drill 1 with the fixture Runtime | Run | Not run on current code | Not applicable |
-| Drill 1 with the reference Runtime (scripted model) | Run | Not run on current code | Not run |
+| Drill 1 with an external Runtime and a real model | Not run | Not run | Not run |
 | Drills 2 to 5 | Run | Not run on current code | Not applicable |
 | Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Not run on current code | Not applicable |
 
@@ -76,8 +80,7 @@ container it prints `Swift version 6.4 (swift-6.4-RELEASE)`.
 
 ## Build the release binaries
 
-You need three executables: `gnostic`, `gnostic-pk-runtime`, and
-`gnostic-workspace-attach`. A release build took about 10 minutes on an idle
+You need two executables: `gnostic` and `gnostic-workspace-attach`. A release build took about 10 minutes on an idle
 4-core machine with a warm package cache. Expect about 30 minutes from a cold
 cache on a loaded machine.
 
@@ -106,14 +109,13 @@ with a fake runtime.
    make resolve
    ```
 
-2. Build the three products in the container. The first run builds every
+2. Build the two products in the container. The first run builds every
    dependency:
 
    ```sh
    Tests/Fixtures/T4Acceptance/container-shell.sh bash -c '
        FLAGS="--cache-path /workspace/.swiftpm-cache --disable-automatic-resolution --build-system native -c release"
        swift build $FLAGS --product gnostic &&
-       swift build $FLAGS --product gnostic-pk-runtime &&
        swift build $FLAGS --product gnostic-workspace-attach &&
        swift build $FLAGS --show-bin-path'
    ```
@@ -127,7 +129,6 @@ On macOS (not run on current code), build natively from the repository root:
 
 ```sh
 swift build -c release --product gnostic
-swift build -c release --product gnostic-pk-runtime
 swift build -c release --product gnostic-workspace-attach
 swift build -c release --show-bin-path
 ```
@@ -238,15 +239,13 @@ The Runtime launch fields are the only part that changes between Runtimes:
 | Runtime | `command` | `args` | `env` keys |
 | --- | --- | --- | --- |
 | Fixture (default) | `node` | `["<REPO>/Tests/Fixtures/ACPAgent/agent.mjs"]` | `GNOSTIC_ACP_FIXTURE_*` |
-| Reference (`--runtime reference --pk-runtime <path>`) | `<T4_BIN>/gnostic-pk-runtime` | `[]` | `GNOSTIC_PK_SCRIPTED=1`, `GNOSTIC_PK_STATE_DIR` |
 
 The fixture Runtime is deterministic and needs no provider. It answers a prompt
 with `reply: <prompt>`, reads a Workspace file when the prompt contains
 `[fixture:workspace-tool]`, and holds a Turn open for 20 seconds when the prompt
-contains `[fixture:wait]`. The reference Runtime in `GNOSTIC_PK_SCRIPTED` mode
-also needs no provider. Its scripted model answers `scripted response: <prompt>`.
+contains `[fixture:wait]`.
 
-For the fixture Runtime, `render.mjs` also writes four variants of `node-a.json`.
+`render.mjs` also writes four variants of `node-a.json`.
 They differ only in the Runtime's environment: `node-a.permission-approve.json`,
 `node-a.permission-deny.json`, `node-a.permission-unanswered.json`, and
 `node-a.large.json`.
@@ -441,8 +440,7 @@ that Node A keeps the authoritative Timeline journal.
    The count is the default Timeline, the one from step 1, and six new ones. On the
    4-core proof machine, all six Turns passed with seven live sessions, which is
    more than the two that stalled the earlier build. The proof machine ran the
-   `fixture` Runtime for these sessions. The reference Runtime run at the end of
-   this runbook repeats the check with 9 manifest Timelines and 6 live sessions.
+   `fixture` Runtime for these sessions.
 
 ## Drill 2: Answer, refuse, and ignore a permission request
 
@@ -1042,81 +1040,49 @@ Runtime, a long tool result ends in a `[truncated: ...]` marker, and the client
 receives as many bytes of the Runtime update as the journal holds. Finding 3, which
 found that the live update lost text without a marker, did not reproduce.
 
-## Repeat Drill 1 with the reference Runtime
+## Repeat Drill 1 with an external Runtime
 
-Run the journey again with the standalone reference Runtime, which Node A
-supervises over ACP v2 on stdio. Its scripted model needs no provider. Do this
-after Drill 5, because it renders a new work directory.
+The fixture Runtime proves the path but calls no model. Run the journey again
+with an ACP v2 Runtime that you use, such as an adapter for a coding agent.
+Nobody has run this section. The final 0.5.0 needs a recorded run of it, and a
+release candidate does not ([#684](https://github.com/phynics/Gnostic/issues/684)).
+Do this after Drill 5, in the same shell. With `container-shell.sh`, the Runtime, its
+login data and the variable with its key must be inside the container.
 
-1. Stop the processes from the earlier drills and render a work directory for the
-   reference Runtime. `--extra-timelines 8` adds eight Timelines to the manifest of
-   Node A, so that Node A loads nine Timelines at start. That is more than twice the
-   core count of the proof machine:
+1. Stop Node A and set the Runtime's command. `args` and `env` are JSON text, and
+   `set-secret` reads the value from standard input. Replace the path, the arguments
+   and the name of the key. Some Runtimes need an argument for ACP, for example
+   `'["acp"]'`:
 
    ```sh
-   t4_node_stop a; t4_node_stop b; t4_broker_stop
-   export T4_WORK=$(mktemp -d)
-   eval "$(node "$T4_FIXTURES/render.mjs" --work "$T4_WORK" --repo "$REPO" --runtime reference --pk-runtime "$T4_BIN/gnostic-pk-runtime" --extra-timelines 8 --print-env)"
-   . "$T4_FIXTURES/t4.sh"
-   t4_broker_start
-   t4_node_start b "$T4_WORK/node-b.json" "$T4_WORK/state-b"
+   t4_node_stop a
+   "$T4_BIN/gnostic" config backend set "$T4_RUNTIME_ID" command /path/to/acp-runtime --config "$T4_WORK/node-a.json"
+   "$T4_BIN/gnostic" config backend set "$T4_RUNTIME_ID" args '[]' --config "$T4_WORK/node-a.json"
+   "$T4_BIN/gnostic" config backend set "$T4_RUNTIME_ID" env '{}' --config "$T4_WORK/node-a.json"
+   printf '%s' "$PROVIDER_API_KEY" | "$T4_BIN/gnostic" config backend set-secret "$T4_RUNTIME_ID" env-secret.PROVIDER_API_KEY --config "$T4_WORK/node-a.json"
+   ```
+
+2. Start Node A with this manifest and run one Turn. A real model can need longer
+   than the default limit:
+
+   ```sh
    t4_node_start a "$T4_WORK/node-a.json" "$T4_WORK/state-a"
+   t4_client --on-session "$T4_ATTACH_CMD" \
+       --prompt 'Use the Workspace tool read_file to read note.txt, and repeat its text' \
+       --client-turn-id external-1 --state-file "$T4_WORK/external.json" --timeout-ms 300000 \
+       --print-max 1000
    ```
 
-2. Send a plain prompt and a prompt that makes the scripted model call the
-   gateway tool:
+3. Check that the client printed a permission request with the title
+   `"Run Workspace tool Read file"`, and that the answer contains
+   `T4 note: the remote Workspace answered.` The answer can be split over several
+   updates. An answer without this permission request does not count, because a
+   Runtime can also use its own file tools, with permission requests of its own.
 
-   ```sh
-   t4_client --on-session "$T4_ATTACH_CMD" --prompt 'hello reference' \
-       --prompt 'call the gateway [fixture:gateway-tool]' --print-max 300
-   ```
-
-   Expected output, abridged:
-
-   ```text
-   update agent_message_chunk: "scripted response: hello reference"
-   update state_update: state=idle stopReason=end_turn
-   permission request 1: "Run Workspace tool Read file" options=allow_once,reject_once
-   permission request 1: answered allow_once
-   update agent_message_chunk: "scripted response after Gnostic gateway tool: Error: Failed to execute the tool: Only the 'path' argument is accepted.\\nHow to fix: Read the error message above, adjust your arguments accordingly, and retry; if it keeps failing, try a different tool or approach."
-   update state_update: state=idle stopReason=end_turn
-   summary: permissionRequests=1 failed=false elapsedSeconds=7
-   ```
-
-   The scripted model always calls the tool with `{"query":"fixture"}`. The
-   `filesystem` Workspace validates its arguments and rejects that call as a
-   failed tool result. The result proves the path: the reference Runtime, the
-   gateway on Node A, the permission request to the client, and the `read_file`
-   tool on Node B. Only a real model can read `note.txt` here. The Node A log
-   then holds `error com.positronickit.tool-router` lines for the rejected call.
-   That is the expected failed tool result and not a Node fault.
-
-3. Check that the Node stays responsive with many Timelines. Open five more
-   sessions on the reference Runtime and count the Timelines:
-
-   ```sh
-   for count in 1 2 3 4 5; do
-       t4_client --on-session "$T4_ATTACH_CMD" --prompt 'call the gateway [fixture:gateway-tool]' --no-close \
-           | grep -E "FAILED|TIMED OUT|summary"
-   done
-   "$T4_BIN/gnostic" inspect list --config "$T4_WORK/node-a.json" | grep -c Timeline
-   ```
-
-   Expected output: five lines `summary: permissionRequests=1 failed=false
-   elapsedSeconds=7`, then `15`. That is nine Timelines from the manifest, the
-   session from step 2, and the five new ones. On the 4-core proof machine, Node
-   A came online in about one second with nine Timelines and completed every Turn.
-
-To run the reference Runtime with a live provider (not run), remove the scripted
-mode and add the provider key as a secret. `set-secret` reads the key from
-standard input:
-
-```sh
-"$T4_BIN/gnostic" config backend set "$T4_RUNTIME_ID" env '{"GNOSTIC_PK_STATE_DIR":"'"$T4_WORK"'/pk-state","GNOSTIC_PK_MODEL":"<model>"}' --config "$T4_WORK/node-a.json"
-printf '%s' "$PROVIDER_API_KEY" | "$T4_BIN/gnostic" config backend set-secret "$T4_RUNTIME_ID" env-secret.GNOSTIC_PK_API_KEY --config "$T4_WORK/node-a.json"
-```
-
-Then restart Node A and send a prompt such as `list the files in the workspace`.
+4. Record the Runtime, its version, the model and the result. A Turn that ends
+   normally shows that the Runtime uses ACP version 2, because a Node refuses other
+   versions. The line `initialize: protocolVersion=2` is about `gnostic acp`, not
+   about the Runtime.
 
 ## Clean up
 
@@ -1139,8 +1105,8 @@ Paste these into #552 under T4:
 - The output of each drill, and which findings you reproduced.
 - The transport, and the versions of Axoloty and of the Zenoh router (`zenohd
   --version`) or MQTT broker.
-- The Runtime: fixture, reference with a scripted model, or reference with a live
-  provider and the model name.
+- The Runtime: the fixture, or an external Runtime with its version and the model
+  name. The final 0.5.0 needs a run with an external Runtime.
 
 ## Findings from the proof runs
 
