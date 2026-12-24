@@ -12,6 +12,8 @@ public enum EventLogError: Swift.Error, Sendable, Equatable, LocalizedError {
     case committedCorruption(reason: String, validByteCount: Int)
     /// The log file could not be created.
     case cannotOpenFile(path: String)
+    /// The file does not end where its writer left it, so something else changed it.
+    case changedByAnotherWriter(expectedByteCount: UInt64, actualByteCount: UInt64)
 
     public var errorDescription: String? {
         switch self {
@@ -23,6 +25,8 @@ public enum EventLogError: Swift.Error, Sendable, Equatable, LocalizedError {
             "the event log contains committed corruption after byte \(validByteCount): \(reason)"
         case .cannotOpenFile(let path):
             "the event log file could not be created at \(path)"
+        case let .changedByAnotherWriter(expected, actual):
+            "something else changed the event log: it has \(actual) bytes and not \(expected)"
         }
     }
 }
@@ -126,13 +130,38 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// record of the first.
     @discardableResult
     public func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
-        try createFileIfNeeded()
+        try write(payload, at: nil).envelope
+    }
+
+    /// Appends one record at `byteCount`, the end of the records the caller knows.
+    ///
+    /// It throws ``EventLogError/changedByAnotherWriter(expectedByteCount:actualByteCount:)``
+    /// and changes no byte when the file ends somewhere else.
+    ///
+    /// - Returns: Where the file has the record's frame, with its newline.
+    func append(_ payload: Payload, at byteCount: UInt64) throws -> Range<UInt64> {
+        try write(payload, at: byteCount).frame
+    }
+
+    private func write(
+        _ payload: Payload, at expectedEnd: UInt64?
+    ) throws -> (envelope: EventLogEnvelope<Payload>, frame: Range<UInt64>) {
+        // A missing file that had records is a change and not a new log.
+        if (expectedEnd ?? 0) == 0 { try createFileIfNeeded() }
         let recordedAt = Date()
         let frame = try encodedFrame(payload, at: recordedAt)
 
         let handle = try FileHandle(forUpdating: fileURL)
         defer { try? handle.close() }
-        let end = try discardPartialLine(in: handle)
+        let end: UInt64
+        if let expectedEnd {
+            end = try handle.seekToEnd()
+            guard end == expectedEnd else {
+                throw EventLogError.changedByAnotherWriter(expectedByteCount: expectedEnd, actualByteCount: end)
+            }
+        } else {
+            end = try discardPartialLine(in: handle)
+        }
         try handle.seek(toOffset: end)
         do {
             try handle.write(contentsOf: frame)
@@ -141,7 +170,10 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
             if (try? handle.truncate(atOffset: end)) != nil { try? handle.synchronize() }
             throw error
         }
-        return EventLogEnvelope(recordedAt: recordedAt, payload: payload)
+        return (
+            EventLogEnvelope(recordedAt: recordedAt, payload: payload),
+            end..<(end + UInt64(frame.count))
+        )
     }
 
     /// Removes a final line without a newline, which an interrupted append left.
@@ -215,11 +247,12 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// creates the file, so a read-only viewer can inspect the log while the
     /// writer keeps ownership of recovery.
     public func scan() throws -> EventLogScan<Payload> {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return EventLogScan(records: [], tail: nil)
+        var records: [EventLogEnvelope<Payload>] = []
+        let tail = try walk { record, _ in
+            records.append(record)
+            return true
         }
-        let data = try Data(contentsOf: fileURL)
-        return walk(data)
+        return EventLogScan(records: records, tail: tail)
     }
 
     /// Reads every valid record, in append order.
@@ -242,38 +275,71 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
         return scan.records
     }
 
-    private func walk(_ data: Data) -> EventLogScan<Payload> {
-        var records: [EventLogEnvelope<Payload>] = []
-        var validByteCount = 0
-        var cursor = data.startIndex
-        var tail: EventLogTail?
-        while cursor < data.endIndex {
-            guard let newline = data[cursor...].firstIndex(of: 0x0A) else {
-                tail = EventLogTail(
-                    kind: .torn,
-                    reason: "the final record has no terminating newline",
-                    validByteCount: validByteCount,
-                    totalByteCount: data.count
-                )
-                break
-            }
-            let line = data[cursor..<newline]
-            do {
-                records.append(try decode(line))
-                validByteCount = data.distance(from: data.startIndex, to: data.index(after: newline))
-                cursor = data.index(after: newline)
-            } catch {
-                tail = EventLogTail(
-                    kind: .corrupt,
-                    reason: Self.reason(for: error),
-                    validByteCount: validByteCount,
-                    totalByteCount: data.count
-                )
-                break
-            }
+    /// Reads valid records one at a time, in append order, without modifying the file.
+    ///
+    /// It keeps no more of the file in memory than the largest record and one
+    /// chunk. A missing file has no records.
+    ///
+    /// - Parameters:
+    ///   - start: Where the first record starts.
+    ///   - end: Where to stop reading, or `nil` for the end of the file.
+    ///   - body: Receives each record and the bytes of its frame, with its newline.
+    ///     It returns `false` to stop.
+    /// - Returns: The unreadable suffix, or `nil` when there is none or `body` stopped.
+    /// - Throws: ``EventLogError/changedByAnotherWriter(expectedByteCount:actualByteCount:)``
+    ///   if the file becomes shorter during the read.
+    func walk(
+        from start: UInt64 = 0, to end: UInt64? = nil,
+        _ body: (EventLogEnvelope<Payload>, Range<UInt64>) throws -> Bool
+    ) throws -> EventLogTail? {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        let limit = min(end ?? size, size)
+        func tail(_ kind: EventLogTailKind, _ reason: String, at offset: UInt64) -> EventLogTail {
+            EventLogTail(kind: kind, reason: reason, validByteCount: Int(offset), totalByteCount: Int(size))
         }
-        return EventLogScan(records: records, tail: tail)
+
+        try handle.seek(toOffset: min(start, limit))
+        var readOffset = min(start, limit)
+        var frameStart = readOffset
+        // The bytes from `frameStart` on. No byte before `searched` is a newline.
+        var pending = Data()
+        var searched = 0
+        while readOffset < limit {
+            let count = Int(min(UInt64(Self.chunkBytes), limit - readOffset))
+            guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else { break }
+            readOffset += UInt64(chunk.count)
+            pending.append(chunk)
+
+            var lineStart = 0
+            while let newline = pending[searched...].firstIndex(of: 0x0A) {
+                let record: EventLogEnvelope<Payload>
+                do {
+                    record = try decode(pending[lineStart..<newline])
+                } catch {
+                    return tail(.corrupt, Self.reason(for: error), at: frameStart)
+                }
+                let frameEnd = frameStart + UInt64(newline + 1 - lineStart)
+                guard try body(record, frameStart..<frameEnd) else { return nil }
+                frameStart = frameEnd
+                lineStart = newline + 1
+                searched = lineStart
+            }
+            // A copy, so that its indices start at zero again.
+            if lineStart > 0 { pending = Data(pending[lineStart...]) }
+            searched = pending.count
+        }
+        // A file that ends early can end after a complete record, and then it looks
+        // like a complete log.
+        guard readOffset >= limit else {
+            throw EventLogError.changedByAnotherWriter(expectedByteCount: limit, actualByteCount: readOffset)
+        }
+        return pending.isEmpty ? nil : tail(.torn, "the final record has no terminating newline", at: frameStart)
     }
+
+    private static var chunkBytes: Int { 256 * 1_024 }
 
     private static func reason(for error: any Swift.Error) -> String {
         if let localized = error as? LocalizedError, let description = localized.errorDescription {
@@ -340,7 +406,8 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
         }
     }
 
-    private func truncate(to offset: Int) throws {
+    /// Removes everything after `offset`, for example a torn tail.
+    func truncate(to offset: Int) throws {
         let handle = try FileHandle(forWritingTo: fileURL)
         defer { try? handle.close() }
         try handle.truncate(atOffset: UInt64(offset))

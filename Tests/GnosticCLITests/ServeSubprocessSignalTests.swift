@@ -77,7 +77,8 @@ struct ServeSubprocessSignalTests {
             "serve", "--config", configStore.path().path,
         ] + TestBroker.arguments(namespace: namespace, mqttPort: port)
         var environment = ProcessInfo.processInfo.environment
-        environment["GNOSTIC_STATE_HOME"] = configDirectory.appendingPathComponent("state", isDirectory: true).path
+        let stateFolder = configDirectory.appendingPathComponent("state", isDirectory: true)
+        environment["GNOSTIC_STATE_HOME"] = stateFolder.path
         process.environment = environment
         let logURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("gnostic-serve-\(UUID().uuidString).log")
@@ -103,6 +104,9 @@ struct ServeSubprocessSignalTests {
             try await waitForOnline(log: log, logURL: logURL, process: process, timelineID: timelineID)
             try await waitForMarker(fixtureInitializeURL)
             #expect(FileManager.default.fileExists(atPath: fixturePIDURL.path))
+            #expect(throws: StateFolderLockError.self, "A running Node must hold its state folder.") {
+                _ = try StateFolderLock(folder: stateFolder)
+            }
         } else {
             try await Task.sleep(for: signalDelay)
         }
@@ -124,6 +128,7 @@ struct ServeSubprocessSignalTests {
         #expect(exited, "gnostic serve ignored \(signal)")
         #expect(process.terminationReason == .exit, Comment(rawValue: standardError))
         #expect(process.terminationStatus == 0, Comment(rawValue: standardError))
+        #expect(throws: Never.self) { _ = try StateFolderLock(folder: stateFolder) }
         if FileManager.default.fileExists(atPath: fixturePIDURL.path) {
             let fixtureStopped = await waitForFixtureStop(pidURL: fixturePIDURL)
             #expect(fixtureStopped, "ACP fixture process remained alive after \(signal).")
