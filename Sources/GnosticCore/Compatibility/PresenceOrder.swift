@@ -3,7 +3,10 @@
 /// One change of a peer's advertised objects.
 enum PresenceEvent: Sendable {
     case advertised(AdvertiseEventSnapshot)
+    /// The peer took its objects back. It may still be online.
     case withdrawn(DeadvertiseEventSnapshot)
+    /// The peer stopped renewing the leases of its objects.
+    case expired(DeadvertiseEventSnapshot)
 }
 
 /// Puts the advertisements and withdrawals of an object back in order.

@@ -69,6 +69,7 @@ public actor NetworkCatalog {
 
     private enum PresenceLoss {
         case objectsWithdrawn(providerID: String, objectIDs: [UUID])
+        case leasesExpired(providerID: String, objectIDs: [UUID])
         case providerIdentityLost(String)
         case provisionalDeadline(ContinuousClock.Instant)
         case transportLost
@@ -320,12 +321,23 @@ public actor NetworkCatalog {
     ///
     /// - Parameter event: The immutable Axoloty deadvertisement snapshot.
     public func ingest(_ event: DeadvertiseEventSnapshot) {
+        apply(event) { .objectsWithdrawn(providerID: $0, objectIDs: $1) }
+    }
+
+    /// Removes objects whose provider stopped renewing their leases.
+    ///
+    /// A provider that withdraws its last object can still be online. A
+    /// provider whose last lease ran out is lost.
+    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot) {
+        apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
+    }
+
+    private func apply(_ event: DeadvertiseEventSnapshot, objectLoss: (String, [UUID]) -> PresenceLoss) {
         let providerID = event.sourceId ?? Self.anonymousProviderID
         if event.objectIds.contains(where: { $0.caseInsensitiveCompare(providerID) == .orderedSame }) {
             apply(.providerIdentityLost(providerID))
         } else {
-            let objectIDs = event.objectIds.compactMap(UUID.init(uuidString:))
-            apply(.objectsWithdrawn(providerID: providerID, objectIDs: objectIDs))
+            apply(objectLoss(providerID, event.objectIds.compactMap(UUID.init(uuidString:))))
         }
     }
 
@@ -378,6 +390,8 @@ public actor NetworkCatalog {
         switch loss {
         case let .objectsWithdrawn(providerID, objectIDs):
             withdrawObjects(objectIDs, from: providerID)
+        case let .leasesExpired(providerID, objectIDs):
+            expireObjects(objectIDs, of: providerID)
         case let .providerIdentityLost(providerID):
             evictProvider(providerID)
         case let .provisionalDeadline(now):
@@ -396,18 +410,22 @@ public actor NetworkCatalog {
                 expiredByProvider[providerID, default: []].append(objectID)
             }
         }
-        for (providerID, objectIDs) in expiredByProvider {
-            let expiredIDs = Set(objectIDs)
-            let hasOtherEntries = records.contains { objectID, providers in
-                providers[providerID] != nil && !expiredIDs.contains(objectID)
-            }
-            if hasOtherEntries {
-                withdrawObjects(objectIDs, from: providerID)
-            } else {
-                // Preserve the public eviction signal when all the remaining
-                // evidence for this provider expires together.
-                evictProvider(providerID)
-            }
+        for (providerID, objectIDs) in expiredByProvider { expireObjects(objectIDs, of: providerID) }
+    }
+
+    /// Removes records whose provider gave no sign of life in time. When they
+    /// are its last records, the provider itself is lost: a client that has
+    /// no identity record for it gets no other signal.
+    private func expireObjects(_ objectIDs: [UUID], of providerID: String) {
+        let expiredIDs = Set(objectIDs.filter { records[$0]?[providerID] != nil })
+        guard !expiredIDs.isEmpty else { return }
+        let hasOtherEntries = records.contains { objectID, providers in
+            providers[providerID] != nil && !expiredIDs.contains(objectID)
+        }
+        if hasOtherEntries {
+            withdrawObjects(objectIDs, from: providerID)
+        } else {
+            evictProvider(providerID)
         }
     }
 

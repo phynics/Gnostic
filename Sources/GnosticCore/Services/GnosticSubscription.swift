@@ -138,6 +138,8 @@ public final class GnosticSubscription {
                             else { await catalog.ingest(event) }
                         case let .withdrawn(event):
                             await catalog.ingest(event)
+                        case let .expired(event):
+                            await catalog.ingestLeaseExpiry(event)
                         }
                     }
                 })
@@ -201,8 +203,11 @@ public final class GnosticSubscription {
         Task { @MainActor [weak self, catalog] in
             while self != nil, !Task.isCancelled {
                 await self?.discover(using: manager, timeout: .seconds(3))
-                await catalog.expireZenohResolutions()
-                do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                // Check often: a lost peer must not wait for the next Discover.
+                for _ in 0 ..< 7 {
+                    await catalog.expireZenohResolutions()
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
             }
         }
     }

@@ -1007,7 +1007,7 @@ public final class CommunicationManager {
                     sourceId: uuid(expiry.sourceID).uuidString.lowercased(),
                     objectIds: [uuid(expiry.objectID).uuidString.lowercased()]
                 )
-                self.emitDeadvertise(event)
+                self.emitDeadvertise(event, as: .expired(event))
             }
         })
     }
@@ -1688,10 +1688,10 @@ public final class CommunicationManager {
         if !ids.isEmpty { _ = schedulePresence(for: ids) }
     }
 
-    private func emitDeadvertise(_ event: DeadvertiseEventSnapshot) {
+    private func emitDeadvertise(_ event: DeadvertiseEventSnapshot, as presence: PresenceEvent) {
         if usesZenoh { presenceCapacityFreed() }
         for continuation in deadvertiseContinuations.values { _ = continuation.yield(event) }
-        for continuation in presenceContinuations.values { _ = continuation.yield(.withdrawn(event)) }
+        for continuation in presenceContinuations.values { _ = continuation.yield(presence) }
     }
 
     private func subscribeAdvertise(objectType: String?) -> AsyncStream<AdvertiseEventSnapshot> {
@@ -1761,7 +1761,10 @@ public final class CommunicationManager {
                 let current = event.objectIds.filter {
                     presenceOrder.admitWithdrawal(of: $0, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS)
                 }
-                if !current.isEmpty { emitDeadvertise(.init(sourceId: event.sourceId, objectIds: current)) }
+                if !current.isEmpty {
+                    let event = DeadvertiseEventSnapshot(sourceId: event.sourceId, objectIds: current)
+                    emitDeadvertise(event, as: .withdrawn(event))
+                }
             }
         case .resolve, .retrieve, .returnEvent:
             if let event = convertResponse(value, family: family) {

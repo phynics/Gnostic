@@ -124,6 +124,52 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().map(\.objectID) == (hasLease ? [leasedID] : []))
     }
 
+    /// A client that connects late has no identity record of the provider yet.
+    @Test("a provider is lost when its last record expires", arguments: [false, true])
+    func lastExpiryEvictsProvider(leaseExpiresLast: Bool) async throws {
+        let catalog = NetworkCatalog()
+        let provisionalID = UUID()
+        let leasedID = UUID()
+        await resolve(advertised(provisionalID), in: catalog)
+        await catalog.ingestLeasedAdvertisement(advertised(leasedID))
+        let lease = DeadvertiseEventSnapshot(sourceId: owner, objectIds: [leasedID.uuidString])
+        let later = ContinuousClock.now + .seconds(60)
+
+        let seen = await changes(in: catalog) {
+            if !leaseExpiresLast { await catalog.ingestLeaseExpiry(lease) }
+            await catalog.expireZenohResolutions(now: later)
+            if leaseExpiresLast { await catalog.ingestLeaseExpiry(lease) }
+            // The loss is reported once.
+            await catalog.ingestLeaseExpiry(lease)
+        }
+
+        try #require(seen.count == 2)
+        guard case let .deadvertised(id, _) = seen[0], case let .providerEvicted(provider) = seen[1] else {
+            Issue.record("Expected one removed object and then the eviction, got \(seen)")
+            return
+        }
+        #expect(id == (leaseExpiresLast ? provisionalID : leasedID))
+        #expect(provider == owner)
+        #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("a provider that withdraws its last object is not lost")
+    func lastWithdrawalDoesNotEvictProvider() async throws {
+        let catalog = NetworkCatalog()
+        let timelineID = UUID()
+        await catalog.ingestLeasedAdvertisement(advertised(timelineID))
+
+        let seen = await changes(in: catalog) {
+            await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [timelineID.uuidString]))
+        }
+
+        #expect(seen.count == 1)
+        guard case .deadvertised = try #require(seen.first) else {
+            Issue.record("A withdrawal must not report the provider as lost")
+            return
+        }
+    }
+
     @Test(
         "a deadvertisement that names nothing this source owns changes nothing",
         arguments: [[], ["not-a-uuid"], [UUID().uuidString]] as [[String]]
