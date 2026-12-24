@@ -2,6 +2,7 @@
 
 import Foundation
 @testable import GnosticACPFrontend
+import GnosticClient
 import GnosticProtocol
 import Testing
 
@@ -41,6 +42,22 @@ struct ACPProviderReturnTests {
         await #expect { try await call.value } throws: { error in
             guard case RemoteTurnClientError.providerOffline("node-a") = error else { return false }
             return true
+        }
+    }
+
+    @Test("a loss that the Turn client sees first is reported as providerOffline", arguments: [nil, "The owner left."])
+    @MainActor
+    func turnClientSeesTheLossFirst(nodeMessage: String?) async throws {
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: "provider-return", transport: .mqtt)
+        await #expect {
+            try await client.tracked("node-a") {
+                throw GnosticTurnClientError.callFailed(
+                    reasonCode: "providerOffline", statusCode: 503, retryable: true, message: nodeMessage
+                )
+            }
+        } throws: { error in
+            guard case RemoteTurnClientError.providerOffline("node-a") = error else { return nodeMessage != nil }
+            return nodeMessage == nil
         }
     }
 

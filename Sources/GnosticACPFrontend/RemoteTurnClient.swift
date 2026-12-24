@@ -487,6 +487,11 @@ public final class RemoteTurnClient: Sendable {
             // the provider is back already.
             if wasEvicted, let providerID { throw RemoteTurnClientError.providerOffline(providerID) }
             try ensureProviderOnline(providerID)
+            // The Turn client watches for the same loss and can see it first.
+            // A Node that rejects a call sends a message, so it has none here.
+            if case GnosticTurnClientError.callFailed("providerOffline", _, _, nil) = error, let providerID {
+                throw RemoteTurnClientError.providerOffline(providerID)
+            }
             throw Self.remoteError(error)
         }
     }
