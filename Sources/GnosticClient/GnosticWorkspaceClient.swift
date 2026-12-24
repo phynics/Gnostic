@@ -7,8 +7,8 @@ import GnosticProtocol
 
 /// The Gnostic-owned result of a remote Workspace tool invocation.
 ///
-/// The wire shape mirrors the PositronicKit `ToolResult` payload carried by
-/// `me.atkn.gnostic.workspace.invoke`, including its `isSuccess` key.
+/// This is the payload of `me.atkn.gnostic.workspace.invoke`, including its
+/// `isSuccess` key.
 public struct GnosticWorkspaceToolResult: Codable, Sendable, Equatable {
     /// The protocol major carried by the result.
     public let protocolMajor: Int

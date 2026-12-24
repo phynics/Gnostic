@@ -18,7 +18,7 @@ symbol except `gnostic-workspace-attach`.
 | `package.json`, `package-lock.json` | Pin `@agentclientprotocol/sdk` `2.0.0`, the same version as the `ACPAgent` fixture. |
 
 The deterministic Runtime is [`Tests/Fixtures/ACPAgent/agent.mjs`](../ACPAgent/agent.mjs).
-The reference Runtime is the `gnostic-pk-runtime` product. The attach tool is the
+The attach tool is the
 `gnostic-workspace-attach` product, built from `Sources/GnosticWorkspaceAttach`.
 
 ## `render.mjs` options
@@ -27,8 +27,6 @@ The reference Runtime is the `gnostic-pk-runtime` product. The attach tool is th
 | --- | --- | --- |
 | `--work <dir>` | required | Output directory. A second run reuses `ids.json`. |
 | `--repo <dir>` | required | Repository root, used to find `agent.mjs`. |
-| `--runtime fixture\|reference` | `fixture` | Which Runtime Node A launches. |
-| `--pk-runtime <path>` | none | Path to `gnostic-pk-runtime`. Required for `--runtime reference`. |
 | `--node <command>` | `node` | The command that runs `agent.mjs`. |
 | `--transport zenoh\|mqtt` | `zenoh` | The transport of every process. |
 | `--broker-host`, `--broker-port` | `127.0.0.1`, `7447` (`1883` for MQTT) | The address of the Zenoh router or MQTT broker. |

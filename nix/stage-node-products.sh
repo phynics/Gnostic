@@ -7,7 +7,7 @@ case "$stage" in
     *) echo "Unexpected image staging directory: $stage" >&2; exit 2 ;;
 esac
 test -d "$stage"
-products=(gnostic gnostic-pk-runtime gnostic-workspace-attach)
+products=(gnostic gnostic-workspace-attach)
 for product in "${products[@]}"; do
     swift build "$@" --product "$product"
 done

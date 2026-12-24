@@ -12,7 +12,6 @@ const reviewPaths = [
   /^Sources\/GnosticACPFrontend\/ACP(SessionRegistry|ProfileCache)\.swift$/,
   /^Sources\/GnosticCLI\/Config\/(CLIConfigurationStore|ConfigurationMigration)\.swift$/,
   /^Sources\/GnosticKit\/Experiment(Run|Trace)\.swift$/,
-  /^Sources\/GnosticPositronicRuntime\/RuntimeMain\.swift$/,
 ];
 
 function reviewRequiredPaths(files) {
@@ -58,7 +57,6 @@ if (process.argv[2] === "--self-test") {
     "Sources/GnosticCLI/Config/ConfigurationMigration.swift",
     "Sources/GnosticCore/Manifest/NodeManifest.swift",
     "Sources/GnosticKit/ExperimentTrace.swift",
-    "Sources/GnosticPositronicRuntime/RuntimeMain.swift",
     "flake.lock",
   ]) {
     assert.deepEqual(reviewRequiredPaths([{ filename }]), [filename]);

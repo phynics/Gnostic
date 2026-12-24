@@ -12,10 +12,8 @@ import GnosticACPRuntime
 /// settings schema.
 ///
 /// The production host registers the ACP process adapter and the read-only
-/// `filesystem` Workspace kind. PositronicKit is
-/// deliberately absent: the reference Runtime runs behind the standalone ACP
-/// process boundary, so the host cannot materialize its model loop here.
-///
+/// `filesystem` Workspace kind. Every Runtime is a separate ACP process, so no
+/// model loop is registered here.
 public struct BackendComposition: Sendable {
     private var registry: AscendantAdapterRegistry
 

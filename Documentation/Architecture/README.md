@@ -13,7 +13,7 @@ whether its decision is delivered or remains a target.
 2. [ADR 0002 — Gnostic identity versus backend state](ADRs/0002-gnostic-identity-vs-backend-state.md)
 3. [ADR 0003 — Pre-1.0 manifest and protocol reset](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md)
 4. [ADR 0004 — Atlas supersedes Narrative](ADRs/0004-atlas-supersedes-narrative.md)
-5. [ADR 0005 — Core PositronicKit dependency boundary](ADRs/0005-core-positronic-dependency-boundary.md) — the v0.5 host and its test targets have no PositronicKit dependency. Only the standalone reference Runtime executable may depend on it (ADR 0021).
+5. [ADR 0005 — Core PositronicKit dependency boundary](ADRs/0005-core-positronic-dependency-boundary.md) — historical. Gnostic has no PositronicKit dependency (ADR 0021, #883).
 6. [ADR 0012 — RLM dual executors with a measured default](ADRs/0012-rlm-runtime-selection.md)
 7. [ADR 0006 — Runtime effect ownership and terminal observation](ADRs/0006-runtime-effect-ownership-and-terminal-observation.md)
 8. [ADR 0008 — Runtime-created Timeline durability across serve restarts](ADRs/0008-runtime-created-timeline-durability.md) — process-scoped default; superseded in part by ADR 0015 and then by ADR 0021's mandatory durable Timeline journal in v0.5.
@@ -93,11 +93,10 @@ dependencies; `gnostic experiment` forwards to it without linking it into the
 host executable.
 
 `GnosticACPWire` contains the Gnostic-owned ACP v2 wire types and depends only
-on Foundation. The standalone reference Runtime uses this target without
-linking Axoloty. `GnosticACPRuntime` adapts a supervised stdio ACP process to
+on Foundation, so a Runtime can use it without linking Axoloty. `GnosticACPRuntime` adapts a supervised stdio ACP process to
 the host's Runtime coordination. `GnosticHost` composes this adapter for
-`GnosticCLI`. PositronicKit appears only in the standalone
-`GnosticPositronicRuntime` executable; no host or test target depends on it.
+`GnosticCLI`. This repository contains no Runtime and no PositronicKit
+dependency (#883).
 
 `GnosticClient` is the consumer SDK above the kernel. It exposes typed Turn,
 Timeline, Workspace, and Diagnostics clients. Their public signatures use
@@ -107,10 +106,9 @@ Workspace authorization. ACP owns Runtime session behavior. ADR 0021 defines
 these roles and their fitness checks.
 
 `Tests/GnosticCoreTests/PositronicKitFirewallTests.swift` enforces the
-dependency rule. It parses `Package.swift` and Swift sources, permits PK only
-in the standalone Runtime executable, checks host dependency closure, and
-detects seeded illegal declarations, imports, and transitive paths. The
-transitional allowance GNO-EXC-0002 was removed with #611.
+dependency rule. It fails when the package manifest, the resolved dependencies,
+or a Swift import names PositronicKit. The transitional allowance GNO-EXC-0002
+was removed with #611, and the reference Runtime with #883.
 
 Archived entries may name a closed owning issue: that is the expected terminal
 state, and the entry records the review decision rather than active ownership.
