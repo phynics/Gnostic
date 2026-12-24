@@ -445,21 +445,40 @@ public final class RemoteTurnClient: Sendable {
     public func timelinePresence(
         of timelineID: UUID, ownedBy nodeID: UUID?, in snapshot: TimelinePresenceSnapshot? = nil
     ) async -> TimelinePresence {
+        var silent: Set<String> = []
+        return await timelinePresence(of: timelineID, ownedBy: nodeID, in: snapshot, silentProviders: &silent)
+    }
+
+    /// - Parameter silentProviders: The providers that did not answer an earlier
+    ///   call in time. They are not asked again, so that one of them delays a check
+    ///   of many Timelines only once.
+    func timelinePresence(
+        of timelineID: UUID, ownedBy nodeID: UUID?, in snapshot: TimelinePresenceSnapshot?,
+        silentProviders: inout Set<String>
+    ) async -> TimelinePresence {
         let snapshot = if let snapshot { snapshot } else { await timelinePresenceSnapshot() }
         if let advertised = snapshot.advertisedPresence(of: timelineID) { return advertised }
         // After a restart, a Node can have an old provider that does not answer.
         // Only the answer of every provider shows that the Timeline is gone.
         let providers = snapshot.providers(of: nodeID)
         var missing = 0
-        for providerID in providers.sorted() {
+        for providerID in providers.sorted() where !silentProviders.contains(providerID) {
             do {
                 _ = try await timelineStatus(timelineID: timelineID, providerID: providerID)
                 return .present(providerID: providerID)
             } catch let GnosticTimelineClientError.callFailed(reasonCode, _, _, _) where reasonCode == "missingTimeline" {
                 missing += 1
-            } catch {}
+            } catch {
+                if Self.isTimeout(error) { silentProviders.insert(providerID) }
+            }
         }
         return missing > 0 && missing == providers.count ? .absent : .indeterminate
+    }
+
+    /// Whether a Timeline call failed because its provider did not answer in time.
+    static func isTimeout(_ error: any Error) -> Bool {
+        if case GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) = error { return true }
+        return false
     }
 
     private func connectedTurns() throws -> GnosticTurnClient {

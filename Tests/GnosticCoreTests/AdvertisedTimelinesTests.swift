@@ -109,14 +109,16 @@ struct AdvertisedTimelinesTests {
         #expect(!node.advertisedObjectIDs.contains(timelines[3].objectId.string))
     }
 
-    @Test("a Node that stops does not advertise the Timelines that waited", arguments: Transport.allCases)
+    @Test("a Node that stops advertises no Timeline that waited or that no peer knows yet", arguments: Transport.allCases)
     func stop(transport: Transport) throws {
         guard let node = try manager(transport) else { return }
+        // Without a connection, no peer knows any of them.
         let timelines = (0..<limit(transport) + 5).map { timeline(changedAt: $0) }
         for timeline in timelines { node.publishAdvertise(timeline) }
         node.dropWaitingObjects()
+        #expect(node.advertisedObjectIDs.isEmpty)
         for timeline in timelines.suffix(5) { node.publishDeadvertise(timeline) }
-        #expect(node.advertisedObjectIDs == ids(timelines.dropFirst(5).dropLast(5)))
+        #expect(node.advertisedObjectIDs.isEmpty)
     }
 
     @Test("a Runtime instance or Workspace takes the place of the oldest Timeline", arguments: Transport.allCases)

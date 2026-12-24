@@ -413,7 +413,7 @@ The error is the same if the Node of such a Timeline is visible but does not ans
 | Timeline update | Timeline advertised by two providers | `timelineAmbiguous` |
 | Timeline update | Operating Runtime instance not advertised by the Timeline's provider | `runtimeInstanceUnavailable` |
 | Timeline list | No provider advertises a Runtime instance, or the pinned provider advertises none | `nodeUnavailable` |
-| Timeline list | More than one provider advertises a Runtime instance | `nodeAmbiguous` |
+| Timeline list | More than one provider advertises a Runtime instance, and none is pinned | `nodeAmbiguous` |
 | Timeline list | The Node cannot return the complete list | `invalidResponse` |
 | Timeline status | Timeline absent, or advertised by two providers | `timelineUnavailable`, `timelineAmbiguous` |
 | Diagnostics node | No provider advertises a Runtime instance, or the pinned provider advertises none | `nodeUnavailable` |

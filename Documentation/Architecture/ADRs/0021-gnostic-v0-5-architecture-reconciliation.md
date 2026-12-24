@@ -284,8 +284,10 @@ Those projections are indexes, not alternate records.
 
 The owning Node syncs an admission before it dispatches a prompt. It syncs each
 event before it forwards that event to subscribers or peers. The Turn event log
-remains separate and digest-only. The Timeline journal holds conversation
-content.
+remains separate. It stores a prompt only as a digest. Both files hold
+conversation content: the Turn event log stores the text of the answers,
+thoughts, plans and tool state
+([#891](https://github.com/phynics/Gnostic/issues/891) corrected this text).
 
 The journal format is versioned. A reader rejects an unknown version rather
 than reinterpreting it. Any format migration is explicit and preserves the

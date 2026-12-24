@@ -281,6 +281,9 @@ public actor TimelineJournal {
     private var index: TimelineJournalIndex
     private var availability: TimelineJournalAvailability
     private let onQuarantine: @Sendable (TimelineJournalDiagnostic) -> Void
+    private let onFailedRead: @Sendable (_ reason: String) -> Void
+    /// Whether a read found a committed record damaged since the journal opened.
+    private(set) var hasFailedRead = false
 
     /// Opens the journal for `timelineID` and starts a new replay epoch.
     ///
@@ -298,8 +301,11 @@ public actor TimelineJournal {
 
     /// - Parameter onQuarantine: Called once, when the journal opens or becomes
     ///   quarantined.
+    /// - Parameter onFailedRead: Called once, when a read first finds a committed
+    ///   record damaged.
     init(
-        fileURL: URL, timelineID: UUID, onQuarantine: @escaping @Sendable (TimelineJournalDiagnostic) -> Void
+        fileURL: URL, timelineID: UUID, onQuarantine: @escaping @Sendable (TimelineJournalDiagnostic) -> Void,
+        onFailedRead: (@Sendable (_ reason: String) -> Void)? = nil
     ) throws {
         let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
         var index = TimelineJournalIndex()
@@ -342,6 +348,13 @@ public actor TimelineJournal {
         self.index = index
         self.availability = availability
         self.onQuarantine = onQuarantine
+        self.onFailedRead = onFailedRead ?? { reason in
+            ServeLogging.warn(
+                "A committed record in the journal of Timeline \(timelineID.uuidString.lowercased()) cannot be read: \(reason). "
+                    + "Each read that needs it fails.",
+                component: "timeline-journal"
+            )
+        }
         if case let .quarantined(diagnostic) = availability { onQuarantine(diagnostic) }
     }
 
@@ -418,6 +431,30 @@ public actor TimelineJournal {
         return record
     }
 
+    /// Tells the operator once that a committed record is damaged or that the
+    /// file cannot be read. An error of the request, such as a wrong cursor, is
+    /// not reported.
+    func report(_ error: any Error) {
+        let reason: String
+        switch error {
+        case let TimelineJournalError.readFailed(cause): reason = cause
+        case is EventLogError, is CocoaError, is POSIXError: reason = error.localizedDescription
+        default: return
+        }
+        guard !hasFailedRead else { return }
+        hasFailedRead = true
+        onFailedRead(reason)
+    }
+
+    private func reportingFailedRead<Value>(_ read: () throws -> Value) throws -> Value {
+        do {
+            return try read()
+        } catch {
+            report(error)
+            throw error
+        }
+    }
+
     // Permission adapters and the shared coordinator may observe the same
     // decision. Commit it once within this journal's serialized writer.
     func recordPermissionDecision(
@@ -427,7 +464,7 @@ public actor TimelineJournal {
             correlationID: correlationID, clientTurnID: clientTurnID, decision: decision, approved: approved
         )
         for location in index.permissionDecisions(matching: correlationID, clientTurnID: clientTurnID) {
-            let prior = try log.committedRecord(at: location).payload
+            let prior = try reportingFailedRead { try log.committedRecord(at: location).payload }
             guard case .permissionDecision(correlationID, clientTurnID, _, _) = prior else { continue }
             guard prior == payload else {
                 throw TimelineJournalError.invalidPayload("Permission decision conflicts with its committed value")
@@ -451,6 +488,10 @@ public actor TimelineJournal {
     /// The last admission of `clientTurnID`, if there is one, and the place that a
     /// new Turn takes in the admission order.
     func admission(of clientTurnID: String) throws -> (prior: PriorAdmission?, nextTurnSequence: Int) {
+        try reportingFailedRead { try readAdmission(of: clientTurnID) }
+    }
+
+    private func readAdmission(of clientTurnID: String) throws -> (prior: PriorAdmission?, nextTurnSequence: Int) {
         for turn in index.turns(matching: clientTurnID) {
             guard case .turnAdmitted(clientTurnID, let digest, _, _, _) = try log.committedRecord(at: index.turns[turn].admission).payload else {
                 continue
@@ -479,6 +520,10 @@ public actor TimelineJournal {
     /// The cursor must name an exact persisted sequence and epoch. This rejects
     /// stale cursors from another replay branch instead of merging them.
     public func replay(after cursor: TimelineReplayCursor? = nil) throws -> [TimelineJournalRecord] {
+        try reportingFailedRead { try readRecords(after: cursor) }
+    }
+
+    private func readRecords(after cursor: TimelineReplayCursor?) throws -> [TimelineJournalRecord] {
         var records: [TimelineJournalRecord] = []
         guard let cursor else {
             try log.walkCommitted(0..<index.byteCount) { records.append($0) }
@@ -731,7 +776,13 @@ public actor TimelineJournalStore {
     /// append does not wait for them. An append during the fold copies the index once.
     @concurrent
     nonisolated func history(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage {
-        try await journal(for: request.timelineID).historyReader(cache: historyCache).page(from: request.anchor, limit: request.limit)
+        let journal = try await journal(for: request.timelineID)
+        do {
+            return try await journal.historyReader(cache: historyCache).page(from: request.anchor, limit: request.limit)
+        } catch {
+            await journal.report(error)
+            throw error
+        }
     }
 
     /// Lists journal filenames without opening or modifying them.

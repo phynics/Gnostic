@@ -1530,8 +1530,12 @@ public final class CommunicationManager {
         _ = publishProjections(place(payload, for: next))
     }
 
-    /// Keeps a stop from advertising the objects that wait for a place.
+    /// Keeps a stop from advertising the objects that wait for a place, and those
+    /// that have a place but are not sent yet.
     func dropWaitingObjects() {
+        currentAdvertisements = currentAdvertisements.filter { id, _ in
+            usesZenoh ? leasedAdvertisements[id] != nil : announcedPayloads.keys.contains(id)
+        }
         waitingTimelines.removeAll()
         deferredPresenceIDs.removeAll()
         unplacedAnnouncements.removeAll()

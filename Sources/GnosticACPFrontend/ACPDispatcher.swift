@@ -177,6 +177,8 @@ final class ACPDispatcher: Sendable {
         let records = await registry.list(cwd: cwd)
         var sessions: [GnosticJSONValue] = []
         var unresolved: [ACPSessionRecord] = []
+        // A provider that does not answer delays the list once, not for each session.
+        var silentProviders: Set<String> = []
         // Registry entries survive process restarts, but a deleted remote
         // Timeline must not be presented as resumable. A closed record or one
         // bound to a different Node is omitted outright; a record whose
@@ -184,7 +186,15 @@ final class ACPDispatcher: Sendable {
         // absence is confirmed. The binding is namespace, Runtime instance, and Node,
         // so a record created by an earlier serve of the same Node resolves.
         for record in records where record.closedAt == nil && isBound(record, to: selected) {
-            guard let status = try? await client.timelineStatus(timelineID: record.timelineID, providerID: selected.providerID) else {
+            guard !silentProviders.contains(selected.providerID) else {
+                unresolved.append(record)
+                continue
+            }
+            let status: TimelineStatus
+            do {
+                status = try await client.timelineStatus(timelineID: record.timelineID, providerID: selected.providerID)
+            } catch {
+                if RemoteTurnClient.isTimeout(error) { silentProviders.insert(selected.providerID) }
                 unresolved.append(record)
                 continue
             }
@@ -204,9 +214,11 @@ final class ACPDispatcher: Sendable {
         // stays open: provider liveness is the separate problem in #249.
         if !unresolved.isEmpty {
             let presence = await client.timelinePresenceSnapshot()
-            for record in unresolved
-            where await client.timelinePresence(of: record.timelineID, ownedBy: record.nodeID, in: presence) == .absent {
-                _ = try? await registry.markEnded(id: record.id)
+            for record in unresolved {
+                let found = await client.timelinePresence(
+                    of: record.timelineID, ownedBy: record.nodeID, in: presence, silentProviders: &silentProviders
+                )
+                if found == .absent { _ = try? await registry.markEnded(id: record.id) }
             }
         }
         return .dictionary(["sessions": .array(sessions)])

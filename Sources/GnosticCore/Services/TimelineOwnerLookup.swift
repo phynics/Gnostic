@@ -44,6 +44,9 @@ package struct TimelineOwnerLookup {
 
     /// Asks the visible Nodes that have not answered this lookup yet.
     ///
+    /// It waits for all of them, also after one reports the Timeline. Otherwise a
+    /// Turn could run on one of two Nodes that both have it, and nobody would know.
+    ///
     /// - Parameter expected: The only provider to ask, or `nil` for each Node
     ///   that advertises a Runtime instance.
     package mutating func ask(about timelineID: UUID, expected: String? = nil) async -> Answer {

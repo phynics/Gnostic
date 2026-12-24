@@ -4,6 +4,7 @@ import Foundation
 import GnosticACPWire
 @testable import GnosticCore
 import GnosticProtocol
+import Synchronization
 import Testing
 
 /// A Node keeps an index of a Timeline journal in memory and reads the records
@@ -230,6 +231,55 @@ struct TimelineJournalMemoryTests {
             }
             try whole.write(to: url)
             #expect(try await journal.replay().count == 11)
+        }
+    }
+
+    @Test("the operator is told once about a damaged record, whichever read finds it")
+    func damagedRecordIsReportedOnce() async throws {
+        try await Self.withDirectory { directory in
+            let timelineID = UUID()
+            let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+            let reports = Mutex<[String]>([])
+            let journal = try TimelineJournal(fileURL: url, timelineID: timelineID, onQuarantine: { _ in }, onFailedRead: { reason in
+                reports.withLock { $0.append(reason) }
+            })
+            try await Self.turn(1, bytes: 10, on: timelineID, in: journal)
+            await #expect(throws: TimelineJournalError.invalidReplayCursor) {
+                try await journal.replay(after: .init(replayEpoch: UUID(), sequence: 900))
+            }
+            #expect(reports.withLock { $0 }.isEmpty)
+            try Data().write(to: url)
+            await #expect(throws: TimelineJournalError.self) { try await journal.admission(of: "turn-1") }
+            await #expect(throws: TimelineJournalError.self) { try await journal.replay() }
+            #expect(reports.withLock { $0 }.count == 1)
+
+            let other = UUID()
+            let store = TimelineJournalStore(directoryURL: directory)
+            let stored = try await store.journal(for: other)
+            try await Self.turn(1, bytes: 10, on: other, in: stored)
+            try Data().write(to: TimelineJournalStore.fileURL(for: other, in: directory))
+            await #expect(throws: TimelineJournalError.self) {
+                try await store.history(.init(timelineID: other, anchor: .newest, limit: 10))
+            }
+            #expect(await stored.hasFailedRead)
+        }
+    }
+
+    @Test("the operator is told when the journal file cannot be read")
+    func unreadableFileIsReported() async throws {
+        try await Self.withDirectory { directory in
+            let timelineID = UUID()
+            let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+            let reports = Mutex<[String]>([])
+            let journal = try TimelineJournal(fileURL: url, timelineID: timelineID, onQuarantine: { _ in }, onFailedRead: { reason in
+                reports.withLock { $0.append(reason) }
+            })
+            try await Self.turn(1, bytes: 10, on: timelineID, in: journal)
+            // A folder in the place of the file opens, but every read of it fails.
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            await #expect(throws: (any Error).self) { try await journal.replay() }
+            #expect(reports.withLock { $0 }.count == 1)
         }
     }
 }
