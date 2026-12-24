@@ -235,6 +235,37 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
+    @Test("a new runtime takes as many objects as the one before it", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func replacedRuntimeTakesAllObjects() async throws {
+        let namespace = "gnostic-full-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        owner.leavesEventsInRuntimeForTesting = true
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        for index in 0..<70 {
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
+            )
+        }
+        let states = await owner.observeCommunicationStateStream()
+        // Nothing takes these events out of the runtime, so it ends.
+        _ = try await Self.sendEvents(100, namespace: namespace)
+        for await state in states where state == .offline { break }
+        owner.leavesEventsInRuntimeForTesting = false
+        let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        var returned: Set<String> = []
+        let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while returned.count < 63, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(returned.count == 63)
+        reading.cancel()
+        let stopping = ContinuousClock.now
+        await owner.stopAndWait()
+        #expect(ContinuousClock.now - stopping < .seconds(3))
+        await peer.stopAndWait()
+    }
+
     @Test("channel events arrive in the order they were published", .enabled(if: brokerIsConfigured))
     func channelEventsKeepTheirOrder() async throws {
         let namespace = "gnostic-order-\(UUID().uuidString.lowercased())"

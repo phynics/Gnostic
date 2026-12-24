@@ -856,6 +856,7 @@ public final class CommunicationManager {
             guard isStarted, !Task.isCancelled else { return nil }
             endEventDelivery()
             leasedAdvertisements.removeAll()
+            announcedPayloads.removeAll()
             do {
                 let next = try makeLink()
                 link = next
@@ -1323,10 +1324,6 @@ public final class CommunicationManager {
                 pendingAnnouncements.insert(id)
                 return
             }
-            // A removed object leaves its place to one that waits.
-            if currentAdvertisements[id] == nil, let next = unplacedAnnouncements.popFirst() {
-                pendingAnnouncements.insert(next)
-            }
         }
     }
 
@@ -1335,14 +1332,19 @@ public final class CommunicationManager {
     ///
     /// - Returns: `false` when the connection ended first.
     private func sendAnnouncement(of id: String) async -> Bool {
+        unplacedAnnouncements.remove(id)
         var isDuplicate = false
+        var leftPlace = false
         while isRuntimeReady, !Task.isCancelled {
             let desired = currentAdvertisements[id]
             let held = announcedPayloads[id]
             // Axoloty refuses a second Advertise of an object that was not withdrawn.
             let withdraws: Bool
             switch (desired, held) {
-            case (nil, nil): return true
+            case (nil, nil):
+                // A removed object leaves its place to one that waits.
+                if leftPlace, let next = unplacedAnnouncements.popFirst() { pendingAnnouncements.insert(next) }
+                return true
             case (nil, _): withdraws = true
             case (_, nil), (_, .some(nil)): withdraws = isDuplicate
             case let (desired?, .some(known?)):
@@ -1370,6 +1372,7 @@ public final class CommunicationManager {
                 if withdraws {
                     announcedPayloads[id] = nil
                     isDuplicate = false
+                    leftPlace = true
                 }
             case .rejected(.protocol(.duplicate)) where !withdraws:
                 isDuplicate = true
@@ -1378,7 +1381,7 @@ public final class CommunicationManager {
                 announcedPayloads[id] = nil
             case .rejected(.notRunning):
                 return false
-            case .rejected(.capacityExceeded) where !withdraws && announcedPayloads.count + 1 >= objectTableSize:
+            case .rejected(.capacityExceeded) where held == nil && announcedPayloads.count + 1 >= objectTableSize:
                 // The identity of this Node takes a place too.
                 unplacedAnnouncements.insert(id)
                 ServeLogging.warn("object \(id) is not advertised until another one goes: a Node can advertise \(objectTableSize - 1)", component: "transport")

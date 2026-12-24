@@ -453,6 +453,34 @@ struct ReconnectCallTests {
         }
     }
 
+    @Test("a Node with as many objects as Axoloty holds announces all of them after an outage")
+    func allObjectsReturn() async throws {
+        try await watched("allObjectsReturn") {
+            try await withProxy("allObjectsReturn") { proxy in
+                let namespace = "reconnect-\(UUID().uuidString)"
+                let peer = try makeManager(port: 1883, namespace: namespace)
+                let owner = try makeManager(port: proxy.port, namespace: namespace)
+                defer { owner.stop(); peer.stop() }
+                try await start(peer)
+                try await start(owner)
+                for index in 0..<63 {
+                    await owner.readvertiseDiscoverableObjectAndWait(
+                        GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
+                    )
+                }
+                let states = await owner.observeCommunicationStateStream()
+                proxy.dropConnections()
+                try await within("the outage") { for await state in states where state == .offline { break } }
+                let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+                var returned: Set<String> = []
+                let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
+                defer { reading.cancel() }
+                try await poll("every object is announced again", timeout: .seconds(15)) { returned.count == 63 }
+                try await within("owner stop") { await owner.stopAndWait() }
+            }
+        }
+    }
+
     @MainActor
     private final class Received { var count = 0 }
 
