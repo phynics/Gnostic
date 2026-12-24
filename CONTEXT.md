@@ -138,7 +138,8 @@ events before dispatch or forwarding. A torn tail is truncated, a corrupt
 committed prefix quarantines the Timeline as read-only, and an unknown format
 version is rejected. A Timeline without a writable journal is not admitted as
 a Timeline in v0.5. The record is not the model's context. It is separate from
-the Turn event log, which stays digest-only (ADR 0021).
+the Turn event log, which keeps only a digest of each prompt but does store the
+Runtime's updates (ADR 0021).
 
 ## Seeding
 

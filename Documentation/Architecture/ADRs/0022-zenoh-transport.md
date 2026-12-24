@@ -44,12 +44,25 @@ Advertise. The catalog expires that provisional record if neither a leased
 Advertise nor another Resolve arrives within the lease window. A Node
 answers discovery from the projections with accepted Zenoh leases and
 defers publication while the shared Axoloty presence table is full. The table
-has 64 slots. Runtime instances and Workspaces get their slots before Timelines,
-because no Turn runs without them. A Timeline
+has 64 slots. A Timeline
 still has one owner, and its journal remains the authority for Turn replay.
 Runtime processes still connect over ACP stdio.
 [ADR 0021](0021-gnostic-v0-5-architecture-reconciliation.md) governs these
 boundaries.
+
+### Only the newest Timelines are advertised
+
+A Node advertises at most 32 objects on Zenoh and 63 on MQTT. Runtime instances
+and Workspaces get their places before Timelines, because no Turn runs without
+them. The other places go to the newest Timelines: the ones that changed last, or
+that ran a Turn last. A Timeline on which a Turn runs keeps its place until the
+Turn ends ([#861](https://github.com/phynics/Gnostic/issues/861)).
+
+An advertisement is a hint and not the list of Timelines. A Timeline that is not
+advertised still exists, and its Node serves it like any other. The Node returns
+all its Timelines from `timeline.list` and answers `timeline.status` for each of
+them. A client or Node that needs the owner of such a Timeline asks the visible
+Nodes, and waits for all of them so that two owners are found.
 
 An Axoloty runtime that ends by itself cannot start again. The compatibility
 layer then replaces it with a new one and keeps the identity, handlers and
@@ -68,6 +81,10 @@ release tests and the soak run use.
 Zenoh in every macOS build would make each contributor install the native
 library. There is no packaged library for macOS in this repository.
 
+Advertising every Timeline would fill the shared table: a Node with more
+Timelines than places could then hide its own Runtime instance and those of
+other Nodes.
+
 A larger limit for every value would let one participant fill the 128 MiB that
 Axoloty retains for each direction. Only Turn text needs the larger frames.
 
@@ -79,7 +96,11 @@ Axoloty retains for each direction. Only Turn text needs the larger frames.
 - Zenoh has no credentials in Gnostic. The router must be reachable only for
   trusted participants.
 - Axoloty still labels its Zenoh adapter as experimental.
-- A Node advertises at most 32 objects on Zenoh. Axoloty keeps one of its 64
+- A `deadvertise` of a Timeline does not mean that it is gone, and the catalog
+  does not show every Timeline. A Workspace on another Node accepts calls only
+  for a Timeline that is advertised, so a Turn waits up to 1 second for the
+  advertisement of its Timeline.
+- The limit of 32 objects on Zenoh has a reason: Axoloty keeps one of its 64
   outbound frames for each of them, and a reply that finds no free frame is
   lost. Leases of all participants also share one table with 64 slots.
 

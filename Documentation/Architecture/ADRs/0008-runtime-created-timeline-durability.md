@@ -14,6 +14,13 @@ durable backend transcript store in addition to a Gnostic identity store.
 > process-scoped requirement and the interim orphaned-session behavior below
 > remain the default when no state home is configured.
 
+> **Clarified by [#861](https://github.com/phynics/Gnostic/issues/861)
+> (2026-12-24).** A Node with many Timelines advertises only its newest ones
+> ([ADR 0022](0022-zenoh-transport.md)). A Timeline that is not advertised is
+> therefore not absent. Absence is confirmed only when each visible provider of
+> the Node that owns the Timeline answers that it does not have it. A provider
+> that does not answer keeps the session record open.
+
 The interim ACP behavior for sessions whose Timeline no longer exists is
 specified below. Delivering that behavior depends on
 [#247](https://github.com/phynics/Gnostic/issues/247) removing the per-process

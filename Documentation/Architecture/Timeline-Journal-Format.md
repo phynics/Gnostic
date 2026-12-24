@@ -171,8 +171,9 @@ sent. If the Timeline journal rejects that completion too, the Timeline is
 quarantined, as after each failed append. The Turn then reads as
 `insertionUnknown`, although its prompt was not sent.
 
-The Turn event log remains a separate digest-only ledger. It does not replace
-the Timeline journal or contain conversation content.
+The Turn event log remains a separate ledger and does not replace the Timeline
+journal. It stores each prompt only as a digest, but it does contain conversation
+content: the text of the answers, thoughts, plans and tool state.
 
 ## Recovery and replay
 
@@ -215,7 +216,7 @@ does not check the completion record of a Turn, because the index holds its
 outcome.
 
 The Node logs one warning for each journal when a read first finds a damaged
-record. The journal stays writable until an append finds that the file has another
+record or cannot read the file. The journal stays writable until an append finds that the file has another
 size, or until the Node restarts and validates all records.
 
 ## History read

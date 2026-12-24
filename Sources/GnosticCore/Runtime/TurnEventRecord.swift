@@ -80,7 +80,8 @@ public struct TurnJournalCheckpoint: Codable, Sendable, Equatable {
 /// The journal never stores prompt text or tool arguments beyond the bounded
 /// update payload that already crosses the wire. ``TurnEventKind/started``
 /// carries only the prompt digest, so a restart can still detect a conflicting
-/// replay without putting conversation content at rest.
+/// replay without the prompt text at rest. The updates do hold the text of the
+/// Runtime's answers.
 public struct TurnEventRecord: Codable, Sendable, Equatable {
     public let protocolMajor: Int
     public let timelineID: UUID

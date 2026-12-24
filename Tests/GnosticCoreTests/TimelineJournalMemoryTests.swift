@@ -264,4 +264,22 @@ struct TimelineJournalMemoryTests {
             #expect(await stored.hasFailedRead)
         }
     }
+
+    @Test("the operator is told when the journal file cannot be read")
+    func unreadableFileIsReported() async throws {
+        try await Self.withDirectory { directory in
+            let timelineID = UUID()
+            let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+            let reports = Mutex<[String]>([])
+            let journal = try TimelineJournal(fileURL: url, timelineID: timelineID, onQuarantine: { _ in }, onFailedRead: { reason in
+                reports.withLock { $0.append(reason) }
+            })
+            try await Self.turn(1, bytes: 10, on: timelineID, in: journal)
+            // A folder in the place of the file opens, but every read of it fails.
+            try FileManager.default.removeItem(at: url)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            await #expect(throws: (any Error).self) { try await journal.replay() }
+            #expect(reports.withLock { $0 }.count == 1)
+        }
+    }
 }

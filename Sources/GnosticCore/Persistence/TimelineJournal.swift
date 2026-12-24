@@ -431,10 +431,17 @@ public actor TimelineJournal {
         return record
     }
 
-    /// Tells the operator once that a committed record is damaged. Other errors
-    /// are not reported.
+    /// Tells the operator once that a committed record is damaged or that the
+    /// file cannot be read. An error of the request, such as a wrong cursor, is
+    /// not reported.
     func report(_ error: any Error) {
-        guard case let TimelineJournalError.readFailed(reason) = error, !hasFailedRead else { return }
+        let reason: String
+        switch error {
+        case let TimelineJournalError.readFailed(cause): reason = cause
+        case is EventLogError, is CocoaError, is POSIXError: reason = error.localizedDescription
+        default: return
+        }
+        guard !hasFailedRead else { return }
         hasFailedRead = true
         onFailedRead(reason)
     }
