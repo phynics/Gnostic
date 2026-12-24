@@ -45,11 +45,16 @@ final class StateFolderLock: Sendable {
         }
         self.descriptor = descriptor
         // The lock holds without this text, which only improves the message.
-        let text = Array("process ID \(getpid())\(Self.isInContainer ? " in a container" : "") on \(Self.hostName())\n".utf8)
+        let owner = Self.ownerText(processID: getpid(), isInContainer: Self.isInContainer, host: Self.hostName())
+        let text = Array((owner + "\n").utf8)
         if ftruncate(descriptor, 0) == 0 { _ = pwrite(descriptor, text, text.count, 0) }
     }
 
     deinit { close(descriptor) }
+
+    static func ownerText(processID: Int32, isInContainer: Bool, host: String) -> String {
+        "process ID \(processID)\(isInContainer ? " in a container" : "") on \(host)"
+    }
 
     /// A process ID in a container means nothing outside it. The host name does
     /// not show the difference, because a container can use that of the machine.
@@ -79,7 +84,7 @@ enum StateFolderLockError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case let .inUse(folder, owner):
-            return "Another Gnostic Node\(owner.map { " (\($0))" } ?? "") uses the state folder \(folder). Stop that Node, or give this one another folder with GNOSTIC_STATE_HOME or --turn-log."
+            return "Another Gnostic Node\(owner.map { " (\($0))" } ?? "") uses the state folder \(folder). Stop that Node, or give this one its own GNOSTIC_STATE_HOME, and its own --turn-log folder if you use that option."
         case let .unusable(folder, reason):
             return "Gnostic cannot lock the state folder \(folder): \(reason)."
         }

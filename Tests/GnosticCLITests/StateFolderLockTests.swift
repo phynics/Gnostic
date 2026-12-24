@@ -24,9 +24,16 @@ struct StateFolderLockTests {
         let message = try #require(error?.errorDescription)
         #expect(message.contains("(process ID \(pid)\(StateFolderLock.isInContainer ? " in a container" : "") on "), Comment(rawValue: message))
         #expect(message.contains("state folder \(folder.path)."), Comment(rawValue: message))
+        #expect(message.contains("its own GNOSTIC_STATE_HOME"), Comment(rawValue: message))
         withExtendedLifetime(first) {}
         first = nil
         _ = try StateFolderLock(folder: folder)
+    }
+
+    @Test("the owner text says when the process ID belongs to a container")
+    func ownerText() {
+        #expect(StateFolderLock.ownerText(processID: 7, isInContainer: false, host: "a") == "process ID 7 on a")
+        #expect(StateFolderLock.ownerText(processID: 7, isInContainer: true, host: "a") == "process ID 7 in a container on a")
     }
 
     @Test("a child process does not keep the lock")
