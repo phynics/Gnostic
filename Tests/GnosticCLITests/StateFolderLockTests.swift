@@ -24,7 +24,9 @@ struct StateFolderLockTests {
         let message = try #require(error?.errorDescription)
         #expect(message.contains("(process ID \(pid)\(StateFolderLock.isInContainer ? " in a container" : "") on "), Comment(rawValue: message))
         #expect(message.contains("state folder \(folder.path)."), Comment(rawValue: message))
-        #expect(message.contains("its own state folder: the folder of the --turn-log file"), Comment(rawValue: message))
+        #expect(message.hasSuffix(
+            "its own state folder: the folder of the --turn-log file if you use that option, otherwise GNOSTIC_STATE_HOME."
+        ), Comment(rawValue: message))
         withExtendedLifetime(first) {}
         first = nil
         _ = try StateFolderLock(folder: folder)
