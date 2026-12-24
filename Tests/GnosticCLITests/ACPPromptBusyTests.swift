@@ -125,6 +125,32 @@ struct ACPPromptBusyTests {
     }
 
     @Test(
+        "a cancel or a close right after a prompt keeps the prompt from the Runtime",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        ),
+        arguments: ["session/cancel", "session/close"]
+    )
+    @MainActor
+    func earlyCancelStopsThePrompt(_ method: String) async throws {
+        let prompts = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-early-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: prompts) }
+        guard let harness = try await ACPFrontendHarness.start(
+            environment: ["GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompts.path]
+        ) else { return }
+        // A prompt with its own Turn ID first asks the Node for that Turn, so the
+        // other request arrives before the prompt starts a Turn.
+        let promptID = await harness.prompt("[fixture:wait]", clientTurnID: "early")
+        let endID = await harness.send(method, #"{"sessionId":"\#(harness.sessionID)"}"#)
+        #expect(await harness.wire.response(id: endID, timeout: .seconds(10))?.error == nil)
+        #expect(await harness.wire.response(id: promptID, timeout: .seconds(10)) != nil, "The prompt must end.")
+        #expect(promptCount(prompts) == 0, "The Runtime got a prompt that was cancelled before.")
+        await harness.tearDown()
+    }
+
+    @Test(
         "the Node rejects a prompt that reaches a busy Timeline through a second connection, and the Runtime sees one prompt",
         .timeLimit(.minutes(2)),
         .enabled(

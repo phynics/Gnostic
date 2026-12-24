@@ -77,6 +77,13 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         }
     }
 
+    /// Whether the same request can succeed later. The start of the Runtime goes
+    /// on after the refusal, and the refused operation has changed nothing.
+    var retryable: Bool {
+        if case .runtimeInstanceUnavailable = self { return true }
+        return false
+    }
+
     /// A stable message for public protocol failures. Associated values remain
     /// available to local diagnostics but never cross the wire.
     public var publicMessage: String {

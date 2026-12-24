@@ -25,8 +25,11 @@ extension GnosticProtocol {
         if let error = error as? NodeRuntimeError {
             return GnosticPublicFailure(
                 code: error.statusCode,
-                message: failureMessage(reasonCode: error.reasonCode, message: error.publicMessage, statusCode: error.statusCode),
-                retryable: false
+                message: failureMessage(
+                    reasonCode: error.reasonCode, message: error.publicMessage, statusCode: error.statusCode,
+                    retryable: error.retryable
+                ),
+                retryable: error.retryable
             )
         }
         if let error = error as? TurnError {

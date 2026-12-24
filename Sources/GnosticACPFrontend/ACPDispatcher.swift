@@ -218,6 +218,8 @@ final class ACPDispatcher: Sendable {
         if let prompt = activePrompts.removeValue(forKey: input.sessionID) {
             forwardCancellation(of: prompt)
             await prompt.close()
+        } else {
+            cancelPromptInPreparation(input.sessionID)
         }
         _ = try await registry.close(id: input.sessionID)
         return .dictionary([:])
@@ -226,12 +228,21 @@ final class ACPDispatcher: Sendable {
     private func cancelSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPCloseParameters = try decode(params)
         _ = try await requireSession(id: input.sessionID, cwd: nil)
-        guard let prompt = activePrompts[input.sessionID] else { return .dictionary([:]) }
+        guard let prompt = activePrompts[input.sessionID] else {
+            cancelPromptInPreparation(input.sessionID)
+            return .dictionary([:])
+        }
         cancelledSessions.insert(input.sessionID)
         activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
         forwardCancellation(of: prompt)
         await prompt.cancel()
         return .dictionary([:])
+    }
+
+    /// A prompt that is not yet at the Node has no Turn to cancel. The mark keeps
+    /// it from starting one, and the end of the prompt removes the mark.
+    private func cancelPromptInPreparation(_ sessionID: String) {
+        if promptReservations[sessionID] != nil { cancelledSessions.insert(sessionID) }
     }
 
     /// Asks the Node to cancel the Turn. Ending the local wait does not stop it.
@@ -431,6 +442,8 @@ final class ACPDispatcher: Sendable {
     ) async throws -> (result: TurnResult, lastSequence: Int, endedUnspecified: Bool) {
         let providerID = try await boundProviderID(for: record)
         let channel = try await client.turnUpdates(for: turnID, timelineID: record.timelineID, providerID: providerID)
+        // The last suspension before the Turn starts is above.
+        guard !cancelledSessions.contains(record.id) else { throw CancellationError() }
         let inbox = TurnUpdateInbox()
         let collector = Task {
             // A lost observation ends the stream with an error, not with an
