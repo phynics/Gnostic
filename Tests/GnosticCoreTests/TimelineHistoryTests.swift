@@ -300,6 +300,20 @@ struct TimelineHistoryTests {
         #expect(again.entries.map(\.text) == ["par", nil])
     }
 
+    /// A reader of records that no journal would write, such as ones with a chosen time.
+    private static func reader(
+        _ timelineID: UUID, records: [TimelineJournalRecord], isQuarantined: Bool
+    ) throws -> TimelineHistoryReader {
+        let log = AppendOnlyEventLog<TimelineJournalRecord>(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("timeline-history-reader-\(UUID().uuidString)/records.jsonl"),
+            synchronizeEachAppend: false
+        )
+        var index = TimelineJournalIndex()
+        for record in records { index.add(record, at: try log.append(record, at: index.byteCount)) }
+        return TimelineHistoryReader(timelineID: timelineID, index: index, log: log, isQuarantined: isQuarantined)
+    }
+
     @Test("a page that ends the history fits the payload at every size")
     func finalPageFitsAtEveryLength() throws {
         // One more prompt byte is one more page byte, because the timestamps are
@@ -326,7 +340,7 @@ struct TimelineHistoryTests {
                     timestamp: Date(timeIntervalSinceReferenceDate: 1_000), causalSpanID: nil, payload: payload
                 )
             }
-            let page = try TimelineHistoryReader(timelineID: timelineID, records: records, isQuarantined: false)
+            let page = try Self.reader(timelineID, records: records, isQuarantined: false)
                 .page(from: .newest, limit: 16)
             let bytes = try JSONEncoder().encode(page).count
             #expect(bytes <= GnosticWirePayload.maximumEmbeddedValueBytes, "\(length)")
@@ -372,7 +386,7 @@ struct TimelineHistoryTests {
         ]
         // The sync of the first answer chunk fails, so the running Node quarantines the
         // journal without the record, but the whole frame reached the disk.
-        let running = TimelineHistoryReader(timelineID: timelineID, records: committed, isQuarantined: true)
+        let running = try Self.reader(timelineID, records: committed, isQuarantined: true)
         let page = try running.page(from: .newest, limit: 16)
         #expect(page.entries.map(\.text) == ["q1", nil])
         let outcome = try #require(page.endCursor)
@@ -385,12 +399,11 @@ struct TimelineHistoryTests {
             ))),
             record(4, .replayEpochStarted(previousEpoch: epoch, afterSequence: 3), epoch: UUID()),
         ]
-        let restarted = TimelineHistoryReader(timelineID: timelineID, records: recovered, isQuarantined: false)
+        let restarted = try Self.reader(timelineID, records: recovered, isQuarantined: false)
         #expect(throws: TimelineHistoryError.invalidCursor) { try restarted.page(from: .after(cursor: outcome), limit: 16) }
         // When the frame did not reach the disk, the Turn is the same and so is the cursor.
-        let unchanged = TimelineHistoryReader(
-            timelineID: timelineID,
-            records: committed + [record(3, .replayEpochStarted(previousEpoch: epoch, afterSequence: 2), epoch: UUID())],
+        let unchanged = try Self.reader(
+            timelineID, records: committed + [record(3, .replayEpochStarted(previousEpoch: epoch, afterSequence: 2), epoch: UUID())],
             isQuarantined: false
         )
         #expect(try unchanged.page(from: .before(cursor: outcome), limit: 16).entries.map(\.text) == ["q1"])

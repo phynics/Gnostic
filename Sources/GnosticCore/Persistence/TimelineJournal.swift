@@ -230,6 +230,8 @@ public enum TimelineJournalError: Error, Sendable, Equatable, LocalizedError {
     case sequenceExhausted
     case reservedPayload
     case writeFailed(String)
+    /// The file no longer has a record that was committed to it.
+    case readFailed(String)
 
     /// The fixed text a client and `gnostic inspect` see for a quarantined
     /// Timeline. It carries no path, frame, or Turn content.
@@ -256,11 +258,16 @@ public enum TimelineJournalError: Error, Sendable, Equatable, LocalizedError {
             "Replay epoch markers can only be written by the Timeline journal"
         case let .writeFailed(reason):
             "Timeline journal could not commit the event: \(reason)"
+        case let .readFailed(reason):
+            "Timeline journal could not read a committed event: \(reason)"
         }
     }
 }
 
 /// One serialized writer and replay reader for one owning-Node Timeline.
+///
+/// The records stay in the file. The journal keeps a ``TimelineJournalIndex`` of
+/// them in memory and reads a record again when a caller needs it.
 ///
 /// Opening the journal replays and validates its committed prefix. It
 /// truncates only a final frame without its commit newline. A complete invalid
@@ -271,7 +278,7 @@ public actor TimelineJournal {
     public let fileURL: URL
 
     private let log: AppendOnlyEventLog<TimelineJournalRecord>
-    private var records: [TimelineJournalRecord]
+    private var index: TimelineJournalIndex
     private var availability: TimelineJournalAvailability
     private let onQuarantine: @Sendable (TimelineJournalDiagnostic) -> Void
 
@@ -295,33 +302,29 @@ public actor TimelineJournal {
         fileURL: URL, timelineID: UUID, onQuarantine: @escaping @Sendable (TimelineJournalDiagnostic) -> Void
     ) throws {
         let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
-        let scan = try log.scan()
-        // Validate the committed prefix before changing any bytes. An unknown
-        // format or corrupt sequence must preserve even its uncommitted suffix.
-        let validation = try Self.validate(scan.records.map(\.payload), timelineID: timelineID)
-        var recovered = validation.validRecords
-        var availability: TimelineJournalAvailability = validation.diagnostic.map {
-            .quarantined($0)
-        } ?? .writable
-
-        if let tail = scan.tail, availability == .writable {
-            if tail.kind == .corrupt {
-                availability = .quarantined(TimelineJournalDiagnostic(
-                    timelineID: timelineID,
-                    validThroughSequence: recovered.last?.sequence ?? 0,
-                    reason: tail.reason
-                ))
-            } else {
-                _ = try log.recover()
-            }
+        var index = TimelineJournalIndex()
+        var validator = Validator(timelineID: timelineID)
+        var invalidReason: String?
+        let tail = try log.walk { record, frame in
+            invalidReason = try validator.invalidReason(of: record.payload)
+            guard invalidReason == nil else { return false }
+            index.add(record.payload, at: frame)
+            return true
         }
 
-        if availability == .writable {
-            let previous = recovered.last
-            let epoch = UUID()
+        // The committed prefix is validated before any bytes change. An unknown
+        // format or corrupt sequence must preserve even its uncommitted suffix.
+        var availability = TimelineJournalAvailability.writable
+        if let reason = invalidReason ?? (tail?.kind == .corrupt ? tail?.reason : nil) {
+            availability = .quarantined(TimelineJournalDiagnostic(
+                timelineID: timelineID, validThroughSequence: index.last?.sequence ?? 0, reason: reason
+            ))
+        } else {
+            if let tail { try log.truncate(to: tail.validByteCount) }
+            let previous = index.last
             let record = TimelineJournalRecord(
                 timelineID: timelineID,
-                replayEpoch: epoch,
+                replayEpoch: UUID(),
                 sequence: try Self.nextSequence(after: previous?.sequence ?? 0),
                 timestamp: Date(),
                 causalSpanID: nil,
@@ -330,14 +333,13 @@ public actor TimelineJournal {
                     afterSequence: previous?.sequence ?? 0
                 )
             )
-            _ = try log.append(record)
-            recovered.append(record)
+            index.add(record, at: try log.append(record, at: index.byteCount))
         }
 
         self.timelineID = timelineID
         self.fileURL = fileURL
         self.log = log
-        records = recovered
+        self.index = index
         self.availability = availability
         self.onQuarantine = onQuarantine
         if case let .quarantined(diagnostic) = availability { onQuarantine(diagnostic) }
@@ -349,101 +351,24 @@ public actor TimelineJournal {
     /// The last committed position, or `nil` when a corrupt journal has no
     /// valid prefix.
     public func currentCursor() -> TimelineReplayCursor? {
-        records.last.map { TimelineReplayCursor(replayEpoch: $0.replayEpoch, sequence: $0.sequence) }
+        index.last
     }
 
-    /// Rebuilds the current Timeline fields and Session view from committed events.
+    /// The current Timeline fields and Session view, folded from committed events.
     public func timelineProjection() -> TimelineJournalTimelineProjection? {
-        var title: String?
-        var runtimeInstanceID: UUID?
-        var attachments: [UUID: TimelineJournalWorkspaceAttachment] = [:]
-        var attachmentOrder: [UUID] = []
-        var createdAt: Date?
-        var updatedAt: Date?
-        var project: Project?
-        var latestSession: TimelineJournalSessionProjection?
-        var hasLostSession = false
-        var hasReplacedUnusedSession = false
-        var projectChangeRetiredUnusedSession = false
+        index.fields.projection(of: timelineID)
+    }
 
-        for record in records {
-            switch record.payload {
-            case let .timelineCreated(createdTitle, runtimeID, initialAttachments):
-                title = createdTitle
-                runtimeInstanceID = runtimeID
-                attachments = initialAttachments.reduce(into: [:]) { result, attachment in
-                    result[attachment.workspaceID] = attachment
-                }
-                attachmentOrder = initialAttachments.reduce(into: []) { order, attachment in
-                    if !order.contains(attachment.workspaceID) { order.append(attachment.workspaceID) }
-                }
-                createdAt = record.timestamp
-                updatedAt = record.timestamp
-            case let .projectChanged(nextProject):
-                project = nextProject
-                if latestSession?.isUnused == true { projectChangeRetiredUnusedSession = true }
-                latestSession = nil
-            case let .timelineRenamed(newTitle):
-                title = newTitle
-                updatedAt = record.timestamp
-            case let .workspaceAttached(workspaceID, uri, scope):
-                if attachments[workspaceID] == nil { attachmentOrder.append(workspaceID) }
-                attachments[workspaceID] = TimelineJournalWorkspaceAttachment(
-                    workspaceID: workspaceID,
-                    uri: scope == .local ? nil : uri,
-                    scope: scope
-                )
-                updatedAt = record.timestamp
-            case let .workspaceDetached(workspaceID):
-                attachments.removeValue(forKey: workspaceID)
-                attachmentOrder.removeAll { $0 == workspaceID }
-                updatedAt = record.timestamp
-            case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused):
-                if state == .lost { hasLostSession = true }
-                if let projectKind {
-                    project = projectKind == .local ? .local(cwd) : .scratch
-                }
-                let startedAt: Date
-                if let previousSession = latestSession, previousSession.sessionID == sessionID {
-                    startedAt = previousSession.startedAt
-                } else {
-                    if latestSession?.isUnused == true || projectChangeRetiredUnusedSession { hasReplacedUnusedSession = true }
-                    startedAt = record.timestamp
-                }
-                latestSession = TimelineJournalSessionProjection(
-                    sessionID: sessionID,
-                    runtimeInstanceID: runtimeID,
-                    state: state,
-                    projectKind: projectKind,
-                    cwd: cwd,
-                    startedAt: startedAt,
-                    isUnused: unused == true
-                )
-            default:
-                break
-            }
-            updatedAt = record.timestamp
-        }
-
-        guard let title, let createdAt, let updatedAt else { return nil }
-        return TimelineJournalTimelineProjection(
-            timelineID: timelineID,
-            title: title,
-            runtimeInstanceID: runtimeInstanceID,
-            attachments: attachmentOrder.compactMap { attachments[$0] },
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-            latestSession: latestSession,
-            project: project,
-            hasLostSession: hasLostSession,
-            hasReplacedUnusedSession: hasReplacedUnusedSession
-        )
+    /// The title and the attachments the Timeline was created with, or `nil`
+    /// before its creation record.
+    func creation() -> (title: String, attachments: [TimelineJournalWorkspaceAttachment])? {
+        index.fields.creation
     }
 
     /// Appends one event after the current committed position.
     ///
-    /// The record is synced before it is added to the in-memory replay view or
-    /// returned to the caller. Callers must forward or publish the event only
+    /// The record is synced before it is added to the index or returned to the
+    /// caller. Callers must forward or publish the event only
     /// after this method succeeds.
     @discardableResult
     public func append(
@@ -463,7 +388,7 @@ public actor TimelineJournal {
         if case let .acpUpdate(_, update) = payload, update.timelineID != timelineID {
             throw TimelineJournalError.invalidPayload("ACP update names a different Timeline")
         }
-        guard let last = records.last else {
+        guard let last = index.last else {
             throw TimelineJournalError.quarantined("journal has no replay epoch")
         }
 
@@ -475,8 +400,9 @@ public actor TimelineJournal {
             causalSpanID: causalSpanID,
             payload: payload
         )
+        let frame: Range<UInt64>
         do {
-            _ = try log.append(record)
+            frame = try log.append(record, at: index.byteCount)
         } catch {
             let reason = error.localizedDescription
             let diagnostic = TimelineJournalDiagnostic(
@@ -488,7 +414,7 @@ public actor TimelineJournal {
             onQuarantine(diagnostic)
             throw TimelineJournalError.writeFailed(reason)
         }
-        records.append(record)
+        index.add(record, at: frame)
         return record
     }
 
@@ -500,13 +426,10 @@ public actor TimelineJournal {
         let payload = TimelineJournalPayload.permissionDecision(
             correlationID: correlationID, clientTurnID: clientTurnID, decision: decision, approved: approved
         )
-        if let prior = records.last(where: {
-            if case let .permissionDecision(correlation, turn, _, _) = $0.payload {
-                return correlation == correlationID && turn == clientTurnID
-            }
-            return false
-        }) {
-            guard prior.payload == payload else {
+        for location in index.permissionDecisions(matching: correlationID, clientTurnID: clientTurnID) {
+            let prior = try log.committedRecord(at: location).payload
+            guard case .permissionDecision(correlationID, clientTurnID, _, _) = prior else { continue }
+            guard prior == payload else {
                 throw TimelineJournalError.invalidPayload("Permission decision conflicts with its committed value")
             }
             // A duplicate must still fail closed if the journal was quarantined.
@@ -518,145 +441,112 @@ public actor TimelineJournal {
         try append(payload)
     }
 
-    /// The committed records, and whether the journal accepts no more of them.
-    func committed() -> (records: [TimelineJournalRecord], isQuarantined: Bool) {
-        if case .quarantined = availability { return (records, true) }
-        return (records, false)
+    /// An earlier admission of one client Turn ID, as the journal has it.
+    struct PriorAdmission: Sendable, Equatable {
+        let digest: String
+        /// `nil` when the journal has no completion of the Turn.
+        let outcome: TurnTerminalOutcome?
     }
 
-    /// Returns committed events after `cursor`, in logical append order.
+    /// The last admission of `clientTurnID`, if there is one, and the place that a
+    /// new Turn takes in the admission order.
+    func admission(of clientTurnID: String) throws -> (prior: PriorAdmission?, nextTurnSequence: Int) {
+        for turn in index.turns(matching: clientTurnID) {
+            guard case .turnAdmitted(clientTurnID, let digest, _, _, _) = try log.committedRecord(at: index.turns[turn].admission).payload else {
+                continue
+            }
+            var outcome = index.turns[turn].end.flatMap { $0.mark.kind == .completed ? $0.outcome : nil }
+            for location in index.lateCompletions(matching: clientTurnID, after: turn) {
+                guard case .turnCompleted(clientTurnID, let late, _) = try log.committedRecord(at: location).payload else { continue }
+                outcome = late
+                break
+            }
+            return (PriorAdmission(digest: digest, outcome: outcome), index.nextTurnSequence)
+        }
+        return (nil, index.nextTurnSequence)
+    }
+
+    /// A reader of the history that is committed now. It works outside this actor,
+    /// because later appends change neither its index nor the bytes it names.
+    func historyReader() -> TimelineHistoryReader {
+        let isQuarantined = if case .quarantined = availability { true } else { false }
+        return TimelineHistoryReader(timelineID: timelineID, index: index, log: log, isQuarantined: isQuarantined)
+    }
+
+    /// Reads the committed events after `cursor` from the file, in logical append order.
     ///
+    /// The result is in memory as a whole, so it can be as large as the journal.
     /// The cursor must name an exact persisted sequence and epoch. This rejects
     /// stale cursors from another replay branch instead of merging them.
     public func replay(after cursor: TimelineReplayCursor? = nil) throws -> [TimelineJournalRecord] {
-        guard let cursor else { return records }
-        guard let position = records.first(where: { $0.sequence == cursor.sequence }) else {
-            throw TimelineJournalError.invalidReplayCursor
+        var records: [TimelineJournalRecord] = []
+        guard let cursor else {
+            try log.walkCommitted(0..<index.byteCount) { records.append($0) }
+            return records
         }
-        guard position.replayEpoch == cursor.replayEpoch else {
-            throw TimelineJournalError.replayEpochDivergence(
-                expected: cursor.replayEpoch,
-                actual: position.replayEpoch
-            )
+        var epoch: UUID?
+        try log.walkCommitted(0..<index.byteCount) { record in
+            if record.sequence == cursor.sequence { epoch = record.replayEpoch }
+            if record.sequence > cursor.sequence { records.append(record) }
         }
-        return records.filter { $0.sequence > cursor.sequence }
+        guard let epoch else { throw TimelineJournalError.invalidReplayCursor }
+        guard epoch == cursor.replayEpoch else {
+            throw TimelineJournalError.replayEpochDivergence(expected: cursor.replayEpoch, actual: epoch)
+        }
+        return records
     }
 
-    private struct Validation {
-        let validRecords: [TimelineJournalRecord]
-        let diagnostic: TimelineJournalDiagnostic?
-    }
+    /// Checks the records of a journal in order while it opens.
+    private struct Validator {
+        let timelineID: UUID
+        private var previousSequence: UInt64 = 0
+        private var previousEpoch: UUID?
+        private var seenEpochs: Set<UUID> = []
 
-    private static func validate(
-        _ records: [TimelineJournalRecord],
-        timelineID: UUID
-    ) throws -> Validation {
-        var previousSequence: UInt64 = 0
-        var previousEpoch: UUID?
-        var seenEpochs: Set<UUID> = []
-        var validRecords: [TimelineJournalRecord] = []
+        init(timelineID: UUID) { self.timelineID = timelineID }
 
-        for record in records {
+        /// Why `record` cannot follow the records before it, or `nil` when it can.
+        ///
+        /// The first record must start an epoch without a parent, because an event
+        /// needs an epoch before it.
+        mutating func invalidReason(of record: TimelineJournalRecord) throws -> String? {
             guard record.formatVersion == TimelineJournalRecord.currentFormatVersion else {
                 throw TimelineJournalError.unsupportedFormatVersion(
                     actual: record.formatVersion,
                     supported: TimelineJournalRecord.currentFormatVersion
                 )
             }
-            guard previousSequence < UInt64.max else {
-                return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                    timelineID: timelineID,
-                    validThroughSequence: previousSequence,
-                    reason: "sequence is exhausted"
-                ))
-            }
-            let expectedSequence = previousSequence + 1
+            guard previousSequence < UInt64.max else { return "sequence is exhausted" }
             guard record.timelineID == timelineID else {
-                return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                    timelineID: timelineID,
-                    validThroughSequence: previousSequence,
-                    reason: "record names Timeline \(record.timelineID.uuidString.lowercased())"
-                ))
+                return "record names Timeline \(record.timelineID.uuidString.lowercased())"
             }
-            guard record.sequence == expectedSequence else {
-                return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                    timelineID: timelineID,
-                    validThroughSequence: previousSequence,
-                    reason: "expected sequence \(expectedSequence), found \(record.sequence)"
-                ))
+            guard record.sequence == previousSequence + 1 else {
+                return "expected sequence \(previousSequence + 1), found \(record.sequence)"
             }
 
             switch record.payload {
             case let .replayEpochStarted(parentEpoch, afterSequence):
                 guard afterSequence == previousSequence,
                       parentEpoch == previousEpoch,
-                      !seenEpochs.contains(record.replayEpoch) else {
-                    return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                        timelineID: timelineID,
-                        validThroughSequence: previousSequence,
-                        reason: "invalid replay epoch transition at sequence \(record.sequence)"
-                    ))
+                      seenEpochs.insert(record.replayEpoch).inserted else {
+                    return "invalid replay epoch transition at sequence \(record.sequence)"
                 }
-                if previousSequence == 0 {
-                    guard parentEpoch == nil else {
-                        return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                            timelineID: timelineID,
-                            validThroughSequence: 0,
-                            reason: "initial replay epoch has a parent"
-                        ))
-                    }
-                } else {
-                    guard parentEpoch == previousEpoch else {
-                        return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                            timelineID: timelineID,
-                            validThroughSequence: previousSequence,
-                            reason: "replay epoch does not continue the preceding epoch"
-                        ))
-                    }
-                }
-                seenEpochs.insert(record.replayEpoch)
             default:
-                guard previousSequence > 0,
-                      record.replayEpoch == previousEpoch else {
-                    return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                        timelineID: timelineID,
-                        validThroughSequence: previousSequence,
-                        reason: "event is outside its replay epoch at sequence \(record.sequence)"
-                    ))
+                guard previousSequence > 0, record.replayEpoch == previousEpoch else {
+                    return "event is outside its replay epoch at sequence \(record.sequence)"
                 }
-                if let reason = Self.invalidPayloadReason(record.payload) {
-                    return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                        timelineID: timelineID,
-                        validThroughSequence: previousSequence,
-                        reason: "\(reason) at sequence \(record.sequence)"
-                    ))
+                if let reason = TimelineJournal.invalidPayloadReason(record.payload) {
+                    return "\(reason) at sequence \(record.sequence)"
                 }
-                if case let .acpUpdate(_, update) = record.payload,
-                   update.timelineID != timelineID {
-                    return Validation(validRecords: validRecords, diagnostic: TimelineJournalDiagnostic(
-                        timelineID: timelineID,
-                        validThroughSequence: previousSequence,
-                        reason: "ACP update names a different Timeline at sequence \(record.sequence)"
-                    ))
+                if case let .acpUpdate(_, update) = record.payload, update.timelineID != timelineID {
+                    return "ACP update names a different Timeline at sequence \(record.sequence)"
                 }
             }
 
             previousSequence = record.sequence
             previousEpoch = record.replayEpoch
-            validRecords.append(record)
+            return nil
         }
-
-        if !validRecords.isEmpty,
-           case .replayEpochStarted(previousEpoch: nil, afterSequence: 0) = validRecords[0].payload,
-           validRecords[0].sequence == 1 {
-            return Validation(validRecords: validRecords, diagnostic: nil)
-        }
-        if records.isEmpty { return Validation(validRecords: [], diagnostic: nil) }
-        return Validation(validRecords: [], diagnostic: TimelineJournalDiagnostic(
-            timelineID: timelineID,
-            validThroughSequence: 0,
-            reason: "journal does not start with an initial replay epoch"
-        ))
     }
 
     private static func nextSequence(after sequence: UInt64) throws -> UInt64 {
@@ -669,7 +559,7 @@ public actor TimelineJournal {
         return false
     }
 
-    private static func invalidPayloadReason(_ payload: TimelineJournalPayload) -> String? {
+    fileprivate static func invalidPayloadReason(_ payload: TimelineJournalPayload) -> String? {
         switch payload {
         case let .timelineCreated(title, _, attachments):
             if title.isEmpty { return "Timeline title is empty" }
@@ -723,6 +613,37 @@ public actor TimelineJournal {
     }
 }
 
+// The bytes of a committed record do not change. A read that does not find them
+// means that something else changed the file.
+extension AppendOnlyEventLog where Payload == TimelineJournalRecord {
+    /// Reads every record of a range of whole committed frames.
+    func walkCommitted(_ range: Range<UInt64>, _ body: (TimelineJournalRecord) throws -> Void) throws {
+        var end = range.lowerBound
+        let tail = try walk(from: range.lowerBound, to: range.upperBound) { record, frame in
+            try body(record.payload)
+            end = frame.upperBound
+            return true
+        }
+        guard tail == nil, end == range.upperBound else {
+            throw TimelineJournalError.readFailed(tail?.reason ?? "the file is too short")
+        }
+    }
+
+    /// Reads the committed record that the index has at `location`.
+    func committedRecord(at location: TimelineJournalIndex.Location) throws -> TimelineJournalRecord {
+        var found: TimelineJournalRecord?
+        let tail = try walk(from: location.offset) { record, _ in
+            found = record.payload
+            return false
+        }
+        guard let found else { throw TimelineJournalError.readFailed(tail?.reason ?? "the file is too short") }
+        guard found.sequence == location.cursor.sequence, found.replayEpoch == location.cursor.replayEpoch else {
+            throw TimelineJournalError.readFailed("the file has another record in its place")
+        }
+        return found
+    }
+}
+
 /// Owns the per-Timeline journal handles for one Node state directory.
 ///
 /// Repeated requests for one Timeline return the same actor, so Timeline
@@ -754,11 +675,7 @@ public actor TimelineJournalStore {
     ) async throws {
         let journal = try journal(for: timelineID)
         if case .quarantined = await journal.status() { return }
-        let records = try await journal.replay()
-        guard !records.contains(where: { record in
-            if case .timelineCreated = record.payload { return true }
-            return false
-        }) else { return }
+        guard await journal.creation() == nil else { return }
         try await journal.append(.timelineCreated(
             title: title,
             runtimeInstanceID: runtimeInstanceID,
@@ -785,17 +702,14 @@ public actor TimelineJournalStore {
     /// A title or an attachment that a client changed is not such a value.
     func ignoredManifestChanges(of timeline: NodeManifest.Timeline) async throws -> [String] {
         let journal = try journal(for: timeline.id)
-        guard case .writable = await journal.status(), let current = await journal.timelineProjection() else { return [] }
-        for record in try await journal.replay() {
-            guard case let .timelineCreated(title, _, attachments) = record.payload else { continue }
-            var changes: [String] = []
-            if timeline.title != title, timeline.title != current.title { changes.append("title") }
-            let configured = Self.byWorkspace(timeline.attachments.map(TimelineJournalWorkspaceAttachment.init))
-            if configured != Self.byWorkspace(attachments),
-               configured != Self.byWorkspace(current.attachments) { changes.append("Workspace attachments") }
-            return changes
-        }
-        return []
+        guard case .writable = await journal.status(), let current = await journal.timelineProjection(),
+              let created = await journal.creation() else { return [] }
+        var changes: [String] = []
+        if timeline.title != created.title, timeline.title != current.title { changes.append("title") }
+        let configured = Self.byWorkspace(timeline.attachments.map(TimelineJournalWorkspaceAttachment.init))
+        if configured != Self.byWorkspace(created.attachments),
+           configured != Self.byWorkspace(current.attachments) { changes.append("Workspace attachments") }
+        return changes
     }
 
     private static func byWorkspace(
@@ -812,14 +726,11 @@ public actor TimelineJournalStore {
 
     /// Folds one history page from the authoritative journal.
     ///
-    /// The fold runs outside this actor and the journal's, so an append does not
-    /// wait for it. An append during the fold copies the record array once.
+    /// The fold and its file reads run outside this actor and the journal's, so an
+    /// append does not wait for them. An append during the fold copies the index once.
     @concurrent
     nonisolated func history(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage {
-        let (records, isQuarantined) = await (try journal(for: request.timelineID)).committed()
-        return try TimelineHistoryReader(
-            timelineID: request.timelineID, records: records, isQuarantined: isQuarantined
-        ).page(from: request.anchor, limit: request.limit)
+        try await journal(for: request.timelineID).historyReader().page(from: request.anchor, limit: request.limit)
     }
 
     /// Lists journal filenames without opening or modifying them.
