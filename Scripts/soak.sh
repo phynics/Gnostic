@@ -21,6 +21,8 @@
 #   SOAK_TURNS                  Turns the driver may run before the duration
 #                               ends (default 1000000)
 #   SOAK_TURN_INTERVAL_MS       delay between Turns (default 50)
+#   SOAK_PROMPT_BYTES           size of each prompt in UTF-8 bytes, at most 65536
+#                               (default 0, a short prompt)
 #   SOAK_SAMPLE_INTERVAL_SECONDS  sampling cadence (default 2)
 #   SOAK_MAX_RSS_KB             resident-size bound (default 1048576)
 #   SOAK_MAX_THREADS            thread-count bound (default 512)
@@ -34,6 +36,7 @@ cd "$repo_root"
 duration=${SOAK_DURATION_SECONDS:-60}
 turns=${SOAK_TURNS:-1000000}
 turn_interval_ms=${SOAK_TURN_INTERVAL_MS:-50}
+prompt_bytes=${SOAK_PROMPT_BYTES:-0}
 sample_interval=${SOAK_SAMPLE_INTERVAL_SECONDS:-2}
 max_rss_kb=${SOAK_MAX_RSS_KB:-1048576}
 max_threads=${SOAK_MAX_THREADS:-512}
@@ -213,7 +216,7 @@ test -r "$metrics" || { echo "FAIL: serve produced no metrics" >&2; exit 7; }
 echo "Driving Turns…" >&2
 "$driver_bin" --host "$broker_host" --port "$broker_port" --namespace "$namespace" --transport "$transport" \
     --timeline "$timeline_id" --turns "$turns" --interval-ms "$turn_interval_ms" \
-    --turn-timeout "$turn_timeout" > "$driver_log" 2>&1 &
+    --turn-timeout "$turn_timeout" --prompt-bytes "$prompt_bytes" > "$driver_log" 2>&1 &
 driver_pid=$!
 
 sample() {

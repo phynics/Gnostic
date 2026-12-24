@@ -283,6 +283,79 @@ struct AppendOnlyEventLogTests {
         #expect(try log.recover().map(\.payload) == [first, third])
     }
 
+    @Test("records of every size around a chunk keep their content and their place in the file")
+    func recordsAcrossChunks() throws {
+        let log = AppendOnlyEventLog<Record>(fileURL: makeURL(), synchronizeEachAppend: false)
+        let chunk = 256 * 1_024
+        // The frame has some bytes around the message, so these lengths put a
+        // newline before, on and after the end of a chunk.
+        let lengths = [1, chunk - 1, 0, 3 * chunk, 2] + (chunk - 80..<chunk + 5).map { $0 } + [7]
+        var expected: [Record] = []
+        var frames: [Range<UInt64>] = []
+        for (id, length) in lengths.enumerated() {
+            let record = Record(id: id, message: String(repeating: "m", count: length))
+            frames.append(try log.append(record, at: frames.last?.upperBound ?? 0))
+            expected.append(record)
+        }
+        var found: [Record] = []
+        var places: [Range<UInt64>] = []
+        let tail = try log.walk { record, frame in
+            found.append(record.payload)
+            places.append(frame)
+            return true
+        }
+        #expect(tail == nil)
+        #expect(found == expected)
+        #expect(places == frames)
+        #expect(try log.byteCount() == frames.last?.upperBound)
+
+        for (index, frame) in frames.enumerated() {
+            var record: Record?
+            _ = try log.walk(from: frame.lowerBound) { envelope, _ in
+                record = envelope.payload
+                return false
+            }
+            #expect(record == expected[index])
+        }
+    }
+
+    @Test("an append at a known end changes no byte of a file that ends somewhere else", arguments: ["", "torn"])
+    func appendAtKnownEndRefusesOtherContent(suffix: String) throws {
+        let log = AppendOnlyEventLog<Record>(fileURL: makeURL())
+        let first = try log.append(Record(id: 1, message: "first"), at: 0)
+        let second = try log.append(Record(id: 2, message: "second"), at: first.upperBound)
+        let handle = try FileHandle(forWritingTo: log.fileURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(suffix.utf8))
+        try handle.close()
+        let content = try Data(contentsOf: log.fileURL)
+
+        // Without a suffix the file has one record more than the caller knows.
+        let known = suffix.isEmpty ? first.upperBound : second.upperBound
+        #expect(throws: EventLogError.changedByAnotherWriter(
+            expectedByteCount: known, actualByteCount: UInt64(content.count)
+        )) { try log.append(Record(id: 3, message: "third"), at: known) }
+        #expect(try Data(contentsOf: log.fileURL) == content)
+    }
+
+    @Test("a file that becomes shorter during a read fails the read, also when it ends after a complete record")
+    func shrinkDuringRead() throws {
+        let log = AppendOnlyEventLog<Record>(fileURL: makeURL())
+        // More than one chunk, so that the read has to come back to the file.
+        for id in 0..<8 { _ = try log.append(Record(id: id, message: String(repeating: "x", count: 100_000))) }
+        let size = try log.byteCount()
+        var read = 0
+        #expect(throws: EventLogError.self) {
+            _ = try log.walk { _, frame in
+                read += 1
+                if read == 1 { try log.truncate(to: Int(frame.upperBound) * 4) }
+                return true
+            }
+        }
+        #expect(try log.byteCount() < size)
+        #expect(read < 8)
+    }
+
     private func fileSize(_ url: URL) throws -> UInt64 {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
