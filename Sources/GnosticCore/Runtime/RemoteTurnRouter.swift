@@ -124,7 +124,7 @@ final class RemoteTurnRouter {
         relay.callers += 1
         do {
             let observation = try await relay.observation.value
-            let owner = try await resolveOwner(for: request.timelineID)
+            let owner = try await resolveOwner(for: request.timelineID, clientTurnID: clientTurnID)
             try Task.checkCancellation()
             relay.owner = owner
             observation.bind(owner: owner) { [weak self] afterSequence in
@@ -221,7 +221,7 @@ final class RemoteTurnRouter {
     }
 
     private func performCancellation(timelineID: UUID, clientTurnID: String) async -> Bool {
-        guard !Task.isCancelled, let owner = try? await resolveOwner(for: timelineID) else { return false }
+        guard !Task.isCancelled, let owner = try? await resolveOwner(for: timelineID, clientTurnID: clientTurnID) else { return false }
         let request = TurnCancellationRequest(timelineID: timelineID, clientTurnID: clientTurnID)
         do {
             let result = try await call(
@@ -237,15 +237,53 @@ final class RemoteTurnRouter {
         }
     }
 
-    private func resolveOwner(for timelineID: UUID) async throws -> String {
+    private func resolveOwner(for timelineID: UUID, clientTurnID: String) async throws -> String {
         if let owner = await catalog.timelineOwnerID(id: timelineID) {
             return try remoteOwner(owner, for: timelineID)
         }
+        // A Node with many Timelines advertises only its newest ones.
+        var nodes = TimelineOwnerLookup(communication: communication, catalog: catalog, excluding: localProviderID)
+        let first = await nodes.ask(about: timelineID)
+        if let owner = Self.owner(in: first) { return owner }
+        // A Node that answered is not asked again, so this answer is final.
+        if case .ambiguous = first { throw Self.ambiguousOwner(of: timelineID, clientTurnID: clientTurnID) }
         await subscription.discover(using: communication, timeout: .seconds(3))
-        guard let owner = await catalog.timelineOwnerID(id: timelineID) else {
-            throw NodeRuntimeError.missingTimeline(timelineID)
+        if let owner = await catalog.timelineOwnerID(id: timelineID) {
+            return try remoteOwner(owner, for: timelineID)
         }
-        return try remoteOwner(owner, for: timelineID)
+        let answer = await nodes.ask(about: timelineID)
+        if case .ambiguous = answer { throw Self.ambiguousOwner(of: timelineID, clientTurnID: clientTurnID) }
+        if case .noAnswer = answer {
+            throw TurnError.terminal(
+                timelineID: timelineID, clientTurnID: clientTurnID,
+                code: "providerOffline", detail: "No Node advertises the Timeline, and a visible Node did not answer.",
+                retryable: true, statusCode: 503
+            )
+        }
+        guard let owner = Self.owner(in: answer) else { throw NodeRuntimeError.missingTimeline(timelineID) }
+        return owner
+    }
+
+    private static func ambiguousOwner(of timelineID: UUID, clientTurnID: String) -> TurnError {
+        .terminal(
+            timelineID: timelineID, clientTurnID: clientTurnID,
+            code: "timelineAmbiguous", detail: "More than one Node has the Timeline.",
+            retryable: false, statusCode: 409
+        )
+    }
+
+    private static func owner(in answer: TimelineOwnerLookup.Answer) -> String? {
+        guard case let .owner(providerID, status) = answer, !status.isArchived else { return nil }
+        return providerID
+    }
+
+    /// Whether the owner that a Turn was resolved to is still there. The catalog
+    /// names no owner for a Timeline that is not advertised.
+    private func isCurrentOwner(_ owner: String, of timelineID: UUID) async -> Bool {
+        if let advertised = await catalog.timelineOwnerID(id: timelineID) {
+            return advertised.caseInsensitiveCompare(owner) == .orderedSame
+        }
+        return await catalog.networkObjects().contains { $0.providerID.caseInsensitiveCompare(owner) == .orderedSame }
     }
 
     private func remoteOwner(_ owner: String, for timelineID: UUID) throws -> String {
@@ -298,7 +336,7 @@ final class RemoteTurnRouter {
         _ operation: @escaping @MainActor @Sendable () async throws -> Value
     ) async throws -> Value {
         let evictions = await catalog.providerEvictionStream()
-        guard await catalog.timelineOwnerID(id: timelineID)?.caseInsensitiveCompare(owner) == .orderedSame else {
+        guard await isCurrentOwner(owner, of: timelineID) else {
             throw TurnError.terminal(
                 timelineID: timelineID, clientTurnID: clientTurnID ?? "",
                 code: "providerOffline", detail: "The Timeline owner left before dispatch.",

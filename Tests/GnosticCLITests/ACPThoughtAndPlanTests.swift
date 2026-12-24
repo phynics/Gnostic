@@ -17,7 +17,7 @@ struct ACPThoughtAndPlanTests {
         return text + "|thought-end"
     }
 
-    private struct Rendered {
+    struct Rendered {
         var sequence: Int
         var kind: String
         var update: [String: Any]
@@ -27,7 +27,7 @@ struct ACPThoughtAndPlanTests {
         var text: String? { (update["content"] as? [String: Any])?["text"] as? String }
     }
 
-    private static func rendered(_ notifications: [String], sessionUpdate: String, replayed: Bool = false) -> [Rendered] {
+    static func rendered(_ notifications: [String], sessionUpdate: String, replayed: Bool = false) -> [Rendered] {
         notifications.compactMap { line in
             guard line.hasPrefix("session/update "),
                   let object = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(15).utf8)) as? [String: Any],

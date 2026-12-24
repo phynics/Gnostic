@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
 @testable import GnosticACPRuntime
 @testable import GnosticACPFrontend
@@ -25,6 +26,7 @@ final class ACPFrontendHarness {
     private let runtimeID: UUID
     private var nextRequestID = 100
     private var secondConnections: [SecondConnection] = []
+    private var silentProviders: [CommunicationManager] = []
 
     /// Starts a Node with one fixture-backed Timeline and opens an ACP session on it.
     ///
@@ -159,22 +161,78 @@ final class ACPFrontendHarness {
         /// Sends `session/prompt` for `text` and returns the ID its response will carry.
         @discardableResult
         func prompt(_ text: String) async -> Int {
+            await send("session/prompt", #"{"sessionId":"\#(sessionID)","prompt":[{"type":"text","text":"\#(text)"}]}"#)
+        }
+
+        /// Sends a request and returns the ID its response will carry.
+        @discardableResult
+        func send(_ method: String, _ params: String) async -> Int {
             nextRequestID += 1
             let id = nextRequestID
             await session.receive(Data(
-                #"{"jsonrpc":"2.0","id":\#(id),"method":"session/prompt","params":{"sessionId":"\#(sessionID)","prompt":[{"type":"text","text":"\#(text)"}]}}"#.utf8 + [0x0A]
+                #"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)","params":\#(params)}"#.utf8 + [0x0A]
             ))
             return id
         }
     }
 
-    func openSecondConnection() async throws -> SecondConnection {
+    /// Creates Timelines until the Node no longer advertises the session's Timeline.
+    ///
+    /// - Returns: Whether the Timeline is hidden now.
+    func hideSessionTimeline() async throws -> Bool {
+        let timelineID = try #require(await registry.record(id: sessionID)).timelineID
+        for number in 0..<64 { _ = try await client.createTimeline(title: "Newer \(number)", runtimeID: runtimeID) }
+        for _ in 0..<50 {
+            if await !client.listNetworkObjects().contains(where: { $0.objectID == timelineID }) { return true }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
+    /// How many objects the Node shows to a client that asks for all of them.
+    func visibleObjectCount() async -> Int { await client.listNetworkObjects().count }
+
+    /// Records a session on a Timeline that the Node does not have.
+    func addLostSession() async throws -> String {
+        let known = try #require(await registry.record(id: sessionID))
+        return try await registry.create(
+            profileFingerprint: known.profileFingerprint, ascendantID: known.ascendantID, timelineID: UUID(),
+            cwd: known.cwd, title: "Lost", nodeID: known.nodeID
+        ).id
+    }
+
+    /// Adds a provider that names the harness's Node but answers no call, as
+    /// the connection of a Node that was killed does until its lease ends.
+    func addSilentProvider() async throws {
+        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        let provider = try TestBroker.makeManager(name: "silent-provider", namespace: namespace)
+        silentProviders.append(provider)
+        provider.publishAdvertise(GnosticRuntimeInstanceObject(
+            id: runtimeID, name: "Old provider", kind: "fixture", nodeID: nodeID, rawCapabilities: ["session": .dictionary([:])]
+        ))
+        try await provider.startAndWaitUntilReady()
+        for _ in 0..<100 {
+            if await client.timelinePresenceSnapshot().providers(of: nodeID).count == 2 { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("The second provider of the Node is not visible.")
+    }
+
+    /// Whether the session record in the file is ended, as a new process reads it.
+    func isEnded(_ sessionID: String) async throws -> Bool {
+        let stored = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
+        return try #require(await stored.record(id: sessionID)).closedAt != nil
+    }
+
+    /// - Parameter restarted: Whether the connection reads the sessions from
+    ///   the file, as a new `gnostic acp` process does.
+    func openSecondConnection(restarted: Bool = false) async throws -> SecondConnection {
         let secondClient = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport)
         try await secondClient.connect()
         let secondWire = ACPWireCapture()
         let dispatcher = ACPDispatcher(
             client: secondClient,
-            registry: registry,
+            registry: restarted ? ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json")) : registry,
             requestedRuntimeID: runtimeID,
             publish: { method, params in secondWire.record(notification: method, params: params) },
             requestPermission: { _ in throw CancellationError() }
@@ -223,6 +281,7 @@ final class ACPFrontendHarness {
     }
 
     func tearDown() async {
+        for provider in silentProviders { provider.stop() }
         for connection in secondConnections {
             await connection.session.finish()
             await connection.client.stop()

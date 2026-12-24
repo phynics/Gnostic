@@ -193,8 +193,8 @@ struct EventBurstTests {
     }
 
     /// Zenoh has its own limit, which `ZenohCompatibilityTests` covers.
-    @Test("more objects than Axoloty can hold do not push out a changed one", .enabled(if: brokerIsConfigured && zenohPort == nil))
-    func changedObjectKeepsItsPlace() async throws {
+    @Test("of more Timelines than Axoloty can hold, peers see the ones that changed last", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func newestTimelinesAreVisible() async throws {
         let namespace = "gnostic-crowd-\(UUID().uuidString.lowercased())"
         let owner = try Self.manager("owner", namespace: namespace)
         let peer = try Self.manager("peer", namespace: namespace)
@@ -215,10 +215,10 @@ struct EventBurstTests {
         let started = ContinuousClock.now
         for index in ids.indices { await announce(index, "first") }
         for index in 0..<10 { await announce(index, "changed") }
-        // Without a place, an object waits. It does not hold up the others.
+        // A Timeline that waits does not hold up the others.
         #expect(ContinuousClock.now - started < .seconds(5))
         // The identity of the Node takes one of the 64 places.
-        let expected = Dictionary(uniqueKeysWithValues: (0..<63).map { (ids[$0], $0 < 10 ? "changed" : "first") })
+        let expected = Dictionary(uniqueKeysWithValues: (Array(0..<10) + Array(17..<70)).map { (ids[$0], $0 < 10 ? "changed" : "first") })
         var deadline = ContinuousClock.now + .seconds(10)
         while await visible() != expected, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         #expect(await visible() == expected)
@@ -243,19 +243,30 @@ struct EventBurstTests {
         owner.leavesEventsInRuntimeForTesting = true
         try await owner.startAndWaitUntilReady()
         try await peer.startAndWaitUntilReady()
+        // The new runtime can announce its objects before this test continues, so
+        // the peer listens from the start.
+        let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        var returned: Set<String> = []
+        let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
         for index in 0..<70 {
             await owner.readvertiseDiscoverableObjectAndWait(
                 GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
             )
         }
+        // This runtime cannot send all changes, because nothing reads its events.
+        // The objects after a quiet second come from the new runtime.
+        var known = -1
+        while returned.count != known {
+            known = returned.count
+            try await Task.sleep(for: .seconds(1))
+        }
+        #expect(!returned.isEmpty)
+        returned.removeAll()
         let states = await owner.observeCommunicationStateStream()
         // Nothing takes these events out of the runtime, so it ends.
         _ = try await Self.sendEvents(100, namespace: namespace)
         for await state in states where state == .offline { break }
         owner.leavesEventsInRuntimeForTesting = false
-        let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
-        var returned: Set<String> = []
-        let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
         let deadline = ContinuousClock.now + .seconds(15)
         while returned.count < 63, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         #expect(returned.count == 63)
@@ -456,6 +467,84 @@ struct EventBurstTests {
         await router.shutdown()
         await subscription.stopAndWait()
         for manager in [client, node, owner] { await manager.stopAndWait() }
+    }
+
+    enum HiddenTimeline { case open, archived, unknown, silentNode, silentNodeLeaves, ownerLeaves, twoOwners }
+
+    @Test("a routed Turn finds a Timeline that its owner does not advertise", .enabled(if: brokerIsConfigured), arguments: [HiddenTimeline.open, .archived, .unknown, .silentNode, .silentNodeLeaves, .ownerLeaves, .twoOwners])
+    func routeToHiddenTimeline(state: HiddenTimeline) async throws {
+        let namespace = "gnostic-hidden-\(UUID().uuidString.lowercased())"
+        let timelineID = UUID.makeVersion4()
+        let owner = try Self.manager("owner", namespace: namespace)
+        let node = try Self.manager("router", namespace: namespace)
+        for manager in [owner, node] { try await manager.startAndWaitUntilReady() }
+        let started = AsyncStream<Void>.makeStream()
+        let status: @Sendable (CallEventSnapshot) async throws -> CallHandlerResult = { _ in
+            if state == .silentNodeLeaves { started.continuation.finish() }
+            if state == .silentNode || state == .silentNodeLeaves { try await Task.sleep(for: .seconds(20)) }
+            guard state != .unknown else { return .failure(code: 404, message: "missing") }
+            return try .encoded(TimelineStatus(
+                timelineID: timelineID, title: "Old", attachedWorkspaceIDs: [], isArchived: state == .archived
+            ), context: "status")
+        }
+        let owners = state == .twoOwners ? [owner, try Self.manager("copy", namespace: namespace)] : [owner]
+        if state == .twoOwners { try await owners[1].startAndWaitUntilReady() }
+        var statuses: [CallHandlerRegistration] = []
+        for owner in owners {
+            statuses.append(try await owner.registerCallHandler(
+                operation: TimelineStatusProvider.statusOperation, context: owner.identity, handler: status
+            ))
+        }
+        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+            started.continuation.finish()
+            if state == .ownerLeaves { try await Task.sleep(for: .seconds(20)) }
+            return try .encoded(TurnResult(clientTurnID: "hidden", text: "done", replayed: false), context: "result")
+        }
+        let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { _ in
+            let end = TurnUpdate(sequence: 1, kind: "status", text: "end", terminal: true)
+            return try .encoded(TurnReplay(updates: [end], compacted: false, terminal: true), context: "replay")
+        }
+        defer { statuses.forEach { $0.cancel() }; turns.cancel(); replays.cancel() }
+
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: node)
+        try await subscription.start()
+        for owner in owners {
+            let runtimeID = UUID.makeVersion4()
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticRuntimeInstanceObject(id: runtimeID, name: "Owner", kind: "fixture")
+            )
+            while await !catalog.networkObjects().contains(where: { $0.objectID == runtimeID }) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
+        let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: "hidden")
+        switch state {
+        case .open:
+            #expect(try await router.turn(request).text == "done")
+        case .twoOwners:
+            let error = await #expect(throws: TurnError.self) { _ = try await router.turn(request) }
+            #expect(error?.reasonCode == "timelineAmbiguous")
+        case .silentNode, .silentNodeLeaves, .ownerLeaves:
+            let turn = Task { try await router.turn(request) }
+            if state != .silentNode {
+                for await _ in started.stream {}
+                await owner.stopAndWait()
+            }
+            let error = await #expect(throws: TurnError.self) { _ = try await turn.value }
+            #expect(error?.reasonCode == "providerOffline")
+        case .archived, .unknown:
+            await #expect {
+                _ = try await router.turn(request)
+            } throws: { error in
+                guard case NodeRuntimeError.missingTimeline(timelineID) = error else { return false }
+                return true
+            }
+        }
+        await router.shutdown()
+        await subscription.stopAndWait()
+        for manager in [node] + owners { await manager.stopAndWait() }
     }
 
     private static func blockMainActor(until semaphore: DispatchSemaphore) {

@@ -153,6 +153,6 @@ public final class TimelineService {
         }
     }
     static func status(_ timeline: AscendantRuntimeTimeline) -> TimelineStatus { status(timeline, project: nil) }
-    private static func status(_ timeline: AscendantRuntimeTimeline, project: Project?) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, project: project) }
+    private static func status(_ timeline: AscendantRuntimeTimeline, project: Project?) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, runtimeInstanceID: timeline.runtimeInstanceID, project: project) }
 
 }

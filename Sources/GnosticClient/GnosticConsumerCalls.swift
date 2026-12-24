@@ -137,15 +137,9 @@ struct GnosticCatalogLookup {
         await subscription.discover(using: manager, timeout: timeout)
     }
 
-    /// Returns the catalog, refreshed once when no object of the given type and
-    /// identifier is present.
-    func entries(requiring objectType: String, id: UUID) async -> [NetworkCatalogEntry] {
-        let entries = await catalog.networkObjects()
-        guard !entries.contains(where: { $0.objectType == objectType && $0.objectID == id }) else {
-            return entries
-        }
-        await refresh()
-        return await catalog.networkObjects()
+    /// Whether the catalog snapshot holds an object of this type and identifier.
+    func contains(_ objectType: String, id: UUID, in entries: [NetworkCatalogEntry]) -> Bool {
+        entries.contains { $0.objectType == objectType && $0.objectID == id }
     }
 
     /// Resolves the single provider advertising an object, checked against an

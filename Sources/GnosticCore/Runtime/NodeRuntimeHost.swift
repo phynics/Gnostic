@@ -156,9 +156,6 @@ final class NodeRuntimeHost {
 
             try requireActiveStart()
             try adapters.lifecycle.afterRegistration()
-            try await adapters.lifecycle.beforeDiscoverResponder()
-            try await transport.registerDiscoverResponder()
-            try await adapters.lifecycle.afterDiscoverResponder()
             try requireActiveStart()
             try adapters.lifecycle.beforeAdvertisement()
             lifetime.markRunning()

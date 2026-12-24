@@ -570,8 +570,9 @@ public struct TimelineStatus : Swift::Codable, Swift::Sendable {
   public let attachedWorkspaceIDs: [FoundationEssentials::UUID]
   public let isArchived: Swift::Bool
   public let isPrivate: Swift::Bool
+  public let runtimeInstanceID: FoundationEssentials::UUID?
   public let project: GnosticProtocol::Project?
-  public init(timelineID: FoundationEssentials::UUID, title: Swift::String, attachedWorkspaceIDs: [FoundationEssentials::UUID], isArchived: Swift::Bool = false, isPrivate: Swift::Bool = false, project: GnosticProtocol::Project? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
+  public init(timelineID: FoundationEssentials::UUID, title: Swift::String, attachedWorkspaceIDs: [FoundationEssentials::UUID], isArchived: Swift::Bool = false, isPrivate: Swift::Bool = false, runtimeInstanceID: FoundationEssentials::UUID? = nil, project: GnosticProtocol::Project? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
   public init(from decoder: any Swift::Decoder) throws
   public func encode(to encoder: any Swift::Encoder) throws
 }

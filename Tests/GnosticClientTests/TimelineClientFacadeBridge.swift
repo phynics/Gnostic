@@ -25,6 +25,10 @@ enum TimelineClientFacadeBridge {
         var advertisesRuntimeInstance = true
         var create: Outcome = .accept
         var update: Outcome = .accept
+        /// Timelines that the Node has but does not advertise.
+        var unadvertisedTimelineIDs: [UUID] = []
+        /// Whether the Node repeats the first page of its list for ever.
+        var listStandsStill = false
     }
 
     struct Fixture {
@@ -69,7 +73,11 @@ enum TimelineClientFacadeBridge {
                 await recorder.recordCreate(title: request.title)
                 return TimelineStatus(timelineID: createdTimelineID, title: request.title, attachedWorkspaceIDs: [])
             },
-            list: { [] },
+            list: {
+                ([timelineID] + options.unadvertisedTimelineIDs).map {
+                    TimelineStatus(timelineID: $0, title: "Listed", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID)
+                }
+            },
             update: { request in
                 await recorder.recordUpdate(request)
                 return TimelineStatus(timelineID: request.timelineID, title: request.title, attachedWorkspaceIDs: [])
@@ -83,8 +91,20 @@ enum TimelineClientFacadeBridge {
         if options.update != .timeout {
             registrations.append(try await registerUpdate(on: manager, provider: provider, outcome: options.update))
         }
+        registrations.append(try await manager.registerCallHandler(operation: TimelineManagementProvider.listOperation) {
+            if options.listStandsStill {
+                let page = try JSONEncoder().encode(TimelineListResult(timelines: [], nextOffset: 0))
+                return .success(result: String(decoding: page, as: UTF8.self))
+            }
+            return try await provider.handle(operation: TimelineManagementProvider.listOperation, parameters: $0.parameters)
+        })
         let status = TimelineStatusProvider { request in
-            TimelineStatus(timelineID: request.timelineID, title: "Status", attachedWorkspaceIDs: [])
+            guard ([timelineID] + options.unadvertisedTimelineIDs).contains(request.timelineID) else {
+                throw NodeRuntimeError.missingTimeline(request.timelineID)
+            }
+            return TimelineStatus(
+                timelineID: request.timelineID, title: "Status", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID
+            )
         }
         registrations.append(try await status.register(on: manager, context: manager.identity))
 

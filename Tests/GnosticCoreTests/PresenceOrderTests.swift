@@ -103,29 +103,29 @@ struct PresenceOrderTests {
         let manager = try manager()
         let changes = manager.observePresenceStream()
         let source = UUID16(bytes: UUID().uuid), object = UUID(), last = UUID()
-        let now = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        // A little later than now, so a slow machine does not use up the hold.
+        let expiredAt = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000) &+ 500
         func advertise() {
             let id = object.uuidString.lowercased()
             let json = #"{"object":{"objectId":"\#(id)","coreType":"CoatyObject","objectType":"gnostic.test","name":"live"}}"#
             manager.emit(RuntimeEventValue(
                 family: .advertise,
-                context: RuntimeEventContext(sourceID: source, namespace: "late-expiry", receiptTimeMS: now &- 1),
+                context: RuntimeEventContext(sourceID: source, namespace: "late-expiry", receiptTimeMS: expiredAt &- 1),
                 value: Array(json.utf8)
             ), family: .advertise)
         }
-        func expire(_ id: UUID) async {
-            await manager.settle(RuntimePresenceExpiry(sourceID: source, objectID: UUID16(bytes: id.uuid), atMS: now))
+        let (expiries, input) = AsyncStream<RuntimePresenceExpiry>.makeStream()
+        for id in [object, last] {
+            input.yield(RuntimePresenceExpiry(sourceID: source, objectID: UUID16(bytes: id.uuid), atMS: expiredAt))
         }
+        input.finish()
+        if !expiryArrivesFirst { advertise() }
+        let reporting = Task { await CommunicationManager.report(expiries, to: { manager }) }
         if expiryArrivesFirst {
-            let expiry = Task { await expire(object) }
             try await Task.sleep(for: .milliseconds(20))
             advertise()
-            await expiry.value
-        } else {
-            advertise()
-            await expire(object)
         }
-        await expire(last)
+        await reporting.value
 
         var advertised = 0
         for await change in changes {

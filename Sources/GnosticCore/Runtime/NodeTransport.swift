@@ -12,20 +12,14 @@ public final class NodeTransport {
     /// seam without changing the CommunicationManager contract.
     struct TestHooks {
         let beforeRegistration: @MainActor @Sendable (String) throws -> Void
-        let beforeDiscoverResponder: @MainActor @Sendable () throws -> Void
 
         init(
-            beforeRegistration: @escaping @MainActor @Sendable (String) throws -> Void = { _ in },
-            beforeDiscoverResponder: @escaping @MainActor @Sendable () throws -> Void = {}
+            beforeRegistration: @escaping @MainActor @Sendable (String) throws -> Void = { _ in }
         ) {
             self.beforeRegistration = beforeRegistration
-            self.beforeDiscoverResponder = beforeDiscoverResponder
         }
 
-        static let none = Self(
-            beforeRegistration: { _ in },
-            beforeDiscoverResponder: {}
-        )
+        static let none = Self()
     }
 
     private let isAvailable: @MainActor () -> Bool
@@ -187,13 +181,9 @@ public final class NodeTransport {
                 create: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     let selectedID = try await operations.selectAscendant(requested: request.runtimeInstanceID)
-                    guard let communication = self.communication else { throw NodeRuntimeError.notRunning }
-                    // A client can't find a Timeline that is not advertised.
-                    return try await communication.withProjectionSlot {
-                        try await operations.createTimeline(
-                            title: request.title, ascendantID: selectedID, project: request.project
-                        )
-                    }
+                    return try await operations.createTimeline(
+                        title: request.title, ascendantID: selectedID, project: request.project
+                    )
                 },
                 list: { [weak self] in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
@@ -262,32 +252,6 @@ public final class NodeTransport {
         }
     }
 
-    func registerDiscoverResponder() async throws {
-        // Zenoh resolves directly from successfully leased projections.
-        guard let communication, !communication.usesZenoh else { return }
-        try await adoptComponentScopes()
-        do {
-            try hooks.beforeDiscoverResponder()
-            _ = try await responderScope.acquire(
-                label: "discover-responder",
-                acquire: { [self] in
-                    await communication.registerDiscoverResponder { [weak self] request in
-                        guard let self, await self.isAvailable() else { return }
-                        let types = request.snapshot.objectTypes
-                        for object in await self.discoverableObjects()
-                            where types == nil || types?.contains(object.objectType) == true {
-                            try request.resolve(object: object)
-                        }
-                    }
-                },
-                cleanup: { registration in registration.cancel() }
-            )
-        } catch {
-            await cancel()
-            throw error
-        }
-    }
-
     func advertiseAll() async throws {
         guard let lifecycle else { return }
         try await ensureAdvertisementTeardown()
@@ -304,6 +268,11 @@ public final class NodeTransport {
         if replacing { lifecycle.readvertiseDiscoverableObject(object: object) }
         else { lifecycle.advertiseDiscoverableObject(object: object) }
     }
+
+    /// Keeps a Timeline visible while a Turn runs on it.
+    func turnStarts(on timelineID: UUID) async { await communication?.turnStarts(on: timelineID) }
+
+    func turnEnds(on timelineID: UUID) { communication?.turnEnds(on: timelineID) }
 
     func projectRuntimeInstance(_ instance: GnosticRuntimeInstanceObject, replacing: Bool) {
         guard isAvailable(), let lifecycle, advertisementTeardownInstalled else { return }
@@ -340,6 +309,7 @@ public final class NodeTransport {
         let objects = Array(advertisedObjects.values)
         advertisedObjects.removeAll()
         guard let lifecycle else { return }
+        communication?.dropWaitingObjects()
         for object in objects {
             await lifecycle.deadvertiseDiscoverableObjectAndWait(object: object)
         }

@@ -26,7 +26,7 @@ done
 ( : > "/dev/tcp/127.0.0.1/$port" )
 suites=(
     ZenohCompatibilityTests EventBurstTests TwoNodeMQTTIntegrationTests ACPPromptSizeTests
-    ACPUpdateTextBoundTests TimelineHistoryConsumerTests ClientProjectChoiceTests
+    ACPUpdateTextBoundTests TimelineHistoryConsumerTests ClientProjectChoiceTests ACPUnadvertisedTimelineTests
 )
 FILTER=${FILTER:-$(IFS='|'; echo "${suites[*]}")}
 export FILTER TEST_SETUP=integration
