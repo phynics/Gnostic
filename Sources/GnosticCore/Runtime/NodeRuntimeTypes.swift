@@ -77,8 +77,8 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         }
     }
 
-    /// Whether the same request can succeed later. The start of the Runtime goes
-    /// on after the refusal, and the refused operation has changed nothing.
+    /// Whether the same request can succeed later. The next operation tries the
+    /// start of the Runtime again, and the refused one has changed nothing.
     var retryable: Bool {
         if case .runtimeInstanceUnavailable = self { return true }
         return false

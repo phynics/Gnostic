@@ -142,10 +142,16 @@ struct ACPPromptBusyTests {
         ) else { return }
         // A prompt with its own Turn ID first asks the Node for that Turn, so the
         // other request arrives before the prompt starts a Turn.
-        let promptID = await harness.prompt("[fixture:wait]", clientTurnID: "early")
+        // The end of an identical retry must not clear the cancellation.
+        let promptIDs = [
+            await harness.prompt("[fixture:wait]", clientTurnID: "early"),
+            await harness.prompt("[fixture:wait]", clientTurnID: "early"),
+        ]
         let endID = await harness.send(method, #"{"sessionId":"\#(harness.sessionID)"}"#)
         #expect(await harness.wire.response(id: endID, timeout: .seconds(10))?.error == nil)
-        #expect(await harness.wire.response(id: promptID, timeout: .seconds(10)) != nil, "The prompt must end.")
+        for promptID in promptIDs {
+            #expect(await harness.wire.response(id: promptID, timeout: .seconds(10)) != nil, "The prompt must end.")
+        }
         #expect(promptCount(prompts) == 0, "The Runtime got a prompt that was cancelled before.")
         await harness.tearDown()
     }

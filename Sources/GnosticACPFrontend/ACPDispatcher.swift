@@ -50,8 +50,8 @@ final class ACPDispatcher: Sendable {
     private var requestedPermissionIDs: Set<String> = []
     private var activePrompts: [String: ActivePrompt] = [:]
     /// The Turn that holds each session's single foreground slot, from the
-    /// moment its prompt is accepted until it ends.
-    private var promptReservations: [String: (turnID: String, token: UUID)] = [:]
+    /// moment its prompt is accepted until that prompt and its identical retries end.
+    private var promptReservations: [String: (turnID: String, prompts: Int)] = [:]
     private var activePermissionRequests: [String: ActivePermissionRequest] = [:]
     private var cancelledSessions: Set<String> = []
 
@@ -275,22 +275,19 @@ final class ACPDispatcher: Sendable {
         // and before anything is published. It is not queued, and it must not
         // replace the active prompt's cancellation handle. An identical retry
         // of the active Turn proceeds and is attached by the Node.
-        let reservation: UUID?
-        if let held = promptReservations[input.sessionID] {
-            guard held.turnID == turnID else { throw RemoteTurnClientError.timelineBusy }
-            reservation = nil
-        } else {
-            let token = UUID()
-            promptReservations[input.sessionID] = (turnID, token)
-            reservation = token
-        }
-        // Only a prompt that holds the slot owns the session's cancellation flag.
-        // A rejected prompt leaves it alone, so it cannot erase a cancel that is
-        // still unwinding the active Turn.
+        let held = promptReservations[input.sessionID]
+        guard held == nil || held?.turnID == turnID else { throw RemoteTurnClientError.timelineBusy }
+        promptReservations[input.sessionID] = (turnID, (held?.prompts ?? 0) + 1)
+        // The last prompt of the Turn frees the slot and the session's cancellation
+        // flag. A rejected prompt leaves both alone, so it cannot erase a cancel
+        // that is still unwinding the active Turn.
         defer {
-            cancelledSessions.remove(input.sessionID)
-            if let reservation, promptReservations[input.sessionID]?.token == reservation {
+            let remaining = (promptReservations[input.sessionID]?.prompts ?? 1) - 1
+            if remaining == 0 {
                 promptReservations.removeValue(forKey: input.sessionID)
+                cancelledSessions.remove(input.sessionID)
+            } else {
+                promptReservations[input.sessionID] = (turnID, remaining)
             }
         }
         let record = try await knownSession(id: input.sessionID, cwd: nil)
