@@ -74,7 +74,7 @@ Every Module has an entry with a unique `id`, a `name`, the `targets` it adds
 to `Package.swift`, a lifecycle `status` (`incubating`, `gated`, `promoted`,
 `parked`, or `archived`), its `owningIssue` and one or more `gateIssues`,
 whether it is `runnable` from a manifest, and a `reviewBy` date. An archived
-entry can also name the `lastCommit` on `main` that holds its code.
+entry also names the `lastCommit` on `main` that holds its code.
 
 `make docs-check` validates the schema, rejects a closed owning issue on an
 active entry, and rejects a target that is not declared in `Package.swift`. The

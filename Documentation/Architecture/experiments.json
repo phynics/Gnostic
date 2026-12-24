@@ -39,6 +39,7 @@
       "name": "Letta Ascendant backend",
       "targets": [],
       "status": "archived",
+      "lastCommit": "6abae9db4453ca5af8f0b694afe139ec9f7e15ef",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/611",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/611"],
       "runnable": false,
