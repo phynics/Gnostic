@@ -256,7 +256,7 @@ final class RemoteTurnRouter {
         if case .noAnswer = answer {
             throw TurnError.terminal(
                 timelineID: timelineID, clientTurnID: clientTurnID,
-                code: "providerOffline", detail: "No Node advertises the Timeline, and a visible Node did not answer.",
+                code: "providerOffline", detail: "No Node advertises the Timeline, and a Node that was visible did not answer.",
                 retryable: true, statusCode: 503
             )
         }

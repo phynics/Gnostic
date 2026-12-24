@@ -79,7 +79,7 @@ struct ACPUnadvertisedTimelineTests {
     }
 
     @Test(
-        "a session stays open while a provider of its Node does not answer",
+        "sessions stay open while a provider of their Node does not answer, and a list asks it once",
         .timeLimit(.minutes(2)),
         .enabled(
             if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
@@ -90,13 +90,15 @@ struct ACPUnadvertisedTimelineTests {
     func silentProviderKeepsTheSession() async throws {
         guard let harness = try await ACPFrontendHarness.start() else { return }
         do {
-            let lost = try await harness.addLostSession()
+            var lost: [String] = []
+            for _ in 0..<4 { lost.append(try await harness.addLostSession()) }
             // `gnostic acp` does not start while two providers offer its Runtime.
             let restarted = try await harness.openSecondConnection(restarted: true)
             try await harness.addSilentProvider()
             // The list leaves out a session that it cannot check, but does not end it.
             #expect(try await sessions(in: restarted) == [harness.sessionID])
-            #expect(try await !harness.isEnded(lost))
+            for session in lost { #expect(try await !harness.isEnded(session)) }
+            #expect(harness.unansweredStatusCalls == 1)
         } catch {
             await harness.tearDown()
             throw error

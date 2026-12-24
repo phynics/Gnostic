@@ -27,6 +27,9 @@ final class ACPFrontendHarness {
     private var nextRequestID = 100
     private var secondConnections: [SecondConnection] = []
     private var silentProviders: [CommunicationManager] = []
+    private var silentCalls: [CallHandlerRegistration] = []
+    /// How many calls for a Timeline's status the silent providers got.
+    private(set) var unansweredStatusCalls = 0
 
     /// Starts a Node with one fixture-backed Timeline and opens an ACP session on it.
     ///
@@ -207,6 +210,13 @@ final class ACPFrontendHarness {
         let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
         let provider = try TestBroker.makeManager(name: "silent-provider", namespace: namespace)
         silentProviders.append(provider)
+        silentCalls.append(try await provider.registerCallHandler(
+            operation: TimelineStatusProvider.statusOperation, context: provider.identity
+        ) { [weak self] _ in
+            await self?.countUnansweredStatusCall()
+            try await Task.sleep(for: .seconds(60))
+            return .failure(code: 503, message: "too late")
+        })
         provider.publishAdvertise(GnosticRuntimeInstanceObject(
             id: runtimeID, name: "Old provider", kind: "fixture", nodeID: nodeID, rawCapabilities: ["session": .dictionary([:])]
         ))
@@ -217,6 +227,8 @@ final class ACPFrontendHarness {
         }
         Issue.record("The second provider of the Node is not visible.")
     }
+
+    private func countUnansweredStatusCall() { unansweredStatusCalls += 1 }
 
     /// Whether the session record in the file is ended, as a new process reads it.
     func isEnded(_ sessionID: String) async throws -> Bool {
@@ -281,6 +293,7 @@ final class ACPFrontendHarness {
     }
 
     func tearDown() async {
+        silentCalls.forEach { $0.cancel() }
         for provider in silentProviders { provider.stop() }
         for connection in secondConnections {
             await connection.session.finish()

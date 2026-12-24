@@ -88,6 +88,8 @@ public final class TurnService {
     ) async throws -> String {
         defer { turnEnds(request.timelineID) }
         await turnStarts(request.timelineID)
+        // A Turn that was cancelled in that time must not start a stopped Runtime.
+        try Task.checkCancellation()
         // Identified Turns were admitted to the Turn ledger before this
         // operation was enqueued, so the backend runs at most once per identity.
         let session: AscendantBackendSession

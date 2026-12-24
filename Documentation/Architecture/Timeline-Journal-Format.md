@@ -194,7 +194,7 @@ The records stay in the file. A Node keeps an index of each journal in memory,
 and it reads a record again when a history page, a repeated Turn, a repeated
 permission decision, or `replay(after:)` needs it. When a journal opens, the Node
 reads the file in chunks and validates each record. It keeps the largest record
-in memory at most, and not the file.
+and one chunk of 256 KB in memory at most, and not the file.
 
 The index holds the current Timeline fields and an entry of fixed size for each
 Turn (80 bytes), permission decision (48 bytes), and completion that ended no
@@ -213,6 +213,10 @@ Timeline. If a read does not find a committed record in its place, it fails. It
 does not return a shorter history, and a repeated Turn does not run again. A read
 does not check the completion record of a Turn, because the index holds its
 outcome.
+
+The Node logs one warning for each journal when a read first finds a damaged
+record. The journal stays writable until an append finds that the file has another
+size, or until the Node restarts and validates all records.
 
 ## History read
 
