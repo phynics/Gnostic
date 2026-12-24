@@ -394,7 +394,7 @@ their original vocabulary.
 | `extensions` (Positronic extension selection) | An outer consumer or a separate ACP Runtime | Research code is not required by the host (ADR 0021). |
 | Positronic contribution (`PositronicContribution`) | ACP Runtime process | Every Runtime uses the ACP v2 stdio boundary (ADR 0021). |
 | Backend hook, as a carrier for Modules in the host | Outer consumer or separate ACP Runtime | Research code has no mandatory host integration (ADR 0021). |
-| Narrative | Atlas | Superseded earlier (ADR 0004). |
+| Narrative | None | Atlas superseded it and is archived (ADR 0004, #908). |
 | Ascendant | Timeline and Runtime instance | No Agent-like primitive remains (ADR 0020, ADR 0021). Code, wire, and manifest drop it with #629. |
 | Ascendant definition | Runtime instance defaults | ADR 0020, O1. |
 | Ascendant Backend, Agent session | ACP Runtime, Session record | ADR 0018, ADR 0020, ADR 0021. |

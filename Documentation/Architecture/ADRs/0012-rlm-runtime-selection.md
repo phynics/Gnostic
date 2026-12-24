@@ -10,7 +10,8 @@ planned. Both waited on issue #354, whose live stages cannot run because the
 host has no model loop. Neither idea is rejected on evidence. If #354 selects a
 default executor and its data supports one of them, open a new issue. The dual
 executors, the #354 gate, and the scenario manifest do not change. Statements
-below that #180 waits or that #355 is deferred are historical.
+below that #180 waits or that #355 is deferred are historical. Speculation stays
+out of scope for #354; the manifest's statement that #180 owns it is historical.
 
 The single-runtime promotion direction that issue #181 recorded as
 `CONTINUE_EXPERIMENT` is superseded for the executor direction. The original
