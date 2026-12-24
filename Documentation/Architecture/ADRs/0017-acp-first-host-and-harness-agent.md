@@ -9,6 +9,9 @@
 
 ## Status
 
+> **Amended (2026-12-24):** the PositronicKit reference Runtime is removed, so the
+> firewall in §7 has no exception (owner decision D59, [#883](https://github.com/phynics/Gnostic/issues/883)). See ADR 0021.
+>
 > **Amended (2026-10-15):** [ADR 0020](0020-timeline-first-primitives.md)
 > supersedes §5 (the Ascendant definition; use Runtime instance defaults) and
 > §6 (one harness agent): inner experiments are Native Runtimes, run as special

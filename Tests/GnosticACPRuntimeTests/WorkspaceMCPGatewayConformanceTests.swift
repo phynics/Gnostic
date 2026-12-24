@@ -68,6 +68,11 @@ struct WorkspaceMCPGatewayConformanceTests {
         }
     }
 
+    private struct Notification: Encodable {
+        let jsonrpc = "2.0"
+        let method: String
+    }
+
     private struct ProviderOffline: LocalizedError {
         var errorDescription: String? { "provider is offline" }
     }
@@ -284,6 +289,27 @@ struct WorkspaceMCPGatewayConformanceTests {
             return nil
         }
         return text
+    }
+
+    // MARK: Handshake
+
+    @Test("the MCP handshake with its notification is accepted, and the tools are listed after it")
+    @MainActor
+    func handshake() async throws {
+        let fixture = try makeFixture()
+        defer { await fixture.gateway.stop() }
+        let initialized = try await fixture.send(method: "initialize", params: [
+            "protocolVersion": .string("2025-06-18"), "capabilities": .object([:]),
+            "clientInfo": .object(["name": .string("client"), "version": .string("1")]),
+        ])
+        #expect(initialized.status == 200)
+        #expect(initialized.message?.error == nil)
+        for method in ["notifications/initialized", "notifications/cancelled"] {
+            let reply = try await fixture.post(JSONEncoder().encode(Notification(method: method)))
+            #expect(reply.status == 202)
+            #expect(reply.message == nil)
+        }
+        #expect(try await fixture.listedTools().keys.sorted() == [fixture.toolName])
     }
 
     // MARK: Schema fidelity

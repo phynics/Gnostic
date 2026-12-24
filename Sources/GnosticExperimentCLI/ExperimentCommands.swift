@@ -23,9 +23,9 @@ enum ExperimentCommandError: Error, Equatable, CustomStringConvertible {
 
 /// `gnostic experiment` — opt-in evidence runs that are not part of a Node.
 ///
-/// Provider-backed experiments require PositronicKit, which the clean host may
-/// not execute. The command surface remains discoverable; a live run directs the
-/// operator to the standalone ACP Runtime process boundary.
+/// Provider-backed experiments need a model loop, which the host does not have.
+/// The command surface remains discoverable; a live run directs the operator to
+/// the ACP Runtime process boundary.
 struct ExperimentCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "experiment",
@@ -108,7 +108,7 @@ struct ExperimentCommand: AsyncParsableCommand {
 
         func run() async throws {
             throw RLMScenarioError.configuration(
-                "live RLM experiments run behind the standalone ACP Runtime process boundary; the clean host does not execute PositronicKit"
+                "live RLM experiments run behind the ACP Runtime process boundary; the host has no model loop"
             )
         }
     }

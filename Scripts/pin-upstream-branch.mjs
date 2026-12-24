@@ -5,7 +5,7 @@
 // Gnostic against upstream head before a release pins it. It is idempotent and
 // never touches any other dependency, or the traits of the one it rewrites.
 //
-//   node Scripts/pin-upstream-branch.mjs <Axoloty|PositronicKit> [branch] [package.swift path]
+//   node Scripts/pin-upstream-branch.mjs Axoloty [branch] [package.swift path]
 //
 // Printing the rewritten requirement makes workflow logs show the exact ref
 // under test.
@@ -13,7 +13,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const upstreams = ["Axoloty", "PositronicKit"];
+const upstreams = ["Axoloty"];
 const [name, branch = "main", path = "Package.swift"] = process.argv.slice(2);
 if (!upstreams.includes(name)) {
     console.error(`Name one of: ${upstreams.join(", ")}`);

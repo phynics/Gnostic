@@ -16,8 +16,8 @@ gnostic config init --config "$cfg" >&2
 # The smoke test starts Mosquitto.
 gnostic config broker set --transport mqtt --config "$cfg" >&2
 runtime_id=$(node -p 'require("/tmp/config.json").runtimeInstances[0].id')
-gnostic config backend set "$runtime_id" command /usr/local/bin/gnostic-pk-runtime --config "$cfg" >&2
-gnostic config backend set "$runtime_id" env '{"GNOSTIC_PK_SCRIPTED":"1","GNOSTIC_PK_STATE_DIR":"/var/lib/gnostic/reference-runtime"}' --config "$cfg" >&2
+gnostic config backend set "$runtime_id" command "$(command -v node)" --config "$cfg" >&2
+gnostic config backend set "$runtime_id" args '["/tmp/runtime.mjs"]' --config "$cfg" >&2
 cat "$cfg"
 CONFIG
 # The fixture has no secrets. The container's mapped UID must be able to read it.
@@ -35,6 +35,23 @@ test "$(id -u)" -eq 65532
 cfg=/etc/gnostic/config.json
 test ! -w "$cfg"
 gnostic config validate --config "$cfg"
+# The image contains no Runtime. This stand-in only completes the ACP handshake.
+cat > /tmp/runtime.mjs <<'RUNTIME'
+import { createInterface } from "node:readline";
+let sessions = 0;
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined || method === undefined) continue;
+  const results = {
+    initialize: { protocolVersion: 2, info: { name: "image-smoke", version: "1" }, capabilities: {} },
+    "session/new": { sessionId: `smoke-${++sessions}` },
+  };
+  const answer = method in results
+    ? { result: results[method] }
+    : { error: { code: -32601, message: "Method not found" } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
+}
+RUNTIME
 printf '%s\n' 'listener 1883 127.0.0.1' 'allow_anonymous true' 'persistence false' > /tmp/broker.conf
 mosquitto -c /tmp/broker.conf > /tmp/broker.log 2>&1 &
 broker_pid=$!
@@ -56,7 +73,7 @@ for _ in {1..4}; do
     if ! kill -0 "$node_pid" 2>/dev/null; then break; fi
     if timeout 12s gnostic inspect list --config "$cfg" > /tmp/discovery.log &&
         grep -F 'me.atkn.gnostic.RuntimeInstance' /tmp/discovery.log; then
-        echo "Gnostic image advertised its reference Runtime."
+        echo "Gnostic image advertised its Runtime instance."
         exit 0
     fi
 done

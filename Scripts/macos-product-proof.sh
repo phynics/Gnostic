@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# macOS product proof (#694). Builds release `gnostic` and `gnostic-pk-runtime`,
+# macOS product proof (#694). Builds release `gnostic`,
 # runs the Swift test suite against a local broker, and then runs the
 # filesystem Workspace scenario against the release binary. The environment
 # matches Scripts/run-focused-tests.sh, except that paths point into this
@@ -132,19 +132,13 @@ export GNOSTIC_CHIBI="$prefix/bin/chibi-scheme"
 
 # Release products: the shipped configuration.
 swift build "${build_flags[@]}" -c release --product gnostic
-swift build "${build_flags[@]}" -c release --product gnostic-pk-runtime
 release_bin_dir=$(swift build "${build_flags[@]}" -c release --show-bin-path)
 release_gnostic="$release_bin_dir/gnostic"
-release_runtime="$release_bin_dir/gnostic-pk-runtime"
-for binary in "$release_gnostic" "$release_runtime"; do
-    [[ -x "$binary" ]] || { echo "Missing release executable: $binary" >&2; exit 1; }
-done
-printf 'Release gnostic: %s\nRelease gnostic-pk-runtime: %s\n' \
-    "$release_gnostic" "$release_runtime" | tee "$log_dir/release-binaries.log"
+[[ -x "$release_gnostic" ]] || { echo "Missing release executable: $release_gnostic" >&2; exit 1; }
+printf 'Release gnostic: %s\n' "$release_gnostic" | tee "$log_dir/release-binaries.log"
 
 # Debug products and test bundles: the configuration `make verify` tests.
 swift build "${build_flags[@]}" --product gnostic
-swift build "${build_flags[@]}" --product gnostic-pk-runtime
 swift build "${build_flags[@]}" --build-tests
 debug_bin_dir=$(swift build "${build_flags[@]}" --show-bin-path)
 
@@ -211,11 +205,11 @@ run_bounded() {
 }
 
 # Runs `swift test` with the given binaries, then fails unless the run executed
-# the expected number of tests. $1 label, $2 gnostic, $3 gnostic-pk-runtime,
-# $4 required "Test run with" pattern, remaining arguments go to `swift test`.
+# the expected number of tests. $1 label, $2 gnostic,
+# $3 required "Test run with" pattern, remaining arguments go to `swift test`.
 run_suite() {
-    local label=$1 gnostic=$2 runtime=$3 expected=$4
-    shift 4
+    local label=$1 gnostic=$2 expected=$3
+    shift 3
     local log="$log_dir/$label.log"
     local status=0
     timeout_marker="$log_dir/$label.timeout"
@@ -223,7 +217,6 @@ run_suite() {
         GNOSTIC_SERVE_BINARY="$gnostic" \
         GNOSTIC_CLI_BINARY="$gnostic" \
         GNOSTIC_ACP_BINARY="$gnostic" \
-        GNOSTIC_PK_RUNTIME_BINARY="$runtime" \
         run_bounded "$suite_timeout_seconds" \
         script -q /dev/null swift test "${swift_flags[@]}" --skip-build \
         --xunit-output "$log_dir/$label.xml" "$@" 2>&1 </dev/null | tee "$log" || status=$?
@@ -253,13 +246,13 @@ timeout_marker=/dev/null
 
 # Release proof: the filesystem Workspace is the only kind a release build
 # registers, and its containment path uses macOS F_GETPATH.
-run_suite release-filesystem-workspace "$release_gnostic" "$release_runtime" \
+run_suite release-filesystem-workspace "$release_gnostic" \
     '1 test' \
     --no-parallel --filter 'TwoNodeMQTTIntegrationTests/runtimeReadsPeerFilesystemWorkspace' || failed=1
 
-run_suite parallel-suite "$debug_bin_dir/gnostic" "$debug_bin_dir/gnostic-pk-runtime" \
+run_suite parallel-suite "$debug_bin_dir/gnostic" \
     '[1-9][0-9]* tests' --parallel --filter "$parallel_test_filter" || failed=1
-run_suite full-suite "$debug_bin_dir/gnostic" "$debug_bin_dir/gnostic-pk-runtime" \
+run_suite full-suite "$debug_bin_dir/gnostic" \
     '[1-9][0-9]* tests' --no-parallel --skip "$parallel_test_filter" || failed=1
 
 exit "$failed"

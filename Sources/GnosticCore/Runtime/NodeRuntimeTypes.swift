@@ -121,9 +121,8 @@ public struct NodeRuntimeSnapshot: Sendable, Equatable {
 
 /// The runtime's bounded in-memory accounting, for soak resource tracking.
 ///
-/// PositronicKit's `InMemoryMessageStore` exposes no count, so the retained
-/// Turn ledger is the in-memory store Gnostic owns and bounds; it is the
-/// recorded growth proxy for GNO-PLAT-062 (#454).
+/// The retained Turn ledger is the in-memory store Gnostic owns and bounds, so it
+/// is the recorded growth proxy for GNO-PLAT-062 (#454).
 public struct NodeRuntimeMetrics: Codable, Sendable, Equatable {
     /// Identified Turns currently running.
     public let inFlightTurns: Int

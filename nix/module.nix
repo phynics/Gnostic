@@ -66,7 +66,7 @@ in
           stateDirectory = mkOption {
             type = absolutePath;
             default = "/var/lib/gnostic/${name}";
-            description = "Private host directory for this Node's Gnostic and reference Runtime state.";
+            description = "Private host directory for this Node's Gnostic and Runtime state.";
           };
           environmentFiles = mkOption {
             type = types.listOf absolutePath;

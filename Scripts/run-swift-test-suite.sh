@@ -15,14 +15,6 @@ if [[ ! -x "$bin" ]]; then
     exit 1
 fi
 
-swift build "${swift_flags[@]}" --product gnostic-pk-runtime
-runtime_bin=$(swift build "${swift_flags[@]}" --product gnostic-pk-runtime --show-bin-path)/gnostic-pk-runtime
-if [[ ! -x "$runtime_bin" ]]; then
-    echo "Could not locate gnostic-pk-runtime at $runtime_bin" >&2
-    exit 1
-fi
-
-export GNOSTIC_PK_RUNTIME_BINARY="$runtime_bin"
 export GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs
 export GNOSTIC_SERVE_BINARY="$bin" GNOSTIC_CLI_BINARY="$bin" GNOSTIC_ACP_BINARY="$bin"
 

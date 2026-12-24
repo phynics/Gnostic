@@ -13,7 +13,7 @@ whether its decision is delivered or remains a target.
 2. [ADR 0002 — Gnostic identity versus backend state](ADRs/0002-gnostic-identity-vs-backend-state.md)
 3. [ADR 0003 — Pre-1.0 manifest and protocol reset](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md)
 4. [ADR 0004 — Atlas supersedes Narrative](ADRs/0004-atlas-supersedes-narrative.md)
-5. [ADR 0005 — Core PositronicKit dependency boundary](ADRs/0005-core-positronic-dependency-boundary.md) — the v0.5 host and its test targets have no PositronicKit dependency. Only the standalone reference Runtime executable may depend on it (ADR 0021).
+5. [ADR 0005 — Core PositronicKit dependency boundary](ADRs/0005-core-positronic-dependency-boundary.md) — historical. Gnostic has no PositronicKit dependency (ADR 0021, #883).
 6. [ADR 0012 — RLM dual executors with a measured default](ADRs/0012-rlm-runtime-selection.md)
 7. [ADR 0006 — Runtime effect ownership and terminal observation](ADRs/0006-runtime-effect-ownership-and-terminal-observation.md)
 8. [ADR 0008 — Runtime-created Timeline durability across serve restarts](ADRs/0008-runtime-created-timeline-durability.md) — process-scoped default; superseded in part by ADR 0015 and then by ADR 0021's mandatory durable Timeline journal in v0.5.
@@ -24,7 +24,7 @@ whether its decision is delivered or remains a target.
 13. [ADR 0015 — File-backed Timeline runtime repository](ADRs/0015-file-backed-timeline-runtime-repository.md) — historical Positronic transcript store, superseded by the authoritative Timeline journal. ADR 0021 defines the v0.5 journal contract and does not migrate the old transcript files.
 14. [ADR 0013 — Gnostic as an experimentation platform](ADRs/0013-experimentation-platform.md) — layering, dependency rule, and Module lifecycle; delivered by [Epic #438](https://github.com/phynics/Gnostic/issues/438) (P0–P8). ADR 0021 makes clear that no research Module is required by the v0.5 host; model-loop experiments use independent ACP Runtimes.
 15. [ADR 0016 — Ouroboros and Akasha executor placement](ADRs/0016-ouroboros-akasha-executor-placement.md) — both experiments remain parked design references. ADR 0021 removes any v0.5 host-harness requirement and uses independent ACP Runtime processes for future experiments that need a model loop.
-16. [ADR 0017 — ACP-first host and PositronicKit firewall](ADRs/0017-acp-first-host-and-harness-agent.md) — historical decision for the ACP boundary, Timeline record, Workspace gateway, and PositronicKit firewall. ADR 0021 defines Gnostic identity in terms of Timelines and Runtime instances and supersedes mandatory subagent lineage, the single harness agent, and the broad harness-target exception. Only the standalone reference Runtime may depend on PositronicKit.
+16. [ADR 0017 — ACP-first host and PositronicKit firewall](ADRs/0017-acp-first-host-and-harness-agent.md) — historical decision for the ACP boundary, Timeline record, Workspace gateway, and PositronicKit firewall. ADR 0021 defines Gnostic identity in terms of Timelines and Runtime instances and supersedes mandatory subagent lineage, the single harness agent, and the broad harness-target exception. #883 removed PositronicKit completely.
 17. [ADR 0018 — Gnostic primitives after the ACP pivot](ADRs/0018-gnostic-primitives-after-the-acp-pivot.md) — historical direction for Agent identity, spans, ACP payloads, Axoloty routing, and Workspace roots. ADR 0020 removed the Agent primitive. ADR 0021 supersedes the remaining v0.5 contracts for Turn admission, Workspace placement, and Runtime boundaries.
 18. [ADR 0019 — ACP v2 as Gnostic's protocol baseline](ADRs/0019-acp-v2-protocol-baseline.md) — strict ACP v2 only, with no v1 path; the 0.5.0 ACP interface is an opt-in preview, and unanswered permissions receive the v2 `cancelled` outcome. ADR 0021 replaces its Runtime queue and quiet-period idle inference with busy rejection before insertion and durable Timeline journaling. Other retained protocol rules are identified in ADR 0021.
 19. [ADR 0020 — Timeline-first primitives: no Agent, Session records, Projects, and Runtime kinds](ADRs/0020-timeline-first-primitives.md) — Timeline-first identity, Session records, and Node-scoped Runtime instances. ADR 0021 replaces scratch-only placement and the special-Node execution model with local or scratch Projects and ACP v2 stdio processes. It also makes the Timeline journal durable and fixes one owning Node per Timeline.
@@ -93,11 +93,10 @@ dependencies; `gnostic experiment` forwards to it without linking it into the
 host executable.
 
 `GnosticACPWire` contains the Gnostic-owned ACP v2 wire types and depends only
-on Foundation. The standalone reference Runtime uses this target without
-linking Axoloty. `GnosticACPRuntime` adapts a supervised stdio ACP process to
+on Foundation, so a Runtime can use it without linking Axoloty. `GnosticACPRuntime` adapts a supervised stdio ACP process to
 the host's Runtime coordination. `GnosticHost` composes this adapter for
-`GnosticCLI`. PositronicKit appears only in the standalone
-`GnosticPositronicRuntime` executable; no host or test target depends on it.
+`GnosticCLI`. This repository contains no Runtime and no PositronicKit
+dependency (#883).
 
 `GnosticClient` is the consumer SDK above the kernel. It exposes typed Turn,
 Timeline, Workspace, and Diagnostics clients. Their public signatures use
@@ -107,10 +106,9 @@ Workspace authorization. ACP owns Runtime session behavior. ADR 0021 defines
 these roles and their fitness checks.
 
 `Tests/GnosticCoreTests/PositronicKitFirewallTests.swift` enforces the
-dependency rule. It parses `Package.swift` and Swift sources, permits PK only
-in the standalone Runtime executable, checks host dependency closure, and
-detects seeded illegal declarations, imports, and transitive paths. The
-transitional allowance GNO-EXC-0002 was removed with #611.
+dependency rule. It fails when the package manifest, the resolved dependencies,
+or a Swift import names PositronicKit. The transitional allowance GNO-EXC-0002
+was removed with #611, and the reference Runtime with #883.
 
 Archived entries may name a closed owning issue: that is the expected terminal
 state, and the entry records the review decision rather than active ownership.
