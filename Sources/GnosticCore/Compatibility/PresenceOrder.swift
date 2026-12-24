@@ -11,7 +11,8 @@ enum PresenceEvent: Sendable {
 
 /// Puts the advertisements and withdrawals of an object back in order.
 ///
-/// Axoloty delivers the two event families through separate streams, so a
+/// Axoloty delivers the two event families and the expired leases through
+/// separate streams. An expiry counts as a withdrawal here. A
 /// withdrawal can reach Gnostic after the advertisement that followed it. A
 /// peer withdraws an object before each change, and the late
 /// withdrawal would then remove the changed object for good.

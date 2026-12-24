@@ -81,7 +81,7 @@ public actor NetworkCatalog {
     private var records: [UUID: [String: Presence]] = [:]
     /// Providers reported as lost by an expiry. The lease of their identity can
     /// run out later and must not report the same loss again.
-    private var providersLostByExpiry: Set<String> = []
+    private var providersLostByExpiry: [String: SuspendingClock.Instant] = [:]
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -228,7 +228,7 @@ public actor NetworkCatalog {
         case let .provisional(deadline): .provisional(entry, until: deadline)
         case .leased: .leased(entry)
         }
-        providersLostByExpiry.remove(entry.providerID)
+        providersLostByExpiry[entry.providerID] = nil
         let previous = records[entry.objectID]?[entry.providerID]
         records[entry.objectID, default: [:]][entry.providerID] = previous?.observing(next) ?? next
     }
@@ -400,7 +400,7 @@ public actor NetworkCatalog {
         case let .leasesExpired(providerID, objectIDs):
             expireObjects(objectIDs, of: providerID)
         case let .providerIdentityLost(providerID):
-            if providersLostByExpiry.remove(providerID) == nil { evictProvider(providerID) }
+            if providersLostByExpiry.removeValue(forKey: providerID) == nil { evictProvider(providerID) }
         case let .provisionalDeadline(now):
             expireProvisionalRecords(at: now)
         case .transportLost:
@@ -435,7 +435,11 @@ public actor NetworkCatalog {
             withdrawObjects(objectIDs, from: providerID)
         } else {
             evictProvider(providerID)
-            providersLostByExpiry.insert(providerID)
+            // Every lease of the provider has run out after one more lease time.
+            let now = SuspendingClock.now
+            let leaseTime = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
+            providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= leaseTime }
+            providersLostByExpiry[providerID] = now
         }
     }
 

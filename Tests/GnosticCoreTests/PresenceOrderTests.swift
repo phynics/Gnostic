@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
+import AxolotyWire
+import Foundation
 import Testing
 
 @testable import GnosticCore
@@ -58,5 +61,31 @@ struct PresenceOrderTests {
             _ = order.admitAdvertisement(of: id, from: "node", receivedAtMS: time)
         }
         #expect(order.trackedObjectCount == 1)
+    }
+
+    /// The two expiries share a stream here. In the network, an advertisement
+    /// takes the place of the first one and arrives before an older expiry.
+    @Test("an expired lease that is older than the last change of the object is ignored")
+    @MainActor
+    func lateExpiry() async throws {
+        let manager = try CommunicationManager(
+            identity: Identity(name: "client"),
+            communicationOptions: CommunicationOptions(namespace: "late-expiry", mqttClientOptions: MQTTClientOptions()),
+            commonOptions: nil
+        )
+        let changes = manager.observePresenceStream()
+        let source = UUID16(bytes: UUID().uuid), object = UUID16(bytes: UUID().uuid)
+        let last = UUID()
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: object, atMS: 1_000))
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: object, atMS: 999))
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: UUID16(bytes: last.uuid), atMS: 1_000))
+
+        var expired: [String] = []
+        for await change in changes {
+            guard case let .expired(event) = change else { continue }
+            expired += event.objectIds
+            if event.objectIds == [last.uuidString.lowercased()] { break }
+        }
+        #expect(expired == [UUID(uuid: object.bytes).uuidString.lowercased(), last.uuidString.lowercased()])
     }
 }

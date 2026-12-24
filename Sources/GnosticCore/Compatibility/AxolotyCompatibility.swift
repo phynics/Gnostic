@@ -1003,13 +1003,20 @@ public final class CommunicationManager {
         eventTasks.append(Task { @MainActor [weak self] in
             for await expiry in await runtime.presenceExpiries() {
                 guard let self, !Task.isCancelled else { return }
-                let event = DeadvertiseEventSnapshot(
-                    sourceId: uuid(expiry.sourceID).uuidString.lowercased(),
-                    objectIds: [uuid(expiry.objectID).uuidString.lowercased()]
-                )
-                self.emitDeadvertise(event, as: .expired(event))
+                self.emit(expiry)
             }
         })
+    }
+
+    /// Reports an expired lease, unless the peer advertised the object again
+    /// since. The two arrive through separate streams, and Axoloty takes both
+    /// times from one clock.
+    func emit(_ expiry: RuntimePresenceExpiry) {
+        let sourceID = uuid(expiry.sourceID).uuidString.lowercased()
+        let objectID = uuid(expiry.objectID).uuidString.lowercased()
+        guard presenceOrder.admitWithdrawal(of: objectID, from: sourceID, receivedAtMS: expiry.atMS) else { return }
+        let event = DeadvertiseEventSnapshot(sourceId: sourceID, objectIds: [objectID])
+        emitDeadvertise(event, as: .expired(event))
     }
 
     public func startAndWaitUntilReady() async throws { try start(); try await startTask?.value }
