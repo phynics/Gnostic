@@ -1,6 +1,7 @@
 # Context hypothesis gate
 
 Offline gate for the Positronic semantic context compiler experiment (#426, GNO-CTX-006).
+The experiment is archived (#908). [`6abae9d`](https://github.com/phynics/Gnostic/commit/6abae9db4453ca5af8f0b694afe139ec9f7e15ef) is the last commit on `main` with its code.
 Every arm runs through the deterministic fixture seam. No provider is contacted.
 
 ## Decision

@@ -6,6 +6,8 @@
 
 **Amended by [ADR 0021](0021-gnostic-v0-5-architecture-reconciliation.md) (2026-10-20).** Atlas remains a parked design reference. It is not an inner Runtime or a dependency of the v0.5 host.
 
+**Archived by owner decision (2026-12-24, [#908](https://github.com/phynics/Gnostic/issues/908)).** The Module outcome is `ARCHIVE`. Atlas was built on PositronicKit, which Gnostic no longer uses, and the harness agent it waited for does not exist. [`6abae9d`](https://github.com/phynics/Gnostic/commit/6abae9db4453ca5af8f0b694afe139ec9f7e15ef) is the last commit on `main` with `GnosticPositronicAtlas`. Narrative does not return. New work on this idea needs a new issue and an independent ACP Runtime.
+
 Accepted and delivered as the RESET-006 boundary. Delivery is tracked by
 [Epic #140](https://github.com/phynics/Gnostic/issues/140), [RESET-006 #144](https://github.com/phynics/Gnostic/issues/144),
 and [RESET-001 #145](https://github.com/phynics/Gnostic/issues/145). The 0.3

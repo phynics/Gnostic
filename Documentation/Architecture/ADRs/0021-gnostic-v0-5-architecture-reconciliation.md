@@ -23,6 +23,10 @@ alternative: move the Runtime to another model library now. That is new code to
 maintain for a part that Gnostic does not need. If Gnostic needs its own Runtime
 later, it is a new decision.
 
+**Amended by owner decision (2026-12-24, [#908](https://github.com/phynics/Gnostic/issues/908)).** Atlas and the semantic context
+compiler are archived. Both were built on PositronicKit. Ouroboros and Akasha
+remain parked design references.
+
 This decision changes no code, wire contract, manifest, or stored format by
 itself. Delivery is tracked by the #602 and #551 child issues named below.
 
@@ -149,8 +153,8 @@ fitness checks in this record govern v0.5.
 
 ### Other related records
 
-- [ADR 0004](0004-atlas-supersedes-narrative.md): Atlas remains a parked design
-  reference, not a Runtime or host dependency.
+- [ADR 0004](0004-atlas-supersedes-narrative.md): Atlas is archived (#908).
+  It is not a Runtime or host dependency.
 - [ADR 0005](0005-core-positronic-dependency-boundary.md): the sole
   PositronicKit dependency exception is the standalone reference Runtime
   executable. No test target or transitional host target is exempt.
@@ -404,7 +408,7 @@ uses the same ACP v2 stdio boundary, regardless of its language or model loop.
 Experiments that need a model loop run as independent Runtime processes.
 Research consumers that need only Timeline data use the stable Gnostic
 consumer products. No experiment, benchmark, or research package is required
-to build or run the Gnostic host for v0.5. Inner experiments remain parked
+to build or run the Gnostic host for v0.5. Ouroboros and Akasha remain parked
 until a separate issue defines their need and owner.
 
 ### v0.5 release contract

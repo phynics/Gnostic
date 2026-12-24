@@ -326,8 +326,8 @@ a host hook (ADR 0020).
 
 An inner module is a research experiment that needs a model loop, such as
 context projection or compaction. It is not part of the v0.5 host. A later
-implementation may run it as an independent ACP Runtime process. Atlas is a
-parked design reference (ADR 0021).
+implementation may run it as an independent ACP Runtime process. Ouroboros
+and Akasha are parked design references (ADR 0021).
 
 ## Run
 
@@ -355,7 +355,7 @@ Those designs are not required to build or run the v0.5 host (ADR 0021).
 ### Atlas
 
 Atlas is an optional continuity and context architecture that supersedes
-Narrative. It is a parked design reference. Gnostic identity and routing do not
+Narrative. It is archived (ADR 0004). Gnostic identity and routing do not
 depend on it.
 
 ### Image

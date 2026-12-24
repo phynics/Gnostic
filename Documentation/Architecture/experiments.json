@@ -5,7 +5,7 @@
       "id": "GNO-MOD-ATLAS",
       "name": "Atlas continuity and context",
       "targets": [],
-      "status": "parked",
+      "status": "archived",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/619",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/619", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
@@ -28,9 +28,7 @@
       "gateIssues": [
         "https://github.com/phynics/Gnostic/issues/624",
         "https://github.com/phynics/Gnostic/issues/615",
-        "https://github.com/phynics/Gnostic/issues/354",
-        "https://github.com/phynics/Gnostic/issues/355",
-        "https://github.com/phynics/Gnostic/issues/180"
+        "https://github.com/phynics/Gnostic/issues/354"
       ],
       "runnable": false,
       "reviewBy": "2027-01-02"
@@ -69,7 +67,7 @@
       "id": "GNO-MOD-CONTEXT",
       "name": "Positronic semantic context compiler",
       "targets": [],
-      "status": "parked",
+      "status": "archived",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/618",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/618", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,

@@ -57,6 +57,6 @@ product choice from lower startup or RSS. The artifact's recorded outcome is
 is superseded for the executor direction by
 [ADR 0012](../Architecture/ADRs/0012-rlm-runtime-selection.md): Guile and Chibi
 are both offered behind one shared seam, the default executor is chosen from
-measured impact in issue #354, and issue #180 waits on that decision. This
-benchmark stays valid as historical baseline evidence, but it is not promotion
-evidence.
+measured impact in issue #354. Issue #180, which waited on that decision, is
+retired. This benchmark stays valid as historical baseline evidence, but it is
+not promotion evidence.
