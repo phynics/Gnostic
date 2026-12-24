@@ -10,7 +10,7 @@ enum PresenceEvent: Sendable {
 ///
 /// Axoloty delivers the two event families through separate streams, so a
 /// withdrawal can reach Gnostic after the advertisement that followed it. A
-/// peer on Zenoh withdraws an object before each change, and the late
+/// peer withdraws an object before each change, and the late
 /// withdrawal would then remove the changed object for good.
 struct PresenceOrder {
     private struct Key: Hashable {
@@ -52,7 +52,7 @@ struct PresenceOrder {
     ///
     /// A withdrawal and an advertisement can have the same receipt time. The
     /// advertisement is the later one, because peers withdraw an object before
-    /// each change of it.
+    /// each change of it, and wait a moment before they remove one for good.
     mutating func admitWithdrawal(of objectID: String, from sourceID: String?, receivedAtMS: UInt32) -> Bool {
         admit(Change(receivedAtMS: receivedAtMS, isAdvertisement: false), objectID, sourceID)
     }

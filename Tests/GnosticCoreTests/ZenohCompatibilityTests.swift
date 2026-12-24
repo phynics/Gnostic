@@ -239,14 +239,26 @@ struct ZenohCompatibilityTests {
         await owner.publishDeadvertiseAndWait(other)
         let rival = GnosticTimelineObject(id: .makeVersion4(), title: "rival", createdAt: .now, updatedAt: .now)
         let created = GnosticTimelineObject(id: .makeVersion4(), title: "created", createdAt: .now, updatedAt: .now)
+        let late = GnosticTimelineObject(id: .makeVersion4(), title: "late", createdAt: .now, updatedAt: .now)
+        let (createEnded, endCreate) = AsyncStream<Void>.makeStream()
+        var straggler: Task<Void, Never>?
         try await owner.withProjectionSlot {
             await Task.detached { await owner.readvertiseDiscoverableObjectAndWait(rival) }.value
             await owner.readvertiseDiscoverableObjectAndWait(created)
+            // This task outlives the create, so the slot is no longer its own.
+            straggler = Task {
+                for await _ in createEnded {}
+                await owner.readvertiseDiscoverableObjectAndWait(late)
+            }
         }
+        endCreate.finish()
+        await straggler?.value
         let arrival = ContinuousClock.now + .seconds(5)
         while seen["created"] == nil, ContinuousClock.now < arrival { try await Task.sleep(for: .milliseconds(20)) }
         #expect(seen["created"] == 1)
         #expect(seen["rival"] == nil)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(seen["late"] == nil)
         reading.cancel()
         await client.stopAndWait()
         await owner.stopAndWait()

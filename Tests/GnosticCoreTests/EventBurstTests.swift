@@ -85,12 +85,16 @@ struct EventBurstTests {
         if zenoh { owner.leavesEventsInRuntimeForTesting = false }
 
         var seen: [CommunicationState] = []
+        var lostAt = ContinuousClock.now
         for await state in states {
             seen.append(state)
+            if state == .offline { lostAt = .now }
             owner.leavesEventsInRuntimeForTesting = false
             if state == .online { break }
         }
         #expect(seen == [.offline, .online])
+        // A lost router gets 10 seconds to come back. This loss needs no wait.
+        #expect(ContinuousClock.now - lostAt < .seconds(5))
         // The handler, the advertised object and the observer all carry over.
         let response = try await client.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(10))
         #expect(response.result == #"{"answer":"alive"}"#)
@@ -126,6 +130,67 @@ struct EventBurstTests {
         reading.cancel()
         await owner.stopAndWait()
         await peer.stopAndWait()
+    }
+
+    @Test("the last change of every object reaches a peer when many objects change at once", .enabled(if: brokerIsConfigured))
+    func manyChangedObjectsReachPeers() async throws {
+        let namespace = "gnostic-many-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        let ids = (0..<24).map { _ in UUID.makeVersion4() }
+        func announce(_ title: String) {
+            for id in ids { owner.publishAdvertise(GnosticTimelineObject(id: id, title: title, createdAt: .now, updatedAt: .now)) }
+        }
+        // Together, these changes need more places than the send queue has.
+        for round in 0..<20 {
+            announce("\(round)")
+            try await Task.sleep(for: .milliseconds(round.isMultiple(of: 2) ? 0 : 5))
+        }
+        announce("last")
+        func titles() async -> [String?] {
+            let entries = await catalog.networkObjects(includeIncompatible: true)
+            return ids.map { id in entries.first { $0.objectID == id }?.name }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await titles() != ids.map({ _ in "last" }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(await titles() == ids.map { _ in "last" })
+        await subscription.stopAndWait()
+        await peer.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    /// On Zenoh, the end of its lease also removes an object.
+    @Test("an object that goes right after it was advertised does not stay visible", .enabled(if: brokerIsConfigured && zenohPort == nil))
+    func objectRemovedAtOnceIsGone() async throws {
+        let namespace = "gnostic-brief-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        for index in 0..<40 {
+            let brief = GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
+            await owner.readvertiseDiscoverableObjectAndWait(brief)
+            await owner.publishDeadvertiseAndWait(brief)
+        }
+        let last = GnosticTimelineObject(id: .makeVersion4(), title: "last", createdAt: .now, updatedAt: .now)
+        await owner.readvertiseDiscoverableObjectAndWait(last)
+        func names() async -> [String?] { await catalog.networkObjects(includeIncompatible: true).map(\.name) }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await names() != ["last"], ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(await names() == ["last"])
+        await subscription.stopAndWait()
+        await peer.stopAndWait()
+        await owner.stopAndWait()
     }
 
     @Test("channel events arrive in the order they were published", .enabled(if: brokerIsConfigured))
