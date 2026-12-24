@@ -1167,7 +1167,7 @@ struct ACPAscendantBackendTests {
 
         try await workspaceCapability.detachWorkspace(workspaceID, from: timelineID)
         _ = try await backend.runTurn(
-            .init(timelineID: timelineID, message: "[fixture:workspace-tool-empty]"),
+            .init(timelineID: timelineID, message: "[fixture:workspace-tool][fixture:workspace-tool-empty]"),
             updates: RecordingUpdateSink()
         )
         #expect(workspaceService.invocations.count == 1)

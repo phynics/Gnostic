@@ -77,8 +77,12 @@ struct EventBurstTests {
         let advertisements = try await client.observeAdvertiseStream(withObjectType: object.objectType)
         let states = await owner.observeCommunicationStateStream()
 
-        // Nothing takes these events out of the runtime, so it ends.
-        _ = try await Self.sendEvents(100, namespace: namespace)
+        // Nothing takes these events out of the runtime. Over MQTT it ends. Over
+        // Zenoh 1,024 more wait in the receive queue. Axoloty finds the full queue
+        // when the reading starts, and gives up the session.
+        let zenoh = Self.zenohPort != nil
+        _ = try await Self.sendEvents(zenoh ? 1_300 : 100, namespace: namespace)
+        if zenoh { owner.leavesEventsInRuntimeForTesting = false }
 
         var seen: [CommunicationState] = []
         for await state in states {
@@ -94,9 +98,34 @@ struct EventBurstTests {
         while let next = await advertised.next(), next.object.objectId != objectID {}
         client.publishChannel(try .with(object: object, channelId: channel))
         var received = events.makeAsyncIterator()
-        #expect(await received.next()?.object?.objectId == objectID)
+        while let next = await received.next(), next.object?.objectId != objectID {}
         await client.stopAndWait()
         await owner.stopAndWait()
+    }
+
+    @Test("a peer gets each change of an object that it knows", .enabled(if: brokerIsConfigured))
+    func changedObjectReachesPeers() async throws {
+        let namespace = "gnostic-changed-\(UUID().uuidString.lowercased())"
+        let owner = try Self.manager("owner", namespace: namespace)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await owner.startAndWaitUntilReady()
+        try await peer.startAndWaitUntilReady()
+        let events = try await peer.observeAdvertiseStream(withObjectType: "gnostic.test")
+        var names: [String] = []
+        let reading = Task { @MainActor in for await event in events { names.append(event.object.name) } }
+        let id = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "").objectId
+        for name in ["first", "second", "second", "third"] {
+            await owner.readvertiseDiscoverableObjectAndWait(
+                CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: id, name: name)
+            )
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while names.last != "third", ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        // The peer gets nothing for an advertisement that changes nothing.
+        #expect(names == ["first", "second", "third"])
+        reading.cancel()
+        await owner.stopAndWait()
+        await peer.stopAndWait()
     }
 
     @Test("channel events arrive in the order they were published", .enabled(if: brokerIsConfigured))

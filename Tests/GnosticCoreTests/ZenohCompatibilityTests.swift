@@ -144,11 +144,7 @@ struct ZenohCompatibilityTests {
         }
         var seen: Set<String> = []
         let reading = Task { @MainActor in for await event in advertised { seen.insert(event.object.name) } }
-        // One at a time, because Axoloty 1.3.0 loses events in a burst.
-        for timeline in timelines {
-            await owner.readvertiseDiscoverableObjectAndWait(timeline)
-            try await Task.sleep(for: .milliseconds(30))
-        }
+        for timeline in timelines { await owner.readvertiseDiscoverableObjectAndWait(timeline) }
         #expect(!seen.contains("\(limit)"))
         await #expect(throws: NodeRuntimeError.self) { try await owner.withProjectionSlot {} }
 
@@ -354,7 +350,10 @@ struct ZenohCompatibilityTests {
         let catalog: [String]
     }
 
-    @Test func clientsResumeCallsAfterRouterRestart() async throws {
+    /// The transport recovers from a short outage by itself. After 10 seconds
+    /// each participant starts a new runtime.
+    @Test(arguments: [Duration.zero, .seconds(12)])
+    func clientsResumeCallsAfterRouterRestart(outage: Duration) async throws {
         let environment = ProcessInfo.processInfo.environment
         let executable = try #require(environment["GNOSTIC_TEST_ZENOHD"])
         let portString = try #require(environment["GNOSTIC_TEST_ZENOH_RESTART_PORT"])
@@ -417,10 +416,7 @@ struct ZenohCompatibilityTests {
             let fillers = (1..<CommunicationManager.zenohProjectionCapacity).map {
                 GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
             }
-            for filler in fillers {
-                await owner.readvertiseDiscoverableObjectAndWait(filler)
-                try await Task.sleep(for: .milliseconds(30))
-            }
+            for filler in fillers { await owner.readvertiseDiscoverableObjectAndWait(filler) }
             let waitingID = UUID.makeVersion4()
             await owner.readvertiseDiscoverableObjectAndWait(
                 GnosticTimelineObject(id: waitingID, title: "waiting", createdAt: .now, updatedAt: .now)
@@ -438,9 +434,10 @@ struct ZenohCompatibilityTests {
             #expect(await catalogClient.networkObjects(includeIncompatible: true).isEmpty)
             // The Timeline gets a slot that becomes free without a connection.
             owner.publishDeadvertise(fillers[0])
+            try await Task.sleep(for: outage)
             router = try await startRouter()
-            try #require(await first(in: clientStates, timeout: .seconds(15)) { $0 == .online } == .online)
-            try #require(await first(in: ownerStates, timeout: .seconds(15)) { $0 == .online } == .online)
+            try #require(await first(in: clientStates, timeout: .seconds(25)) { $0 == .online } == .online)
+            try #require(await first(in: ownerStates, timeout: .seconds(25)) { $0 == .online } == .online)
             let response = try await client.call(operation: operation, timeout: .seconds(5))
             #expect(response.result == #"{"answer":"ready"}"#)
             try #require(await first(in: catalogChanges, timeout: .seconds(18), matching: isTimeline) != nil)

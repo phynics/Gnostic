@@ -43,15 +43,15 @@ The default manifest lives at `~/.gnostic/config.json`. Use `--config PATH` or
 `GNOSTIC_MQTT_HOST`, `GNOSTIC_MQTT_PORT`, and `GNOSTIC_MQTT_NAMESPACE` override
 the broker values when a command reads the manifest.
 
-Nodes and clients find each other through an MQTT broker. Start one on the
-address that the manifest names (`127.0.0.1:1883` by default):
+Nodes and clients find each other through a Zenoh router. Start one on the
+address that the manifest names (`127.0.0.1:7447` by default):
 
 ```sh
-mosquitto -p 1883
+zenohd --no-multicast-scouting -l tcp/127.0.0.1:7447
 ```
 
-To use a Zenoh router, run `gnostic config broker set --transport zenoh`. Zenoh
-has no credentials in Gnostic, so keep the router on a trusted network. See
+Zenoh has no credentials in Gnostic, so keep the router on a trusted network. To
+use an MQTT broker, run `gnostic config broker set --transport mqtt`. See
 [transport selection](Documentation/Compatibility/0.5.0.md#transport-selection)
 for the settings and limits.
 
@@ -229,9 +229,9 @@ import GnosticProtocol
 let session = try GnosticConsumerSession(
     broker: GnosticBrokerSettings(
         host: "127.0.0.1",
-        port: 1883,
+        port: 7447,
         namespace: "gnostic",
-        transport: .mqtt,
+        transport: .zenoh,
         username: nil,
         password: nil
     ),

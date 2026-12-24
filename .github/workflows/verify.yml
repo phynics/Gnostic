@@ -79,9 +79,6 @@ jobs:
             ~/.cache/gnostic/swiftpm
           key: swift-6.4.0-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
 
-      - name: make zenoh-smoke
-        run: make zenoh-smoke
-
       - name: Disk space at job end
         if: always()
         run: *disk-space
@@ -140,6 +137,9 @@ jobs:
 
       - name: make acp-smoke
         run: make acp-smoke
+
+      - name: make zenoh-smoke
+        run: make zenoh-smoke
 
       - name: Disk space at job end
         if: always()

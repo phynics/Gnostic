@@ -964,9 +964,11 @@ struct TwoNodeMQTTIntegrationTests {
             // The wait follows discovery's eviction of the owner, not the 300 s
             // prompt timeout. The cap here only keeps a regression from
             // holding the suite. It is timed apart from the cleanup below.
+            // Zenoh has no last will, so the lease of the owner must run out first.
+            let limit: Duration = TestBroker.transport == .zenoh ? .seconds(55) : .seconds(10)
             let wire = acp.wire
             let answer = Task { @MainActor in
-                let response = await wire.response(id: promptID, timeout: .seconds(30))
+                let response = await wire.response(id: promptID, timeout: limit + .seconds(20))
                 return (response, clock.now - started)
             }
             try #require(await waitForProcessExit(owner.process, timeout: .seconds(5)), "Owner did not exit")
@@ -975,7 +977,7 @@ struct TwoNodeMQTTIntegrationTests {
             }
             let (failure, elapsed) = await answer.value
             #expect(failure?.error != nil, "The prompt did not fail after its owner was killed (waited \(elapsed)).")
-            #expect(elapsed < .seconds(10), "The prompt waited \(elapsed) for a dead owner.")
+            #expect(elapsed < limit, "The prompt waited \(elapsed) for a dead owner.")
             #expect(
                 ACPClientProcess.gnosticCode(of: failure) == "providerOffline",
                 Comment(rawValue: "Unexpected failure: \(String(describing: failure?.error))")
@@ -1616,18 +1618,14 @@ struct TwoNodeMQTTIntegrationTests {
             try #require(afterStatus == .unavailable)
             trace.record("workspace.owner-registry-status.unavailable.asserted")
 
-            let rejectedByEffectiveStatus = try await runTurnApprovingWorkspacePermission(
-                client: client,
+            // Node A learned of the revocation, so its Runtime gets no Workspace tools.
+            trace.record("gateway.revoked-status.run.request")
+            _ = try await client.run(
+                message: "[fixture:workspace-tool][fixture:workspace-tool-empty]",
                 timelineID: timelineID,
                 clientTurnID: "peer-workspace-revoked-status",
-                providerID: providerID,
-                message: "[fixture:workspace-tool-rejected]",
-                trace: trace,
-                stagePrefix: "gateway.revoked-status"
+                providerID: providerID
             )
-            let effectiveStatusRejected = rejectedByEffectiveStatus.text.contains("workspace call rejected (-32003)")
-            trace.record("gateway.revoked-status.result-checked", ["rejected": String(effectiveStatusRejected)])
-            try #require(effectiveStatusRejected)
             let afterStatusInvocationCount = try workspaceNode.invocationCount()
             trace.record("gateway.revoked-status.asserted", [
                 "providerInvocationCount": String(afterStatusInvocationCount),

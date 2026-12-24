@@ -510,7 +510,7 @@ public final class CommunicationManager {
     private var advertiseContinuations: [UUID: (objectType: String?, continuation: AsyncStream<AdvertiseEventSnapshot>.Continuation)] = [:]
     private var deadvertiseContinuations: [UUID: AsyncStream<DeadvertiseEventSnapshot>.Continuation] = [:]
     private var presenceContinuations: [UUID: AsyncStream<PresenceEvent>.Continuation] = [:]
-    private lazy var presenceOrder = PresenceOrder(withdrawsBeforeChange: usesZenoh)
+    private var presenceOrder = PresenceOrder()
     private var responseContinuations: [UUID: (correlationID: String, continuation: AsyncStream<ResponseEventSnapshot>.Continuation)] = [:]
     private var channelContinuations: [UUID: (channelID: String, continuation: AsyncStream<ChannelEventSnapshot>.Continuation)] = [:]
     private var rawEventContinuations: [UUID: AsyncStream<GnosticRawWireEvent>.Continuation] = [:]
@@ -518,6 +518,7 @@ public final class CommunicationManager {
     private var eventTasks: [Task<Void, Never>] = []
     private static let reconnectInitialDelay: Duration = .milliseconds(250)
     private static let reconnectMaximumDelay: Duration = .seconds(10)
+    private static let transportRecoveryLimit: Duration = .seconds(10)
     private var supervisionTask: Task<Void, Never>?
     /// True from the moment the supervisor commits to a recovery until it has
     /// returned. Shutdown waits for the cancelled attempt to finish cleanup.
@@ -754,8 +755,7 @@ public final class CommunicationManager {
                 self.supervisionTask = Task { @MainActor [weak self] in
                     var diagnostics = diagnostics
                     while true {
-                        await self?.supervise(diagnostics)
-                        guard await self?.runtimeHasEnded() == true,
+                        guard await self?.supervise(diagnostics) == true,
                               let next = await self?.replaceEndedRuntime() else { return }
                         diagnostics = next
                     }
@@ -767,25 +767,33 @@ public final class CommunicationManager {
         }
     }
 
-    /// Follows one runtime's connection. Returns when the runtime has ended
-    /// for good or shutdown began.
-    private func supervise(_ diagnostics: AsyncStream<RuntimeDiagnostic>) async {
+    /// Follows one runtime's connection until that runtime cannot go on or
+    /// shutdown began.
+    ///
+    /// - Returns: Whether a new runtime must take its place.
+    private func supervise(_ diagnostics: AsyncStream<RuntimeDiagnostic>) async -> Bool {
         for await diagnostic in diagnostics {
-            guard isStarted, !Task.isCancelled else { return }
-            if await runtimeHasEnded() { return }
+            guard isStarted, !Task.isCancelled else { return false }
+            if await runtimeHasEnded() { return true }
             if transport.capabilities.contains(.recoveryNotifications) {
                 // Axoloty drops diagnostics that find their stream full, so the
                 // state counts too, and not only a report of the change.
-                let state = await runtime.state()
+                var state = await runtime.state()
                 if isRuntimeReady, diagnostic.kind == .transportFailed || state == .reconnecting {
                     isRuntimeReady = false
                     emitState(.offline)
                     ServeLogging.warn("broker connection lost", component: "transport")
                 }
+                if !isRuntimeReady, state == .reconnecting {
+                    let recovers = await transportRecovers(after: diagnostic)
+                    guard isStarted, !Task.isCancelled else { return false }
+                    guard recovers else { return true }
+                    state = await runtime.state()
+                }
                 if !isRuntimeReady, state == .running {
                     isRuntimeReady = true
                     await flushPendingAdvertisements()
-                    guard isStarted, !Task.isCancelled else { return }
+                    guard isStarted, !Task.isCancelled else { return false }
                     emitState(.online)
                     ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker connection regained")
                 }
@@ -793,9 +801,24 @@ public final class CommunicationManager {
                 let state = await runtime.state()
                 guard diagnostic.kind == .transportFailed || state == .reconnecting else { continue }
                 await recoverConnection()
-                if await runtimeHasEnded() { return }
+                if await runtimeHasEnded() { return true }
             }
         }
+        return await runtimeHasEnded()
+    }
+
+    /// Waits for a transport that restores a lost connection by itself.
+    ///
+    /// A Zenoh session finds a router that came back. It stays lost after its
+    /// receive queue was full, or when its receive loop ended.
+    private func transportRecovers(after diagnostic: RuntimeDiagnostic) async -> Bool {
+        if case let .transportFailure(failure)? = diagnostic.observation, failure.code == .capacityExceeded { return false }
+        let deadline = ContinuousClock.now + Self.transportRecoveryLimit
+        while await runtime.state() == .reconnecting {
+            guard ContinuousClock.now < deadline else { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+        }
+        return await !runtimeHasEnded()
     }
 
     /// Whether the runtime stopped by itself. Axoloty ends a runtime whose
@@ -807,7 +830,7 @@ public final class CommunicationManager {
         }
     }
 
-    /// Starts a new runtime in place of one that ended by itself, and retries
+    /// Starts a new runtime in place of one that cannot go on, and retries
     /// until one runs. Turns, handlers and advertised objects live outside the
     /// runtime, so they continue.
     ///
@@ -816,9 +839,11 @@ public final class CommunicationManager {
         guard isStarted, !Task.isCancelled else { return nil }
         recoveryActive = true
         defer { recoveryActive = false }
-        isRuntimeReady = false
-        emitState(.offline)
-        ServeLogging.warn("the Axoloty runtime ended (for example, too many messages arrived at once); starting a new one", component: "transport")
+        if isRuntimeReady {
+            isRuntimeReady = false
+            emitState(.offline)
+        }
+        ServeLogging.warn("the Axoloty runtime cannot go on (for example, too many messages arrived at once); starting a new one", component: "transport")
         var delay = Self.reconnectInitialDelay
         while true {
             let ended = link
@@ -862,8 +887,9 @@ public final class CommunicationManager {
         relayTasks.removeAll()
         eventTasks.removeAll()
         relayedEvents.removeAll()
+        heldRelaysForTesting.removeAll()
         // The next runtime can count its receipt times from another start.
-        presenceOrder = PresenceOrder(withdrawsBeforeChange: usesZenoh)
+        presenceOrder = PresenceOrder()
     }
 
     private func recoverConnection() async {
@@ -917,16 +943,26 @@ public final class CommunicationManager {
         for stream in link.eventStreams {
             let relay = AsyncStream<RuntimeEventValue>.makeStream(bufferingPolicy: .bufferingNewest(64))
             relayedEvents.append(relay.stream)
-            if leavesEventsInRuntimeForTesting { continue }
-            relayTasks.append(Task.detached {
-                for await value in stream { relay.continuation.yield(value) }
-                relay.continuation.finish()
-            })
+            let start = { [self] in
+                relayTasks.append(Task.detached {
+                    for await value in stream { relay.continuation.yield(value) }
+                    relay.continuation.finish()
+                })
+            }
+            if leavesEventsInRuntimeForTesting { heldRelaysForTesting.append(start) } else { start() }
         }
     }
 
-    /// A test sets this before `start()`, so that a burst of events ends the runtime.
-    var leavesEventsInRuntimeForTesting = false
+    /// A test sets this before `start()`, so that a burst of events ends the
+    /// runtime. The reading starts when the test clears it.
+    var leavesEventsInRuntimeForTesting = false {
+        didSet {
+            guard !leavesEventsInRuntimeForTesting else { return }
+            heldRelaysForTesting.forEach { $0() }
+            heldRelaysForTesting.removeAll()
+        }
+    }
+    private var heldRelaysForTesting: [() -> Void] = []
 
     private func startEventPumps() {
         guard eventTasks.isEmpty else { return }
@@ -1230,7 +1266,7 @@ public final class CommunicationManager {
         } else {
             Task { [isRuntimeReady] in
                 await dispatch.storeAdvertisedObject(id: object.objectId.string, payload: payload)
-                if isRuntimeReady { _ = await runtime.publish(.advertise(payload)) }
+                if isRuntimeReady { await announce(id: object.objectId.string) }
             }
         }
     }
@@ -1242,9 +1278,34 @@ public final class CommunicationManager {
             await waitForPresence(schedulePresence(for: [object.objectId.string]))
         } else {
             await dispatch.storeAdvertisedObject(id: object.objectId.string, payload: payload)
-            if isRuntimeReady { _ = await runtime.publish(.advertise(payload)) }
+            if isRuntimeReady { await announce(id: object.objectId.string) }
         }
     }
+
+    /// Publishes the newest projection of an object on MQTT.
+    ///
+    /// Axoloty refuses a second Advertise of an object that was not withdrawn.
+    private func announce(id: String) async {
+        guard let payload = currentAdvertisements[id], announcedPayloads[id] != payload else { return }
+        announcedPayloads[id] = payload
+        var receipt = await runtime.publish(.advertise(payload))
+        if receipt == .rejected(.protocol(.duplicate)), currentAdvertisements[id] != nil,
+           let withdrawal = try? codec.encode(["objectIds": [id]], family: .deadvertise) {
+            _ = await runtime.publish(.deadvertise(withdrawal))
+            // A newer change can arrive, or the object can go, in the meantime.
+            guard let newest = currentAdvertisements[id] else { return }
+            announcedPayloads[id] = newest
+            receipt = await runtime.publish(.advertise(newest))
+        }
+        if receipt != .accepted {
+            announcedPayloads[id] = nil
+            ServeLogging.warn("the change of object \(id) was not announced: \(receipt)", component: "transport")
+        }
+    }
+
+    /// What peers on MQTT know of each object.
+    private var announcedPayloads: [String: [UInt8]] = [:]
+
     private func stageAdvertisement(_ object: CoatyObject) -> [UInt8]? {
         let id = object.objectId.string
         let isTimeline = object.objectType == GnosticObjectType.timeline
@@ -1333,6 +1394,7 @@ public final class CommunicationManager {
         timelineProjectionIDs.remove(object.objectId.string)
         waitingTimelines[object.objectId.string] = nil
         currentAdvertisements[object.objectId.string] = nil
+        announcedPayloads[object.objectId.string] = nil
         Task { await dispatch.removeAdvertisedObject(id: object.objectId.string) }
         if codec.profile == .axoloty1CBOR {
             _ = schedulePresence(for: advertiseWaitingTimelines().union([object.objectId.string]))
@@ -1346,6 +1408,7 @@ public final class CommunicationManager {
         timelineProjectionIDs.remove(object.objectId.string)
         waitingTimelines[object.objectId.string] = nil
         currentAdvertisements[object.objectId.string] = nil
+        announcedPayloads[object.objectId.string] = nil
         await dispatch.removeAdvertisedObject(id: object.objectId.string)
         if codec.profile == .axoloty1CBOR {
             await waitForPresence(schedulePresence(for: advertiseWaitingTimelines().union([object.objectId.string])))
@@ -1418,7 +1481,9 @@ public final class CommunicationManager {
             // A withdrawal or replacement may have occurred while another
             // publication was suspended on the runtime actor.
             guard currentAdvertisements[id] == payload else { continue }
-            _ = await runtime.publish(.advertise(payload))
+            // Peers can have dropped it during the outage.
+            announcedPayloads[id] = nil
+            await announce(id: id)
         }
     }
 
