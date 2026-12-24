@@ -141,7 +141,8 @@ up() {
     fi
 
     "$runtime" run -d --init --name "$serve" --network host \
-        -v "$build_root:/workspace/.build:ro" -v "$stack_dir:/stack" "$image" \
+        -v "$build_root:/workspace/.build:ro" -v "$stack_dir:/stack" \
+        -e GNOSTIC_STATE_HOME=/stack/state "$image" \
         stdbuf -oL "$binary" serve --config /stack/config.json \
         --transport mqtt --host 127.0.0.1 --port "$port" --namespace "$namespace" >/dev/null
     wait_for "gnostic serve" 60 "$serve" serve_ready
