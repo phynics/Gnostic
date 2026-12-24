@@ -5,58 +5,9 @@ import Foundation
 import GnosticCore
 import GnosticProtocol
 
-/// The Gnostic-owned result of a remote Workspace tool invocation.
-///
-/// The wire shape mirrors the PositronicKit `ToolResult` payload carried by
-/// `me.atkn.gnostic.workspace.invoke`, including its `isSuccess` key.
-public struct GnosticWorkspaceToolResult: Codable, Sendable, Equatable {
-    /// The protocol major carried by the result.
-    public let protocolMajor: Int
-
-    /// Whether the tool executed successfully.
-    public let isSuccess: Bool
-
-    /// The successful tool output, or an empty string on failure.
-    public let output: String
-
-    /// The failure message, or `nil` on success.
-    public let error: String?
-
-    /// Creates an invocation result.
-    ///
-    /// - Parameters:
-    ///   - isSuccess: Whether the tool executed successfully.
-    ///   - output: The successful tool output.
-    ///   - error: The failure message, or `nil` on success.
-    ///   - protocolMajor: The protocol major carried by the result.
-    public init(
-        isSuccess: Bool,
-        output: String,
-        error: String? = nil,
-        protocolMajor: Int = GnosticProtocol.currentMajor
-    ) {
-        self.protocolMajor = protocolMajor
-        self.isSuccess = isSuccess
-        self.output = output
-        self.error = error
-    }
-
-    private enum CodingKeys: String, CodingKey { case protocolMajor, isSuccess, output, error }
-
-    /// Decodes an invocation result.
-    ///
-    /// - Parameter decoder: The source decoder.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
-        isSuccess = try container.decode(Bool.self, forKey: .isSuccess)
-        output = try container.decodeIfPresent(String.self, forKey: .output) ?? ""
-        error = try container.decodeIfPresent(String.self, forKey: .error)
-    }
-}
-
 /// A public client that attaches discovered Workspaces to Timelines, detaches
-/// them, invokes their tools, and reports effective status.
+/// them, and reports effective status. Only a Runtime can call the tools of a
+/// Workspace, through the gateway of its Node.
 ///
 /// The client shares the Axoloty transport owned by the
 /// ``GnosticConsumerSession`` that created it. It opens no second connection,
@@ -72,13 +23,6 @@ public struct GnosticWorkspaceToolResult: Codable, Sendable, Equatable {
 /// available. The attach and detach calls run on the provider that advertised
 /// the addressed Timeline, which is the Node that owns attachment intent.
 ///
-/// ## Invocation
-///
-/// ``invoke(timelineID:workspaceID:toolID:arguments:providerID:)`` resolves the Workspace's
-/// advertising provider and calls Gnostic's generic
-/// `me.atkn.gnostic.workspace.invoke` operation. It never falls back to a local
-/// filesystem path.
-///
 /// ## Lifetime
 ///
 /// The client is valid only while its session is running. After
@@ -91,7 +35,6 @@ public final class GnosticWorkspaceClient {
     private let lookup: GnosticCatalogLookup
     private let resolver: CatalogTargetResolver
     private let channel: GnosticCallChannel<GnosticWorkspaceClientError>
-    private let timeout: Duration
     /// The bound of an attach or a detach, for which the Node may first start a
     /// stopped Runtime again.
     private let runtimeStartTimeout: Duration
@@ -107,7 +50,6 @@ public final class GnosticWorkspaceClient {
         lookup = GnosticCatalogLookup(manager: manager, catalog: catalog, subscription: subscription, timeout: timeout)
         resolver = CatalogTargetResolver(lookup: lookup)
         channel = GnosticCallChannel(manager: manager)
-        self.timeout = timeout
         self.runtimeStartTimeout = max(timeout, runtimeStartTimeout)
     }
 
@@ -146,7 +88,7 @@ public final class GnosticWorkspaceClient {
         providerID: String? = nil
     ) async throws {
         guard approved else { throw GnosticWorkspaceClientError.approvalRequired }
-        _ = try await resolvedWorkspaceProvider(nil, for: workspaceID)
+        try await requireAvailable(workspaceID)
         let target = try await resolvedTimelineProvider(
             providerID,
             for: timelineID
@@ -204,69 +146,16 @@ public final class GnosticWorkspaceClient {
         }
     }
 
-    /// Invokes one advertised custom tool on a discovered Workspace.
-    ///
-    /// - Parameters:
-    ///   - timelineID: The active Timeline whose attachment authorizes the call.
-    ///   - workspaceID: The discovered Workspace identifier.
-    ///   - toolID: The advertised custom tool identifier.
-    ///   - arguments: The tool arguments as Gnostic-owned JSON values.
-    ///   - permissionApproved: Whether the caller approved a permission-required tool.
-    ///   - providerID: The expected Workspace provider, or `nil` to resolve it
-    ///     from the session catalog.
-    /// - Returns: The Gnostic-owned invocation result.
-    /// - Throws: ``GnosticWorkspaceClientError`` when the Workspace cannot be
-    ///   resolved, the Timeline does not currently attach the Workspace, the
-    ///   addressed provider does not own it, the provider does not advertise a
-    ///   compatible Workspace object, or invocation fails.
-    public func invoke(
-        timelineID: UUID,
-        workspaceID: UUID,
-        toolID: String,
-        arguments: [String: GnosticJSONValue] = [:],
-        permissionApproved: Bool = false,
-        providerID: String? = nil
-    ) async throws -> GnosticWorkspaceToolResult {
-        let target = try await resolvedWorkspaceProvider(providerID, for: workspaceID)
-        guard let advertisement = await catalog.object(id: workspaceID, providerID: target),
-              advertisement.objectType == GnosticObjectType.workspace,
-              advertisement.isProtocolCompatible,
-              advertisement.workspace?.id == workspaceID else {
-            throw GnosticWorkspaceClientError.workspaceUnsupported(workspaceID)
-        }
-        return try await channel.call(
-            GnosticWorkspaceProtocol.invocationOperation,
-            request: WorkspaceInvocation(
-                timelineID: timelineID,
-                permissionApproved: permissionApproved,
-                workspaceID: workspaceID,
-                providerID: target,
-                toolID: toolID,
-                arguments: arguments
-            ),
-            context: "workspace.invoke request",
-            providerID: target,
-            timeout: timeout,
-            returning: GnosticWorkspaceToolResult.self
-        )
-    }
-
-    private func resolvedWorkspaceProvider(
-        _ explicitProviderID: String?,
-        for workspaceID: UUID
-    ) async throws -> String {
+    /// Fails unless exactly one provider advertises the Workspace as available.
+    private func requireAvailable(_ workspaceID: UUID) async throws {
         var status = await catalog.workspaceAttachmentStatus(id: workspaceID)
         if case .unavailable = status {
             await lookup.refresh()
             status = await catalog.workspaceAttachmentStatus(id: workspaceID)
         }
         switch status {
-        case let .available(providerID, _):
-            if let explicitProviderID,
-               explicitProviderID.caseInsensitiveCompare(providerID) != .orderedSame {
-                throw GnosticWorkspaceClientError.providerMismatch
-            }
-            return providerID
+        case .available:
+            return
         case .unavailable:
             throw GnosticWorkspaceClientError.workspaceUnavailable(workspaceID)
         case .ambiguous:
