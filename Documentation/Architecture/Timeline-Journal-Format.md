@@ -15,6 +15,12 @@ ADR 0021 §5 defines the journal's role and recovery guarantees.
 The Node ID and Timeline ID use lowercase UUID strings. The journal directory
 uses mode `0700`. Each journal file uses mode `0600`.
 
+Only one Node can use a state home. `gnostic serve` holds a lock on
+`<state-home>/.gnostic-node.lock` while it runs. A second Node stops at start
+with a message that names the folder, and the process ID and host name of the
+first Node. The operating system releases the lock when the Node ends, also
+after a crash. The file stays, and nobody has to delete it.
+
 ## Record framing
 
 Each record is one UTF-8 JSON value followed by a newline. The frame is:
@@ -181,6 +187,32 @@ journal remains byte-for-byte unchanged.
 `replay(after:)` accepts a cursor only when its sequence and replay epoch match
 one committed record. It rejects a cursor from a different epoch. Sequence
 numbers do not restart when a new epoch begins.
+
+## Memory
+
+The records stay in the file. A Node keeps an index of each journal in memory,
+and it reads a record again when a history page, a repeated Turn, a repeated
+permission decision, or `replay(after:)` needs it. When a journal opens, the Node
+reads the file in chunks and validates each record. It keeps the largest record
+in memory at most, and not the file.
+
+The index holds the current Timeline fields and an entry of fixed size for each
+Turn (80 bytes), permission decision (48 bytes), and completion that ended no
+running Turn (48 bytes). It holds no prompt, answer, or tool output. An array
+can reserve twice the size of its entries, so 100,000 Turns take 8 MB to 16 MB.
+This memory grows with the number of Turns and has no limit.
+
+A Node also keeps the history entries of the last Turn it read that has 1 MB or
+more of records. The pages of that Turn then read the file once and not once for
+each page. The cache holds the text of one Turn for the complete Node, until a
+page needs another large Turn. A Turn has no size limit, so the cache has none.
+
+The index depends on the positions of the records in the file. If the file does
+not end where the Node left it, the Node writes nothing and quarantines the
+Timeline. If a read does not find a committed record in its place, it fails. It
+does not return a shorter history, and a repeated Turn does not run again. A read
+does not check the completion record of a Turn, because the index holds its
+outcome.
 
 ## History read
 

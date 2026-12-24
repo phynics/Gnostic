@@ -260,9 +260,9 @@ overrides it. Empty credential strings are treated as absent, and a password
 without a username is rejected before connecting.
 
 A per-object deadvertisement removes only that provider's record and yields
-`NetworkCatalogChange.deadvertised`. A lifecycle identity deadvertisement
-removes every record owned by the provider and yields
-`NetworkCatalogChange.providerEvicted`. Both are reflected by
+`NetworkCatalogChange.deadvertised`. A lifecycle identity deadvertisement, or
+the expiry of the provider's last record, removes every record owned by the
+provider and yields only `NetworkCatalogChange.providerEvicted`. Both are reflected by
 `networkObjects(includeIncompatible:)` and `object(id:providerID:)`.
 
 ### Observe raw wire events
@@ -446,7 +446,9 @@ advertise the same instance, the generated profile adds `--node` or, when
 a stable Node identity is unavailable, `--provider`.
 
 Start `gnostic serve` with a writable `GNOSTIC_STATE_HOME` or an explicit
-`--turn-log` path. Restart with the same durable state and Node identity to
+`--turn-log` path. Each Node needs its own state folder: the folder of the
+`--turn-log` file if you use that option, otherwise `GNOSTIC_STATE_HOME`. A
+second Node on the same folder stops at start. Restart with the same durable state and Node identity to
 recover Timeline records. Runtime Session continuity still depends on the
 Runtime and on confirmed resume. See the
 [Timeline and Session contract](Documentation/Compatibility/0.5.0.md#timeline-and-session-behavior).
@@ -514,11 +516,12 @@ SOAK_DURATION_SECONDS=300 SOAK_MAX_RSS_KB=2097152 make soak
 ```
 
 `SOAK_MAX_RSS_KB`, `SOAK_MAX_THREADS`, `SOAK_DURATION_SECONDS`,
-`SOAK_TURNS`, and `SOAK_TURN_INTERVAL_MS` tune the run. These settings are
+`SOAK_TURNS`, `SOAK_TURN_INTERVAL_MS`, and `SOAK_PROMPT_BYTES` tune the run. These settings are
 forwarded into the pinned container. Each run retains its logs, raw samples,
 state, dependency lockfile, source revision, and exit status under a unique
 `.testing/soak/run-*` directory. `SOAK_ARTIFACT_ROOT` selects a different parent
-inside the mounted worktree. The TSV columns are timestamp, RSS KB, threads,
+inside the mounted worktree. `SOAK_PROMPT_BYTES` fills each prompt up to that
+size, at most 65,536 bytes; the default sends a short prompt. The TSV columns are timestamp, RSS KB, threads,
 in-flight Turns, retained Timelines, retained identities, retained completions,
 tombstones, completed bytes, identity capacity, completion capacity, file
 descriptors, and journal bytes. Build logs and failing runs are retained too.

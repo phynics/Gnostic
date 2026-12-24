@@ -95,6 +95,10 @@ struct ServeCommand: AsyncParsableCommand {
                 throw ValidationError("Timeline durability requires GNOSTIC_STATE_HOME or an explicit --turn-log path.")
             }
 
+            // Hold the lock until the Runtimes and the journals are closed.
+            let stateFolderLock = try turnLogLocation.stateHome().map(StateFolderLock.init(folder:))
+            defer { withExtendedLifetime(stateFolderLock) {} }
+
             // Configure SwiftLog from the validated, effective launch plan.
             let level = Logger.Level(rawValue: plan.node.logLevel) ?? .info
             LoggingSystem.bootstrap { label in

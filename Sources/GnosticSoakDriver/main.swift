@@ -4,6 +4,7 @@ import ArgumentParser
 import Foundation
 import GnosticClient
 import GnosticCore
+import GnosticProtocol
 
 extension GnosticTransport: ExpressibleByArgument {}
 
@@ -41,6 +42,21 @@ struct GnosticSoakDriver: AsyncParsableCommand {
     @Option(name: .customLong("turn-timeout"), help: "Seconds to wait for one Turn.")
     var turnTimeoutSeconds = 30
 
+    @Option(name: .customLong("prompt-bytes"), help: "Fill each prompt up to this many UTF-8 bytes. 0 sends the short prompt.")
+    var promptBytes = 0
+
+    func validate() throws {
+        guard (0...GnosticWirePayload.maximumTurnMessageBytes).contains(promptBytes) else {
+            throw ValidationError("--prompt-bytes must be from 0 to \(GnosticWirePayload.maximumTurnMessageBytes).")
+        }
+    }
+
+    private func prompt(_ index: Int) -> String {
+        let text = "soak turn \(index)"
+        guard promptBytes > text.utf8.count else { return text }
+        return text + " " + String(repeating: "x", count: promptBytes - text.utf8.count - 1)
+    }
+
     @MainActor
     func run() async throws {
         guard let timelineID = UUID(uuidString: timeline) else {
@@ -62,7 +78,7 @@ struct GnosticSoakDriver: AsyncParsableCommand {
                 let clock = ContinuousClock()
                 let started = clock.now
                 let result = try await client.run(
-                    message: "soak turn \(index)",
+                    message: prompt(index),
                     timelineID: timelineID,
                     clientTurnID: "soak-\(index)"
                 )

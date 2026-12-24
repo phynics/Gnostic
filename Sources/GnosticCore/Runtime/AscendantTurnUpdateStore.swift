@@ -438,28 +438,13 @@ public actor AscendantTurnUpdateStore {
         guard !reservingAdmissions.contains(key) else { return .busy }
         if let timelineJournals {
             let journal = try await timelineJournals.journal(for: timelineID)
-            let records = try await journal.replay()
-            var admittedTurns = 0
-            var lastSequence = 0
-            var prior: (digest: String, outcome: TurnTerminalOutcome?)?
-            for record in records where record.timelineID == timelineID {
-                switch record.payload {
-                case let .turnAdmitted(admittedID, admissionDigest, turnSequence, _, _):
-                    admittedTurns += 1
-                    lastSequence = max(lastSequence, turnSequence)
-                    if admittedID == key.clientTurnID { prior = (admissionDigest, nil) }
-                case let .turnCompleted(completedID, outcome, _) where completedID == key.clientTurnID:
-                    if let admitted = prior { prior = (admitted.digest, outcome) }
-                default:
-                    break
-                }
-            }
+            let (prior, nextTurnSequence) = try await journal.admission(of: key.clientTurnID)
             if let prior {
                 guard prior.digest == digest else { return .conflict }
                 return Self.recoveredAdmission(for: key, outcome: prior.outcome)
             }
             guard admitNew else { return .busy }
-            // Re-check in-memory state after awaiting journal replay.
+            // Re-check in-memory state after awaiting the journal.
             if let admitted = identityDigests[key] {
                 guard admitted == digest else { return .conflict }
                 guard let entry = entries[key] else { return .unavailable }
@@ -477,7 +462,7 @@ public actor AscendantTurnUpdateStore {
             try await journal.append(.turnAdmitted(
                 clientTurnID: key.clientTurnID,
                 admissionDigest: digest,
-                turnSequence: max(lastSequence, admittedTurns) + 1,
+                turnSequence: nextTurnSequence,
                 acpVersionTag: ACPv2Protocol.versionTag,
                 prompt: Self.timelineAdmissionPrompt(message)
             ))

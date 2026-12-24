@@ -102,6 +102,7 @@ run_case healthy-fast-samples 0 SOAK_DURATION_SECONDS=3 SOAK_TEST_METRICS_CADENC
 run_case no-turns 5 SOAK_TEST_NO_TURNS=1
 run_case missing-metrics 7 SOAK_TEST_NO_METRICS=1
 run_case mqtt 0 SOAK_TRANSPORT=mqtt
+run_case large-prompts 0 SOAK_PROMPT_BYTES=60000
 run_case missing-router 8 SOAK_TEST_NO_ROUTER=1
 run_case unknown-transport 2 SOAK_TRANSPORT=carrier-pigeon
 for case in healthy:zenoh mqtt:mqtt; do
@@ -110,6 +111,21 @@ for case in healthy:zenoh mqtt:mqtt; do
     if [ "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).broker.transport' "$manifest")" != "$expected" ] ||
        ! grep -q -- "--transport $expected" "$(dirname "$manifest")/driver.log"; then
         echo "FAIL: the $name soak did not use $expected for the Node and the driver" >&2
+        failures=$((failures + 1))
+    fi
+done
+for case in healthy:0 large-prompts:60000; do
+    name=${case%%:*} expected=${case#*:}
+    if ! cat "$fixture_dir/artifacts-$name"/run-*/driver.log | grep -q -- "--prompt-bytes $expected\$"; then
+        echo "FAIL: the $name soak did not ask the driver for prompts of $expected bytes" >&2
+        failures=$((failures + 1))
+    fi
+done
+# `make soak` runs the script in a container, which sees only the variables that
+# the target names.
+for variable in $(sed -n 's/^#   \(SOAK_[A-Z_]*\) .*/\1/p' "$root_dir/Scripts/soak.sh"); do
+    if ! sed -n '/^soak:/,/^$/p' "$root_dir/Makefile" | grep -q -- "-e $variable[ \"]"; then
+        echo "FAIL: make soak does not pass $variable into the container" >&2
         failures=$((failures + 1))
     fi
 done
@@ -128,4 +144,4 @@ if [ "$(cat "$failed_artifact/status.txt" 2>/dev/null)" != 1 ]; then
     failures=$((failures + 1))
 fi
 [ "$failures" -eq 0 ] || exit 1
-echo '19 soak harness checks passed'
+echo '23 soak harness checks passed'
