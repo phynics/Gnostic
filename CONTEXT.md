@@ -326,8 +326,8 @@ a host hook (ADR 0020).
 
 An inner module is a research experiment that needs a model loop, such as
 context projection or compaction. It is not part of the v0.5 host. A later
-implementation may run it as an independent ACP Runtime process. Atlas is a
-parked design reference (ADR 0021).
+implementation may run it as an independent ACP Runtime process. Ouroboros
+and Akasha are parked design references (ADR 0021).
 
 ## Run
 
@@ -355,7 +355,7 @@ Those designs are not required to build or run the v0.5 host (ADR 0021).
 ### Atlas
 
 Atlas is an optional continuity and context architecture that supersedes
-Narrative. It is a parked design reference. Gnostic identity and routing do not
+Narrative. It is archived (ADR 0004). Gnostic identity and routing do not
 depend on it.
 
 ### Image
@@ -394,7 +394,7 @@ their original vocabulary.
 | `extensions` (Positronic extension selection) | An outer consumer or a separate ACP Runtime | Research code is not required by the host (ADR 0021). |
 | Positronic contribution (`PositronicContribution`) | ACP Runtime process | Every Runtime uses the ACP v2 stdio boundary (ADR 0021). |
 | Backend hook, as a carrier for Modules in the host | Outer consumer or separate ACP Runtime | Research code has no mandatory host integration (ADR 0021). |
-| Narrative | Atlas | Superseded earlier (ADR 0004). |
+| Narrative | None | Atlas superseded it and is archived (ADR 0004, #908). |
 | Ascendant | Timeline and Runtime instance | No Agent-like primitive remains (ADR 0020, ADR 0021). Code, wire, and manifest drop it with #629. |
 | Ascendant definition | Runtime instance defaults | ADR 0020, O1. |
 | Ascendant Backend, Agent session | ACP Runtime, Session record | ADR 0018, ADR 0020, ADR 0021. |

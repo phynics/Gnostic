@@ -4,6 +4,15 @@
 
 Accepted and amended 2026-09-22 for issue #350.
 
+**Amended by owner decision (2026-12-24, [#908](https://github.com/phynics/Gnostic/issues/908)).** Issues #180 (speculative
+subordinate calls) and #355 (Swift in-process executor) are retired as not
+planned. Both waited on issue #354, whose live stages cannot run because the
+host has no model loop. Neither idea is rejected on evidence. If #354 selects a
+default executor and its data supports one of them, open a new issue. The dual
+executors, the #354 gate, and the scenario manifest do not change. Statements
+below that #180 waits or that #355 is deferred are historical. Speculation stays
+out of scope for #354; the manifest's statement that #180 owns it is historical.
+
 The single-runtime promotion direction that issue #181 recorded as
 `CONTINUE_EXPERIMENT` is superseded for the executor direction. The original
 outcome is kept below as history. The #181 benchmark stays valid as historical

@@ -262,10 +262,10 @@ handoff points to the CLI console (#463) and the module instrumentation issues
 ## Runtime-owned model loops
 
 The host does not expose Kit interceptors or module hooks to ACP Runtimes.
-Ouroboros, Akasha, context compilation, and Atlas remain parked design
-references. An experiment that needs to alter a model loop must implement an
-independent ACP Runtime; an outer consumer uses the public `GnosticClient`
-products over Axoloty. Neither path adds experiment dependencies to the host.
+Ouroboros and Akasha remain parked design references. Context compilation and
+Atlas are archived. An experiment that needs to alter a model loop must
+implement an independent ACP Runtime; an outer consumer uses the public
+`GnosticClient` products over Axoloty. Neither path adds experiment dependencies to the host.
 
 ## Validate your change
 

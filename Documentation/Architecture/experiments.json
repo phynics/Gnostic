@@ -5,7 +5,8 @@
       "id": "GNO-MOD-ATLAS",
       "name": "Atlas continuity and context",
       "targets": [],
-      "status": "parked",
+      "status": "archived",
+      "lastCommit": "6abae9db4453ca5af8f0b694afe139ec9f7e15ef",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/619",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/619", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
@@ -28,18 +29,17 @@
       "gateIssues": [
         "https://github.com/phynics/Gnostic/issues/624",
         "https://github.com/phynics/Gnostic/issues/615",
-        "https://github.com/phynics/Gnostic/issues/354",
-        "https://github.com/phynics/Gnostic/issues/355",
-        "https://github.com/phynics/Gnostic/issues/180"
+        "https://github.com/phynics/Gnostic/issues/354"
       ],
       "runnable": false,
-      "reviewBy": "2027-01-02"
+      "reviewBy": "2027-03-31"
     },
     {
       "id": "GNO-MOD-LETTA",
       "name": "Letta Ascendant backend",
       "targets": [],
       "status": "archived",
+      "lastCommit": "6abae9db4453ca5af8f0b694afe139ec9f7e15ef",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/611",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/611"],
       "runnable": false,
@@ -53,7 +53,7 @@
       "owningIssue": "https://github.com/phynics/Gnostic/issues/616",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/616", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
-      "reviewBy": "2027-01-02"
+      "reviewBy": "2027-03-31"
     },
     {
       "id": "GNO-MOD-AKASHA",
@@ -63,13 +63,14 @@
       "owningIssue": "https://github.com/phynics/Gnostic/issues/617",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/617", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
-      "reviewBy": "2027-01-02"
+      "reviewBy": "2027-03-31"
     },
     {
       "id": "GNO-MOD-CONTEXT",
       "name": "Positronic semantic context compiler",
       "targets": [],
-      "status": "parked",
+      "status": "archived",
+      "lastCommit": "6abae9db4453ca5af8f0b694afe139ec9f7e15ef",
       "owningIssue": "https://github.com/phynics/Gnostic/issues/618",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/618", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
