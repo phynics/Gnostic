@@ -377,18 +377,25 @@ public final class GnosticConsumerSession {
     /// detaches, and invokes Workspace tools without a second connection or a
     /// hosted Node; neither the session nor the client advertises.
     ///
-    /// - Parameter timeout: The bounded window for discovery refreshes and each
-    ///   workspace call.
+    /// - Parameters:
+    ///   - timeout: The bounded window for discovery refreshes and each Workspace
+    ///     call that needs no Runtime.
+    ///   - runtimeStartTimeout: The bounded window for an attach and a detach. The
+    ///     Node may first start a stopped Runtime again. A value below `timeout`
+    ///     has no effect.
     /// - Returns: A workspace client bound to this session's transport.
     /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
     ///   not running.
-    public func workspaceClient(timeout: Duration = .seconds(5)) throws -> GnosticWorkspaceClient {
+    public func workspaceClient(
+        timeout: Duration = .seconds(5), runtimeStartTimeout: Duration = .seconds(65)
+    ) throws -> GnosticWorkspaceClient {
         guard state == .running else { throw GnosticConsumerSessionError.notStarted }
         return GnosticWorkspaceClient(
             manager: manager,
             catalog: catalog,
             subscription: subscription,
-            timeout: timeout
+            timeout: timeout,
+            runtimeStartTimeout: runtimeStartTimeout
         )
     }
 

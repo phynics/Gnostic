@@ -22,6 +22,9 @@ public actor JSONRPCSession {
     private var framer = LFMessageFramer()
     private var state: State = .awaitingInitialize
     private var requests: [JSONRPCIdentifier: Task<Void, Never>] = [:]
+    /// The `session/cancel` notifications that still run. The session waits for
+    /// them, because the end of their prompt would hide its Turn from them.
+    private var cancelNotifications: [UUID: Task<Void, Never>] = [:]
     private let handler: RequestHandler
     private let initializeHandler: InitializeHandler
     private let responseHandler: ResponseHandler?
@@ -119,7 +122,12 @@ public actor JSONRPCSession {
                 return
             }
             guard request.id != nil else {
-                Task { [handler] in _ = try? await handler(request) }
+                let id = UUID()
+                let task = Task { [handler] in
+                    _ = try? await handler(request)
+                    cancelNotifications[id] = nil
+                }
+                if request.method == "session/cancel" { cancelNotifications[id] = task }
                 return
             }
             await start(request)
@@ -248,6 +256,10 @@ public actor JSONRPCSession {
     /// the join that follows. Handlers are expected to honour cancellation,
     /// which every production handler does before it completes.
     private func cancelAllAndWait() async {
+        let cancelling = Array(cancelNotifications.values)
+        await withCancellationShield {
+            for task in cancelling { await task.value }
+        }
         let tasks = Array(requests.values)
         requests.removeAll()
         tasks.forEach { $0.cancel() }

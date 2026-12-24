@@ -81,16 +81,19 @@ struct ACPPromptBusyTests {
         await harness.tearDown()
     }
 
+    enum Ending: CaseIterable { case close, cancelNotification }
+
     @Test(
-        "closing a session cancels its running Turn at the Runtime, and the Timeline is free again",
+        "closing a session, or a cancel right before the end, cancels the running Turn at the Runtime",
         .timeLimit(.minutes(2)),
         .enabled(
             if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
             "GNOSTIC_ACP_AGENT_FIXTURE is not set"
-        )
+        ),
+        arguments: Ending.allCases
     )
     @MainActor
-    func closingASessionCancelsItsTurn() async throws {
+    func endingASessionCancelsItsTurn(_ ending: Ending) async throws {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-close-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -103,9 +106,15 @@ struct ACPPromptBusyTests {
         for _ in 0..<500 where !FileManager.default.fileExists(atPath: started.path) {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let closeID = await harness.send("session/close", #"{"sessionId":"\#(harness.sessionID)"}"#)
-        let closed = try #require(await harness.wire.response(id: closeID, timeout: .seconds(20)))
-        #expect(closed.error == nil)
+        let params = #"{"sessionId":"\#(harness.sessionID)"}"#
+        switch ending {
+        case .close:
+            let closeID = await harness.send("session/close", params)
+            let closed = try #require(await harness.wire.response(id: closeID, timeout: .seconds(20)))
+            #expect(closed.error == nil)
+        case .cancelNotification:
+            await harness.notify("session/cancel", params)
+        }
         // A client can end `gnostic acp` as soon as it has the answer.
         await harness.stopClient()
         for _ in 0..<500 where promptCount(cancelled) == 0 {

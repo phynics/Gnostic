@@ -2312,12 +2312,15 @@ struct ACPAscendantBackendTests {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let ascendantID = UUID(), corrupt = UUID(), sound = UUID()
+        let scratchRoot = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["scratchRoot"] = .string(scratchRoot.path)
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-corrupt-\(UUID().uuidString.lowercased())"),
             node: .init(id: UUID()),
             ascendants: [.init(
                 id: ascendantID, name: "Corrupt journal", defaultTimelineID: sound,
-                backend: .init(kind: ACPAscendantBackend.kind, settings: try fixtureSettings(stateHome: stateHome.url))
+                backend: .init(kind: ACPAscendantBackend.kind, settings: settings)
             )],
             timelines: [
                 .init(id: sound, title: "Sound", operatingAscendantID: ascendantID),
@@ -2359,6 +2362,8 @@ struct ACPAscendantBackendTests {
         await #expect(throws: (any Error).self) {
             _ = try await runtime.turn(.init(message: "hello", timelineID: corrupt, clientTurnID: "corrupt"))
         }
+        let folders = try FileManager.default.contentsOfDirectory(atPath: scratchRoot.path)
+        #expect(folders.count == 1, "The read-only Timeline must get no scratch folder.")
         await runtime.shutdown()
     }
 

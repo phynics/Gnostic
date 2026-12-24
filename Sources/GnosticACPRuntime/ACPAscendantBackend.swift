@@ -1796,6 +1796,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// stops in it, must fail only that Timeline's Turn. The Turn opens it.
     private func ensureSessions(for timelineIDs: [UUID], using connection: ACPProtocolLayer) async throws {
         for id in timelineIDs {
+            // A quarantined Timeline runs no Turn, and its journal cannot take a
+            // Session. This check comes first: it suspends, and a Turn can start then.
+            if try await timelineJournalRecorder?.isQuarantined(id) == true { continue }
             // A Turn or a Project change takes care of this Session, and an attach
             // on another Timeline must not wait for it.
             if sessionSetups[id] != nil || activeTurns[id] != nil || !timelineRegistry.contains(id: id) { continue }
@@ -1818,8 +1821,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // No suspension point lies between the checks above and the setup, so no
             // Turn can start in between and lose its Session.
             try await withSessionSetup(of: id) { [self] in
-                // A quarantined Timeline runs no Turn, and its journal cannot take a Session.
-                if try await timelineJournalRecorder?.isQuarantined(id) == true { return }
                 if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
                 }

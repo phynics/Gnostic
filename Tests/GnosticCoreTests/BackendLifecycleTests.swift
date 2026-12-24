@@ -845,4 +845,17 @@ struct BackendLifecycleTests {
             timelines: timelines
         )
     }
+
+    @Test("an operation does not wait longer for the start of a Runtime than its client does")
+    @MainActor
+    func operationsBoundTheirWaitForARuntimeStart() async throws {
+        #expect(AscendantBackendSupervisor.operationStartLimit < .seconds(65), "The client waits 65 seconds.")
+        let provider = StubBackendSessionProvider()
+        provider.startDuration = .seconds(20)
+        let id = UUID(), start = ContinuousClock.now
+        await #expect {
+            _ = try await provider.usableSession(for: id, within: .milliseconds(200))
+        } throws: { ($0 as? NodeRuntimeError)?.reasonCode == "runtimeInstanceUnavailable" }
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
 }

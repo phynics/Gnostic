@@ -207,6 +207,11 @@ final class ACPFrontendHarness {
         return id
     }
 
+    /// Sends a notification: a message without an ID, which gets no answer.
+    func notify(_ method: String, _ params: String) async {
+        await session.receive(Data(#"{"jsonrpc":"2.0","method":"\#(method)","params":\#(params)}"#.utf8 + [0x0A]))
+    }
+
     /// Sends `session/prompt` for `text`, optionally under a client Turn ID.
     @discardableResult
     func prompt(_ text: String, clientTurnID: String? = nil) async -> Int {

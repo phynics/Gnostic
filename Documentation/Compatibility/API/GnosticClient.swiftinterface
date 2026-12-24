@@ -50,7 +50,7 @@ public enum GnosticConsumerSessionError : Swift::Error, Swift::Sendable, Swift::
   @_Concurrency::MainActor final public func catalogUpdates() async -> _Concurrency::AsyncStream<GnosticProtocol::NetworkCatalogChange>
   @_Concurrency::MainActor final public func rawEvents() async -> _Concurrency::AsyncStream<GnosticProtocol::GnosticRawWireEvent>
   @_Concurrency::MainActor final public func turnClient(timeout: Swift::Duration = .seconds(5), promptTimeout: Swift::Duration? = nil) throws -> GnosticClient::GnosticTurnClient
-  @_Concurrency::MainActor final public func workspaceClient(timeout: Swift::Duration = .seconds(5)) throws -> GnosticClient::GnosticWorkspaceClient
+  @_Concurrency::MainActor final public func workspaceClient(timeout: Swift::Duration = .seconds(5), runtimeStartTimeout: Swift::Duration = .seconds(65)) throws -> GnosticClient::GnosticWorkspaceClient
   @_Concurrency::MainActor final public func timelineClient(timeout: Swift::Duration = .seconds(5), runtimeStartTimeout: Swift::Duration = .seconds(65)) throws -> GnosticClient::GnosticTimelineClient
   @_Concurrency::MainActor final public func diagnosticsClient(timeout: Swift::Duration = .seconds(5)) throws -> GnosticClient::GnosticDiagnosticsClient
   @_Concurrency::MainActor final public func stop() async
