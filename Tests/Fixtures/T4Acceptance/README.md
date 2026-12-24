@@ -34,7 +34,7 @@ The attach tool is the
 | `--extra-timelines <n>` | `0` | Add `n` Timelines to the Node A manifests. They share the Runtime instance, and they let you check that a Node with many Timelines stays responsive. |
 | `--print-env` | off | Print `export` lines for the shell instead of a summary. |
 
-With `--runtime fixture`, `render.mjs` writes these Node A manifests. They differ
+`render.mjs` writes these Node A manifests. They differ
 only in the Runtime's environment:
 
 | Manifest | Fixture behavior |

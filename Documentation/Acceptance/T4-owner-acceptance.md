@@ -25,7 +25,9 @@ the prose and expected outputs, which were corrected from the replay. It did not
 
 - the macOS commands (no Mac was available);
 - the by-hand `gnostic-workspace-attach` command, which has placeholders (the
-  `--on-session` hook runs the same command in every drill).
+  `--on-session` hook runs the same command in every drill);
+- [the run with an external Runtime](#repeat-drill-1-with-an-external-runtime),
+  which was added later.
 
 That run also repeated Drill 1 with the reference Runtime `gnostic-pk-runtime` and
 its scripted model. That Runtime and its section are removed
@@ -1042,7 +1044,9 @@ found that the live update lost text without a marker, did not reproduce.
 
 The fixture Runtime proves the path but calls no model. Run the journey again
 with an ACP v2 Runtime that you use, such as an adapter for a coding agent.
-Nobody has run this section. Do this after Drill 5.
+Nobody has run this section. The final 0.5.0 needs a recorded run of it, and a
+release candidate does not ([#684](https://github.com/phynics/Gnostic/issues/684)).
+Do this after Drill 5.
 
 1. Stop Node A and set the Runtime's command. `args` and `env` are JSON text, and
    `set-secret` reads the value from standard input:
@@ -1055,8 +1059,22 @@ Nobody has run this section. Do this after Drill 5.
    printf '%s' "$PROVIDER_API_KEY" | "$T4_BIN/gnostic" config backend set-secret "$T4_RUNTIME_ID" env-secret.PROVIDER_API_KEY --config "$T4_WORK/node-a.json"
    ```
 
-2. Start Node A and repeat Drill 1 with a prompt such as `list the files in the
-   workspace`. Record the Runtime, its version, the ACP version that it
+2. Start Node A with this manifest and run one Turn. A real model can need longer
+   than the default limit:
+
+   ```sh
+   t4_node_start a "$T4_WORK/node-a.json" "$T4_WORK/state-a"
+   t4_client --on-session "$T4_ATTACH_CMD" \
+       --prompt 'Use the Workspace tool read_file to read note.txt, and repeat its text' \
+       --client-turn-id external-1 --state-file "$T4_WORK/external.json" --timeout-ms 300000
+   ```
+
+3. Check that the client got a permission request for the Workspace tool, and that
+   the answer contains `T4 note: the remote Workspace answered.` An answer without
+   the permission request does not count, because a Runtime can also use its own
+   file tools.
+
+4. Record the Runtime, its version, the model, the ACP version that the Runtime
    advertised, and the result.
 
 ## Clean up
@@ -1081,7 +1099,7 @@ Paste these into #552 under T4:
 - The transport, and the versions of Axoloty and of the Zenoh router (`zenohd
   --version`) or MQTT broker.
 - The Runtime: the fixture, or an external Runtime with its version and the model
-  name.
+  name. The final 0.5.0 needs a run with an external Runtime.
 
 ## Findings from the proof runs
 

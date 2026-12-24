@@ -36,6 +36,9 @@ struct PositronicKitFirewallTests {
         ("Sources/GnosticCore/Seeded.swift", "import Foundation\nimport PositronicKit"),
         ("Sources/GnosticHost/Seeded.swift", "@testable import PKContracts"),
         ("Tests/GnosticCoreTests/Seeded.swift", "  @preconcurrency import class PositronicKit.SomeType"),
+        ("Sources/GnosticCore/Seeded.swift", "\tpublic import PositronicKit"),
+        ("Sources/GnosticHost/Seeded.swift", "@preconcurrency internal import\tPKContracts;"),
+        ("Package.swift", #".product(name: "PKContracts", package: "local"),"#),
     ])
     func seededViolationsAreFound(path: String, text: String) {
         #expect(Self.violations(in: [path: text]) == [path])
@@ -44,12 +47,13 @@ struct PositronicKitFirewallTests {
     private static func violations(in files: [String: String]) -> [String] {
         files.filter { path, text in
             guard path.hasSuffix(".swift"), path != "Package.swift" else {
-                return text.lowercased().contains("positronickit")
+                return text.lowercased().contains("positronickit") || text.contains(/"PK[A-Z][a-z]/)
             }
-            return text.split(separator: "\n").contains { line in
-                let words = line.split(whereSeparator: { $0 == " " || $0 == "." })
+            let access: Set<Substring> = ["public", "package", "internal", "fileprivate", "private"]
+            return text.split(whereSeparator: \.isNewline).contains { line in
+                let words = line.split(whereSeparator: { $0.isWhitespace || $0 == "." || $0 == ";" })
                 guard let keyword = words.firstIndex(of: "import"),
-                      words[..<keyword].allSatisfy({ $0.hasPrefix("@") }) else { return false }
+                      words[..<keyword].allSatisfy({ $0.hasPrefix("@") || access.contains($0) }) else { return false }
                 return words[keyword...].contains { $0 == "PositronicKit" || $0.hasPrefix("PK") }
             }
         }.keys.sorted()
