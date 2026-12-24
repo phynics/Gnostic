@@ -1003,13 +1003,34 @@ public final class CommunicationManager {
         eventTasks.append(Task { @MainActor [weak self] in
             for await expiry in await runtime.presenceExpiries() {
                 guard let self, !Task.isCancelled else { return }
-                let event = DeadvertiseEventSnapshot(
-                    sourceId: uuid(expiry.sourceID).uuidString.lowercased(),
-                    objectIds: [uuid(expiry.objectID).uuidString.lowercased()]
-                )
-                self.emitDeadvertise(event)
+                await self.settle(expiry)
             }
         })
+    }
+
+    /// Reports an expired lease a moment later. An advertisement that Axoloty
+    /// received before the expiry can still wait in its queue, and a Node that
+    /// is lost for a moment ends the Turns that run on it.
+    func settle(_ expiry: RuntimePresenceExpiry) async {
+        let now = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        let elapsed = max(0, Int32(bitPattern: now &- expiry.atMS))
+        // The time counts from the expiry, so many at once wait together.
+        try? await Task.sleep(for: .milliseconds(max(0, Self.expirySettleMS - elapsed)))
+        guard !Task.isCancelled else { return }
+        emit(expiry)
+    }
+
+    private static let expirySettleMS: Int32 = 500
+
+    /// Reports an expired lease, unless the peer advertised the object again
+    /// since. The two arrive through separate streams, and Axoloty takes both
+    /// times from one clock.
+    func emit(_ expiry: RuntimePresenceExpiry) {
+        let sourceID = uuid(expiry.sourceID).uuidString.lowercased()
+        let objectID = uuid(expiry.objectID).uuidString.lowercased()
+        guard presenceOrder.admitExpiry(of: objectID, from: sourceID, expiredAtMS: expiry.atMS) else { return }
+        let event = DeadvertiseEventSnapshot(sourceId: sourceID, objectIds: [objectID])
+        emitDeadvertise(event, as: .expired(event))
     }
 
     public func startAndWaitUntilReady() async throws { try start(); try await startTask?.value }
@@ -1688,10 +1709,10 @@ public final class CommunicationManager {
         if !ids.isEmpty { _ = schedulePresence(for: ids) }
     }
 
-    private func emitDeadvertise(_ event: DeadvertiseEventSnapshot) {
+    private func emitDeadvertise(_ event: DeadvertiseEventSnapshot, as presence: PresenceEvent) {
         if usesZenoh { presenceCapacityFreed() }
         for continuation in deadvertiseContinuations.values { _ = continuation.yield(event) }
-        for continuation in presenceContinuations.values { _ = continuation.yield(.withdrawn(event)) }
+        for continuation in presenceContinuations.values { _ = continuation.yield(presence) }
     }
 
     private func subscribeAdvertise(objectType: String?) -> AsyncStream<AdvertiseEventSnapshot> {
@@ -1738,7 +1759,7 @@ public final class CommunicationManager {
         return pair.stream
     }
 
-    private func emit(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil) {
+    func emit(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil) {
         // A channel event reaches both the identifier-scoped pump and the
         // family-wide pump. Project the raw diagnostic once, from the
         // family-wide pump (no identifier), so an event is not duplicated.
@@ -1761,7 +1782,10 @@ public final class CommunicationManager {
                 let current = event.objectIds.filter {
                     presenceOrder.admitWithdrawal(of: $0, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS)
                 }
-                if !current.isEmpty { emitDeadvertise(.init(sourceId: event.sourceId, objectIds: current)) }
+                if !current.isEmpty {
+                    let event = DeadvertiseEventSnapshot(sourceId: event.sourceId, objectIds: current)
+                    emitDeadvertise(event, as: .withdrawn(event))
+                }
             }
         case .resolve, .retrieve, .returnEvent:
             if let event = convertResponse(value, family: family) {

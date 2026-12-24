@@ -261,9 +261,9 @@ overrides it. Empty credential strings are treated as absent, and a password
 without a username is rejected before connecting.
 
 A per-object deadvertisement removes only that provider's record and yields
-`NetworkCatalogChange.deadvertised`. A lifecycle identity deadvertisement
-removes every record owned by the provider and yields
-`NetworkCatalogChange.providerEvicted`. Both are reflected by
+`NetworkCatalogChange.deadvertised`. A lifecycle identity deadvertisement, or
+the expiry of the provider's last record, removes every record owned by the
+provider and yields only `NetworkCatalogChange.providerEvicted`. Both are reflected by
 `networkObjects(includeIncompatible:)` and `object(id:providerID:)`.
 
 ### Observe raw wire events
