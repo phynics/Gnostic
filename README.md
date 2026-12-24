@@ -447,9 +447,9 @@ advertise the same instance, the generated profile adds `--node` or, when
 a stable Node identity is unavailable, `--provider`.
 
 Start `gnostic serve` with a writable `GNOSTIC_STATE_HOME` or an explicit
-`--turn-log` path. Each Node needs its own `GNOSTIC_STATE_HOME`, and its own
-`--turn-log` folder if you use that option. A second Node on the same folder
-stops at start. Restart with the same durable state and Node identity to
+`--turn-log` path. Each Node needs its own state folder: the folder of the
+`--turn-log` file if you use that option, otherwise `GNOSTIC_STATE_HOME`. A
+second Node on the same folder stops at start. Restart with the same durable state and Node identity to
 recover Timeline records. Runtime Session continuity still depends on the
 Runtime and on confirmed resume. See the
 [Timeline and Session contract](Documentation/Compatibility/0.5.0.md#timeline-and-session-behavior).

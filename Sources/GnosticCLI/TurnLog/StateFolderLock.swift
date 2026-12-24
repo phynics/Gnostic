@@ -84,7 +84,7 @@ enum StateFolderLockError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case let .inUse(folder, owner):
-            return "Another Gnostic Node\(owner.map { " (\($0))" } ?? "") uses the state folder \(folder). Stop that Node, or give this one its own GNOSTIC_STATE_HOME, and its own --turn-log folder if you use that option."
+            return "Another Gnostic Node\(owner.map { " (\($0))" } ?? "") uses the state folder \(folder). Stop that Node, or give this one its own state folder: the folder of the --turn-log file if you use that option, otherwise GNOSTIC_STATE_HOME."
         case let .unusable(folder, reason):
             return "Gnostic cannot lock the state folder \(folder): \(reason)."
         }
