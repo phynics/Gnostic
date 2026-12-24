@@ -458,9 +458,9 @@ struct EventBurstTests {
         for manager in [client, node, owner] { await manager.stopAndWait() }
     }
 
-    enum HiddenTimeline { case open, archived, unknown }
+    enum HiddenTimeline { case open, archived, unknown, silentNode, ownerLeaves }
 
-    @Test("a routed Turn finds a Timeline that its owner does not advertise", .enabled(if: brokerIsConfigured), arguments: [HiddenTimeline.open, .archived, .unknown])
+    @Test("a routed Turn finds a Timeline that its owner does not advertise", .enabled(if: brokerIsConfigured), arguments: [HiddenTimeline.open, .archived, .unknown, .silentNode, .ownerLeaves])
     func routeToHiddenTimeline(state: HiddenTimeline) async throws {
         let namespace = "gnostic-hidden-\(UUID().uuidString.lowercased())"
         let timelineID = UUID.makeVersion4()
@@ -468,13 +468,17 @@ struct EventBurstTests {
         let node = try Self.manager("router", namespace: namespace)
         for manager in [owner, node] { try await manager.startAndWaitUntilReady() }
         let statuses = try await owner.registerCallHandler(operation: TimelineStatusProvider.statusOperation) { _ in
+            if state == .silentNode { try await Task.sleep(for: .seconds(20)) }
             guard state != .unknown else { return .failure(code: 404, message: "missing") }
             return try .encoded(TimelineStatus(
                 timelineID: timelineID, title: "Old", attachedWorkspaceIDs: [], isArchived: state == .archived
             ), context: "status")
         }
+        let started = AsyncStream<Void>.makeStream()
         let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
-            try .encoded(TurnResult(clientTurnID: "hidden", text: "done", replayed: false), context: "result")
+            started.continuation.finish()
+            if state == .ownerLeaves { try await Task.sleep(for: .seconds(20)) }
+            return try .encoded(TurnResult(clientTurnID: "hidden", text: "done", replayed: false), context: "result")
         }
         let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { _ in
             let end = TurnUpdate(sequence: 1, kind: "status", text: "end", terminal: true)
@@ -494,9 +498,18 @@ struct EventBurstTests {
         }
         let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
         let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: "hidden")
-        if state == .open {
+        switch state {
+        case .open:
             #expect(try await router.turn(request).text == "done")
-        } else {
+        case .silentNode, .ownerLeaves:
+            let turn = Task { try await router.turn(request) }
+            if state == .ownerLeaves {
+                for await _ in started.stream {}
+                await owner.stopAndWait()
+            }
+            let error = await #expect(throws: TurnError.self) { _ = try await turn.value }
+            #expect(error?.reasonCode == "providerOffline")
+        case .archived, .unknown:
             await #expect {
                 _ = try await router.turn(request)
             } throws: { error in

@@ -122,7 +122,8 @@ struct TimelineClientFacadeTests {
             namespace: namespace,
             host: host,
             port: port,
-            options: .init(unadvertisedTimelineIDs: hidden)
+            // The Node can repeat an entry when a Timeline is created meanwhile.
+            options: .init(unadvertisedTimelineIDs: hidden + [hidden[0]])
         )
         defer { fixture.teardown() }
 
@@ -142,6 +143,20 @@ struct TimelineClientFacadeTests {
             await #expect(throws: GnosticTimelineClientError.timelineUnavailable(unknown)) {
                 _ = try await client.status(timelineID: unknown)
             }
+        }
+    }
+
+    @Test("a list that the Node cannot complete fails")
+    func incompleteList() async throws {
+        let namespace = namespaced("list-stands-still")
+        let fixture = try await TimelineClientFacadeBridge.makeFixture(
+            namespace: namespace, host: host, port: port, options: .init(listStandsStill: true)
+        )
+        defer { fixture.teardown() }
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            let client = try session.timelineClient(timeout: .seconds(2))
+            let error = await #expect(throws: GnosticTimelineClientError.self) { _ = try await client.list() }
+            #expect(error?.reasonCode == "invalidResponse")
         }
     }
 

@@ -12,20 +12,14 @@ public final class NodeTransport {
     /// seam without changing the CommunicationManager contract.
     struct TestHooks {
         let beforeRegistration: @MainActor @Sendable (String) throws -> Void
-        let beforeDiscoverResponder: @MainActor @Sendable () throws -> Void
 
         init(
-            beforeRegistration: @escaping @MainActor @Sendable (String) throws -> Void = { _ in },
-            beforeDiscoverResponder: @escaping @MainActor @Sendable () throws -> Void = {}
+            beforeRegistration: @escaping @MainActor @Sendable (String) throws -> Void = { _ in }
         ) {
             self.beforeRegistration = beforeRegistration
-            self.beforeDiscoverResponder = beforeDiscoverResponder
         }
 
-        static let none = Self(
-            beforeRegistration: { _ in },
-            beforeDiscoverResponder: {}
-        )
+        static let none = Self()
     }
 
     private let isAvailable: @MainActor () -> Bool
@@ -258,32 +252,6 @@ public final class NodeTransport {
         }
     }
 
-    func registerDiscoverResponder() async throws {
-        // Zenoh resolves directly from successfully leased projections.
-        guard let communication, !communication.usesZenoh else { return }
-        try await adoptComponentScopes()
-        do {
-            try hooks.beforeDiscoverResponder()
-            _ = try await responderScope.acquire(
-                label: "discover-responder",
-                acquire: { [self] in
-                    await communication.registerDiscoverResponder { [weak self] request in
-                        guard let self, await self.isAvailable() else { return }
-                        let types = request.snapshot.objectTypes
-                        for object in await self.discoverableObjects()
-                            where types == nil || types?.contains(object.objectType) == true {
-                            try request.resolve(object: object)
-                        }
-                    }
-                },
-                cleanup: { registration in registration.cancel() }
-            )
-        } catch {
-            await cancel()
-            throw error
-        }
-    }
-
     func advertiseAll() async throws {
         guard let lifecycle else { return }
         try await ensureAdvertisementTeardown()
@@ -301,8 +269,8 @@ public final class NodeTransport {
         else { lifecycle.advertiseDiscoverableObject(object: object) }
     }
 
-    /// Keeps a Timeline visible that a client uses.
-    func timelineIsInUse(_ timelineID: UUID) { communication?.timelineIsInUse(timelineID) }
+    /// Keeps a Timeline visible while a Turn runs on it.
+    func turnRuns(on timelineID: UUID, _ runs: Bool) { communication?.turnRuns(on: timelineID, runs) }
 
     func projectRuntimeInstance(_ instance: GnosticRuntimeInstanceObject, replacing: Bool) {
         guard isAvailable(), let lifecycle, advertisementTeardownInstalled else { return }
@@ -339,6 +307,7 @@ public final class NodeTransport {
         let objects = Array(advertisedObjects.values)
         advertisedObjects.removeAll()
         guard let lifecycle else { return }
+        communication?.dropWaitingTimelines()
         for object in objects {
             await lifecycle.deadvertiseDiscoverableObjectAndWait(object: object)
         }

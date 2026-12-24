@@ -52,7 +52,7 @@ public final class NodeRuntime {
         updates: turnUpdates,
         backendProvider: backendSupervisor,
         remoteRouter: runtimeHost.remoteTurnRouter,
-        timelineIsInUse: { [projectionRelay] in projectionRelay.timelineIsInUse($0) }
+        turnRuns: { [projectionRelay] in projectionRelay.turnRuns(on: $0, $1) }
     )
     private lazy var timelineService = TimelineService(
         ascendantIDs: Set(plan.ascendants.map(\.id)),

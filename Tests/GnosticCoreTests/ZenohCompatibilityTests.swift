@@ -169,7 +169,7 @@ struct ZenohCompatibilityTests {
         try await expectVisible(Set(ids.suffix(limit)))
 
         // The oldest Timeline is used, and takes the place of the next oldest.
-        owner.timelineIsInUse(ids[0])
+        owner.turnRuns(on: ids[0], true)
         try await expectVisible(Set(ids.suffix(limit - 1) + [ids[0]]))
         await owner.publishDeadvertiseAndWait(timeline(0, changedAt: 0))
         try await expectVisible(Set(ids.suffix(limit)))

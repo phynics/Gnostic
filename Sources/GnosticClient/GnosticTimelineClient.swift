@@ -166,7 +166,8 @@ public final class GnosticTimelineClient {
     ///   advertises a Runtime instance.
     /// - Returns: The Timelines, in the order of the Node.
     /// - Throws: ``GnosticTimelineClientError`` with reason code
-    ///   `nodeUnavailable` or `nodeAmbiguous` when no single Node matches, or
+    ///   `nodeUnavailable` or `nodeAmbiguous` when no single Node matches, with
+    ///   `invalidResponse` when the Node cannot return the complete list, or
     ///   when the Node rejects the call.
     public func list(providerID expectedProviderID: String? = nil) async throws -> [TimelineStatus] {
         let providerID: String
@@ -183,6 +184,8 @@ public final class GnosticTimelineClient {
             )
         }
         var timelines: [TimelineStatus] = []
+        // A new Timeline can move an entry to the next page while this reads.
+        var listed: Set<UUID> = []
         var offset: Int? = 0
         while let start = offset {
             let page = try await channel.call(
@@ -193,9 +196,14 @@ public final class GnosticTimelineClient {
                 timeout: timeout,
                 returning: TimelineListResult.self
             )
-            timelines += page.timelines
-            // A Node that does not advance would keep this loop alive.
-            offset = page.nextOffset.flatMap { $0 > start ? $0 : nil }
+            timelines += page.timelines.filter { listed.insert($0.timelineID).inserted }
+            offset = page.nextOffset
+            if let offset, offset <= start {
+                throw GnosticTimelineClientError.callFailed(
+                    reasonCode: "invalidResponse", statusCode: 502, retryable: false,
+                    message: "The Node did not return the rest of its Timelines."
+                )
+            }
         }
         return timelines
     }

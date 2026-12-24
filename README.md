@@ -401,7 +401,8 @@ absent Timeline, the client also asks the visible Nodes, because a Node with man
 Timelines does not advertise all of them. After
 that refresh the call fails with the error below. The operating Runtime instance
 check reads the catalog as it stands and never refreshes it. A pinned `providerID` that does not
-own the target is `providerMismatch` for every client.
+own the target is `providerMismatch` for every client. For a Timeline that is not
+advertised, only the pinned Node is asked, so the error is `timelineUnavailable`.
 
 | Client | Failure | Public error |
 | --- | --- | --- |

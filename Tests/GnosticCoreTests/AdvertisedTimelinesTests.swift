@@ -66,14 +66,42 @@ struct AdvertisedTimelinesTests {
         let limit = limit(transport)
         let timelines = (0...limit + 1).map { timeline(changedAt: $0) }
         for timeline in timelines { node.publishAdvertise(timeline) }
-        node.timelineIsInUse(try #require(UUID(uuidString: timelines[0].objectId.string)))
+        node.turnRuns(on: try #require(UUID(uuidString: timelines[0].objectId.string)), true)
         #expect(node.advertisedObjectIDs == ids(timelines.suffix(limit - 1) + [timelines[0]]))
         // The next new Timeline does not hide the one in use.
         let next = timeline(changedAt: limit + 2)
         node.publishAdvertise(next)
         #expect(node.advertisedObjectIDs == ids(timelines.suffix(limit - 2) + [timelines[0], next]))
-        node.timelineIsInUse(.makeVersion4())
+        node.turnRuns(on: .makeVersion4(), true)
         #expect(node.advertisedObjectIDs.count == limit)
+    }
+
+    @Test("a Timeline keeps its place while a Turn runs on it", arguments: Transport.allCases)
+    func runningTimeline(transport: Transport) throws {
+        guard let node = try manager(transport) else { return }
+        let limit = limit(transport), later = Int(Date.now.timeIntervalSince1970) + 3_600
+        let running = timeline(changedAt: 0)
+        let id = try #require(UUID(uuidString: running.objectId.string))
+        node.publishAdvertise(running)
+        node.turnRuns(on: id, true)
+        for number in 0..<limit * 2 { node.publishAdvertise(timeline(changedAt: later + number)) }
+        #expect(node.advertisedObjectIDs.contains(running.objectId.string))
+        #expect(node.advertisedObjectIDs.count == limit)
+
+        // After the Turn, a newer Timeline takes the place.
+        node.turnRuns(on: id, false)
+        node.publishAdvertise(timeline(changedAt: later + limit * 2))
+        #expect(!node.advertisedObjectIDs.contains(running.objectId.string))
+    }
+
+    @Test("a Node that stops does not advertise the Timelines that waited", arguments: Transport.allCases)
+    func stop(transport: Transport) throws {
+        guard let node = try manager(transport) else { return }
+        let timelines = (0..<limit(transport) + 5).map { timeline(changedAt: $0) }
+        for timeline in timelines { node.publishAdvertise(timeline) }
+        node.dropWaitingTimelines()
+        for timeline in timelines.suffix(5) { node.publishDeadvertise(timeline) }
+        #expect(node.advertisedObjectIDs == ids(timelines.dropFirst(5).dropLast(5)))
     }
 
     @Test("a Runtime instance or Workspace takes the place of the oldest Timeline", arguments: Transport.allCases)

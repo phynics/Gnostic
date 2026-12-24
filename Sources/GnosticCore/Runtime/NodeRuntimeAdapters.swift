@@ -115,23 +115,17 @@ public struct NodeRuntimeLifecycleHooks: Sendable {
     public var afterConnection: @Sendable () throws -> Void
     public var afterRegistration: @Sendable () throws -> Void
     public var beforeAdvertisement: @Sendable () throws -> Void
-    public var beforeDiscoverResponder: @Sendable () async throws -> Void
-    public var afterDiscoverResponder: @Sendable () async throws -> Void
     public var afterAdvertisement: @Sendable () async throws -> Void
 
     public init(
         afterConnection: @escaping @Sendable () throws -> Void = {},
         afterRegistration: @escaping @Sendable () throws -> Void = {},
         beforeAdvertisement: @escaping @Sendable () throws -> Void = {},
-        beforeDiscoverResponder: @escaping @Sendable () async throws -> Void = {},
-        afterDiscoverResponder: @escaping @Sendable () async throws -> Void = {},
         afterAdvertisement: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.afterConnection = afterConnection
         self.afterRegistration = afterRegistration
         self.beforeAdvertisement = beforeAdvertisement
-        self.beforeDiscoverResponder = beforeDiscoverResponder
-        self.afterDiscoverResponder = afterDiscoverResponder
         self.afterAdvertisement = afterAdvertisement
     }
 }

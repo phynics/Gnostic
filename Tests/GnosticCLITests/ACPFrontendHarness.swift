@@ -187,6 +187,9 @@ final class ACPFrontendHarness {
         return false
     }
 
+    /// How many objects the Node shows to a client that asks for all of them.
+    func visibleObjectCount() async -> Int { await client.listNetworkObjects().count }
+
     /// Records a session on a Timeline that the Node does not have.
     func addLostSession() async throws -> String {
         let known = try #require(await registry.record(id: sessionID))

@@ -6,20 +6,24 @@ import GnosticProtocol
 /// Finds the Node of a Timeline that no Node advertises.
 ///
 /// A Node with many Timelines advertises only its newest ones, but it answers
-/// `timeline.status` for all of them. One lookup asks each Node at most once.
+/// `timeline.status` for all of them. One lookup asks a Node again only if it did
+/// not answer.
 @MainActor
 package struct TimelineOwnerLookup {
     package enum Answer: Sendable {
         case owner(providerID: String, status: TimelineStatus)
         /// More than one Node has the Timeline.
         case ambiguous
-        /// No Node that this lookup asked has the Timeline.
+        /// Each Node that this lookup asked said that it does not have the Timeline.
         case unknown
+        /// No Node has reported the Timeline, but at least one did not answer.
+        case noAnswer
     }
 
-    private struct Owner: Sendable {
-        let providerID: String
-        let status: TimelineStatus
+    private enum Reply: Sendable {
+        case owner(providerID: String, status: TimelineStatus)
+        case notOwner
+        case none(providerID: String)
     }
 
     /// How long a lookup waits for the Nodes. A visible Node can be gone.
@@ -36,7 +40,7 @@ package struct TimelineOwnerLookup {
         asked = excluding.map { [$0.lowercased()] } ?? []
     }
 
-    /// Asks the visible Nodes that this lookup has not asked yet.
+    /// Asks the visible Nodes that have not answered this lookup yet.
     ///
     /// - Parameter expected: The only provider to ask, or `nil` for each Node
     ///   that advertises a Runtime instance.
@@ -52,23 +56,39 @@ package struct TimelineOwnerLookup {
               ) else { return .unknown }
         let parameters = String(decoding: payload, as: UTF8.self)
         let communication = communication
-        let owners = await withTaskGroup(of: Owner?.self, returning: [Owner].self) { group in
+        let replies = await withTaskGroup(of: Reply.self, returning: [Reply].self) { group in
             for providerID in providers {
                 group.addTask {
-                    guard let answer = try? await communication.call(
-                        operation: TimelineStatusProvider.statusOperation, parameters: parameters,
-                        context: .provider(providerID), timeout: Self.answerTimeout
-                    ), answer.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
-                        let status = try? JSONDecoder().decode(TimelineStatus.self, from: Data(answer.result.utf8)),
-                        status.timelineID == timelineID else { return nil }
-                    return Owner(providerID: providerID, status: status)
+                    do {
+                        let answer = try await communication.call(
+                            operation: TimelineStatusProvider.statusOperation, parameters: parameters,
+                            context: .provider(providerID), timeout: Self.answerTimeout
+                        )
+                        guard answer.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
+                              let status = try? JSONDecoder().decode(TimelineStatus.self, from: Data(answer.result.utf8)),
+                              status.timelineID == timelineID else { return .notOwner }
+                        return .owner(providerID: providerID, status: status)
+                    } catch let failure as RemoteCallFailure where failure.code == 404 {
+                        return .notOwner
+                    } catch {
+                        // Also a Node that is starting or stopping.
+                        return .none(providerID: providerID)
+                    }
                 }
             }
-            var owners: [Owner] = []
-            for await case let owner? in group { owners.append(owner) }
-            return owners
+            return await group.reduce(into: []) { $0.append($1) }
         }
-        guard let owner = owners.first else { return .unknown }
-        return owners.count == 1 ? .owner(providerID: owner.providerID, status: owner.status) : .ambiguous
+        var found = Answer.unknown
+        for reply in replies {
+            switch (reply, found) {
+            case (.owner, .owner), (.owner, .ambiguous): found = .ambiguous
+            case let (.owner(providerID, status), _): found = .owner(providerID: providerID, status: status)
+            case let (.none(providerID), _):
+                asked.remove(providerID.lowercased())
+                if case .unknown = found { found = .noAnswer }
+            case (.notOwner, _): break
+            }
+        }
+        return found
     }
 }

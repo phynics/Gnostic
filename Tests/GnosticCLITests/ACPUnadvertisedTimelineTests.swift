@@ -21,6 +21,7 @@ struct ACPUnadvertisedTimelineTests {
         guard let harness = try await ACPFrontendHarness.start() else { return }
         do {
             #expect(try await harness.hideSessionTimeline(), "The Node still advertises the session's Timeline.")
+            #expect(await harness.visibleObjectCount() <= 64)
             let lost = try await harness.addLostSession()
 
             // A new `gnostic acp` process knows the sessions only from its file.

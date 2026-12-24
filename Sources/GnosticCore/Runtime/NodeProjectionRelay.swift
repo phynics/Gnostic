@@ -14,7 +14,7 @@ final class NodeProjectionRelay {
         transport?.projectTimeline(timeline, replacing: replacing)
     }
 
-    func timelineIsInUse(_ timelineID: UUID) { transport?.timelineIsInUse(timelineID) }
+    func turnRuns(on timelineID: UUID, _ runs: Bool) { transport?.turnRuns(on: timelineID, runs) }
 
     func projectRuntimeInstance(_ instance: GnosticRuntimeInstanceObject, replacing: Bool) {
         transport?.projectRuntimeInstance(instance, replacing: replacing)

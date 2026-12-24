@@ -119,7 +119,9 @@ struct CatalogTargetResolver {
             var nodes = TimelineOwnerLookup(communication: lookup.manager, catalog: lookup.catalog)
             var answer = TimelineOwnerLookup.Answer.unknown
             if kind == .timeline { answer = await nodes.ask(about: id, expected: expectedProviderID) }
-            if case .unknown = answer {
+            switch answer {
+            case .owner, .ambiguous: break
+            case .unknown, .noAnswer:
                 await lookup.refresh()
                 entries = await lookup.catalog.networkObjects()
                 if kind == .timeline, !lookup.contains(kind.objectType, id: id, in: entries) {
@@ -130,7 +132,7 @@ struct CatalogTargetResolver {
             case let .owner(providerID, status):
                 owner = TimelineOwner(providerID: providerID, runtimeInstanceID: status.runtimeInstanceID)
             case .ambiguous: return .failure(.ambiguous)
-            case .unknown: break
+            case .unknown, .noAnswer: break
             }
         }
         let deadline = ContinuousClock.now + Self.changeWindow

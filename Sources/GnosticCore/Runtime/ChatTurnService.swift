@@ -12,7 +12,8 @@ public final class TurnService {
     private let updates: AscendantTurnUpdateStore
     private let backendProvider: any BackendSessionProviding
     private let remoteRouter: RemoteTurnRouter
-    private let timelineIsInUse: @MainActor (UUID) -> Void
+    /// Reports the start and the end of a Turn on a local Timeline.
+    private let turnRuns: @MainActor (_ timelineID: UUID, _ runs: Bool) -> Void
 
     init(
         registry: NodeRegistry,
@@ -20,14 +21,14 @@ public final class TurnService {
         updates: AscendantTurnUpdateStore,
         backendProvider: any BackendSessionProviding,
         remoteRouter: RemoteTurnRouter,
-        timelineIsInUse: @escaping @MainActor (UUID) -> Void
+        turnRuns: @escaping @MainActor (_ timelineID: UUID, _ runs: Bool) -> Void
     ) {
         self.registry = registry
         self.coordinator = coordinator
         self.updates = updates
         self.backendProvider = backendProvider
         self.remoteRouter = remoteRouter
-        self.timelineIsInUse = timelineIsInUse
+        self.turnRuns = turnRuns
     }
 
     func turn(_ request: TurnRequest) async throws -> TurnResult {
@@ -63,7 +64,6 @@ public final class TurnService {
                 "An identified clientTurnID is required for durable Timeline admission."
             )
         }
-        timelineIsInUse(turnRequest.timelineID)
         let sink = BackendTurnUpdateSink(store: updates, request: turnRequest, clientTurnID: validatedClientTurnID)
         return try await coordinator.execute(
             turnRequest,
@@ -76,43 +76,50 @@ public final class TurnService {
                 )
             }
         ) {
-            // Identified Turns were admitted to the Turn ledger before this
-            // operation was enqueued, so the backend runs at most once per identity.
-            let session: AscendantBackendSession
-            do {
-                session = try await self.backendProvider.sessionForTurn(ascendantID)
-            } catch let error as TurnError {
-                throw error
-            } catch {
-                throw TurnError.backendUnavailable(
-                    timelineID: turnRequest.timelineID,
-                    clientTurnID: turnRequest.clientTurnID ?? "",
-                    detail: error.localizedDescription
-                )
+            try await self.runBackendTurn(turnRequest, ascendantID: ascendantID, generation: generation, updates: sink)
+        }
+    }
+
+    private func runBackendTurn(
+        _ request: TurnRequest, ascendantID: UUID, generation: UInt64, updates sink: BackendTurnUpdateSink
+    ) async throws -> String {
+        turnRuns(request.timelineID, true)
+        defer { turnRuns(request.timelineID, false) }
+        // Identified Turns were admitted to the Turn ledger before this
+        // operation was enqueued, so the backend runs at most once per identity.
+        let session: AscendantBackendSession
+        do {
+            session = try await backendProvider.sessionForTurn(ascendantID)
+        } catch let error as TurnError {
+            throw error
+        } catch {
+            throw TurnError.backendUnavailable(
+                timelineID: request.timelineID,
+                clientTurnID: request.clientTurnID ?? "",
+                detail: error.localizedDescription
+            )
+        }
+        do {
+            let result = try await session.backend.runTurn(
+                AscendantBackendTurnRequest(timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID),
+                updates: sink
+            )
+            guard backendProvider.isCurrentSession(session), backendProvider.isRunning,
+                  backendProvider.lifecycleGeneration == generation else {
+                throw CancellationError()
             }
-            do {
-                let result = try await session.backend.runTurn(
-                    AscendantBackendTurnRequest(timelineID: turnRequest.timelineID, message: turnRequest.message, clientTurnID: turnRequest.clientTurnID),
-                    updates: sink
-                )
-                guard await self.backendProvider.isCurrentSession(session),
-                      await self.backendProvider.isRunning,
-                      await self.backendProvider.lifecycleGeneration == generation else {
-                    throw CancellationError()
-                }
-                return result
-            } catch let error as AscendantBackendError {
-                if case let .lifecycleUnusable(failure) = error {
-                    await self.backendProvider.markLifecycleFailure(session, failure: failure)
-                }
-                // A lost prompt response can also mean the Runtime is gone.
-                // The Turn still ends insertionUnknown; the host retires the
-                // backend as it does for any other unusable lifecycle.
-                if case let .insertionUnknown(failure?) = error {
-                    await self.backendProvider.markLifecycleFailure(session, failure: failure)
-                }
-                throw error
+            return result
+        } catch let error as AscendantBackendError {
+            if case let .lifecycleUnusable(failure) = error {
+                await backendProvider.markLifecycleFailure(session, failure: failure)
             }
+            // A lost prompt response can also mean the Runtime is gone.
+            // The Turn still ends insertionUnknown; the host retires the
+            // backend as it does for any other unusable lifecycle.
+            if case let .insertionUnknown(failure?) = error {
+                await backendProvider.markLifecycleFailure(session, failure: failure)
+            }
+            throw error
         }
     }
 

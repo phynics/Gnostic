@@ -27,6 +27,8 @@ enum TimelineClientFacadeBridge {
         var update: Outcome = .accept
         /// Timelines that the Node has but does not advertise.
         var unadvertisedTimelineIDs: [UUID] = []
+        /// Whether the Node repeats the first page of its list for ever.
+        var listStandsStill = false
     }
 
     struct Fixture {
@@ -90,7 +92,10 @@ enum TimelineClientFacadeBridge {
             registrations.append(try await registerUpdate(on: manager, provider: provider, outcome: options.update))
         }
         registrations.append(try await manager.registerCallHandler(operation: TimelineManagementProvider.listOperation) {
-            try await provider.handle(operation: TimelineManagementProvider.listOperation, parameters: $0.parameters)
+            if options.listStandsStill {
+                return try .encoded(TimelineListResult(timelines: [], nextOffset: 0), context: "list")
+            }
+            return try await provider.handle(operation: TimelineManagementProvider.listOperation, parameters: $0.parameters)
         })
         let status = TimelineStatusProvider { request in
             guard ([timelineID] + options.unadvertisedTimelineIDs).contains(request.timelineID) else {

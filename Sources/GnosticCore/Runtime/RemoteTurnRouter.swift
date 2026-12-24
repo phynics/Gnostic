@@ -124,7 +124,7 @@ final class RemoteTurnRouter {
         relay.callers += 1
         do {
             let observation = try await relay.observation.value
-            let owner = try await resolveOwner(for: request.timelineID)
+            let owner = try await resolveOwner(for: request.timelineID, clientTurnID: clientTurnID)
             try Task.checkCancellation()
             relay.owner = owner
             observation.bind(owner: owner) { [weak self] afterSequence in
@@ -221,7 +221,7 @@ final class RemoteTurnRouter {
     }
 
     private func performCancellation(timelineID: UUID, clientTurnID: String) async -> Bool {
-        guard !Task.isCancelled, let owner = try? await resolveOwner(for: timelineID) else { return false }
+        guard !Task.isCancelled, let owner = try? await resolveOwner(for: timelineID, clientTurnID: clientTurnID) else { return false }
         let request = TurnCancellationRequest(timelineID: timelineID, clientTurnID: clientTurnID)
         do {
             let result = try await call(
@@ -237,7 +237,7 @@ final class RemoteTurnRouter {
         }
     }
 
-    private func resolveOwner(for timelineID: UUID) async throws -> String {
+    private func resolveOwner(for timelineID: UUID, clientTurnID: String) async throws -> String {
         if let owner = await catalog.timelineOwnerID(id: timelineID) {
             return try remoteOwner(owner, for: timelineID)
         }
@@ -248,9 +248,15 @@ final class RemoteTurnRouter {
         if let owner = await catalog.timelineOwnerID(id: timelineID) {
             return try remoteOwner(owner, for: timelineID)
         }
-        guard let owner = Self.owner(in: await nodes.ask(about: timelineID)) else {
-            throw NodeRuntimeError.missingTimeline(timelineID)
+        let answer = await nodes.ask(about: timelineID)
+        if case .noAnswer = answer {
+            throw TurnError.terminal(
+                timelineID: timelineID, clientTurnID: clientTurnID,
+                code: "providerOffline", detail: "No Node advertises the Timeline, and a visible Node did not answer.",
+                retryable: true, statusCode: 503
+            )
         }
+        guard let owner = Self.owner(in: answer) else { throw NodeRuntimeError.missingTimeline(timelineID) }
         return owner
     }
 

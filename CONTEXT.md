@@ -7,8 +7,9 @@ backend.
 ## Node
 
 A Node is one Gnostic host. It publishes one `protocolMajor`, owns the Timelines
-created there, hosts Runtime instances, and advertises them, its Timelines, and
-its Workspaces on Axoloty. A Timeline keeps its owning Node for its lifetime.
+created there, hosts Runtime instances, and advertises them, its newest Timelines,
+and its Workspaces on Axoloty. It answers requests for its other Timelines too. A
+Timeline keeps its owning Node for its lifetime.
 Requests for a remote Timeline route to its owner, and requests for a Runtime
 instance route to its hosting Node (ADR 0021).
 

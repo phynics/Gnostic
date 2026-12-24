@@ -192,13 +192,6 @@ public final class CallHandlerRegistration: @unchecked Sendable { // SAFETY: can
     public func cancel() { guard !isCancelled else { return }; isCancelled = true; onCancel() }
 }
 
-public final class DiscoverResponderRegistration: @unchecked Sendable { // SAFETY: cancellation flag and closure are touched only by the owning actor.
-    private let onCancel: () -> Void
-    private(set) public var isCancelled = false
-    fileprivate init(onCancel: @escaping () -> Void) { self.onCancel = onCancel }
-    public func cancel() { guard !isCancelled else { return }; isCancelled = true; onCancel() }
-}
-
 public final class QueryResponderRegistration: @unchecked Sendable { // SAFETY: cancellation flag and closure are touched only by the owning actor.
     private let onCancel: () -> Void
     private(set) public var isCancelled = false
@@ -225,13 +218,6 @@ public struct QueryEvent: Sendable {
         let data = (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])) ?? Data("{}".utf8)
         return .init(payload: Array(data))
     }
-}
-
-public final class DiscoverResponderRequest: @unchecked Sendable { // SAFETY: snapshot is immutable; the resolve closure runs on the owning actor.
-    public let snapshot: DiscoverEventSnapshot
-    private let resolveAction: (CoatyObject) throws -> Void
-    fileprivate init(snapshot: DiscoverEventSnapshot, resolve: @escaping (CoatyObject) throws -> Void) { self.snapshot = snapshot; resolveAction = resolve }
-    public func resolve(object: CoatyObject) throws { try resolveAction(object) }
 }
 
 public final class QueryResponderRequest: @unchecked Sendable { // SAFETY: snapshot is immutable; the dispatch awaits the handler, and handlers call retrieve before returning, so the closure never runs concurrently with the dispatch that reads its results.
@@ -299,7 +285,6 @@ private actor CompatibilityDispatch {
     private let codec: AxolotyPayloadCodec
     private var runtime: AxolotyRuntime?
     private var callHandlers: [UUID: CallHandler] = [:]
-    private var discoverHandlers: [UUID: @Sendable (DiscoverResponderRequest) async throws -> Void] = [:]
     private var queryHandlers: [UUID: @Sendable (QueryResponderRequest) async throws -> Void] = [:]
     private var advertisedObjects: [String: [UInt8]] = [:]
     private var waitingTurnRequests = 0
@@ -313,12 +298,6 @@ private actor CompatibilityDispatch {
     }
 
     func removeCallHandler(id: UUID) { callHandlers[id] = nil }
-
-    func addDiscoverHandler(id: UUID, handler: @escaping @Sendable (DiscoverResponderRequest) async throws -> Void) {
-        discoverHandlers[id] = handler
-    }
-
-    func removeDiscoverHandler(id: UUID) { discoverHandlers[id] = nil }
 
     func storeAdvertisedObject(id: String, payload: [UInt8]) {
         advertisedObjects[id] = payload
@@ -436,13 +415,6 @@ private actor CompatibilityDispatch {
             objectId: json["objectId"] as? String,
             objectTypes: json["objectTypes"] as? [String]
         )
-        for handler in discoverHandlers.values {
-            let request = DiscoverResponderRequest(snapshot: snapshot) { [codec] object in
-                let objectPayload = try codec.encode(["object": JSONSerialization.jsonObject(with: Data(jsonRaw(object)))], family: .resolve)
-                Task { _ = await runtime.respond(.resolve(correlationID: correlationID, payload: objectPayload)) }
-            }
-            try await handler(request)
-        }
         for payload in advertisedObjects.values {
             guard let object = try codec.object(payload, family: .advertise)["object"] as? [String: Any],
                   let objectType = object["objectType"] as? String,
@@ -571,6 +543,8 @@ public final class CommunicationManager {
     /// or Workspace takes the place of the oldest Timeline when no place is
     /// free, because no Turn runs without them.
     private var timelineDates: [String: Date] = [:]
+    /// The Timelines on which a Turn runs.
+    private var runningTimelines: Set<String> = []
     private var isRuntimeReady = false
     private var isStarted = false
 
@@ -1494,14 +1468,17 @@ public final class CommunicationManager {
     }
 
     private func isOlder(_ first: String, than second: String) -> Bool {
-        (timelineDates[first] ?? .distantPast, first) < (timelineDates[second] ?? .distantPast, second)
+        func rank(_ id: String) -> (Int, Date, String) {
+            (runningTimelines.contains(id) ? 1 : 0, timelineDates[id] ?? .distantPast, id)
+        }
+        return rank(first) < rank(second)
     }
 
     /// Takes the place of the oldest advertised Timeline, which then waits.
     ///
     /// - Parameters:
     ///   - id: The object that needs the place. A Timeline takes only the place
-    ///     of an older one.
+    ///     of an older one on which no Turn runs.
     ///   - leasedOnly: Only a Timeline that Axoloty holds a lease for frees a
     ///     place in the table that all participants share.
     /// - Returns: The Timeline to withdraw.
@@ -1510,7 +1487,8 @@ public final class CommunicationManager {
             currentAdvertisements[$0] != nil && (!leasedOnly || leasedAdvertisements[$0] != nil)
         }
         guard let oldest = candidates.min(by: isOlder),
-              timelineDates[id] == nil || isOlder(oldest, than: id) else { return nil }
+              timelineDates[id] == nil || (!runningTimelines.contains(oldest) && isOlder(oldest, than: id))
+        else { return nil }
         waitingTimelines[oldest] = currentAdvertisements.removeValue(forKey: oldest)
         return oldest
     }
@@ -1526,14 +1504,20 @@ public final class CommunicationManager {
     /// The objects that this Node advertises, or will advertise once it connects.
     var advertisedObjectIDs: Set<String> { Set(currentAdvertisements.keys) }
 
-    /// Counts a Timeline as the newest one, because a Turn starts on it.
-    func timelineIsInUse(_ timelineID: UUID) {
+    /// Counts a Timeline as the newest one when a Turn starts or ends on it. It
+    /// keeps its place during the Turn: a Workspace on another Node accepts
+    /// calls only for a Timeline that is advertised.
+    func turnRuns(on timelineID: UUID, _ runs: Bool) {
         let id = timelineID.uuidString.lowercased()
+        if runs { runningTimelines.insert(id) } else { runningTimelines.remove(id) }
         guard timelineDates[id] != nil else { return }
         timelineDates[id] = .now
         guard let payload = waitingTimelines[id] else { return }
         _ = publishProjections(place(payload, for: id))
     }
+
+    /// Keeps a stop from advertising the Timelines that wait for a place.
+    func dropWaitingTimelines() { waitingTimelines.removeAll() }
 
     func publishDeadvertise(_ object: CoatyObject) {
         let changed = unstageAdvertisement(of: object.objectId.string)
@@ -1590,12 +1574,6 @@ public final class CommunicationManager {
         let id = UUID()
         await dispatch.addCallHandler(id: id, operation: operation, providerID: context?.objectId.string, handler: handler)
         return CallHandlerRegistration { [dispatch] in Task { await dispatch.removeCallHandler(id: id) } }
-    }
-
-    public func registerDiscoverResponder(handler: @escaping @Sendable (DiscoverResponderRequest) async throws -> Void) async -> DiscoverResponderRegistration {
-        let id = UUID()
-        await dispatch.addDiscoverHandler(id: id, handler: handler)
-        return DiscoverResponderRegistration { [dispatch] in Task { await dispatch.removeDiscoverHandler(id: id) } }
     }
 
     public func registerQueryResponder(handler: @escaping @Sendable (QueryResponderRequest) async throws -> Void) async -> QueryResponderRegistration {
