@@ -12,6 +12,12 @@ its Workspaces on Axoloty. A Timeline keeps its owning Node for its lifetime.
 Requests for a remote Timeline route to its owner, and requests for a Runtime
 instance route to its hosting Node (ADR 0021).
 
+## Entry Node
+
+An entry Node is a Node that also accepts connections at a fixed address and
+forwards traffic between Nodes and clients that cannot reach each other. It has
+no authority over their Timelines. No release has entry Nodes yet (ADR 0023).
+
 ## Runtime
 
 A Runtime is a kind of harness, for example Claude Agent, Codex, or opencode.
