@@ -48,7 +48,8 @@ public struct TimelineStatus: Codable, Sendable {
     ) {
         self.protocolMajor = protocolMajor
         self.timelineID = timelineID
-        self.title = GnosticWirePayload.boundedLabel(title)
+        // A status with every Workspace must still fit in one message.
+        self.title = GnosticWirePayload.boundedJSONLabel(title)
         self.attachedWorkspaceIDs = GnosticWirePayload.boundedWorkspaceIDs(attachedWorkspaceIDs)
         self.isArchived = isArchived
         self.isPrivate = isPrivate
@@ -64,7 +65,7 @@ public struct TimelineStatus: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
-        title = GnosticWirePayload.boundedLabel(try container.decode(String.self, forKey: .title))
+        title = GnosticWirePayload.boundedJSONLabel(try container.decode(String.self, forKey: .title))
         attachedWorkspaceIDs = GnosticWirePayload.boundedWorkspaceIDs(try container.decode([UUID].self, forKey: .attachedWorkspaceIDs))
         isArchived = try container.decode(Bool.self, forKey: .isArchived)
         isPrivate = try container.decode(Bool.self, forKey: .isPrivate)

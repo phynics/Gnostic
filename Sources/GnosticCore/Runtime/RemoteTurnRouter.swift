@@ -243,12 +243,16 @@ final class RemoteTurnRouter {
         }
         // A Node with many Timelines advertises only its newest ones.
         var nodes = TimelineOwnerLookup(communication: communication, catalog: catalog, excluding: localProviderID)
-        if let owner = Self.owner(in: await nodes.ask(about: timelineID)) { return owner }
+        let first = await nodes.ask(about: timelineID)
+        if let owner = Self.owner(in: first) { return owner }
+        // A Node that answered is not asked again, so this answer is final.
+        if case .ambiguous = first { throw Self.ambiguousOwner(of: timelineID, clientTurnID: clientTurnID) }
         await subscription.discover(using: communication, timeout: .seconds(3))
         if let owner = await catalog.timelineOwnerID(id: timelineID) {
             return try remoteOwner(owner, for: timelineID)
         }
         let answer = await nodes.ask(about: timelineID)
+        if case .ambiguous = answer { throw Self.ambiguousOwner(of: timelineID, clientTurnID: clientTurnID) }
         if case .noAnswer = answer {
             throw TurnError.terminal(
                 timelineID: timelineID, clientTurnID: clientTurnID,
@@ -258,6 +262,14 @@ final class RemoteTurnRouter {
         }
         guard let owner = Self.owner(in: answer) else { throw NodeRuntimeError.missingTimeline(timelineID) }
         return owner
+    }
+
+    private static func ambiguousOwner(of timelineID: UUID, clientTurnID: String) -> TurnError {
+        .terminal(
+            timelineID: timelineID, clientTurnID: clientTurnID,
+            code: "timelineAmbiguous", detail: "More than one Node has the Timeline.",
+            retryable: false, statusCode: 409
+        )
     }
 
     private static func owner(in answer: TimelineOwnerLookup.Answer) -> String? {

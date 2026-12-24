@@ -76,7 +76,9 @@ package struct TimelineOwnerLookup {
                     }
                 }
             }
-            return await group.reduce(into: []) { $0.append($1) }
+            var replies: [Reply] = []
+            for await reply in group { replies.append(reply) }
+            return replies
         }
         var found = Answer.unknown
         for reply in replies {

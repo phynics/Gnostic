@@ -13,12 +13,20 @@ struct ListPaginationBudgetTests {
         let sizes = (0...GnosticWirePayload.maximumAttachedWorkspaceIDs).flatMap { workspaceCount in
             (1...GnosticWirePayload.maximumLabelBytes).map { (workspaceCount, $0) }
         }
-        for (workspaceCount, titleLength) in sizes {
+        // In JSON, these characters take 1, 2, 2 and 6 bytes.
+        for character in ["t", "\"", "/", "\u{1}"] {
+            try await expectPagesFit(sizes, character: character)
+        }
+    }
+
+    private func expectPagesFit(_ sizes: [(Int, Int)], character: String) async throws {
+        for (workspaceCount, titleLength) in sizes where character == "t" || titleLength.isMultiple(of: 16) {
             let statuses = (0..<3).map { _ in
                 TimelineStatus(
                     timelineID: UUID(),
-                    title: String(repeating: "t", count: titleLength),
-                    attachedWorkspaceIDs: (0..<workspaceCount).map { _ in UUID() }
+                    title: String(repeating: character, count: titleLength),
+                    attachedWorkspaceIDs: (0..<workspaceCount).map { _ in UUID() },
+                    runtimeInstanceID: UUID()
                 )
             }
             let provider = TimelineManagementProvider(

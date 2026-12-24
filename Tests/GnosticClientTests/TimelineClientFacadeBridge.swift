@@ -93,7 +93,8 @@ enum TimelineClientFacadeBridge {
         }
         registrations.append(try await manager.registerCallHandler(operation: TimelineManagementProvider.listOperation) {
             if options.listStandsStill {
-                return try .encoded(TimelineListResult(timelines: [], nextOffset: 0), context: "list")
+                let page = try JSONEncoder().encode(TimelineListResult(timelines: [], nextOffset: 0))
+                return .success(result: String(decoding: page, as: UTF8.self))
             }
             return try await provider.handle(operation: TimelineManagementProvider.listOperation, parameters: $0.parameters)
         })

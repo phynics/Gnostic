@@ -447,16 +447,19 @@ public final class RemoteTurnClient: Sendable {
     ) async -> TimelinePresence {
         let snapshot = if let snapshot { snapshot } else { await timelinePresenceSnapshot() }
         if let advertised = snapshot.advertisedPresence(of: timelineID) { return advertised }
-        var presence = TimelinePresence.indeterminate
-        for providerID in snapshot.providers(of: nodeID).sorted() {
+        // After a restart, a Node can have an old provider that does not answer.
+        // Only the answer of every provider shows that the Timeline is gone.
+        let providers = snapshot.providers(of: nodeID)
+        var missing = 0
+        for providerID in providers.sorted() {
             do {
                 _ = try await timelineStatus(timelineID: timelineID, providerID: providerID)
                 return .present(providerID: providerID)
             } catch let GnosticTimelineClientError.callFailed(reasonCode, _, _, _) where reasonCode == "missingTimeline" {
-                presence = .absent
+                missing += 1
             } catch {}
         }
-        return presence
+        return missing > 0 && missing == providers.count ? .absent : .indeterminate
     }
 
     private func connectedTurns() throws -> GnosticTurnClient {
