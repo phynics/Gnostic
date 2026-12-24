@@ -117,8 +117,8 @@ public enum GnosticConsumerSessionError: Error, Sendable, Equatable, LocalizedEr
 /// ## Deadvertisement
 ///
 /// A per-object deadvertisement removes only that provider's record. A
-/// lifecycle identity deadvertisement removes every record owned by the
-/// provider. Both changes surface through ``catalogUpdates()`` as
+/// lifecycle identity deadvertisement, or the expiry of the provider's last
+/// record, removes every record owned by the provider. Both changes surface through ``catalogUpdates()`` as
 /// ``NetworkCatalogChange/deadvertised(objectID:providerID:)`` and
 /// ``NetworkCatalogChange/providerEvicted(_:)``, and are reflected by
 /// ``networkObjects(includeIncompatible:)`` and ``object(id:providerID:)``.

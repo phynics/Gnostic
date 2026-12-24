@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
+import AxolotyWire
+import Foundation
 import Testing
 
 @testable import GnosticCore
@@ -9,6 +12,7 @@ struct PresenceOrderTests {
     private enum Change {
         case advertise(String, from: String = "node", at: UInt32)
         case withdraw(String, from: String = "node", at: UInt32)
+        case expire(String, at: UInt32)
     }
 
     /// Whether each change was admitted, in order of arrival.
@@ -18,6 +22,7 @@ struct PresenceOrderTests {
             switch change {
             case let .advertise(id, source, time): order.admitAdvertisement(of: id, from: source, receivedAtMS: time)
             case let .withdraw(id, source, time): order.admitWithdrawal(of: id, from: source, receivedAtMS: time)
+            case let .expire(id, time): order.admitExpiry(of: id, from: "node", expiredAtMS: time)
             }
         }
     }
@@ -51,6 +56,29 @@ struct PresenceOrderTests {
         #expect(result == [true, true, false])
     }
 
+    /// Axoloty does not deliver an unchanged refresh, so the last change of an
+    /// object can be weeks old. Half the range of the clock is 24.9 days.
+    @Test("a change after weeks is not taken for an older one", arguments: [UInt32(0x8000_0001), 2_592_000_000, 0xFFF0_0000])
+    func rareChange(later: UInt32) {
+        #expect(admitted([.advertise("a", at: 0), .withdraw("a", at: later)]) == [true, true])
+        #expect(admitted([.withdraw("node", at: 0), .advertise("a", at: later)]) == [true, true])
+    }
+
+    /// Axoloty can process an advertisement after the expiry of the old lease,
+    /// although it received the advertisement before.
+    @Test("an advertisement that waited while the old lease ran out is newer than the expiry")
+    func advertisementAcrossExpiry() {
+        #expect(admitted([.advertise("a", at: 99_000), .expire("a", at: 100_000)]) == [true, false])
+        #expect(admitted([.expire("a", at: 100_000), .advertise("a", at: 99_000)]) == [true, true])
+        #expect(admitted([.expire("node", at: 100_000), .advertise("a", at: 99_000)]) == [true, true])
+    }
+
+    @Test("an expiry is newer than the advertisement of the lease that ran out")
+    func expiryOfOldLease() {
+        #expect(admitted([.advertise("a", at: 55_000), .expire("a", at: 100_000)]) == [true, true])
+        #expect(admitted([.expire("a", at: 100_000), .advertise("a", at: 55_000)]) == [true, false])
+    }
+
     @Test("old changes are forgotten")
     func pruning() {
         var order = PresenceOrder(pruningThreshold: 2)
@@ -58,5 +86,78 @@ struct PresenceOrderTests {
             _ = order.admitAdvertisement(of: id, from: "node", receivedAtMS: time)
         }
         #expect(order.trackedObjectCount == 1)
+    }
+
+    @MainActor
+    private func manager() throws -> CommunicationManager {
+        try CommunicationManager(
+            identity: Identity(name: "client"),
+            communicationOptions: CommunicationOptions(namespace: "late-expiry", mqttClientOptions: MQTTClientOptions()),
+            commonOptions: nil
+        )
+    }
+
+    @Test("a live Node stays when its advertisement waited while the old lease ran out", arguments: [true, false])
+    @MainActor
+    func advertisementProcessedAfterExpiry(expiryArrivesFirst: Bool) async throws {
+        let manager = try manager()
+        let changes = manager.observePresenceStream()
+        let source = UUID16(bytes: UUID().uuid), object = UUID(), last = UUID()
+        let now = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+        func advertise() {
+            let id = object.uuidString.lowercased()
+            let json = #"{"object":{"objectId":"\#(id)","coreType":"CoatyObject","objectType":"gnostic.test","name":"live"}}"#
+            manager.emit(RuntimeEventValue(
+                family: .advertise,
+                context: RuntimeEventContext(sourceID: source, namespace: "late-expiry", receiptTimeMS: now &- 1),
+                value: Array(json.utf8)
+            ), family: .advertise)
+        }
+        func expire(_ id: UUID) async {
+            await manager.settle(RuntimePresenceExpiry(sourceID: source, objectID: UUID16(bytes: id.uuid), atMS: now))
+        }
+        if expiryArrivesFirst {
+            let expiry = Task { await expire(object) }
+            try await Task.sleep(for: .milliseconds(20))
+            advertise()
+            await expiry.value
+        } else {
+            advertise()
+            await expire(object)
+        }
+        await expire(last)
+
+        var advertised = 0
+        for await change in changes {
+            switch change {
+            case .advertised: advertised += 1
+            case let .expired(event) where event.objectIds == [last.uuidString.lowercased()]:
+                #expect(advertised == 1)
+                return
+            default: Issue.record("The live Node was reported as lost.")
+            }
+        }
+    }
+
+    /// The two expiries share a stream here. In the network, an advertisement
+    /// takes the place of the first one and arrives before an older expiry.
+    @Test("an expired lease that is older than the last change of the object is ignored")
+    @MainActor
+    func lateExpiry() async throws {
+        let manager = try manager()
+        let changes = manager.observePresenceStream()
+        let source = UUID16(bytes: UUID().uuid), object = UUID16(bytes: UUID().uuid)
+        let last = UUID()
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: object, atMS: 1_000))
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: object, atMS: 999))
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: UUID16(bytes: last.uuid), atMS: 1_000))
+
+        var expired: [String] = []
+        for await change in changes {
+            guard case let .expired(event) = change else { continue }
+            expired += event.objectIds
+            if event.objectIds == [last.uuidString.lowercased()] { break }
+        }
+        #expect(expired == [UUID(uuid: object.bytes).uuidString.lowercased(), last.uuidString.lowercased()])
     }
 }

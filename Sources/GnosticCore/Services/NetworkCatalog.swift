@@ -18,7 +18,9 @@ public actor NetworkCatalog {
 
     private enum PresenceObservation {
         case untracked
-        case provisional(until: ContinuousClock.Instant)
+        /// This clock stops while the machine sleeps, as Axoloty's lease clock
+        /// does. A sleep must not make live peers look lost.
+        case provisional(until: SuspendingClock.Instant)
         case leased
 
         var tracksLease: Bool {
@@ -69,13 +71,17 @@ public actor NetworkCatalog {
 
     private enum PresenceLoss {
         case objectsWithdrawn(providerID: String, objectIDs: [UUID])
+        case leasesExpired(providerID: String, objectIDs: [UUID])
         case providerIdentityLost(String)
-        case provisionalDeadline(ContinuousClock.Instant)
+        case provisionalDeadline(SuspendingClock.Instant)
         case transportLost
     }
 
-    private typealias Presence = ObjectPresence<NetworkCatalogEntry, ContinuousClock.Instant>
+    private typealias Presence = ObjectPresence<NetworkCatalogEntry, SuspendingClock.Instant>
     private var records: [UUID: [String: Presence]] = [:]
+    /// Providers reported as lost by an expiry. The lease of their identity can
+    /// run out later and must not report the same loss again.
+    private var providersLostByExpiry: [String: SuspendingClock.Instant] = [:]
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -116,11 +122,12 @@ public actor NetworkCatalog {
         }
     }
 
-    /// Observes providers removed by a lifecycle identity deadvertisement.
+    /// Observes providers that left the network or were lost.
     ///
-    /// The stream yields the evicted provider identity each time an identity
-    /// deadvertisement removes that provider's catalog state. It does not end
-    /// with the catalog; callers cancel their iteration at shutdown.
+    /// The stream yields the provider identity when an identity deadvertisement,
+    /// the expiry of its last record, or the loss of this client's own connection
+    /// removes that provider's catalog state. It does not end with the catalog;
+    /// callers cancel their iteration at shutdown.
     public func providerEvictionStream() -> AsyncStream<String> {
         let pair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(16))
         let id = UUID()
@@ -221,6 +228,7 @@ public actor NetworkCatalog {
         case let .provisional(deadline): .provisional(entry, until: deadline)
         case .leased: .leased(entry)
         }
+        providersLostByExpiry[entry.providerID] = nil
         let previous = records[entry.objectID]?[entry.providerID]
         records[entry.objectID, default: [:]][entry.providerID] = previous?.observing(next) ?? next
     }
@@ -265,7 +273,7 @@ public actor NetworkCatalog {
                 guard startedGeneration == currentGeneration else { continue }
             }
             let observation: PresenceObservation = trackZenohPresence
-                ? .provisional(until: ContinuousClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
+                ? .provisional(until: SuspendingClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
                 : .untracked
             ingestAdvertisement(
                 AdvertiseEventSnapshot(sourceId: providerID, object: object),
@@ -320,12 +328,23 @@ public actor NetworkCatalog {
     ///
     /// - Parameter event: The immutable Axoloty deadvertisement snapshot.
     public func ingest(_ event: DeadvertiseEventSnapshot) {
+        apply(event) { .objectsWithdrawn(providerID: $0, objectIDs: $1) }
+    }
+
+    /// Removes objects whose provider stopped renewing their leases.
+    ///
+    /// A provider that withdraws its last object can still be online. A
+    /// provider whose last lease ran out is lost.
+    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot) {
+        apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
+    }
+
+    private func apply(_ event: DeadvertiseEventSnapshot, objectLoss: (String, [UUID]) -> PresenceLoss) {
         let providerID = event.sourceId ?? Self.anonymousProviderID
         if event.objectIds.contains(where: { $0.caseInsensitiveCompare(providerID) == .orderedSame }) {
             apply(.providerIdentityLost(providerID))
         } else {
-            let objectIDs = event.objectIds.compactMap(UUID.init(uuidString:))
-            apply(.objectsWithdrawn(providerID: providerID, objectIDs: objectIDs))
+            apply(objectLoss(providerID, event.objectIds.compactMap(UUID.init(uuidString:))))
         }
     }
 
@@ -365,7 +384,7 @@ public actor NetworkCatalog {
     }
 
     /// Removes provisional Resolve records that never received a leased Advertise.
-    func expireZenohResolutions(now: ContinuousClock.Instant = .now) {
+    func expireZenohResolutions(now: SuspendingClock.Instant = .now) {
         apply(.provisionalDeadline(now))
     }
 
@@ -378,8 +397,10 @@ public actor NetworkCatalog {
         switch loss {
         case let .objectsWithdrawn(providerID, objectIDs):
             withdrawObjects(objectIDs, from: providerID)
+        case let .leasesExpired(providerID, objectIDs):
+            expireObjects(objectIDs, of: providerID)
         case let .providerIdentityLost(providerID):
-            evictProvider(providerID)
+            if providersLostByExpiry.removeValue(forKey: providerID) == nil { evictProvider(providerID) }
         case let .provisionalDeadline(now):
             expireProvisionalRecords(at: now)
         case .transportLost:
@@ -389,25 +410,36 @@ public actor NetworkCatalog {
         }
     }
 
-    private func expireProvisionalRecords(at now: ContinuousClock.Instant) {
+    private func expireProvisionalRecords(at now: SuspendingClock.Instant) {
         var expiredByProvider: [String: [UUID]] = [:]
         for (objectID, providers) in records {
             for (providerID, record) in providers where record.provisionalExpired(at: now) {
                 expiredByProvider[providerID, default: []].append(objectID)
             }
         }
-        for (providerID, objectIDs) in expiredByProvider {
-            let expiredIDs = Set(objectIDs)
-            let hasOtherEntries = records.contains { objectID, providers in
-                providers[providerID] != nil && !expiredIDs.contains(objectID)
-            }
-            if hasOtherEntries {
-                withdrawObjects(objectIDs, from: providerID)
-            } else {
-                // Preserve the public eviction signal when all the remaining
-                // evidence for this provider expires together.
-                evictProvider(providerID)
-            }
+        for (providerID, objectIDs) in expiredByProvider { expireObjects(objectIDs, of: providerID) }
+    }
+
+    /// Removes records whose provider gave no sign of life in time. When they
+    /// are its last records, the provider itself is lost: a client that has
+    /// no identity record for it gets no other signal.
+    private func expireObjects(_ objectIDs: [UUID], of providerID: String) {
+        let expiredIDs = Set(objectIDs.filter { records[$0]?[providerID] != nil })
+        guard !expiredIDs.isEmpty else { return }
+        // A queried tool has no lease, so it is no sign of life.
+        let hasOtherEntries = records.contains { objectID, providers in
+            guard let entry = providers[providerID]?.entry else { return false }
+            return entry.objectType != GnosticObjectType.workspaceTool && !expiredIDs.contains(objectID)
+        }
+        if hasOtherEntries {
+            withdrawObjects(objectIDs, from: providerID)
+        } else {
+            evictProvider(providerID)
+            // Every lease of the provider has run out after one more lease time.
+            let now = SuspendingClock.now
+            let leaseTime = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
+            providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= leaseTime }
+            providersLostByExpiry[providerID] = now
         }
     }
 

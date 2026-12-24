@@ -10,8 +10,10 @@ public enum NetworkCatalogChange: Sendable {
     /// A listed object was deadvertised by the given provider.
     case deadvertised(objectID: UUID, providerID: String)
 
-    /// A provider published a lifecycle identity deadvertisement.
+    /// A provider left the network or was lost.
     ///
-    /// Every record owned by that provider was removed from the catalog.
+    /// Its identity was deadvertised, its last record expired, or this client
+    /// lost its own connection. Every record owned by that provider was removed
+    /// from the catalog, without a ``deadvertised(objectID:providerID:)`` for each.
     case providerEvicted(String)
 }
