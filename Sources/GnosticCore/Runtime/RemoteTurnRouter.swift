@@ -241,11 +241,31 @@ final class RemoteTurnRouter {
         if let owner = await catalog.timelineOwnerID(id: timelineID) {
             return try remoteOwner(owner, for: timelineID)
         }
+        // A Node with many Timelines advertises only its newest ones.
+        var nodes = TimelineOwnerLookup(communication: communication, catalog: catalog, excluding: localProviderID)
+        if let owner = Self.owner(in: await nodes.ask(about: timelineID)) { return owner }
         await subscription.discover(using: communication, timeout: .seconds(3))
-        guard let owner = await catalog.timelineOwnerID(id: timelineID) else {
+        if let owner = await catalog.timelineOwnerID(id: timelineID) {
+            return try remoteOwner(owner, for: timelineID)
+        }
+        guard let owner = Self.owner(in: await nodes.ask(about: timelineID)) else {
             throw NodeRuntimeError.missingTimeline(timelineID)
         }
-        return try remoteOwner(owner, for: timelineID)
+        return owner
+    }
+
+    private static func owner(in answer: TimelineOwnerLookup.Answer) -> String? {
+        guard case let .owner(providerID, status) = answer, !status.isArchived else { return nil }
+        return providerID
+    }
+
+    /// Whether the owner that a Turn was resolved to is still there. The catalog
+    /// names no owner for a Timeline that is not advertised.
+    private func isCurrentOwner(_ owner: String, of timelineID: UUID) async -> Bool {
+        if let advertised = await catalog.timelineOwnerID(id: timelineID) {
+            return advertised.caseInsensitiveCompare(owner) == .orderedSame
+        }
+        return await catalog.networkObjects().contains { $0.providerID.caseInsensitiveCompare(owner) == .orderedSame }
     }
 
     private func remoteOwner(_ owner: String, for timelineID: UUID) throws -> String {
@@ -298,7 +318,7 @@ final class RemoteTurnRouter {
         _ operation: @escaping @MainActor @Sendable () async throws -> Value
     ) async throws -> Value {
         let evictions = await catalog.providerEvictionStream()
-        guard await catalog.timelineOwnerID(id: timelineID)?.caseInsensitiveCompare(owner) == .orderedSame else {
+        guard await isCurrentOwner(owner, of: timelineID) else {
             throw TurnError.terminal(
                 timelineID: timelineID, clientTurnID: clientTurnID ?? "",
                 code: "providerOffline", detail: "The Timeline owner left before dispatch.",

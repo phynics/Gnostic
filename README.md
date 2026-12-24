@@ -381,6 +381,10 @@ operator allows; `projectRoots(runtimeInstanceID:)` lists these folders. See
 [Choose a Project from a client](Documentation/Compatibility/0.5.0.md#choose-a-project-from-a-client) for the setting and the
 refusals.
 
+A Node with many Timelines advertises only its newest ones. `list(providerID:)`
+returns all of them, and every client operation accepts their identifiers. See
+[transport selection](Documentation/Compatibility/0.5.0.md#transport-selection) for the limits.
+
 Every call resolves the serving provider from the catalog and requires the
 operating Runtime instance to be advertised by it; discovery is refreshed only
 when the target is absent. Pass `providerID` to `create` to pin the Runtime
@@ -392,7 +396,9 @@ is not exposed because no delete operation exists in the Gnostic wire contract.
 
 Every typed client resolves its target through one policy. The catalog is
 refreshed at most once per call, and only when the target is absent (for a
-node-wide diagnostics call, when no provider advertises a Runtime instance). After
+node-wide diagnostics call, when no provider advertises a Runtime instance). For an
+absent Timeline, the client also asks the visible Nodes, because a Node with many
+Timelines does not advertise all of them. After
 that refresh the call fails with the error below. The operating Runtime instance
 check reads the catalog as it stands and never refreshes it. A pinned `providerID` that does not
 own the target is `providerMismatch` for every client.
@@ -410,6 +416,8 @@ own the target is `providerMismatch` for every client.
 | Timeline update | Timeline absent, or no single operating Runtime instance | `timelineUnavailable` |
 | Timeline update | Timeline advertised by two providers | `timelineAmbiguous` |
 | Timeline update | Operating Runtime instance not advertised by the Timeline's provider | `runtimeInstanceUnavailable` |
+| Timeline list | No provider advertises a Runtime instance, or the pinned provider advertises none | `nodeUnavailable` |
+| Timeline list | More than one provider advertises a Runtime instance | `nodeAmbiguous` |
 | Timeline status | Timeline absent, or advertised by two providers | `timelineUnavailable`, `timelineAmbiguous` |
 | Diagnostics node | No provider advertises a Runtime instance, or the pinned provider advertises none | `nodeUnavailable` |
 | Diagnostics node | More than one provider advertises a Runtime instance | `nodeAmbiguous` |

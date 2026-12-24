@@ -119,6 +119,32 @@ struct CatalogTargetResolverTests {
             == .success(CatalogTarget(providerID: "node-a", runtimeInstanceID: runtimeID)))
     }
 
+    @Test("a Timeline that is not advertised resolves to the Node that has it")
+    func unadvertisedOwner() {
+        let timelineID = UUID(), runtimeID = UUID()
+        let entries = [entry(GnosticObjectType.runtimeInstance, id: runtimeID, provider: "node-a")]
+        func target(_ owner: TimelineOwner?, in entries: [NetworkCatalogEntry]) -> Result<CatalogTarget, CatalogTargetFailure> {
+            CatalogTargetResolver.target(
+                .timeline, id: timelineID, expectedProviderID: nil, requiringRuntimeInstance: true,
+                in: entries, unadvertisedOwner: owner
+            )
+        }
+        let owner = TimelineOwner(providerID: "node-a", runtimeInstanceID: runtimeID)
+        #expect(target(owner, in: entries) == .success(CatalogTarget(providerID: "node-a", runtimeInstanceID: runtimeID)))
+        #expect(target(owner, in: []) == .failure(.runtimeInstanceUnavailable(runtimeID)))
+        #expect(target(TimelineOwner(providerID: "node-a", runtimeInstanceID: nil), in: entries) == .failure(.unavailable))
+        #expect(target(nil, in: entries) == .failure(.unavailable))
+
+        // An advertisement is newer than the answer of the Node.
+        let advertised = entries + [
+            entry(GnosticObjectType.runtimeInstance, id: runtimeID, provider: "node-b"),
+            entry(GnosticObjectType.timeline, id: timelineID, provider: "node-b", properties: [
+                "runtimeInstanceID": .string(runtimeID.uuidString),
+            ]),
+        ]
+        #expect(target(owner, in: advertised) == .success(CatalogTarget(providerID: "node-b", runtimeInstanceID: runtimeID)))
+    }
+
     @Test("a call waits for a Runtime instance that its Node withdraws and publishes again", arguments: [true, false])
     func waitsForAChangedRuntimeInstance(comesBack: Bool) async throws {
         let timelineID = UUID()

@@ -422,10 +422,12 @@ public final class RemoteTurnClient: Sendable {
         for entry in entries where entry.objectType == GnosticObjectType.timeline {
             providersByTimeline[entry.objectID, default: []].insert(entry.providerID)
         }
-        return TimelinePresenceSnapshot(
-            providersByTimeline: providersByTimeline,
-            nodeIDs: Set(entries.lazy.filter { $0.objectType == GnosticObjectType.runtimeInstance }.compactMap(Self.nodeID(of:)))
-        )
+        var providersByNode: [UUID: Set<String>] = [:]
+        for entry in entries where entry.objectType == GnosticObjectType.runtimeInstance {
+            guard let nodeID = Self.nodeID(of: entry) else { continue }
+            providersByNode[nodeID, default: []].insert(entry.providerID)
+        }
+        return TimelinePresenceSnapshot(providersByTimeline: providersByTimeline, providersByNode: providersByNode)
     }
 
     /// Reads the stable serving node identity from a catalog entry.
@@ -434,9 +436,27 @@ public final class RemoteTurnClient: Sendable {
         return UUID(uuidString: raw)
     }
 
-    /// Reports whether one Timeline is discoverable on a live Node.
-    public func timelinePresence(of timelineID: UUID, ownedBy nodeID: UUID?) async -> TimelinePresence {
-        await timelinePresenceSnapshot().presence(of: timelineID, ownedBy: nodeID)
+    /// Reports whether a live Node has one Timeline.
+    ///
+    /// - Parameters:
+    ///   - nodeID: The Node that owns the Timeline. Without it, a Timeline that
+    ///     is not advertised is ``TimelinePresence/indeterminate``.
+    ///   - snapshot: A discovery refresh to reuse, or `nil` for a new one.
+    public func timelinePresence(
+        of timelineID: UUID, ownedBy nodeID: UUID?, in snapshot: TimelinePresenceSnapshot? = nil
+    ) async -> TimelinePresence {
+        let snapshot = if let snapshot { snapshot } else { await timelinePresenceSnapshot() }
+        if let advertised = snapshot.advertisedPresence(of: timelineID) { return advertised }
+        var presence = TimelinePresence.indeterminate
+        for providerID in snapshot.providers(of: nodeID).sorted() {
+            do {
+                _ = try await timelineStatus(timelineID: timelineID, providerID: providerID)
+                return .present(providerID: providerID)
+            } catch let GnosticTimelineClientError.callFailed(reasonCode, _, _, _) where reasonCode == "missingTimeline" {
+                presence = .absent
+            } catch {}
+        }
+        return presence
     }
 
     private func connectedTurns() throws -> GnosticTurnClient {

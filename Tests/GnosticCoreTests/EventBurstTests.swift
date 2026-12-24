@@ -458,6 +458,57 @@ struct EventBurstTests {
         for manager in [client, node, owner] { await manager.stopAndWait() }
     }
 
+    enum HiddenTimeline { case open, archived, unknown }
+
+    @Test("a routed Turn finds a Timeline that its owner does not advertise", .enabled(if: brokerIsConfigured), arguments: [HiddenTimeline.open, .archived, .unknown])
+    func routeToHiddenTimeline(state: HiddenTimeline) async throws {
+        let namespace = "gnostic-hidden-\(UUID().uuidString.lowercased())"
+        let timelineID = UUID.makeVersion4()
+        let owner = try Self.manager("owner", namespace: namespace)
+        let node = try Self.manager("router", namespace: namespace)
+        for manager in [owner, node] { try await manager.startAndWaitUntilReady() }
+        let statuses = try await owner.registerCallHandler(operation: TimelineStatusProvider.statusOperation) { _ in
+            guard state != .unknown else { return .failure(code: 404, message: "missing") }
+            return try .encoded(TimelineStatus(
+                timelineID: timelineID, title: "Old", attachedWorkspaceIDs: [], isArchived: state == .archived
+            ), context: "status")
+        }
+        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+            try .encoded(TurnResult(clientTurnID: "hidden", text: "done", replayed: false), context: "result")
+        }
+        let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { _ in
+            let end = TurnUpdate(sequence: 1, kind: "status", text: "end", terminal: true)
+            return try .encoded(TurnReplay(updates: [end], compacted: false, terminal: true), context: "replay")
+        }
+        defer { statuses.cancel(); turns.cancel(); replays.cancel() }
+
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: node)
+        try await subscription.start()
+        let runtimeID = UUID.makeVersion4()
+        await owner.readvertiseDiscoverableObjectAndWait(
+            GnosticRuntimeInstanceObject(id: runtimeID, name: "Owner", kind: "fixture")
+        )
+        while await !catalog.networkObjects().contains(where: { $0.objectID == runtimeID }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
+        let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: "hidden")
+        if state == .open {
+            #expect(try await router.turn(request).text == "done")
+        } else {
+            await #expect {
+                _ = try await router.turn(request)
+            } throws: { error in
+                guard case NodeRuntimeError.missingTimeline(timelineID) = error else { return false }
+                return true
+            }
+        }
+        await router.shutdown()
+        await subscription.stopAndWait()
+        for manager in [node, owner] { await manager.stopAndWait() }
+    }
+
     private static func blockMainActor(until semaphore: DispatchSemaphore) {
         _ = semaphore.wait(timeout: .now() + 20)
         // The last events are still on their way to the receiver.

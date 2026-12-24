@@ -204,7 +204,8 @@ final class ACPDispatcher: Sendable {
         // stays open: provider liveness is the separate problem in #249.
         if !unresolved.isEmpty {
             let presence = await client.timelinePresenceSnapshot()
-            for record in unresolved where presence.presence(of: record.timelineID, ownedBy: record.nodeID) == .absent {
+            for record in unresolved
+            where await client.timelinePresence(of: record.timelineID, ownedBy: record.nodeID, in: presence) == .absent {
                 _ = try? await registry.markEnded(id: record.id)
             }
         }

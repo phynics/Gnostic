@@ -29,6 +29,12 @@ struct CatalogTarget: Sendable, Equatable {
     let runtimeInstanceID: UUID?
 }
 
+/// The Node of a Timeline that is not advertised, as that Node reported it.
+struct TimelineOwner: Sendable, Equatable {
+    let providerID: String
+    let runtimeInstanceID: UUID?
+}
+
 /// The one failure set every consumer client maps to its own public error.
 ///
 /// Each client converts these cases in exactly one mapping function, so the
@@ -59,6 +65,10 @@ enum CatalogTargetFailure: Error, Sendable, Equatable {
 ///   object of its kind and identifier, so an unavailable object is absent. For
 ///   a provider-level target, absent means no provider advertises a Runtime
 ///   instance. The operating-instance check never triggers a refresh.
+/// - **Timeline that is not advertised.** A Node with many Timelines advertises
+///   only its newest ones. When the catalog has no entry for a Timeline, the
+///   resolution asks the visible Nodes for it, or only the expected provider.
+///   It asks before the refresh, and then the Nodes that the refresh found.
 /// - **Ambiguity.** More than one provider advertising the target is
 ///   ``CatalogTargetFailure/ambiguous``.
 /// - **Expected provider.** When an expected provider is supplied and does not
@@ -103,7 +113,26 @@ struct CatalogTargetResolver {
         expectedProviderID: String? = nil,
         requiringRuntimeInstance: Bool = false
     ) async -> Result<CatalogTarget, CatalogTargetFailure> {
-        var entries = await lookup.entries(requiring: kind.objectType, id: id)
+        var entries = await lookup.catalog.networkObjects()
+        var owner: TimelineOwner?
+        if !lookup.contains(kind.objectType, id: id, in: entries) {
+            var nodes = TimelineOwnerLookup(communication: lookup.manager, catalog: lookup.catalog)
+            var answer = TimelineOwnerLookup.Answer.unknown
+            if kind == .timeline { answer = await nodes.ask(about: id, expected: expectedProviderID) }
+            if case .unknown = answer {
+                await lookup.refresh()
+                entries = await lookup.catalog.networkObjects()
+                if kind == .timeline, !lookup.contains(kind.objectType, id: id, in: entries) {
+                    answer = await nodes.ask(about: id, expected: expectedProviderID)
+                }
+            }
+            switch answer {
+            case let .owner(providerID, status):
+                owner = TimelineOwner(providerID: providerID, runtimeInstanceID: status.runtimeInstanceID)
+            case .ambiguous: return .failure(.ambiguous)
+            case .unknown: break
+            }
+        }
         let deadline = ContinuousClock.now + Self.changeWindow
         while true {
             let result = Self.target(
@@ -111,7 +140,8 @@ struct CatalogTargetResolver {
                 id: id,
                 expectedProviderID: expectedProviderID,
                 requiringRuntimeInstance: requiringRuntimeInstance,
-                in: entries
+                in: entries,
+                unadvertisedOwner: owner
             )
             guard case .failure(.runtimeInstanceUnavailable) = result, ContinuousClock.now < deadline,
                   (try? await Task.sleep(for: .milliseconds(50))) != nil else { return result }
@@ -157,14 +187,19 @@ struct CatalogTargetResolver {
 
     /// Applies the resolution rules to a catalog snapshot. Pure, so the policy
     /// is testable without a broker.
+    ///
+    /// - Parameter unadvertisedOwner: The Node that has the Timeline without an
+    ///   advertisement. An advertisement of the Timeline goes first.
     static func target(
         _ kind: CatalogTargetKind,
         id: UUID,
         expectedProviderID: String?,
         requiringRuntimeInstance: Bool,
-        in entries: [NetworkCatalogEntry]
+        in entries: [NetworkCatalogEntry],
+        unadvertisedOwner: TimelineOwner? = nil
     ) -> Result<CatalogTarget, CatalogTargetFailure> {
         let providerID: String
+        var unadvertised: TimelineOwner?
         switch GnosticCatalogLookup.provider(
             of: kind.objectType,
             id: id,
@@ -172,7 +207,10 @@ struct CatalogTargetResolver {
             expected: expectedProviderID
         ) {
         case let .provider(resolved): providerID = resolved
-        case .unavailable: return .failure(.unavailable)
+        case .unavailable:
+            guard let unadvertisedOwner else { return .failure(.unavailable) }
+            unadvertised = unadvertisedOwner
+            providerID = unadvertisedOwner.providerID
         case .ambiguous: return .failure(.ambiguous)
         case .mismatch: return .failure(.providerMismatch)
         }
@@ -184,11 +222,12 @@ struct CatalogTargetResolver {
         case .runtimeInstance:
             runtimeInstanceID = id
         case .timeline:
-            guard let operating = GnosticCatalogLookup.runtimeInstanceID(
+            let named = unadvertised.map(\.runtimeInstanceID) ?? GnosticCatalogLookup.runtimeInstanceID(
                 ofTimeline: id,
                 providerID: providerID,
                 in: entries
-            ) else {
+            )
+            guard let operating = named else {
                 return .failure(.unavailable)
             }
             runtimeInstanceID = operating

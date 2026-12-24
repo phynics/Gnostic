@@ -122,6 +122,16 @@ struct ZenohCompatibilityTests {
                 message: "new", timelineID: created.timelineID, clientTurnID: "over-capacity-new"
             )
             #expect(onCreated.text == "echo: new")
+
+            // The Node has 71 Timelines and advertises fewer. All of them work.
+            let listed = try await client.timelineClient().list(providerID: timeline.providerID)
+            #expect(Set(listed.map(\.timelineID)) == Set(timelineIDs + [created.timelineID]))
+            let visible = Set(await client.networkObjects().filter { $0.timeline != nil }.map(\.objectID))
+            let hidden = try #require(timelineIDs.first { !visible.contains($0) })
+            let onHidden = try await client.turnClient().run(
+                message: "hidden", timelineID: hidden, clientTurnID: "over-capacity-hidden"
+            )
+            #expect(onHidden.text == "echo: hidden")
         } catch {
             await client.stop()
             await owner.shutdown()

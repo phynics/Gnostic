@@ -46,6 +46,7 @@ public struct TimelineSnapshot: Sendable, Equatable {
             attachedWorkspaceIDs: attachedWorkspaceIDs,
             isArchived: isArchived,
             isPrivate: isPrivate,
+            runtimeInstanceID: runtimeInstanceID,
             protocolMajor: protocolMajor
         )
     }

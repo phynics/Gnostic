@@ -156,6 +156,50 @@ public final class GnosticTimelineClient {
         )
     }
 
+    /// Lists all Timelines of a Node, also those that it does not advertise.
+    ///
+    /// A Node with many Timelines advertises only its newest ones, so the
+    /// session catalog does not show the others. Every client operation accepts
+    /// the identifiers from this list.
+    ///
+    /// - Parameter providerID: The Node to ask, or `nil` for the only one that
+    ///   advertises a Runtime instance.
+    /// - Returns: The Timelines, in the order of the Node.
+    /// - Throws: ``GnosticTimelineClientError`` with reason code
+    ///   `nodeUnavailable` or `nodeAmbiguous` when no single Node matches, or
+    ///   when the Node rejects the call.
+    public func list(providerID expectedProviderID: String? = nil) async throws -> [TimelineStatus] {
+        let providerID: String
+        switch await resolver.resolveProviderAdvertisingRuntimeInstance(expectedProviderID: expectedProviderID) {
+        case let .success(target): providerID = target.providerID
+        case .failure(.ambiguous):
+            throw GnosticTimelineClientError.callFailed(
+                reasonCode: "nodeAmbiguous", statusCode: 409, retryable: false,
+                message: "More than one Node is visible. Name one."
+            )
+        case .failure:
+            throw GnosticTimelineClientError.callFailed(
+                reasonCode: "nodeUnavailable", statusCode: 503, retryable: true, message: "The Node is not visible."
+            )
+        }
+        var timelines: [TimelineStatus] = []
+        var offset: Int? = 0
+        while let start = offset {
+            let page = try await channel.call(
+                TimelineManagementProvider.listOperation,
+                request: TimelineListRequest(offset: start),
+                context: "timeline.list request",
+                providerID: providerID,
+                timeout: timeout,
+                returning: TimelineListResult.self
+            )
+            timelines += page.timelines
+            // A Node that does not advance would keep this loop alive.
+            offset = page.nextOffset.flatMap { $0 > start ? $0 : nil }
+        }
+        return timelines
+    }
+
     /// Reads one page of a Timeline's conversation from its owning Node.
     ///
     /// The caller needs no `clientTurnID`. Start at

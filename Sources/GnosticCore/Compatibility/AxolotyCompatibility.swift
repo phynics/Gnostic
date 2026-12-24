@@ -1003,21 +1003,29 @@ public final class CommunicationManager {
     private func observePresenceExpiries() {
         let runtime = self.runtime
         eventTasks.append(Task { @MainActor [weak self] in
-            for await expiry in await runtime.presenceExpiries() {
-                guard let self, !Task.isCancelled else { return }
-                await self.settle(expiry)
-            }
+            await Self.report(await runtime.presenceExpiries(), to: { self })
         })
+    }
+
+    /// - Parameter manager: Returns `nil` when the owner is gone, so that a stream
+    ///   without an expiry does not keep it.
+    static func report(
+        _ expiries: AsyncStream<RuntimePresenceExpiry>, to manager: @MainActor () -> CommunicationManager?
+    ) async {
+        for await expiry in expiries {
+            guard let manager = manager(), !Task.isCancelled else { return }
+            await manager.settle(expiry)
+        }
     }
 
     /// Reports an expired lease a moment later. An advertisement that Axoloty
     /// received before the expiry can still wait in its queue, and a Node that
     /// is lost for a moment ends the Turns that run on it.
-    func settle(_ expiry: RuntimePresenceExpiry) async {
+    private func settle(_ expiry: RuntimePresenceExpiry) async {
         let now = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
         let elapsed = max(0, Int32(bitPattern: now &- expiry.atMS))
         // The time counts from the expiry, so many at once wait together.
-        try? await Task.sleep(for: .milliseconds(max(0, Self.expirySettleMS - elapsed)))
+        try? await Task.sleep(for: .milliseconds(max(0, Self.expirySettleMS - elapsed)), clock: .suspending)
         guard !Task.isCancelled else { return }
         emit(expiry)
     }

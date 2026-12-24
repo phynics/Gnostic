@@ -290,8 +290,11 @@ public final class GnosticTurnClient {
         let watchedProvider: String?
         if let providerID {
             watchedProvider = providerID
+        } else if let owner = await catalog.timelineOwnerID(id: timelineID) {
+            watchedProvider = owner
         } else {
-            watchedProvider = await catalog.timelineOwnerID(id: timelineID)
+            var nodes = TimelineOwnerLookup(communication: manager, catalog: catalog)
+            if case let .owner(owner, _) = await nodes.ask(about: timelineID) { watchedProvider = owner } else { watchedProvider = nil }
         }
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let eventTask = Task { @MainActor in

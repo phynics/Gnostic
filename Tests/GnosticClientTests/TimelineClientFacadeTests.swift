@@ -91,10 +91,12 @@ struct TimelineClientFacadeTests {
     @Test("status reads a discovered Timeline and can address a provider directly")
     func readsTimelineStatus() async throws {
         let namespace = namespaced("status")
+        let unadvertised = UUID()
         let fixture = try await TimelineClientFacadeBridge.makeFixture(
             namespace: namespace,
             host: host,
-            port: port
+            port: port,
+            options: .init(unadvertisedTimelineIDs: [unadvertised])
         )
         defer { fixture.teardown() }
 
@@ -106,9 +108,49 @@ struct TimelineClientFacadeTests {
             #expect(discovered.title == "Status")
 
             // An explicit provider is asked directly, without a catalog lookup.
-            let unadvertised = UUID()
             let direct = try await client.status(timelineID: unadvertised, providerID: fixture.providerID)
             #expect(direct.timelineID == unadvertised)
+        }
+    }
+
+    @Test("a Timeline that its Node does not advertise is listed and can be used")
+    func usesUnadvertisedTimeline() async throws {
+        let namespace = namespaced("unadvertised")
+        // More than one page.
+        let hidden = (0..<150).map { _ in UUID() }
+        let fixture = try await TimelineClientFacadeBridge.makeFixture(
+            namespace: namespace,
+            host: host,
+            port: port,
+            options: .init(unadvertisedTimelineIDs: hidden)
+        )
+        defer { fixture.teardown() }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            let client = try session.timelineClient(timeout: .seconds(2))
+            let listed = try await client.list()
+            #expect(listed.map(\.timelineID) == [fixture.timelineID] + hidden)
+            #expect(listed.allSatisfy { $0.runtimeInstanceID == fixture.ascendantID })
+            #expect(try await client.list(providerID: fixture.providerID.uppercased()).count == 151)
+            #expect(await session.networkObjects().contains { $0.objectID == hidden[0] } == false)
+
+            #expect(try await client.status(timelineID: hidden[0]).timelineID == hidden[0])
+            // An update also needs the Runtime instance of the Timeline.
+            #expect(try await client.update(timelineID: hidden[149], title: "Found").title == "Found")
+
+            let unknown = UUID()
+            await #expect(throws: GnosticTimelineClientError.timelineUnavailable(unknown)) {
+                _ = try await client.status(timelineID: unknown)
+            }
+        }
+    }
+
+    @Test("a list without a visible Node fails")
+    func listWithoutNode() async throws {
+        try await withSession(broker: .init(host: host, port: port, namespace: namespaced("no-node"), transport: .mqtt)) { session in
+            let client = try session.timelineClient(timeout: .milliseconds(300))
+            let error = await #expect(throws: GnosticTimelineClientError.self) { _ = try await client.list() }
+            #expect(error?.reasonCode == "nodeUnavailable")
         }
     }
 

@@ -55,29 +55,26 @@ struct GnosticWorkspaceAttach: AsyncParsableCommand {
         )
         try await session.start()
         do {
-            var timelineProviderID: String?
+            let timelines = try session.timelineClient(timeout: .seconds(2))
+            var isReady = false
             let deadline = ContinuousClock.now.advanced(by: .seconds(waitSeconds))
-            while timelineProviderID == nil, ContinuousClock.now < deadline {
+            while !isReady, ContinuousClock.now < deadline {
                 try await session.discover(timeout: .milliseconds(500))
                 let objects = await session.networkObjects()
                 let workspaceAdvertised = objects.contains {
                     $0.objectType == GnosticObjectType.workspace && $0.objectID == workspaceID
                 }
-                if workspaceAdvertised {
-                    timelineProviderID = objects.first {
-                        $0.objectType == GnosticObjectType.timeline && $0.objectID == timelineID
-                    }?.providerID
-                }
+                // The Node does not advertise all its Timelines, but it finds them.
+                if workspaceAdvertised { isReady = (try? await timelines.status(timelineID: timelineID)) != nil }
             }
-            guard let timelineProviderID else {
-                throw ValidationError("The Workspace and the Timeline were not both advertised within \(waitSeconds) seconds.")
+            guard isReady else {
+                throw ValidationError("The Workspace and the Timeline were not both found within \(waitSeconds) seconds.")
             }
             let client = try session.workspaceClient(timeout: .seconds(10))
             try await client.attach(
                 workspaceID: workspaceID,
                 to: timelineID,
-                approved: true,
-                providerID: timelineProviderID
+                approved: true
             )
             let status = await client.effectiveStatus(workspaceID: workspaceID)
             print("attached workspace \(workspaceID.uuidString.lowercased()) to timeline \(timelineID.uuidString.lowercased()) (effective status: \(status.rawValue))")

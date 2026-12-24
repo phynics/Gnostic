@@ -61,15 +61,17 @@ struct ACPProviderReturnTests {
         }
     }
 
-    @Test("a Timeline is absent only when the Node that owns it is visible")
-    func absenceNeedsTheOwningNode() {
+    @Test("a missing advertisement does not make a Timeline absent")
+    func missingAdvertisementIsNoAbsence() {
         let timeline = UUID(), owner = UUID(), other = UUID()
-        let otherOnly = TimelinePresenceSnapshot(providersByTimeline: [:], nodeIDs: [other])
-        #expect(otherOnly.presence(of: timeline, ownedBy: owner) == .indeterminate)
-        #expect(otherOnly.presence(of: timeline, ownedBy: nil) == .indeterminate)
-        let both = TimelinePresenceSnapshot(providersByTimeline: [:], nodeIDs: [other, owner])
-        #expect(both.presence(of: timeline, ownedBy: owner) == .absent)
-        let listed = TimelinePresenceSnapshot(providersByTimeline: [timeline: ["a"]], nodeIDs: [])
-        #expect(listed.presence(of: timeline, ownedBy: owner) == .present(providerID: "a"))
+        let snapshot = TimelinePresenceSnapshot(
+            providersByTimeline: [timeline: ["a"], other: ["a", "b"]], providersByNode: [owner: ["a"]]
+        )
+        #expect(snapshot.advertisedPresence(of: timeline) == .present(providerID: "a"))
+        #expect(snapshot.advertisedPresence(of: other) == .ambiguous)
+        #expect(snapshot.advertisedPresence(of: UUID()) == nil)
+        #expect(snapshot.providers(of: owner) == ["a"])
+        #expect(snapshot.providers(of: other).isEmpty)
+        #expect(snapshot.providers(of: nil).isEmpty)
     }
 }
