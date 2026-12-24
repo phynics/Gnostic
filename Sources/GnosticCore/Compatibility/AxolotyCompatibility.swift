@@ -1260,11 +1260,12 @@ public final class CommunicationManager {
             let payload = try codec.encode(envelope, family: .advertise)
             // A slot kept for a new Timeline is free only for that Timeline.
             let ownsSlot = isTimeline && Self.ownsReservedProjection
-            let used = currentAdvertisements.count + reservedProjections - (ownsSlot ? 1 : 0)
+            // A task that outlives its create keeps the marker, but not the slot.
+            let used = currentAdvertisements.count + max(0, reservedProjections - (ownsSlot ? 1 : 0))
             if usesZenoh, currentAdvertisements[id] == nil, used >= Self.zenohProjectionCapacity {
                 if isTimeline {
                     if waitingTimelines.updateValue(payload, forKey: id) == nil {
-                        ServeLogging.warn("Timeline \(id) is not advertised: all \(Self.zenohProjectionCapacity) Zenoh slots of this Node are in use", component: "transport")
+                        ServeLogging.warn("Timeline \(id) is not advertised: all \(Self.zenohProjectionCapacity) Zenoh slots of this Node are in use or reserved", component: "transport")
                     }
                     return nil
                 }
@@ -1328,7 +1329,7 @@ public final class CommunicationManager {
         return Set(ids)
     }
 
-    fileprivate func publishDeadvertise(_ object: CoatyObject) {
+    func publishDeadvertise(_ object: CoatyObject) {
         timelineProjectionIDs.remove(object.objectId.string)
         waitingTimelines[object.objectId.string] = nil
         currentAdvertisements[object.objectId.string] = nil

@@ -180,6 +180,32 @@ struct ZenohCompatibilityTests {
         await owner.stopAndWait()
     }
 
+    @Test func aTimelineGetsTheSlotOfAnObjectThatWasNeverSent() async throws {
+        let endpoint = "tcp/127.0.0.1:\(try routerPort())"
+        let namespace = "gnostic-unsent-\(UUID().uuidString.lowercased())"
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let advertised = try await client.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        let fillers = (1..<CommunicationManager.zenohProjectionCapacity).map {
+            GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+        }
+        for filler in fillers {
+            await owner.readvertiseDiscoverableObjectAndWait(filler)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        // The last slot goes to an object that is withdrawn before it is sent.
+        let unsent = GnosticTimelineObject(id: .makeVersion4(), title: "unsent", createdAt: .now, updatedAt: .now)
+        let waiting = GnosticTimelineObject(id: .makeVersion4(), title: "waiting", createdAt: .now, updatedAt: .now)
+        owner.publishAdvertise(unsent)
+        owner.publishAdvertise(waiting)
+        owner.publishDeadvertise(unsent)
+        #expect(await first(in: advertised) { $0.object.name == "waiting" } != nil)
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
     @Test func aFailedCreateGivesItsSlotBack() async throws {
         let endpoint = "tcp/127.0.0.1:\(try routerPort())"
         let namespace = "gnostic-reserved-\(UUID().uuidString.lowercased())"
@@ -387,6 +413,18 @@ struct ZenohCompatibilityTests {
             }
             defer { registration.cancel() }
             _ = try await client.call(operation: operation, timeout: .seconds(5))
+            // All slots are in use, and one Timeline waits for the next free one.
+            let fillers = (1..<CommunicationManager.zenohProjectionCapacity).map {
+                GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+            }
+            for filler in fillers {
+                await owner.readvertiseDiscoverableObjectAndWait(filler)
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            let waitingID = UUID.makeVersion4()
+            await owner.readvertiseDiscoverableObjectAndWait(
+                GnosticTimelineObject(id: waitingID, title: "waiting", createdAt: .now, updatedAt: .now)
+            )
             let clientStates = await client.observeCommunicationStateStream()
             let ownerStates = await owner.observeCommunicationStateStream()
 
@@ -398,6 +436,8 @@ struct ZenohCompatibilityTests {
                 return false
             } != nil)
             #expect(await catalogClient.networkObjects(includeIncompatible: true).isEmpty)
+            // The Timeline gets a slot that becomes free without a connection.
+            owner.publishDeadvertise(fillers[0])
             router = try await startRouter()
             try #require(await first(in: clientStates, timeout: .seconds(15)) { $0 == .online } == .online)
             try #require(await first(in: ownerStates, timeout: .seconds(15)) { $0 == .online } == .online)
@@ -405,6 +445,10 @@ struct ZenohCompatibilityTests {
             #expect(response.result == #"{"answer":"ready"}"#)
             try #require(await first(in: catalogChanges, timeout: .seconds(18), matching: isTimeline) != nil)
             #expect(await catalogClient.networkObjects(includeIncompatible: true).contains { $0.objectID == timelineID })
+            let deadline = ContinuousClock.now + .seconds(10)
+            while await !catalogClient.networkObjects(includeIncompatible: true).contains(where: { $0.objectID == waitingID }),
+                  ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(await catalogClient.networkObjects(includeIncompatible: true).contains { $0.objectID == waitingID })
         } catch {
             await catalogClient.stop()
             await client.stopAndWait()
