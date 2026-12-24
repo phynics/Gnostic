@@ -196,10 +196,16 @@ running Turn (48 bytes). It holds no prompt, answer, or tool output. An array
 can reserve twice the size of its entries, so 100,000 Turns take 8 MB to 16 MB.
 This memory grows with the number of Turns and has no limit.
 
+A Node also keeps the history entries of the last Turn it read that has 1 MB or
+more of records. The pages of that Turn then read the file once and not once for
+each page. The cache holds one Turn for the complete Node.
+
 The index depends on the positions of the records in the file. If the file does
 not end where the Node left it, the Node writes nothing and quarantines the
-Timeline. If a committed record is not in its place, the read fails. It does not
-return a shorter history, and a repeated Turn does not run again.
+Timeline. If a read does not find a committed record in its place, it fails. It
+does not return a shorter history, and a repeated Turn does not run again. A read
+does not check the completion record of a Turn, because the index holds its
+outcome.
 
 ## History read
 

@@ -33,6 +33,41 @@ public enum TimelineHistoryError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+/// The entries of the last large Turn that a history read folded.
+///
+/// A page needs all entries of a Turn, and a large Turn takes many pages. Without
+/// the cache, each page reads all records of the Turn from the file. If the first
+/// read takes longer than a client waits, it still fills the cache, so a retry
+/// succeeds.
+///
+/// A Node has one cache. It holds one Turn, so it takes no more memory than the
+/// text of the largest Turn. A finished Turn never changes, so an entry of the
+/// cache is never out of date.
+final class TimelineHistoryCache: @unchecked Sendable {
+    /// Names one finished Turn and its content, as a history cursor does.
+    struct Key: Equatable {
+        let timelineID: UUID
+        let admission: TimelineReplayCursor
+        let end: TimelineJournalIndex.Mark
+    }
+
+    /// The size of the records from which a Turn is large. Smaller Turns are read
+    /// again, so that they do not replace a large one.
+    static let minimumRecordBytes: UInt64 = 1_024 * 1_024
+
+    /// Protects `turn`.
+    private let lock = NSLock()
+    private var turn: (key: Key, entries: [TimelineHistoryEntry])?
+
+    func entries(for key: Key) -> [TimelineHistoryEntry]? {
+        lock.withLock { turn?.key == key ? turn?.entries : nil }
+    }
+
+    func store(_ entries: [TimelineHistoryEntry], for key: Key) {
+        lock.withLock { turn = (key, entries) }
+    }
+}
+
 /// Folds bounded history pages out of one Timeline's journal.
 ///
 /// It reads only the Turns that a page needs from the file. The committed records
@@ -60,9 +95,11 @@ struct TimelineHistoryReader: Sendable {
     private let log: AppendOnlyEventLog<TimelineJournalRecord>
     private let journalState: DiagnosticsTimelineJournalState
     private let turns: [TimelineJournalIndex.Turn]
+    private let cache: TimelineHistoryCache?
 
     init(
-        timelineID: UUID, index: TimelineJournalIndex, log: AppendOnlyEventLog<TimelineJournalRecord>, isQuarantined: Bool
+        timelineID: UUID, index: TimelineJournalIndex, log: AppendOnlyEventLog<TimelineJournalRecord>, isQuarantined: Bool,
+        cache: TimelineHistoryCache? = nil
     ) {
         var index = index
         if isQuarantined { index.interruptRunningTurn() }
@@ -70,6 +107,7 @@ struct TimelineHistoryReader: Sendable {
         self.log = log
         journalState = isQuarantined ? .quarantined : .writable
         turns = index.turns
+        self.cache = cache
     }
 
     /// Reads one page from `anchor`, bounded by `limit` and the wire payload budget.
@@ -77,7 +115,7 @@ struct TimelineHistoryReader: Sendable {
         var parts: [Int: [TimelineHistoryEntry]] = [:]
         func entries(of turn: Int) throws -> [TimelineHistoryEntry] {
             if let folded = parts[turn] { return folded }
-            let folded = try self.entries(of: turns[turn])
+            let folded = try cachedEntries(of: turns[turn])
             parts[turn] = folded
             return folded
         }
@@ -166,6 +204,18 @@ struct TimelineHistoryReader: Sendable {
     }
 
     // MARK: - Folding
+
+    private func cachedEntries(of turn: TimelineJournalIndex.Turn) throws -> [TimelineHistoryEntry] {
+        guard let cache, let end = turn.end,
+              end.offset - turn.admission.offset >= TimelineHistoryCache.minimumRecordBytes else {
+            return try entries(of: turn)
+        }
+        let key = TimelineHistoryCache.Key(timelineID: timelineID, admission: turn.admission.cursor, end: end.mark)
+        if let cached = cache.entries(for: key) { return cached }
+        let folded = try entries(of: turn)
+        cache.store(folded, for: key)
+        return folded
+    }
 
     /// Every entry of one Turn. A running Turn has only its prompt, because its
     /// text can still grow and an entry must never change.

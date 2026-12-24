@@ -286,6 +286,8 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     ///   - body: Receives each record and the bytes of its frame, with its newline.
     ///     It returns `false` to stop.
     /// - Returns: The unreadable suffix, or `nil` when there is none or `body` stopped.
+    /// - Throws: ``EventLogError/changedByAnotherWriter(expectedByteCount:actualByteCount:)``
+    ///   if the file becomes shorter during the read.
     func walk(
         from start: UInt64 = 0, to end: UInt64? = nil,
         _ body: (EventLogEnvelope<Payload>, Range<UInt64>) throws -> Bool
@@ -328,6 +330,11 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
             // A copy, so that its indices start at zero again.
             if lineStart > 0 { pending = Data(pending[lineStart...]) }
             searched = pending.count
+        }
+        // A file that ends early can end after a complete record, and then it looks
+        // like a complete log.
+        guard readOffset >= limit else {
+            throw EventLogError.changedByAnotherWriter(expectedByteCount: limit, actualByteCount: readOffset)
         }
         return pending.isEmpty ? nil : tail(.torn, "the final record has no terminating newline", at: frameStart)
     }

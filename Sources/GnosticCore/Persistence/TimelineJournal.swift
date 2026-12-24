@@ -468,9 +468,9 @@ public actor TimelineJournal {
 
     /// A reader of the history that is committed now. It works outside this actor,
     /// because later appends change neither its index nor the bytes it names.
-    func historyReader() -> TimelineHistoryReader {
+    func historyReader(cache: TimelineHistoryCache? = nil) -> TimelineHistoryReader {
         let isQuarantined = if case .quarantined = availability { true } else { false }
-        return TimelineHistoryReader(timelineID: timelineID, index: index, log: log, isQuarantined: isQuarantined)
+        return TimelineHistoryReader(timelineID: timelineID, index: index, log: log, isQuarantined: isQuarantined, cache: cache)
     }
 
     /// Reads the committed events after `cursor` from the file, in logical append order.
@@ -484,14 +484,14 @@ public actor TimelineJournal {
             try log.walkCommitted(0..<index.byteCount) { records.append($0) }
             return records
         }
-        var epoch: UUID?
-        try log.walkCommitted(0..<index.byteCount) { record in
-            if record.sequence == cursor.sequence { epoch = record.replayEpoch }
-            if record.sequence > cursor.sequence { records.append(record) }
+        guard cursor.sequence > 0, let last = index.last, cursor.sequence <= last.sequence else {
+            throw TimelineJournalError.invalidReplayCursor
         }
-        guard let epoch else { throw TimelineJournalError.invalidReplayCursor }
-        guard epoch == cursor.replayEpoch else {
-            throw TimelineJournalError.replayEpochDivergence(expected: cursor.replayEpoch, actual: epoch)
+        try log.walkCommitted(0..<index.byteCount) { record in
+            if record.sequence == cursor.sequence, record.replayEpoch != cursor.replayEpoch {
+                throw TimelineJournalError.replayEpochDivergence(expected: cursor.replayEpoch, actual: record.replayEpoch)
+            }
+            if record.sequence > cursor.sequence { records.append(record) }
         }
         return records
     }
@@ -651,6 +651,7 @@ extension AppendOnlyEventLog where Payload == TimelineJournalRecord {
 public actor TimelineJournalStore {
     public let directoryURL: URL
     private var journals: [UUID: TimelineJournal] = [:]
+    private let historyCache = TimelineHistoryCache()
 
     public init(directoryURL: URL) {
         self.directoryURL = directoryURL
@@ -730,7 +731,7 @@ public actor TimelineJournalStore {
     /// append does not wait for them. An append during the fold copies the index once.
     @concurrent
     nonisolated func history(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage {
-        try await journal(for: request.timelineID).historyReader().page(from: request.anchor, limit: request.limit)
+        try await journal(for: request.timelineID).historyReader(cache: historyCache).page(from: request.anchor, limit: request.limit)
     }
 
     /// Lists journal filenames without opening or modifying them.

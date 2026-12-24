@@ -181,6 +181,31 @@ struct TimelineHistoryTests {
         #expect(missed.entries.allSatisfy { !$0.turnIsRunning })
     }
 
+    @Test("paging through a large Turn reads its records from the file once")
+    func largeTurnIsReadOnce() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try await fixture.admit("large", "prompt", sequence: 1)
+        for number in 0..<20 { try await fixture.chunk("large", "\(number) " + String(repeating: "x", count: 100_000)) }
+        try await fixture.complete("large")
+        try await fixture.turn(2, prompt: "small", answer: "small")
+        let expected = try await fixture.readAll(backwards: true)
+
+        let store = fixture.reopened()
+        var page = try await fixture.read(.newest, limit: 5, from: store)
+        // From here on the file cannot give the Turn again.
+        let handle = try FileHandle(forWritingTo: fixture.fileURL)
+        try handle.seek(toOffset: 500_000)
+        try handle.write(contentsOf: Data("damaged".utf8))
+        try handle.close()
+        var entries = page.entries
+        while page.hasMore {
+            page = try await fixture.read(.before(cursor: try #require(page.startCursor)), from: store)
+            entries = page.entries + entries
+        }
+        #expect(entries == expected)
+    }
+
     @Test("a cursor and the entries survive a Node restart")
     func cursorSurvivesRestart() async throws {
         let fixture = Fixture()

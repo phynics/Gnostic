@@ -338,6 +338,24 @@ struct AppendOnlyEventLogTests {
         #expect(try Data(contentsOf: log.fileURL) == content)
     }
 
+    @Test("a file that becomes shorter during a read fails the read, also when it ends after a complete record")
+    func shrinkDuringRead() throws {
+        let log = AppendOnlyEventLog<Record>(fileURL: makeURL())
+        // More than one chunk, so that the read has to come back to the file.
+        for id in 0..<8 { _ = try log.append(Record(id: id, message: String(repeating: "x", count: 100_000))) }
+        let size = try log.byteCount()
+        var read = 0
+        #expect(throws: EventLogError.self) {
+            _ = try log.walk { _, frame in
+                read += 1
+                if read == 1 { try log.truncate(to: Int(frame.upperBound) * 4) }
+                return true
+            }
+        }
+        #expect(try log.byteCount() < size)
+        #expect(read < 8)
+    }
+
     private func fileSize(_ url: URL) throws -> UInt64 {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
