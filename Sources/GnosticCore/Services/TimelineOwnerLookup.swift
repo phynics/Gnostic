@@ -16,13 +16,14 @@ package struct TimelineOwnerLookup {
         case ambiguous
         /// Each Node that this lookup asked said that it does not have the Timeline.
         case unknown
-        /// No Node has reported the Timeline, but at least one did not answer.
+        /// No Node has reported the Timeline, but at least one never answered,
+        /// also if that Node is no longer visible.
         case noAnswer
     }
 
     private enum Reply: Sendable {
         case owner(providerID: String, status: TimelineStatus)
-        case notOwner
+        case notOwner(providerID: String)
         case none(providerID: String)
     }
 
@@ -32,6 +33,7 @@ package struct TimelineOwnerLookup {
     private let communication: CommunicationManager
     private let catalog: NetworkCatalog
     private var asked: Set<String>
+    private var silent: Set<String> = []
 
     /// - Parameter excluding: A provider that the lookup does not ask.
     package init(communication: CommunicationManager, catalog: NetworkCatalog, excluding: String? = nil) {
@@ -53,7 +55,7 @@ package struct TimelineOwnerLookup {
         guard !providers.isEmpty,
               let payload = try? GnosticWirePayload.encode(
                   TimelineStatusRequest(timelineID: timelineID), context: "timeline.status request"
-              ) else { return .unknown }
+              ) else { return silent.isEmpty ? .unknown : .noAnswer }
         let parameters = String(decoding: payload, as: UTF8.self)
         let communication = communication
         let replies = await withTaskGroup(of: Reply.self, returning: [Reply].self) { group in
@@ -66,10 +68,10 @@ package struct TimelineOwnerLookup {
                         )
                         guard answer.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
                               let status = try? JSONDecoder().decode(TimelineStatus.self, from: Data(answer.result.utf8)),
-                              status.timelineID == timelineID else { return .notOwner }
+                              status.timelineID == timelineID else { return .notOwner(providerID: providerID) }
                         return .owner(providerID: providerID, status: status)
                     } catch let failure as RemoteCallFailure where failure.code == 404 {
-                        return .notOwner
+                        return .notOwner(providerID: providerID)
                     } catch {
                         // Also a Node that is starting or stopping.
                         return .none(providerID: providerID)
@@ -87,10 +89,12 @@ package struct TimelineOwnerLookup {
             case let (.owner(providerID, status), _): found = .owner(providerID: providerID, status: status)
             case let (.none(providerID), _):
                 asked.remove(providerID.lowercased())
-                if case .unknown = found { found = .noAnswer }
-            case (.notOwner, _): break
+                silent.insert(providerID.lowercased())
+            case let (.notOwner(providerID), _):
+                silent.remove(providerID.lowercased())
             }
         }
+        if case .unknown = found, !silent.isEmpty { return .noAnswer }
         return found
     }
 }

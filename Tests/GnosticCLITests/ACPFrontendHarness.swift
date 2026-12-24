@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
 @testable import GnosticACPRuntime
 @testable import GnosticACPFrontend
@@ -25,6 +26,7 @@ final class ACPFrontendHarness {
     private let runtimeID: UUID
     private var nextRequestID = 100
     private var secondConnections: [SecondConnection] = []
+    private var silentProviders: [CommunicationManager] = []
 
     /// Starts a Node with one fixture-backed Timeline and opens an ACP session on it.
     ///
@@ -199,6 +201,23 @@ final class ACPFrontendHarness {
         ).id
     }
 
+    /// Adds a provider that names the harness's Node but answers no call, as
+    /// the connection of a Node that was killed does until its lease ends.
+    func addSilentProvider() async throws {
+        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        let provider = try TestBroker.makeManager(name: "silent-provider", namespace: namespace)
+        silentProviders.append(provider)
+        provider.publishAdvertise(GnosticRuntimeInstanceObject(
+            id: runtimeID, name: "Old provider", kind: "fixture", nodeID: nodeID, rawCapabilities: ["session": .dictionary([:])]
+        ))
+        try await TestBroker.start(provider)
+        for _ in 0..<100 {
+            if await client.timelinePresenceSnapshot().providers(of: nodeID).count == 2 { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("The second provider of the Node is not visible.")
+    }
+
     /// Whether the session record in the file is ended, as a new process reads it.
     func isEnded(_ sessionID: String) async throws -> Bool {
         let stored = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
@@ -262,6 +281,7 @@ final class ACPFrontendHarness {
     }
 
     func tearDown() async {
+        for provider in silentProviders { provider.stop() }
         for connection in secondConnections {
             await connection.session.finish()
             await connection.client.stop()

@@ -1504,20 +1504,38 @@ public final class CommunicationManager {
     /// The objects that this Node advertises, or will advertise once it connects.
     var advertisedObjectIDs: Set<String> { Set(currentAdvertisements.keys) }
 
-    /// Counts a Timeline as the newest one when a Turn starts or ends on it. It
-    /// keeps its place during the Turn: a Workspace on another Node accepts
-    /// calls only for a Timeline that is advertised.
-    func turnRuns(on timelineID: UUID, _ runs: Bool) {
+    /// Counts a Timeline as the newest one when a Turn starts on it. It keeps
+    /// its place during the Turn: a Workspace on another Node accepts calls only
+    /// for a Timeline that is advertised.
+    ///
+    /// Returns when a Timeline that was hidden is advertised, so that the first
+    /// call of the Turn cannot arrive before it.
+    func turnStarts(on timelineID: UUID) async {
         let id = timelineID.uuidString.lowercased()
-        if runs { runningTimelines.insert(id) } else { runningTimelines.remove(id) }
+        runningTimelines.insert(id)
         guard timelineDates[id] != nil else { return }
         timelineDates[id] = .now
         guard let payload = waitingTimelines[id] else { return }
-        _ = publishProjections(place(payload, for: id))
+        await waitForPresence(publishProjections(place(payload, for: id)))
     }
 
-    /// Keeps a stop from advertising the Timelines that wait for a place.
-    func dropWaitingTimelines() { waitingTimelines.removeAll() }
+    /// Counts a Timeline as the newest one when its Turn ends. Another Timeline
+    /// can now take its place, also one whose Turn found no place at its start.
+    func turnEnds(on timelineID: UUID) {
+        let id = timelineID.uuidString.lowercased()
+        runningTimelines.remove(id)
+        if timelineDates[id] != nil { timelineDates[id] = .now }
+        guard let next = waitingTimelines.keys.max(by: isOlder), runningTimelines.contains(next),
+              let payload = waitingTimelines[next] else { return }
+        _ = publishProjections(place(payload, for: next))
+    }
+
+    /// Keeps a stop from advertising the objects that wait for a place.
+    func dropWaitingObjects() {
+        waitingTimelines.removeAll()
+        deferredPresenceIDs.removeAll()
+        unplacedAnnouncements.removeAll()
+    }
 
     func publishDeadvertise(_ object: CoatyObject) {
         let changed = unstageAdvertisement(of: object.objectId.string)

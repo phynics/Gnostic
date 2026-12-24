@@ -12,8 +12,9 @@ public final class TurnService {
     private let updates: AscendantTurnUpdateStore
     private let backendProvider: any BackendSessionProviding
     private let remoteRouter: RemoteTurnRouter
-    /// Reports the start and the end of a Turn on a local Timeline.
-    private let turnRuns: @MainActor (_ timelineID: UUID, _ runs: Bool) -> Void
+    /// Report the start and the end of a Turn on a local Timeline.
+    private let turnStarts: @MainActor (_ timelineID: UUID) async -> Void
+    private let turnEnds: @MainActor (_ timelineID: UUID) -> Void
 
     init(
         registry: NodeRegistry,
@@ -21,14 +22,16 @@ public final class TurnService {
         updates: AscendantTurnUpdateStore,
         backendProvider: any BackendSessionProviding,
         remoteRouter: RemoteTurnRouter,
-        turnRuns: @escaping @MainActor (_ timelineID: UUID, _ runs: Bool) -> Void
+        turnStarts: @escaping @MainActor (_ timelineID: UUID) async -> Void,
+        turnEnds: @escaping @MainActor (_ timelineID: UUID) -> Void
     ) {
         self.registry = registry
         self.coordinator = coordinator
         self.updates = updates
         self.backendProvider = backendProvider
         self.remoteRouter = remoteRouter
-        self.turnRuns = turnRuns
+        self.turnStarts = turnStarts
+        self.turnEnds = turnEnds
     }
 
     func turn(_ request: TurnRequest) async throws -> TurnResult {
@@ -83,8 +86,8 @@ public final class TurnService {
     private func runBackendTurn(
         _ request: TurnRequest, ascendantID: UUID, generation: UInt64, updates sink: BackendTurnUpdateSink
     ) async throws -> String {
-        turnRuns(request.timelineID, true)
-        defer { turnRuns(request.timelineID, false) }
+        defer { turnEnds(request.timelineID) }
+        await turnStarts(request.timelineID)
         // Identified Turns were admitted to the Turn ledger before this
         // operation was enqueued, so the backend runs at most once per identity.
         let session: AscendantBackendSession

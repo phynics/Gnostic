@@ -270,7 +270,9 @@ public final class NodeTransport {
     }
 
     /// Keeps a Timeline visible while a Turn runs on it.
-    func turnRuns(on timelineID: UUID, _ runs: Bool) { communication?.turnRuns(on: timelineID, runs) }
+    func turnStarts(on timelineID: UUID) async { await communication?.turnStarts(on: timelineID) }
+
+    func turnEnds(on timelineID: UUID) { communication?.turnEnds(on: timelineID) }
 
     func projectRuntimeInstance(_ instance: GnosticRuntimeInstanceObject, replacing: Bool) {
         guard isAvailable(), let lifecycle, advertisementTeardownInstalled else { return }
@@ -307,7 +309,7 @@ public final class NodeTransport {
         let objects = Array(advertisedObjects.values)
         advertisedObjects.removeAll()
         guard let lifecycle else { return }
-        communication?.dropWaitingTimelines()
+        communication?.dropWaitingObjects()
         for object in objects {
             await lifecycle.deadvertiseDiscoverableObjectAndWait(object: object)
         }

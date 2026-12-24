@@ -78,6 +78,31 @@ struct ACPUnadvertisedTimelineTests {
         await harness.tearDown()
     }
 
+    @Test(
+        "a session stays open while a provider of its Node does not answer",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    @MainActor
+    func silentProviderKeepsTheSession() async throws {
+        guard let harness = try await ACPFrontendHarness.start() else { return }
+        do {
+            let lost = try await harness.addLostSession()
+            // `gnostic acp` does not start while two providers offer its Runtime.
+            let restarted = try await harness.openSecondConnection(restarted: true)
+            try await harness.addSilentProvider()
+            #expect(try await Set(sessions(in: restarted)) == [harness.sessionID, lost])
+            #expect(try await !harness.isEnded(lost))
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
     private struct UnexpectedAnswer: Error { let text: String }
 
     @MainActor

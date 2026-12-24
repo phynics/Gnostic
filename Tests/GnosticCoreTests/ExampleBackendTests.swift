@@ -17,6 +17,8 @@ final class EchoAscendantBackend: AscendantBackend {
     let identity: RuntimeInstanceIdentity
     private var timelines: [RuntimeInstanceTimeline]
     private var cancelled = false
+    /// Runs before the backend answers a Turn.
+    var onTurn: (@MainActor (_ timelineID: UUID) async -> Void)?
 
     init(ascendant: NodeManifest.Ascendant, timelines: [NodeManifest.Timeline]) {
         let now = Date()
@@ -84,6 +86,7 @@ final class EchoAscendantBackend: AscendantBackend {
             throw AscendantBackendError.timelineNotFound(request.timelineID)
         }
         cancelled = false
+        await onTurn?(request.timelineID)
 
         let reply = "echo: \(request.message)"
         try await updates.append(

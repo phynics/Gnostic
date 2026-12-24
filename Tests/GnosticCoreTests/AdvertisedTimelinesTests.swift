@@ -61,37 +61,52 @@ struct AdvertisedTimelinesTests {
     }
 
     @Test("a Timeline becomes visible again when a Turn starts on it", arguments: Transport.allCases)
-    func usedTimeline(transport: Transport) throws {
+    func usedTimeline(transport: Transport) async throws {
         guard let node = try manager(transport) else { return }
         let limit = limit(transport)
         let timelines = (0...limit + 1).map { timeline(changedAt: $0) }
         for timeline in timelines { node.publishAdvertise(timeline) }
-        node.turnRuns(on: try #require(UUID(uuidString: timelines[0].objectId.string)), true)
+        await node.turnStarts(on: try #require(UUID(uuidString: timelines[0].objectId.string)))
         #expect(node.advertisedObjectIDs == ids(timelines.suffix(limit - 1) + [timelines[0]]))
         // The next new Timeline does not hide the one in use.
         let next = timeline(changedAt: limit + 2)
         node.publishAdvertise(next)
         #expect(node.advertisedObjectIDs == ids(timelines.suffix(limit - 2) + [timelines[0], next]))
-        node.turnRuns(on: .makeVersion4(), true)
+        await node.turnStarts(on: .makeVersion4())
         #expect(node.advertisedObjectIDs.count == limit)
     }
 
     @Test("a Timeline keeps its place while a Turn runs on it", arguments: Transport.allCases)
-    func runningTimeline(transport: Transport) throws {
+    func runningTimeline(transport: Transport) async throws {
         guard let node = try manager(transport) else { return }
         let limit = limit(transport), later = Int(Date.now.timeIntervalSince1970) + 3_600
         let running = timeline(changedAt: 0)
         let id = try #require(UUID(uuidString: running.objectId.string))
         node.publishAdvertise(running)
-        node.turnRuns(on: id, true)
+        await node.turnStarts(on: id)
         for number in 0..<limit * 2 { node.publishAdvertise(timeline(changedAt: later + number)) }
         #expect(node.advertisedObjectIDs.contains(running.objectId.string))
         #expect(node.advertisedObjectIDs.count == limit)
 
         // After the Turn, a newer Timeline takes the place.
-        node.turnRuns(on: id, false)
+        node.turnEnds(on: id)
         node.publishAdvertise(timeline(changedAt: later + limit * 2))
         #expect(!node.advertisedObjectIDs.contains(running.objectId.string))
+    }
+
+    @Test("a Turn that found no place gets the place of a Turn that ends", arguments: Transport.allCases)
+    func moreTurnsThanPlaces(transport: Transport) async throws {
+        guard let node = try manager(transport) else { return }
+        let timelines = (0...limit(transport)).map { timeline(changedAt: $0) }
+        for timeline in timelines { node.publishAdvertise(timeline) }
+        let ids = try timelines.map { try #require(UUID(uuidString: $0.objectId.string)) }
+        for id in ids { await node.turnStarts(on: id) }
+        let last = try #require(timelines.last).objectId.string
+        #expect(!node.advertisedObjectIDs.contains(last))
+
+        node.turnEnds(on: ids[3])
+        #expect(node.advertisedObjectIDs.contains(last))
+        #expect(!node.advertisedObjectIDs.contains(timelines[3].objectId.string))
     }
 
     @Test("a Node that stops does not advertise the Timelines that waited", arguments: Transport.allCases)
@@ -99,7 +114,7 @@ struct AdvertisedTimelinesTests {
         guard let node = try manager(transport) else { return }
         let timelines = (0..<limit(transport) + 5).map { timeline(changedAt: $0) }
         for timeline in timelines { node.publishAdvertise(timeline) }
-        node.dropWaitingTimelines()
+        node.dropWaitingObjects()
         for timeline in timelines.suffix(5) { node.publishDeadvertise(timeline) }
         #expect(node.advertisedObjectIDs == ids(timelines.dropFirst(5).dropLast(5)))
     }

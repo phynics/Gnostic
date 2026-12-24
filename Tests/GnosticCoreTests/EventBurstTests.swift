@@ -243,19 +243,25 @@ struct EventBurstTests {
         owner.leavesEventsInRuntimeForTesting = true
         try await owner.startAndWaitUntilReady()
         try await peer.startAndWaitUntilReady()
+        // The new runtime can announce its objects before this test continues, so
+        // the peer listens from the start.
+        let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        var returned: Set<String> = []
+        let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
         for index in 0..<70 {
             await owner.readvertiseDiscoverableObjectAndWait(
                 GnosticTimelineObject(id: .makeVersion4(), title: "\(index)", createdAt: .now, updatedAt: .now)
             )
         }
+        let announced = ContinuousClock.now + .seconds(10)
+        while !returned.contains("69"), ContinuousClock.now < announced { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(returned.contains("69"))
+        returned.removeAll()
         let states = await owner.observeCommunicationStateStream()
         // Nothing takes these events out of the runtime, so it ends.
         _ = try await Self.sendEvents(100, namespace: namespace)
         for await state in states where state == .offline { break }
         owner.leavesEventsInRuntimeForTesting = false
-        let advertised = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
-        var returned: Set<String> = []
-        let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
         let deadline = ContinuousClock.now + .seconds(15)
         while returned.count < 63, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         #expect(returned.count == 63)
@@ -458,17 +464,19 @@ struct EventBurstTests {
         for manager in [client, node, owner] { await manager.stopAndWait() }
     }
 
-    enum HiddenTimeline { case open, archived, unknown, silentNode, ownerLeaves, twoOwners }
+    enum HiddenTimeline { case open, archived, unknown, silentNode, silentNodeLeaves, ownerLeaves, twoOwners }
 
-    @Test("a routed Turn finds a Timeline that its owner does not advertise", .enabled(if: brokerIsConfigured), arguments: [HiddenTimeline.open, .archived, .unknown, .silentNode, .ownerLeaves, .twoOwners])
+    @Test("a routed Turn finds a Timeline that its owner does not advertise", .enabled(if: brokerIsConfigured), arguments: [HiddenTimeline.open, .archived, .unknown, .silentNode, .silentNodeLeaves, .ownerLeaves, .twoOwners])
     func routeToHiddenTimeline(state: HiddenTimeline) async throws {
         let namespace = "gnostic-hidden-\(UUID().uuidString.lowercased())"
         let timelineID = UUID.makeVersion4()
         let owner = try Self.manager("owner", namespace: namespace)
         let node = try Self.manager("router", namespace: namespace)
         for manager in [owner, node] { try await manager.startAndWaitUntilReady() }
+        let started = AsyncStream<Void>.makeStream()
         let status: @Sendable (CallEventSnapshot) async throws -> CallHandlerResult = { _ in
-            if state == .silentNode { try await Task.sleep(for: .seconds(20)) }
+            if state == .silentNodeLeaves { started.continuation.finish() }
+            if state == .silentNode || state == .silentNodeLeaves { try await Task.sleep(for: .seconds(20)) }
             guard state != .unknown else { return .failure(code: 404, message: "missing") }
             return try .encoded(TimelineStatus(
                 timelineID: timelineID, title: "Old", attachedWorkspaceIDs: [], isArchived: state == .archived
@@ -482,7 +490,6 @@ struct EventBurstTests {
                 operation: TimelineStatusProvider.statusOperation, context: owner.identity, handler: status
             ))
         }
-        let started = AsyncStream<Void>.makeStream()
         let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
             started.continuation.finish()
             if state == .ownerLeaves { try await Task.sleep(for: .seconds(20)) }
@@ -514,9 +521,9 @@ struct EventBurstTests {
         case .twoOwners:
             let error = await #expect(throws: TurnError.self) { _ = try await router.turn(request) }
             #expect(error?.reasonCode == "timelineAmbiguous")
-        case .silentNode, .ownerLeaves:
+        case .silentNode, .silentNodeLeaves, .ownerLeaves:
             let turn = Task { try await router.turn(request) }
-            if state == .ownerLeaves {
+            if state != .silentNode {
                 for await _ in started.stream {}
                 await owner.stopAndWait()
             }

@@ -85,10 +85,20 @@ struct ZenohCompatibilityTests {
             timelines: timelineIDs.map { .init(id: $0, title: "Timeline", operatingAscendantID: instanceID) },
             workspaces: [.init(id: workspaceID, name: "Extra Workspace", uri: localWorkspace.reference.uri)]
         )
+        // Looks from another participant, as a Workspace on another Node does.
+        var observer: GnosticConsumerSession?
+        var visibleDuringTurn: Set<UUID> = []
+        func turnStarted(_ timelineID: UUID) async {
+            try? await observer?.discover(timeout: .milliseconds(250))
+            let entries = await observer?.networkObjects() ?? []
+            if entries.contains(where: { $0.objectID == timelineID }) { visibleDuringTurn.insert(timelineID) }
+        }
         var adapters = NodeRuntimeAdapters.default
         adapters.workspaces.registerProduct(kind: "echo") { _ in localWorkspace }
         adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
-            EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+            let backend = EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+            backend.onTurn = { await turnStarted($0) }
+            return backend
         }
         let owner = try await NodeRuntime(plan: manifest.compileLaunchPlan(), adapters: adapters)
         let client = try GnosticConsumerSession(
@@ -97,6 +107,7 @@ struct ZenohCompatibilityTests {
         do {
             try await owner.start()
             try await client.start()
+            observer = client
             var entries: [NetworkCatalogEntry] = []
             let deadline = ContinuousClock.now + .seconds(15)
             repeat {
@@ -132,6 +143,7 @@ struct ZenohCompatibilityTests {
                 message: "hidden", timelineID: hidden, clientTurnID: "over-capacity-hidden"
             )
             #expect(onHidden.text == "echo: hidden")
+            #expect(visibleDuringTurn.contains(hidden))
         } catch {
             await client.stop()
             await owner.shutdown()
@@ -169,7 +181,7 @@ struct ZenohCompatibilityTests {
         try await expectVisible(Set(ids.suffix(limit)))
 
         // The oldest Timeline is used, and takes the place of the next oldest.
-        owner.turnRuns(on: ids[0], true)
+        await owner.turnStarts(on: ids[0])
         try await expectVisible(Set(ids.suffix(limit - 1) + [ids[0]]))
         await owner.publishDeadvertiseAndWait(timeline(0, changedAt: 0))
         try await expectVisible(Set(ids.suffix(limit)))
