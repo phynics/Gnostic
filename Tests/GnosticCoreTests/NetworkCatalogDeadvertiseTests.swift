@@ -99,7 +99,7 @@ struct NetworkCatalogDeadvertiseTests {
             await resolve(lease, in: catalog)
         }
         await resolve(advertised(provisionalID), in: catalog)
-        let expiredAt = ContinuousClock.now + .seconds(60)
+        let expiredAt = SuspendingClock.now + .seconds(60)
 
         let seen = await changes(in: catalog) {
             await catalog.expireZenohResolutions(now: expiredAt)
@@ -133,14 +133,15 @@ struct NetworkCatalogDeadvertiseTests {
         await resolve(advertised(provisionalID), in: catalog)
         await catalog.ingestLeasedAdvertisement(advertised(leasedID))
         let lease = DeadvertiseEventSnapshot(sourceId: owner, objectIds: [leasedID.uuidString])
-        let later = ContinuousClock.now + .seconds(60)
+        let later = SuspendingClock.now + .seconds(60)
 
         let seen = await changes(in: catalog) {
             if !leaseExpiresLast { await catalog.ingestLeaseExpiry(lease) }
             await catalog.expireZenohResolutions(now: later)
             if leaseExpiresLast { await catalog.ingestLeaseExpiry(lease) }
-            // The loss is reported once.
+            // The loss is reported once, also when the identity expires later.
             await catalog.ingestLeaseExpiry(lease)
+            await catalog.ingestLeaseExpiry(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [owner]))
         }
 
         try #require(seen.count == 2)
@@ -151,6 +152,60 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(id == (leaseExpiresLast ? provisionalID : leasedID))
         #expect(provider == owner)
         #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("a provider that returned is reported again when it is lost again")
+    func returnedProviderCanBeLostAgain() async throws {
+        let catalog = NetworkCatalog()
+        let timelineID = UUID()
+        let lease = DeadvertiseEventSnapshot(sourceId: owner, objectIds: [timelineID.uuidString])
+        await catalog.ingestLeasedAdvertisement(advertised(timelineID))
+        await catalog.ingestLeaseExpiry(lease)
+        await catalog.ingestLeasedAdvertisement(advertised(timelineID))
+
+        let seen = await changes(in: catalog) {
+            await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [owner]))
+        }
+
+        #expect(seen.count == 1)
+        guard case .providerEvicted(owner) = try #require(seen.first) else {
+            Issue.record("Expected the eviction, got \(seen)")
+            return
+        }
+    }
+
+    @Test("queried Workspace tools do not keep a lost provider")
+    func toolsAreNoSignOfLife() async throws {
+        let catalog = NetworkCatalog()
+        let workspaceID = UUID()
+        let tool = GnosticWorkspaceToolObject(workspaceID: workspaceID, definition: GnosticWorkspaceToolDefinition(
+            id: "read", name: "Read", description: "Reads a file", parametersSchema: ["type": .string("object")],
+            requiresPermission: false
+        ))
+        await catalog.ingestLeasedAdvertisement(.init(sourceId: owner, object: CoatyObjectSnapshot(
+            objectId: workspaceID.uuidString, coreType: .coatyObject,
+            objectType: GnosticObjectType.workspace, name: "Workspace",
+            payload: #"{"protocolMajor":3,"uri":"workspace://fixture"}"#
+        )))
+        await catalog.ingest(AdvertiseEventSnapshot(sourceId: owner, object: CoatyObjectSnapshot(
+            objectId: tool.objectId.string, coreType: .coatyObject,
+            objectType: GnosticObjectType.workspaceTool, name: "Read",
+            payload: String(decoding: try JSONEncoder().encode(tool), as: UTF8.self)
+        )))
+        #expect(await catalog.networkObjects(includeIncompatible: true).count == 2)
+
+        let seen = await changes(in: catalog) {
+            await catalog.ingestLeaseExpiry(
+                DeadvertiseEventSnapshot(sourceId: owner, objectIds: [workspaceID.uuidString])
+            )
+        }
+
+        #expect(seen.count == 1)
+        guard case .providerEvicted(owner) = try #require(seen.first) else {
+            Issue.record("Expected the eviction, got \(seen)")
+            return
+        }
+        #expect(await catalog.networkObjects(includeIncompatible: true).isEmpty)
     }
 
     @Test("a provider that withdraws its last object is not lost")

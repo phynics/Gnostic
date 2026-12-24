@@ -18,7 +18,9 @@ public actor NetworkCatalog {
 
     private enum PresenceObservation {
         case untracked
-        case provisional(until: ContinuousClock.Instant)
+        /// This clock stops while the machine sleeps, as Axoloty's lease clock
+        /// does. A sleep must not make live peers look lost.
+        case provisional(until: SuspendingClock.Instant)
         case leased
 
         var tracksLease: Bool {
@@ -71,12 +73,15 @@ public actor NetworkCatalog {
         case objectsWithdrawn(providerID: String, objectIDs: [UUID])
         case leasesExpired(providerID: String, objectIDs: [UUID])
         case providerIdentityLost(String)
-        case provisionalDeadline(ContinuousClock.Instant)
+        case provisionalDeadline(SuspendingClock.Instant)
         case transportLost
     }
 
-    private typealias Presence = ObjectPresence<NetworkCatalogEntry, ContinuousClock.Instant>
+    private typealias Presence = ObjectPresence<NetworkCatalogEntry, SuspendingClock.Instant>
     private var records: [UUID: [String: Presence]] = [:]
+    /// Providers reported as lost by an expiry. The lease of their identity can
+    /// run out later and must not report the same loss again.
+    private var providersLostByExpiry: Set<String> = []
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -117,11 +122,12 @@ public actor NetworkCatalog {
         }
     }
 
-    /// Observes providers removed by a lifecycle identity deadvertisement.
+    /// Observes providers that left the network or were lost.
     ///
-    /// The stream yields the evicted provider identity each time an identity
-    /// deadvertisement removes that provider's catalog state. It does not end
-    /// with the catalog; callers cancel their iteration at shutdown.
+    /// The stream yields the provider identity when an identity deadvertisement,
+    /// the expiry of its last record, or the loss of this client's own connection
+    /// removes that provider's catalog state. It does not end with the catalog;
+    /// callers cancel their iteration at shutdown.
     public func providerEvictionStream() -> AsyncStream<String> {
         let pair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(16))
         let id = UUID()
@@ -222,6 +228,7 @@ public actor NetworkCatalog {
         case let .provisional(deadline): .provisional(entry, until: deadline)
         case .leased: .leased(entry)
         }
+        providersLostByExpiry.remove(entry.providerID)
         let previous = records[entry.objectID]?[entry.providerID]
         records[entry.objectID, default: [:]][entry.providerID] = previous?.observing(next) ?? next
     }
@@ -266,7 +273,7 @@ public actor NetworkCatalog {
                 guard startedGeneration == currentGeneration else { continue }
             }
             let observation: PresenceObservation = trackZenohPresence
-                ? .provisional(until: ContinuousClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
+                ? .provisional(until: SuspendingClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
                 : .untracked
             ingestAdvertisement(
                 AdvertiseEventSnapshot(sourceId: providerID, object: object),
@@ -377,7 +384,7 @@ public actor NetworkCatalog {
     }
 
     /// Removes provisional Resolve records that never received a leased Advertise.
-    func expireZenohResolutions(now: ContinuousClock.Instant = .now) {
+    func expireZenohResolutions(now: SuspendingClock.Instant = .now) {
         apply(.provisionalDeadline(now))
     }
 
@@ -393,7 +400,7 @@ public actor NetworkCatalog {
         case let .leasesExpired(providerID, objectIDs):
             expireObjects(objectIDs, of: providerID)
         case let .providerIdentityLost(providerID):
-            evictProvider(providerID)
+            if providersLostByExpiry.remove(providerID) == nil { evictProvider(providerID) }
         case let .provisionalDeadline(now):
             expireProvisionalRecords(at: now)
         case .transportLost:
@@ -403,7 +410,7 @@ public actor NetworkCatalog {
         }
     }
 
-    private func expireProvisionalRecords(at now: ContinuousClock.Instant) {
+    private func expireProvisionalRecords(at now: SuspendingClock.Instant) {
         var expiredByProvider: [String: [UUID]] = [:]
         for (objectID, providers) in records {
             for (providerID, record) in providers where record.provisionalExpired(at: now) {
@@ -419,13 +426,16 @@ public actor NetworkCatalog {
     private func expireObjects(_ objectIDs: [UUID], of providerID: String) {
         let expiredIDs = Set(objectIDs.filter { records[$0]?[providerID] != nil })
         guard !expiredIDs.isEmpty else { return }
+        // A queried tool has no lease, so it is no sign of life.
         let hasOtherEntries = records.contains { objectID, providers in
-            providers[providerID] != nil && !expiredIDs.contains(objectID)
+            guard let entry = providers[providerID]?.entry else { return false }
+            return entry.objectType != GnosticObjectType.workspaceTool && !expiredIDs.contains(objectID)
         }
         if hasOtherEntries {
             withdrawObjects(objectIDs, from: providerID)
         } else {
             evictProvider(providerID)
+            providersLostByExpiry.insert(providerID)
         }
     }
 

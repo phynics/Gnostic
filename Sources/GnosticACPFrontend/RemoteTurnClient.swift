@@ -161,8 +161,7 @@ public final class RemoteTurnClient: Sendable {
     /// Whether the underlying broker connection has been lost since connect.
     public var hasLostConnection: Bool { session.hasLostConnection }
 
-    /// Providers that left through a lifecycle identity deadvertisement and did
-    /// not advertise again.
+    /// Providers that left or were lost, and did not advertise again.
     /// Diagnostic surface for tests and inspection; not part of the ACP contract.
     var evictedProviderIDs: Set<String> { offlineProviders }
 
