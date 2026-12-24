@@ -58,15 +58,6 @@ enum TestBroker {
             commonOptions: nil
         )
     }
-
-    /// Starts a raw connection and returns when it is online.
-    @MainActor
-    static func start(_ manager: CommunicationManager) async throws {
-        let states = await manager.observeCommunicationStateStream()
-        try manager.start()
-        for await state in states where state == .online { return }
-        throw CancellationError()
-    }
 }
 
 extension NodeManifest.Broker {

@@ -1655,7 +1655,7 @@ struct TwoNodeMQTTIntegrationTests {
         let peer = try TestBroker.makeManager(name: "third-peer", namespace: namespace)
         do {
             trace.record("third-peer.start")
-            try await TestBroker.start(peer)
+            try await peer.startAndWaitUntilReady()
             trace.record("third-peer.forged-invocation.request", [
                 "providerID": providerID,
                 "timelineID": timelineID.uuidString.lowercased(),

@@ -378,8 +378,7 @@ public final class GnosticConsumerSession {
     /// neither the session nor the client advertises.
     ///
     /// - Parameters:
-    ///   - timeout: The bounded window for discovery refreshes and each Workspace
-    ///     call that needs no Runtime.
+    ///   - timeout: The bounded window for discovery refreshes.
     ///   - runtimeStartTimeout: The bounded window for an attach and a detach. The
     ///     Node may first start a stopped Runtime again. A value below `timeout`
     ///     has no effect.
