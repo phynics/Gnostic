@@ -45,14 +45,18 @@ final class StateFolderLock: Sendable {
         }
         self.descriptor = descriptor
         // The lock holds without this text, which only improves the message.
-        let text = Array("process ID \(getpid()) on \(Self.hostName())\n".utf8)
+        let text = Array("process ID \(getpid())\(Self.isInContainer ? " in a container" : "") on \(Self.hostName())\n".utf8)
         if ftruncate(descriptor, 0) == 0 { _ = pwrite(descriptor, text, text.count, 0) }
     }
 
     deinit { close(descriptor) }
 
-    /// A process ID in a container means nothing outside it. The host name of a
-    /// container shows that the Node runs in one.
+    /// A process ID in a container means nothing outside it. The host name does
+    /// not show the difference, because a container can use that of the machine.
+    static var isInContainer: Bool {
+        ["/run/.containerenv", "/.dockerenv"].contains { FileManager.default.fileExists(atPath: $0) }
+    }
+
     private static func hostName() -> String {
         var buffer = [CChar](repeating: 0, count: 256)
         guard gethostname(&buffer, buffer.count - 1) == 0 else { return "an unknown host" }

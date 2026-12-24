@@ -22,7 +22,7 @@ struct StateFolderLockTests {
         let pid = ProcessInfo.processInfo.processIdentifier
         let error = #expect(throws: StateFolderLockError.self) { _ = try StateFolderLock(folder: folder) }
         let message = try #require(error?.errorDescription)
-        #expect(message.contains("(process ID \(pid) on "), Comment(rawValue: message))
+        #expect(message.contains("(process ID \(pid)\(StateFolderLock.isInContainer ? " in a container" : "") on "), Comment(rawValue: message))
         #expect(message.contains("state folder \(folder.path)."), Comment(rawValue: message))
         withExtendedLifetime(first) {}
         first = nil
