@@ -515,11 +515,12 @@ SOAK_DURATION_SECONDS=300 SOAK_MAX_RSS_KB=2097152 make soak
 ```
 
 `SOAK_MAX_RSS_KB`, `SOAK_MAX_THREADS`, `SOAK_DURATION_SECONDS`,
-`SOAK_TURNS`, and `SOAK_TURN_INTERVAL_MS` tune the run. These settings are
+`SOAK_TURNS`, `SOAK_TURN_INTERVAL_MS`, and `SOAK_PROMPT_BYTES` tune the run. These settings are
 forwarded into the pinned container. Each run retains its logs, raw samples,
 state, dependency lockfile, source revision, and exit status under a unique
 `.testing/soak/run-*` directory. `SOAK_ARTIFACT_ROOT` selects a different parent
-inside the mounted worktree. The TSV columns are timestamp, RSS KB, threads,
+inside the mounted worktree. `SOAK_PROMPT_BYTES` fills each prompt up to that
+size, at most 65,536 bytes; the default sends a short prompt. The TSV columns are timestamp, RSS KB, threads,
 in-flight Turns, retained Timelines, retained identities, retained completions,
 tombstones, completed bytes, identity capacity, completion capacity, file
 descriptors, and journal bytes. Build logs and failing runs are retained too.
