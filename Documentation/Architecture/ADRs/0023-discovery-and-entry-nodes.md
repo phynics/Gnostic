@@ -11,7 +11,12 @@ owns the part in Axoloty.
 [ADR 0022](0022-zenoh-transport.md) describes the released behavior until then:
 each session is a client of one Zenoh router. This record adds other layouts to
 it. It does not change the default transport, the payload limits or the wire
-profile. The owner has not decided in which release this ships.
+profile.
+
+This lands before 1.0, and 0.5.0 does not wait for it
+([D62](https://github.com/phynics/Gnostic/issues/551#issuecomment-8030131242)).
+The owner has not decided if the new layout is the default in 1.0 or an option
+next to the central router.
 
 ## Context
 
@@ -79,6 +84,7 @@ deployment.
 - Axoloty adds liveliness, router mode and certificates, which its first Zenoh
   version excluded.
 - The set of tested layouts grows. Each one needs its own evidence.
+- The network layer changes after the 0.5.0 soak, so 1.0 needs another soak.
 - The owner decides about the removal of MQTT after entry Nodes work.
 
 ## Verification
