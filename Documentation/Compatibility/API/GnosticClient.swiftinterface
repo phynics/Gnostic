@@ -126,22 +126,11 @@ public enum GnosticTurnClientError : Swift::Error, Swift::Sendable, Swift::Equat
   }
   @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticTurnClientError, _ b: GnosticClient::GnosticTurnClientError) -> Swift::Bool
 }
-public struct GnosticWorkspaceToolResult : Swift::Codable, Swift::Sendable, Swift::Equatable {
-  public let protocolMajor: Swift::Int
-  public let isSuccess: Swift::Bool
-  public let output: Swift::String
-  public let error: Swift::String?
-  public init(isSuccess: Swift::Bool, output: Swift::String, error: Swift::String? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public init(from decoder: any Swift::Decoder) throws
-  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticWorkspaceToolResult, _ b: GnosticClient::GnosticWorkspaceToolResult) -> Swift::Bool
-  public func encode(to encoder: any Swift::Encoder) throws
-}
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticWorkspaceClient {
   @_Concurrency::MainActor final public func attachmentStatus(workspaceID: FoundationEssentials::UUID) async -> GnosticProtocol::WorkspaceAttachmentStatus
   @_Concurrency::MainActor final public func effectiveStatus(workspaceID: FoundationEssentials::UUID) async -> GnosticProtocol::GnosticWorkspaceEffectiveStatus
   @_Concurrency::MainActor final public func attach(workspaceID: FoundationEssentials::UUID, to timelineID: FoundationEssentials::UUID, approved: Swift::Bool, providerID: Swift::String? = nil) async throws
   @_Concurrency::MainActor final public func detach(workspaceID: FoundationEssentials::UUID, from timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws
-  @_Concurrency::MainActor final public func invoke(timelineID: FoundationEssentials::UUID, workspaceID: FoundationEssentials::UUID, toolID: Swift::String, arguments: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:], permissionApproved: Swift::Bool = false, providerID: Swift::String? = nil) async throws -> GnosticClient::GnosticWorkspaceToolResult
   deinit
 }
 public enum GnosticWorkspaceClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {

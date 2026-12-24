@@ -320,7 +320,7 @@ local wait; call `turns.cancel(timelineID:clientTurnID:providerID:)` to send
 an explicit `me.atkn.gnostic.turn.cancel` request to the owning Node. See
 [Observe a Turn and reconnect](Documentation/Compatibility/0.5.0.md#observe-a-turn-and-reconnect).
 
-## Attach and invoke Workspaces from a consumer
+## Attach Workspaces from a consumer
 
 `session.workspaceClient()` returns a `GnosticWorkspaceClient` for the
 Workspace lifecycle a consumer drives.
@@ -334,21 +334,15 @@ try await workspaces.attach(
 )
 
 let status = await workspaces.effectiveStatus(workspaceID: workspaceID)
-let result = try await workspaces.invoke(
-    timelineID: timelineID,
-    workspaceID: workspaceID,
-    toolID: "echo",
-    arguments: ["message": .string("hello")]
-)
 
 try await workspaces.detach(workspaceID: workspaceID, from: timelineID)
 ```
 
 `attach` refuses `approved: false` locally without a wire call. Attach and
-detach address the Timeline's serving provider, while invocation addresses the
-Workspace's advertising provider. `attachmentStatus(workspaceID:)` reports the
-Node's durable attachment intent; `effectiveStatus(workspaceID:)` reports
-whether that intent is usable now.
+detach address the Timeline's serving provider. A consumer cannot call the tools
+of a Workspace. Only a Runtime can, through the gateway of its Node.
+`attachmentStatus(workspaceID:)` reports the Node's durable attachment intent;
+`effectiveStatus(workspaceID:)` reports whether that intent is usable now.
 
 Both clients are valid only while the session runs. After `session.stop()` later
 calls fail by transport timeout; create a new client from a new session.

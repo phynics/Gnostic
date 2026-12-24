@@ -374,12 +374,11 @@ public final class GnosticConsumerSession {
     ///
     /// The session keeps ownership of the connection. The returned client
     /// shares the session's subscription and catalog, so it discovers, attaches,
-    /// detaches, and invokes Workspace tools without a second connection or a
-    /// hosted Node; neither the session nor the client advertises.
+    /// and detaches Workspaces without a second connection or a hosted Node;
+    /// neither the session nor the client advertises.
     ///
     /// - Parameters:
-    ///   - timeout: The bounded window for discovery refreshes and each Workspace
-    ///     call that needs no Runtime.
+    ///   - timeout: The bounded window for discovery refreshes.
     ///   - runtimeStartTimeout: The bounded window for an attach and a detach. The
     ///     Node may first start a stopped Runtime again. A value below `timeout`
     ///     has no effect.

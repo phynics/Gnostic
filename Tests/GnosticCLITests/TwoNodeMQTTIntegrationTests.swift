@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
 import GnosticClient
 import GnosticCore
@@ -1649,48 +1650,50 @@ struct TwoNodeMQTTIntegrationTests {
         workspaceNode: WorkspaceNodeProcess,
         trace: WorkspaceScenarioTrace
     ) async throws {
+        // The public client has no call for this, so the peer sends the wire operation.
         trace.record("third-peer.construct")
-        let peer = try GnosticConsumerSession(
-            broker: .test(namespace: namespace),
-            connectTimeout: .seconds(3),
-            discoverTimeout: .seconds(3)
-        )
+        let peer = try TestBroker.makeManager(name: "third-peer", namespace: namespace)
         do {
             trace.record("third-peer.start")
-            try await peer.start()
-            trace.record("third-peer.discover")
-            try await peer.discover(timeout: .seconds(3))
-            let workspaceClient = try peer.workspaceClient(timeout: .seconds(5))
+            try await peer.startAndWaitUntilReady()
             trace.record("third-peer.forged-invocation.request", [
                 "providerID": providerID,
                 "timelineID": timelineID.uuidString.lowercased(),
                 "workspaceID": workspaceID.uuidString.lowercased(),
                 "operation": GnosticWorkspaceProtocol.invocationOperation,
             ])
+            let invocation = WorkspaceInvocation(
+                timelineID: timelineID,
+                permissionApproved: true,
+                workspaceID: workspaceID,
+                providerID: providerID,
+                toolID: "search",
+                arguments: ["query": .string("forged")]
+            )
             do {
-                _ = try await workspaceClient.invoke(
-                    timelineID: timelineID,
-                    workspaceID: workspaceID,
-                    toolID: "search",
-                    arguments: ["query": .string("forged")],
-                    permissionApproved: true,
-                    providerID: providerID
+                _ = try await peer.call(
+                    operation: GnosticWorkspaceProtocol.invocationOperation,
+                    parameters: String(decoding: JSONEncoder().encode(invocation), as: UTF8.self),
+                    context: .provider(providerID),
+                    timeout: .seconds(5)
                 )
                 trace.record("third-peer.forged-invocation.unexpectedly-returned")
                 Issue.record("a third caller must not authorize itself with a Timeline ID and approval flag")
                 throw TwoNodeIntegrationError.thirdPeerInvocationSucceeded
-            } catch let error as GnosticWorkspaceClientError {
+            } catch let failure as RemoteCallFailure {
+                let error = try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
                 trace.record("third-peer.forged-invocation.owner-handler-rejected", ["reasonCode": error.reasonCode])
                 try #require(error.reasonCode == "workspaceNotAttached")
+                try #require(error.statusCode == 403)
             }
             let invocationCount = try workspaceNode.invocationCount()
             trace.record("third-peer.provider-count.asserted", ["providerInvocationCount": String(invocationCount)])
             try #require(invocationCount == 1)
             trace.record("third-peer.stop")
-            await peer.stop()
+            peer.stop()
         } catch {
             trace.recordFailure(error)
-            await peer.stop()
+            peer.stop()
             throw error
         }
     }

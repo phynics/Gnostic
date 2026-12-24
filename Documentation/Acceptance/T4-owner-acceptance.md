@@ -1046,10 +1046,13 @@ The fixture Runtime proves the path but calls no model. Run the journey again
 with an ACP v2 Runtime that you use, such as an adapter for a coding agent.
 Nobody has run this section. The final 0.5.0 needs a recorded run of it, and a
 release candidate does not ([#684](https://github.com/phynics/Gnostic/issues/684)).
-Do this after Drill 5.
+Do this after Drill 5, in the same shell. With `container-shell.sh`, the Runtime, its
+login data and the variable with its key must be inside the container.
 
 1. Stop Node A and set the Runtime's command. `args` and `env` are JSON text, and
-   `set-secret` reads the value from standard input:
+   `set-secret` reads the value from standard input. Replace the path, the arguments
+   and the name of the key. Some Runtimes need an argument for ACP, for example
+   `'["acp"]'`:
 
    ```sh
    t4_node_stop a
@@ -1066,16 +1069,20 @@ Do this after Drill 5.
    t4_node_start a "$T4_WORK/node-a.json" "$T4_WORK/state-a"
    t4_client --on-session "$T4_ATTACH_CMD" \
        --prompt 'Use the Workspace tool read_file to read note.txt, and repeat its text' \
-       --client-turn-id external-1 --state-file "$T4_WORK/external.json" --timeout-ms 300000
+       --client-turn-id external-1 --state-file "$T4_WORK/external.json" --timeout-ms 300000 \
+       --print-max 1000
    ```
 
-3. Check that the client got a permission request for the Workspace tool, and that
-   the answer contains `T4 note: the remote Workspace answered.` An answer without
-   the permission request does not count, because a Runtime can also use its own
-   file tools.
+3. Check that the client printed a permission request with the title
+   `"Run Workspace tool Read file"`, and that the answer contains
+   `T4 note: the remote Workspace answered.` The answer can be split over several
+   updates. An answer without this permission request does not count, because a
+   Runtime can also use its own file tools, with permission requests of its own.
 
-4. Record the Runtime, its version, the model, the ACP version that the Runtime
-   advertised, and the result.
+4. Record the Runtime, its version, the model and the result. A Turn that ends
+   normally shows that the Runtime uses ACP version 2, because a Node refuses other
+   versions. The line `initialize: protocolVersion=2` is about `gnostic acp`, not
+   about the Runtime.
 
 ## Clean up
 
