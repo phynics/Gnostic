@@ -17,9 +17,9 @@ uses mode `0700`. Each journal file uses mode `0600`.
 
 Only one Node can use a state home. `gnostic serve` holds a lock on
 `<state-home>/.gnostic-node.lock` while it runs. A second Node stops at start
-with a message that names the folder and the process ID of the first Node. The
-operating system releases the lock when the Node ends, also after a crash. The
-file stays, and nobody has to delete it.
+with a message that names the folder, and the process ID and host name of the
+first Node. The operating system releases the lock when the Node ends, also
+after a crash. The file stays, and nobody has to delete it.
 
 ## Record framing
 

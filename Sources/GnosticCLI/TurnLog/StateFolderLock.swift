@@ -41,33 +41,41 @@ final class StateFolderLock: Sendable {
             guard failure == EWOULDBLOCK else {
                 throw StateFolderLockError.unusable(folder: folder.path, reason: String(cString: strerror(failure)))
             }
-            throw StateFolderLockError.inUse(folder: folder.path, processID: Self.processID(in: descriptor))
+            throw StateFolderLockError.inUse(folder: folder.path, owner: Self.owner(in: descriptor))
         }
         self.descriptor = descriptor
-        // The lock holds without the process ID, which only improves the message.
-        let text = Array("\(getpid())\n".utf8)
+        // The lock holds without this text, which only improves the message.
+        let text = Array("process ID \(getpid()) on \(Self.hostName())\n".utf8)
         if ftruncate(descriptor, 0) == 0 { _ = pwrite(descriptor, text, text.count, 0) }
     }
 
     deinit { close(descriptor) }
 
-    private static func processID(in descriptor: Int32) -> Int32? {
-        var buffer = [UInt8](repeating: 0, count: 32)
+    /// A process ID in a container means nothing outside it. The host name of a
+    /// container shows that the Node runs in one.
+    private static func hostName() -> String {
+        var buffer = [CChar](repeating: 0, count: 256)
+        guard gethostname(&buffer, buffer.count - 1) == 0 else { return "an unknown host" }
+        return String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    }
+
+    private static func owner(in descriptor: Int32) -> String? {
+        var buffer = [UInt8](repeating: 0, count: 512)
         let count = pread(descriptor, &buffer, buffer.count, 0)
         guard count > 0 else { return nil }
-        return Int32(String(decoding: buffer.prefix(count), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let text = String(decoding: buffer.prefix(count), as: UTF8.self)
+        return text.split(whereSeparator: \.isNewline).first.map(String.init)
     }
 }
 
 enum StateFolderLockError: Error, Equatable, LocalizedError {
-    case inUse(folder: String, processID: Int32?)
+    case inUse(folder: String, owner: String?)
     case unusable(folder: String, reason: String)
 
     var errorDescription: String? {
         switch self {
-        case let .inUse(folder, processID):
-            let owner = processID.map { " (process ID \($0))" } ?? ""
-            return "Another Gnostic Node\(owner) uses the state folder \(folder). Stop that Node, or give this one another folder with GNOSTIC_STATE_HOME or --turn-log."
+        case let .inUse(folder, owner):
+            return "Another Gnostic Node\(owner.map { " (\($0))" } ?? "") uses the state folder \(folder). Stop that Node, or give this one another folder with GNOSTIC_STATE_HOME or --turn-log."
         case let .unusable(folder, reason):
             return "Gnostic cannot lock the state folder \(folder): \(reason)."
         }

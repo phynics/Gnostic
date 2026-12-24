@@ -20,9 +20,10 @@ struct StateFolderLockTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         var first: StateFolderLock? = try StateFolderLock(folder: folder)
         let pid = ProcessInfo.processInfo.processIdentifier
-        #expect(throws: StateFolderLockError.inUse(folder: folder.path, processID: pid)) {
-            _ = try StateFolderLock(folder: folder)
-        }
+        let error = #expect(throws: StateFolderLockError.self) { _ = try StateFolderLock(folder: folder) }
+        let message = try #require(error?.errorDescription)
+        #expect(message.contains("(process ID \(pid) on "), Comment(rawValue: message))
+        #expect(message.contains("state folder \(folder.path)."), Comment(rawValue: message))
         withExtendedLifetime(first) {}
         first = nil
         _ = try StateFolderLock(folder: folder)
@@ -77,6 +78,10 @@ struct StateFolderLockTests {
         serve.standardOutput = output
         serve.standardError = output
         try serve.run()
+        // Without the lock, `serve` could stay online and never close its output.
+        let deadline = DispatchWorkItem { [pid = serve.processIdentifier] in kill(pid, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: deadline)
+        defer { deadline.cancel() }
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
         serve.waitUntilExit()
 
