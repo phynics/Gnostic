@@ -32,7 +32,7 @@
         "https://github.com/phynics/Gnostic/issues/354"
       ],
       "runnable": false,
-      "reviewBy": "2027-01-02"
+      "reviewBy": "2027-03-31"
     },
     {
       "id": "GNO-MOD-LETTA",
@@ -53,7 +53,7 @@
       "owningIssue": "https://github.com/phynics/Gnostic/issues/616",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/616", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
-      "reviewBy": "2027-01-02"
+      "reviewBy": "2027-03-31"
     },
     {
       "id": "GNO-MOD-AKASHA",
@@ -63,7 +63,7 @@
       "owningIssue": "https://github.com/phynics/Gnostic/issues/617",
       "gateIssues": ["https://github.com/phynics/Gnostic/issues/617", "https://github.com/phynics/Gnostic/issues/609"],
       "runnable": false,
-      "reviewBy": "2027-01-02"
+      "reviewBy": "2027-03-31"
     },
     {
       "id": "GNO-MOD-CONTEXT",
