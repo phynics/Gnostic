@@ -79,7 +79,7 @@ struct InspectDiagnosticsCommandsTests {
     }
 
     private func connectionValues(namespace: String) -> InspectConnectionValues {
-        InspectConnectionValues(host: "127.0.0.1", port: 1883, namespace: namespace, observeSeconds: 1.5)
+        InspectConnectionValues(transport: .mqtt, host: "127.0.0.1", port: 1883, namespace: namespace, observeSeconds: 1.5)
     }
 
     private struct AdvertisedProvider {

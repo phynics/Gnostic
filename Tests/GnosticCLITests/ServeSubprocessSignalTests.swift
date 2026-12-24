@@ -45,7 +45,7 @@ struct ServeSubprocessSignalTests {
     @MainActor
     private func assertGracefulStop(
         using signal: TestSignal,
-        port: Int = 1883,
+        port: Int? = nil,
         signalDelay: Duration = .seconds(1),
         requireOnlineBeforeSignal: Bool = true
     ) async throws {
@@ -75,8 +75,7 @@ struct ServeSubprocessSignalTests {
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = [
             "serve", "--config", configStore.path().path,
-            "--host", "127.0.0.1", "--port", String(port), "--namespace", namespace,
-        ]
+        ] + TestBroker.arguments(namespace: namespace, mqttPort: port)
         var environment = ProcessInfo.processInfo.environment
         environment["GNOSTIC_STATE_HOME"] = configDirectory.appendingPathComponent("state", isDirectory: true).path
         process.environment = environment

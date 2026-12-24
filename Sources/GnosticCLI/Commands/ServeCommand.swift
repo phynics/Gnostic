@@ -14,16 +14,9 @@ struct ServeCommand: AsyncParsableCommand {
         abstract: "Advertise Gnostic objects and serve network operations."
     )
 
-    @Option(name: .long, help: "MQTT broker host (overrides config).")
-    var host: String?
+    @OptionGroup var broker: BrokerOptions
 
     @OptionGroup var configOptions: ConfigPathOptions
-
-    @Option(name: .long, help: "MQTT broker port (overrides config).")
-    var port: Int?
-
-    @Option(name: .long, help: "MQTT namespace (overrides config).")
-    var namespace: String?
 
     @Option(name: .long, help: "Approval mode for workspace attach/detach (overrides config): auto or deny.")
     var approveMode: String?
@@ -93,7 +86,10 @@ struct ServeCommand: AsyncParsableCommand {
             let plan = try ServeLaunchPlan.load(
                 manifest: store.loadManifest,
                 configuration: store.effectiveConfiguration(for:),
-                overrides: .init(host: host, port: port, namespace: namespace, approvalMode: approveMode, logLevel: logLevel)
+                overrides: .init(
+                    host: broker.host, port: broker.port, namespace: broker.namespace,
+                    approvalMode: approveMode, logLevel: logLevel, transport: broker.transport
+                )
             )
             guard let timelineJournalDirectory = resolveTimelineJournalDirectory() else {
                 throw ValidationError("Timeline durability requires GNOSTIC_STATE_HOME or an explicit --turn-log path.")
@@ -126,7 +122,7 @@ struct ServeCommand: AsyncParsableCommand {
                     timelineID: timelineID ?? runtime.plan.nodeID
                 )
                 let timelineText = timelineID?.uuidString.lowercased() ?? "none"
-                print("gnostic serve online at \(plan.broker.host):\(plan.broker.port) namespace \(plan.broker.namespace) timeline \(timelineText)")
+                print("gnostic serve online at \(plan.broker.host):\(plan.broker.port) over \((plan.broker.transport ?? .mqtt).rawValue) namespace \(plan.broker.namespace) timeline \(timelineText)")
                 print("Press Ctrl-C to shut down.")
 
                 // Soak resource tracking (GNO-PLAT-062, #454). The writer only
@@ -166,6 +162,7 @@ struct ServeLaunchOverrides: Sendable {
     let namespace: String?
     let approvalMode: String?
     let logLevel: String?
+    var transport: GnosticTransport? = nil
 }
 
 /// Compiles the immutable startup input from exactly one manifest snapshot.
@@ -185,11 +182,14 @@ enum ServeLaunchPlan {
         overrides: ServeLaunchOverrides
     ) throws -> NodeLaunchPlan {
         var effective = manifest
-        effective.broker.host = overrides.host ?? configuration.mqttHost
-        effective.broker.port = overrides.port ?? configuration.mqttPort
-        effective.broker.namespace = overrides.namespace ?? configuration.mqttNamespace
-        effective.broker.username = configuration.mqttUsername
-        effective.broker.password = configuration.mqttPassword
+        let connection = configuration.connecting(
+            transport: overrides.transport, host: overrides.host, port: overrides.port, namespace: overrides.namespace
+        )
+        effective.broker = .init(
+            host: connection.mqttHost, port: connection.mqttPort, namespace: connection.mqttNamespace,
+            username: connection.mqttUsername, password: connection.mqttPassword,
+            transport: connection.effectiveTransport
+        )
         effective.broker = effective.broker.normalized()
         if let approvalMode = overrides.approvalMode {
             effective.node.approvalMode = approvalMode.lowercased()

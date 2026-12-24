@@ -5,6 +5,8 @@ import Foundation
 import GnosticClient
 import GnosticProtocol
 
+extension GnosticTransport: ExpressibleByArgument {}
+
 /// Attaches a discovered Workspace to a Timeline for the T4 acceptance runbook.
 ///
 /// `gnostic` has no command that attaches a Workspace to a live Timeline, and a
@@ -18,13 +20,16 @@ struct GnosticWorkspaceAttach: AsyncParsableCommand {
         abstract: "Attach a discovered Workspace to a Timeline over the Gnostic wire."
     )
 
-    @Option(name: .long, help: "MQTT broker host.")
+    @Option(name: .long, help: "Network transport: zenoh or mqtt.")
+    var transport = GnosticTransport.preferred
+
+    @Option(name: .long, help: "Zenoh router or MQTT broker host.")
     var host = "127.0.0.1"
 
-    @Option(name: .long, help: "MQTT broker port.")
-    var port = 1883
+    @Option(name: .long, help: "Zenoh router or MQTT broker port. Defaults to the usual port of the transport.")
+    var port: Int?
 
-    @Option(name: .long, help: "MQTT namespace.")
+    @Option(name: .long, help: "Network namespace.")
     var namespace: String
 
     @Option(name: .long, help: "Timeline UUID to attach to.")
@@ -45,7 +50,7 @@ struct GnosticWorkspaceAttach: AsyncParsableCommand {
             throw ValidationError("--workspace must be a Workspace UUID.")
         }
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: port, namespace: namespace),
+            broker: .init(host: host, port: port ?? transport.defaultPort, namespace: namespace, transport: transport),
             identityName: "gnostic-workspace-attach-\(UUID().uuidString.lowercased())"
         )
         try await session.start()

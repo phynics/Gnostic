@@ -21,7 +21,7 @@ public enum InspectError: Error, Sendable, LocalizedError {
         case let .malformedUUID(uuid): "Invalid UUID '\(uuid)'."
         case let .notFound(uuid): "No advertised object matches '\(uuid)'."
         case let .ambiguous(uuid, providers): "Object '\(uuid)' is advertised by multiple providers: \(providers.joined(separator: ", "))."
-        case let .brokerUnreachable(detail): "Could not reach the MQTT broker: \(detail)"
+        case let .brokerUnreachable(detail): "Could not reach the broker or Zenoh router: \(detail)"
         case let .connectionFailed(detail): "Connection failed: \(detail)"
         case let .diagnosticsUnavailable(detail): "Live diagnostics are unavailable: \(detail)"
         case let .diagnosticsAmbiguous(target): "Live diagnostics target '\(target)' is served by more than one provider."

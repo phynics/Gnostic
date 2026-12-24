@@ -29,7 +29,7 @@
         {
           build-node-image = pkgs.writeShellApplication {
             name = "build-node-image";
-            runtimeInputs = tools pkgs ++ [ pkgs.python3 ];
+            runtimeInputs = tools pkgs;
             text = builtins.readFile ./nix/build-node-image.sh;
           };
           zenoh-nixos-smoke = pkgs.writeShellApplication {
@@ -71,7 +71,6 @@
             inherit name;
             runtimeInputs =
               tools pkgs
-              ++ nixpkgs.lib.optional (target == "zenoh-smoke") pkgs.python3
               ++ nixpkgs.lib.optional (target == "verify") pkgs.nodejs_22;
             text = ''
               exec make ${target} "$@"

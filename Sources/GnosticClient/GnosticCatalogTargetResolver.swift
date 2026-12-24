@@ -58,8 +58,7 @@ enum CatalogTargetFailure: Error, Sendable, Equatable {
 ///   only when the target is absent. For an object, absent means no advertised
 ///   object of its kind and identifier, so an unavailable object is absent. For
 ///   a provider-level target, absent means no provider advertises a Runtime
-///   instance. The operating-instance check reads the catalog as it stands and
-///   never triggers a refresh; after the refresh, the resolution fails.
+///   instance. The operating-instance check never triggers a refresh.
 /// - **Ambiguity.** More than one provider advertising the target is
 ///   ``CatalogTargetFailure/ambiguous``.
 /// - **Expected provider.** When an expected provider is supplied and does not
@@ -76,12 +75,17 @@ enum CatalogTargetFailure: Error, Sendable, Equatable {
 ///   Timeline the operating instance is the one the Timeline names; a Timeline
 ///   without exactly one is ``CatalogTargetFailure/unavailable``. An operating
 ///   instance the provider does not advertise is
-///   ``CatalogTargetFailure/runtimeInstanceUnavailable(_:)``.
+///   ``CatalogTargetFailure/runtimeInstanceUnavailable(_:)``. A Node on Zenoh
+///   withdraws an object for a moment when it changes the object, so the
+///   resolution first waits for up to ``changeWindow``.
 ///
 /// The resolver owns no public error type. It ships no wire call.
 @MainActor
 struct CatalogTargetResolver {
     let lookup: GnosticCatalogLookup
+
+    /// How long a changed object can be out of the catalog.
+    static let changeWindow = Duration.seconds(1)
 
     /// Resolves one object target to its provider and, when required, to its
     /// operating Runtime instance.
@@ -99,14 +103,20 @@ struct CatalogTargetResolver {
         expectedProviderID: String? = nil,
         requiringRuntimeInstance: Bool = false
     ) async -> Result<CatalogTarget, CatalogTargetFailure> {
-        let entries = await lookup.entries(requiring: kind.objectType, id: id)
-        return Self.target(
-            kind,
-            id: id,
-            expectedProviderID: expectedProviderID,
-            requiringRuntimeInstance: requiringRuntimeInstance,
-            in: entries
-        )
+        var entries = await lookup.entries(requiring: kind.objectType, id: id)
+        let deadline = ContinuousClock.now + Self.changeWindow
+        while true {
+            let result = Self.target(
+                kind,
+                id: id,
+                expectedProviderID: expectedProviderID,
+                requiringRuntimeInstance: requiringRuntimeInstance,
+                in: entries
+            )
+            guard case .failure(.runtimeInstanceUnavailable) = result, ContinuousClock.now < deadline,
+                  (try? await Task.sleep(for: .milliseconds(50))) != nil else { return result }
+            entries = await lookup.catalog.networkObjects()
+        }
     }
 
     /// Resolves the single provider that advertises a Runtime instance, for a

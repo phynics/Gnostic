@@ -21,17 +21,7 @@ struct ACPCommand: AsyncParsableCommand {
     @Flag(name: .long, help: "Refresh the short-lived cached profile discovery.")
     var refresh = false
 
-    @Option(name: .long, help: "MQTT broker host (overrides config).")
-    var host: String?
-
-    @Option(name: .long, help: "MQTT broker port (overrides config).")
-    var port: Int?
-
-    @Option(name: .long, help: "MQTT namespace (overrides config).")
-    var namespace: String?
-
-    @Option(name: .long, help: "Network transport: mqtt or zenoh (overrides config).")
-    var transport: String?
+    @OptionGroup var broker: BrokerOptions
 
     @Option(name: .long, help: "Runtime instance UUID to pin for this ACP process.")
     var runtime: String?
@@ -51,16 +41,7 @@ struct ACPCommand: AsyncParsableCommand {
     @MainActor
     func run() async throws {
         let store = configOptions.store()
-        let stored = try store.load()
-        let carrier: GnosticTransport
-        if let transport {
-            guard let selection = GnosticTransport(rawValue: transport) else {
-                throw ValidationError("--transport must be mqtt or zenoh")
-            }
-            carrier = selection
-        } else {
-            carrier = stored.transport ?? .mqtt
-        }
+        let connection = try broker.applied(to: store.load())
         if let operation {
             guard operation == "profiles" else {
                 throw ValidationError("unknown acp operation: \(operation)")
@@ -69,7 +50,7 @@ struct ACPCommand: AsyncParsableCommand {
             guard !omitClientMCPServers else {
                 throw ValidationError("--omit-client-mcp-servers applies to an ACP session, not profiles")
             }
-            try await printProfiles(using: stored, transport: carrier, refresh: refresh)
+            try await printProfiles(using: connection, refresh: refresh)
             return
         }
         guard !json else { throw ValidationError("--json requires the profiles operation") }
@@ -86,12 +67,12 @@ struct ACPCommand: AsyncParsableCommand {
             return id
         }
         let client = try RemoteTurnClient(
-            host: host ?? stored.mqttHost,
-            port: port ?? stored.mqttPort,
-            namespace: namespace ?? stored.mqttNamespace,
-            transport: carrier,
-            username: stored.mqttUsername,
-            password: stored.mqttPassword,
+            host: connection.mqttHost,
+            port: connection.mqttPort,
+            namespace: connection.mqttNamespace,
+            transport: connection.effectiveTransport,
+            username: connection.mqttUsername,
+            password: connection.mqttPassword,
             // ACP prompts may wait on an interactive permission decision.
             // Keep discovery calls bounded while allowing the authoritative
             // unary turn enough time to survive that interaction.
@@ -108,12 +89,12 @@ struct ACPCommand: AsyncParsableCommand {
     }
 
     @MainActor
-    private func printProfiles(using stored: CLIConfiguration, transport: GnosticTransport, refresh: Bool) async throws {
+    private func printProfiles(using connection: CLIConfiguration, refresh: Bool) async throws {
         let brokerKey = ACPProfileCacheKey(
-            host: host ?? stored.mqttHost,
-            port: port ?? stored.mqttPort,
-            namespace: namespace ?? stored.mqttNamespace,
-            transport: transport
+            host: connection.mqttHost,
+            port: connection.mqttPort,
+            namespace: connection.mqttNamespace,
+            transport: connection.effectiveTransport
         )
         let cache = ACPProfileCache()
         if !refresh,
@@ -127,9 +108,9 @@ struct ACPCommand: AsyncParsableCommand {
             host: brokerKey.host,
             port: brokerKey.port,
             namespace: brokerKey.namespace,
-            transport: transport,
-            username: stored.mqttUsername,
-            password: stored.mqttPassword
+            transport: brokerKey.transport,
+            username: connection.mqttUsername,
+            password: connection.mqttPassword
         )
         // Every exit path stops the client: a throwing connect, cache
         // store, or profile write must not leak the manager and its
@@ -139,10 +120,10 @@ struct ACPCommand: AsyncParsableCommand {
             let entries = await client.listNetworkObjects().filter { $0.objectType == GnosticObjectType.runtimeInstance }
             let profiles = Self.profiles(
                 from: entries,
-                host: host ?? stored.mqttHost,
-                port: port ?? stored.mqttPort,
-                namespace: namespace ?? stored.mqttNamespace,
-                transport: transport
+                host: brokerKey.host,
+                port: brokerKey.port,
+                namespace: brokerKey.namespace,
+                transport: brokerKey.transport
             )
             // Dynamic profile sources may emit only their executable profiles;
             // profile selection remains owned by pi-acp-client's trusted config.
@@ -172,7 +153,7 @@ struct ACPCommand: AsyncParsableCommand {
         host: String,
         port: Int,
         namespace: String,
-        transport: GnosticTransport = .mqtt
+        transport: GnosticTransport
     ) -> [ACPProfile] {
         var profiles: [ACPProfile] = []
         let runtimes = entries.filter { $0.objectType == GnosticObjectType.runtimeInstance }

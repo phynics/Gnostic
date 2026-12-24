@@ -76,6 +76,7 @@ struct ACPPromptBusyTests {
         // The Timeline is idle again, so the same prompt is now admitted and runs.
         let retriedID = await harness.prompt("second distinct prompt")
         let retried = await wire.response(id: retriedID, timeout: .seconds(20))
+        _ = try #require(retried, "No reply arrived.")
         #expect(retried?.error == nil, "The retried prompt failed: \(String(describing: retried?.error)).")
         await harness.tearDown()
     }

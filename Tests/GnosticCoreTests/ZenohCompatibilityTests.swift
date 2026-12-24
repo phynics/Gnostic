@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
-#if Zenoh
+#if Zenoh && (os(Linux) || os(macOS))
 import Foundation
 import GnosticClient
 import GnosticWorkspaceTestSupport
@@ -13,7 +13,10 @@ import Darwin
 
 @_spi(RuntimeHost) @testable import GnosticCore
 
-@Suite("Gnostic compatibility over a Zenoh router", .serialized, .timeLimit(.minutes(2)))
+@Suite(
+    "Gnostic compatibility over a Zenoh router", .serialized, .timeLimit(.minutes(2)),
+    .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOH_PORT"] != nil, "make zenoh-smoke starts the router")
+)
 @MainActor
 struct ZenohCompatibilityTests {
     @Test func discoveryAndCallsUseTheNativeProfile() async throws {
@@ -65,39 +68,167 @@ struct ZenohCompatibilityTests {
         #expect(try JSONDecoder().decode([String: String].self, from: Data(privateData.utf8)) == ["message": "世界"])
     }
 
-    @Test func anOverCapacityNodeProjectionIsNotDiscovered() async throws {
+    /// Zenoh limits how many objects one participant advertises. A Node with
+    /// more Timelines than that still offers its Runtime instance and its
+    /// Workspaces, because no Turn runs without them.
+    @Test func aNodeWithTooManyTimelinesStillRunsTurns() async throws {
         let port = try routerPort()
         let namespace = "gnostic-capacity-\(UUID().uuidString.lowercased())"
-        let broker = NodeManifest.Broker(host: "127.0.0.1", port: port, namespace: namespace, transport: .zenoh)
         let workspaceID = UUID.makeVersion4()
+        let instanceID = UUID.makeVersion4()
         let localWorkspace = WorkspaceInvocationTestWorkspace(id: workspaceID, tools: [])
+        let timelineIDs = (0..<70).map { _ in UUID.makeVersion4() }
         let manifest = NodeManifest(
-            broker: broker,
+            broker: .init(host: "127.0.0.1", port: port, namespace: namespace, transport: .zenoh),
             node: .init(id: .makeVersion4()),
-            timelines: (0..<63).map { .init(id: .makeVersion4(), title: "Timeline \($0)") },
+            ascendants: [.init(id: instanceID, name: "Echo", defaultTimelineID: timelineIDs[0], kind: "example-echo")],
+            timelines: timelineIDs.map { .init(id: $0, title: "Timeline", operatingAscendantID: instanceID) },
             workspaces: [.init(id: workspaceID, name: "Extra Workspace", uri: localWorkspace.reference.uri)]
         )
         var adapters = NodeRuntimeAdapters.default
         adapters.workspaces.registerProduct(kind: "echo") { _ in localWorkspace }
+        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
+            EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        }
         let owner = try await NodeRuntime(plan: manifest.compileLaunchPlan(), adapters: adapters)
-        let client = try CommunicationManager(
-            identity: .init(name: "client"), namespace: namespace, zenohEndpoint: "tcp/127.0.0.1:\(port)"
+        let client = try GnosticConsumerSession(
+            broker: .init(host: "127.0.0.1", port: port, namespace: namespace, transport: .zenoh)
         )
         do {
             try await owner.start()
-            try await client.startAndWaitUntilReady()
-            let timelines = await client.publishDiscover(.with(objectTypes: [GnosticObjectType.timeline]))
-            try #require(await first(in: timelines) { $0.object != nil } != nil)
-            let workspaces = await client.publishDiscover(.with(objectTypes: [GnosticObjectType.workspace]), timeoutMS: 1_000)
-            let expectedID = workspaceID.uuidString.lowercased()
-            #expect(await first(in: workspaces, timeout: .seconds(2)) { $0.object?.objectId == expectedID } == nil)
+            try await client.start()
+            var entries: [NetworkCatalogEntry] = []
+            let deadline = ContinuousClock.now + .seconds(15)
+            repeat {
+                try await client.discover(timeout: .seconds(1))
+                entries = await client.networkObjects()
+            } while ContinuousClock.now < deadline && !(
+                entries.contains { $0.objectID == instanceID } && entries.contains { $0.objectID == workspaceID }
+                    && entries.contains { $0.timeline != nil }
+            )
+            #expect(entries.contains { $0.objectID == instanceID }, "The Runtime instance is not advertised.")
+            #expect(entries.contains { $0.objectID == workspaceID }, "The Workspace is not advertised.")
+            let timeline = try #require(entries.first { $0.timeline != nil })
+
+            let result = try await client.turnClient().run(
+                message: "still here", timelineID: timeline.objectID, clientTurnID: "over-capacity"
+            )
+            #expect(result.text == "echo: still here")
+
+            await #expect(throws: GnosticTimelineClientError.callFailed(
+                reasonCode: "timelineLimitReached", statusCode: 409, retryable: false
+            )) {
+                _ = try await client.timelineClient().create(
+                    title: "One too many", runtimeInstanceID: instanceID, providerID: timeline.providerID
+                )
+            }
         } catch {
-            await client.stopAndWait()
+            await client.stop()
             await owner.shutdown()
             throw error
         }
-        await client.stopAndWait()
+        await client.stop()
         await owner.shutdown()
+    }
+
+    @Test func aTimelineWaitsForAFreeSlot() async throws {
+        let endpoint = "tcp/127.0.0.1:\(try routerPort())"
+        let namespace = "gnostic-waiting-\(UUID().uuidString.lowercased())"
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let advertised = try await client.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        let limit = CommunicationManager.zenohProjectionCapacity
+        let timelines = (0...limit).map {
+            GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+        }
+        var seen: Set<String> = []
+        let reading = Task { @MainActor in for await event in advertised { seen.insert(event.object.name) } }
+        // One at a time, because Axoloty 1.3.0 loses events in a burst.
+        for timeline in timelines {
+            await owner.readvertiseDiscoverableObjectAndWait(timeline)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(!seen.contains("\(limit)"))
+        await #expect(throws: NodeRuntimeError.self) { try await owner.withProjectionSlot {} }
+
+        func waitUntilSeen(_ title: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !seen.contains(title), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(seen.contains(title))
+        }
+        // It appears with its newest title.
+        let waiting = GnosticTimelineObject(
+            id: try #require(UUID(uuidString: timelines[limit].objectId.string)), title: "renamed", createdAt: .now, updatedAt: .now
+        )
+        await owner.readvertiseDiscoverableObjectAndWait(waiting)
+        await owner.publishDeadvertiseAndWait(timelines[0])
+        try await waitUntilSeen("renamed")
+        #expect(!seen.contains("\(limit)"))
+
+        // Another kind of object takes the slot of a Timeline, which comes back later.
+        let last = try #require(([waiting] + timelines[1..<limit]).max { $0.objectId.string < $1.objectId.string })
+        let other = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "other")
+        let others = try await client.observeAdvertiseStream(withObjectType: other.objectType)
+        await owner.readvertiseDiscoverableObjectAndWait(other)
+        for await _ in others { break }
+        seen.remove(last.title)
+        await owner.publishDeadvertiseAndWait(other)
+        try await waitUntilSeen(last.title)
+        reading.cancel()
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    @Test func aFailedCreateGivesItsSlotBack() async throws {
+        let endpoint = "tcp/127.0.0.1:\(try routerPort())"
+        let namespace = "gnostic-reserved-\(UUID().uuidString.lowercased())"
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+        let advertised = try await client.observeAdvertiseStream(withObjectType: GnosticObjectType.timeline)
+        var seen: [String: Int] = [:]
+        let reading = Task { @MainActor in for await event in advertised { seen[event.object.name, default: 0] += 1 } }
+        let timelines = (1..<CommunicationManager.zenohProjectionCapacity).map {
+            GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+        }
+        for timeline in timelines {
+            await owner.readvertiseDiscoverableObjectAndWait(timeline)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        // The last slot is kept for the create, so another object takes the
+        // slot of a Timeline. The Timeline gets the slot of the failed create.
+        let displaced = try #require(timelines.max { $0.objectId.string < $1.objectId.string }).title
+        let other = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "other")
+        await #expect(throws: CancellationError.self) {
+            try await owner.withProjectionSlot {
+                await owner.readvertiseDiscoverableObjectAndWait(other)
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(seen[displaced] == 1)
+                throw CancellationError()
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while seen[displaced] != 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen[displaced] == 2)
+
+        // Another Timeline does not take the slot that a create keeps.
+        await owner.publishDeadvertiseAndWait(other)
+        let rival = GnosticTimelineObject(id: .makeVersion4(), title: "rival", createdAt: .now, updatedAt: .now)
+        let created = GnosticTimelineObject(id: .makeVersion4(), title: "created", createdAt: .now, updatedAt: .now)
+        try await owner.withProjectionSlot {
+            await Task.detached { await owner.readvertiseDiscoverableObjectAndWait(rival) }.value
+            await owner.readvertiseDiscoverableObjectAndWait(created)
+        }
+        let arrival = ContinuousClock.now + .seconds(5)
+        while seen["created"] == nil, ContinuousClock.now < arrival { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen["created"] == 1)
+        #expect(seen["rival"] == nil)
+        reading.cancel()
+        await client.stopAndWait()
+        await owner.stopAndWait()
     }
 
     @Test func twoNodesRouteTurnsAndReplayAfterOwnerRestart() async throws {
@@ -287,7 +418,7 @@ struct ZenohCompatibilityTests {
     }
 
     @Test func catalogClearsExpiredPresenceForEarlyAndLateClients() async throws {
-        let executable = try #require(ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOH_SERVE"])
+        let executable = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
         let port = try routerPort()
         let namespace = "gnostic-expiry-\(UUID().uuidString.lowercased())"
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(namespace, isDirectory: true)

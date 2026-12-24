@@ -35,7 +35,7 @@ struct ConsumerSessionFacadeTests {
             GnosticWorkspaceObject(workspace: makeWorkspace(id: workspaceID, uri: "workspace://facade"))
         )
 
-        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
 
             let entries = await session.networkObjects()
@@ -68,6 +68,7 @@ struct ConsumerSessionFacadeTests {
             host: host,
             port: authenticatedPort,
             namespace: namespace,
+            transport: .mqtt,
             username: authUsername,
             password: authPassword
         )) { session in
@@ -83,6 +84,7 @@ struct ConsumerSessionFacadeTests {
                 host: host,
                 port: authenticatedPort,
                 namespace: namespaced("rejected"),
+                transport: .mqtt,
                 username: authUsername,
                 password: "wrong-secret"
             ),
@@ -97,7 +99,7 @@ struct ConsumerSessionFacadeTests {
     @Test("facade rejects a password without a username before connecting")
     func rejectsPasswordWithoutUsername() async throws {
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: anonymousPort, namespace: namespaced("invalid"), password: "secret"),
+            broker: .init(host: host, port: anonymousPort, namespace: namespaced("invalid"), transport: .mqtt, password: "secret"),
             connectTimeout: .milliseconds(500)
         )
         do {
@@ -134,6 +136,7 @@ struct ConsumerSessionFacadeTests {
             host: host,
             port: anonymousPort,
             namespace: "credentials",
+            transport: .mqtt,
             username: "",
             password: ""
         )
@@ -149,7 +152,7 @@ struct ConsumerSessionFacadeTests {
         // deadvertise only to subscribers that observed the advertisement, so
         // the session must be live before the object is advertised.
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: anonymousPort, namespace: namespace),
+            broker: .init(host: host, port: anonymousPort, namespace: namespace, transport: .mqtt),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(2)
         )
@@ -218,7 +221,7 @@ struct ConsumerSessionFacadeTests {
         defer { provider.stop() }
 
         let workspaceID = UUID()
-        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace, transport: .mqtt)) { session in
             let rawEvents = await session.rawEvents()
             async let observed = firstRawEvent(in: rawEvents, timeout: .seconds(5)) { event in
                 event.kind == .advertise && event.targetObjectId == workspaceID
@@ -248,7 +251,7 @@ struct ConsumerSessionFacadeTests {
             GnosticWorkspaceObject(workspace: makeWorkspace(id: workspaceID, uri: "workspace://raw-discover"))
         )
 
-        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace, transport: .mqtt)) { session in
             let rawEvents = await session.rawEvents()
             async let observed = firstRawEvent(in: rawEvents, timeout: .seconds(5)) { event in
                 event.kind == .resolve && event.targetObjectId == workspaceID
@@ -269,7 +272,7 @@ struct ConsumerSessionFacadeTests {
         try await provider.startAndWaitUntilReady()
         defer { provider.stop() }
 
-        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace, transport: .mqtt)) { session in
             let channelID = "me.atkn.gnostic.test.channel.\(UUID().uuidString.lowercased())"
             let rawEvents = await session.rawEvents()
             async let observed = firstRawEvent(in: rawEvents, timeout: .seconds(5)) { event in
@@ -292,7 +295,7 @@ struct ConsumerSessionFacadeTests {
         try await provider.startAndWaitUntilReady()
         defer { provider.stop() }
 
-        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: anonymousPort, namespace: namespace, transport: .mqtt)) { session in
             let channelID = "me.atkn.gnostic.test.channel.\(UUID().uuidString.lowercased())"
             let rawEvents = await session.rawEvents()
             async let collected = collectRawEvents(in: rawEvents, timeout: .milliseconds(800)) { event in

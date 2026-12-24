@@ -32,10 +32,20 @@ struct JournalAdmissionFitnessTests {
         let coordinator = AscendantTurnCoordinator(ledger: ledger)
         let timelineID = UUID()
         let runtimeID = UUID()
-        let existing = TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "first")
+        let existing = TurnRequest(message: "first", timelineID: UUID(), clientTurnID: "first")
         let rejected = TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "second")
 
-        _ = try await coordinator.execute(existing, ascendantID: runtimeID) { "first result" }
+        // Only a running Turn holds the one identity slot; a finished one gives it up.
+        let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        let running = Task {
+            try await coordinator.execute(existing, ascendantID: runtimeID) {
+                startedContinuation.finish()
+                for await _ in release {}
+                return "first result"
+            }
+        }
+        for await _ in started {}
         await #expect(throws: TurnError.capacityExceeded(timelineID: timelineID, clientTurnID: "second")) {
             _ = try await coordinator.execute(rejected, ascendantID: runtimeID) {
                 Issue.record("A definitively rejected Turn dispatched")
@@ -43,9 +53,10 @@ struct JournalAdmissionFitnessTests {
             }
         }
 
+        releaseContinuation.finish()
+        #expect(try await running.value.text == "first result")
         let admitted = try await Self.admittedIDs(in: journals, timelineID: timelineID)
-        try #require(admitted.first == "first")
-        #expect(admitted == ["first"], "Journal admissions after identity-capacity rejection: \(admitted)")
+        #expect(admitted == [], "Journal admissions after identity-capacity rejection: \(admitted)")
 
         // After restart with room in the ledger, retrying the previously rejected ID
         // must execute cleanly rather than failing with insertionUnknown.
@@ -57,6 +68,92 @@ struct JournalAdmissionFitnessTests {
         }
         #expect(retryResult.text == "second result")
         #expect(retryResult.replayed == false)
+    }
+
+    @Test("The number of finished Turns never stops a Node from taking a new one, also after a restart")
+    func finishedTurnsDoNotUseUpCapacity() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let timelineID = UUID(), runtimeID = UUID()
+        func request(_ index: Int, message: String? = nil) -> TurnRequest {
+            TurnRequest(message: message ?? "prompt \(index)", timelineID: timelineID, clientTurnID: "turn-\(index)")
+        }
+
+        for process in 0..<3 {
+            let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
+            let ledger = AscendantTurnUpdateStore(maxEntries: 3, identityCapacity: 4, timelineJournals: journals)
+            try await ledger.enableDurability(at: eventLog)
+            let coordinator = AscendantTurnCoordinator(ledger: ledger)
+            for index in (process * 10)..<(process * 10 + 10) {
+                let result = try await coordinator.execute(request(index), ascendantID: runtimeID) { "answer \(index)" }
+                #expect(result.text == "answer \(index)")
+            }
+            #expect(await coordinator.retainedIdentityCount <= 4)
+            // An identity that left memory still never reruns.
+            await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "turn-0")) {
+                _ = try await coordinator.execute(request(0), ascendantID: runtimeID) { "ran again" }
+            }
+            await #expect(throws: TurnError.conflict(timelineID: timelineID, clientTurnID: "turn-0")) {
+                _ = try await coordinator.execute(request(0, message: "changed"), ascendantID: runtimeID) { "ran again" }
+            }
+        }
+    }
+
+    @Test("Turns that a crash interrupted do not hold active slots after a restart")
+    func interruptedTurnsDoNotHoldActiveSlots() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let timelines = (0..<6).map { _ in UUID() }
+        do {
+            let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
+            let ledger = AscendantTurnUpdateStore(timelineJournals: journals)
+            try await ledger.enableDurability(at: eventLog)
+            // Admitted, and then the process ends before any outcome.
+            for timelineID in timelines {
+                _ = try await ledger.admit(
+                    timelineID: timelineID, clientTurnID: try await ledger.validatedClientTurnID("lost"), message: "lost"
+                )
+            }
+        }
+
+        let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
+        let ledger = AscendantTurnUpdateStore(maxEntries: 3, timelineJournals: journals)
+        try await ledger.enableDurability(at: eventLog)
+        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        for timelineID in timelines {
+            let lost = TurnRequest(message: "lost", timelineID: timelineID, clientTurnID: "lost")
+            await #expect(throws: TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "lost")) {
+                _ = try await coordinator.execute(lost, ascendantID: UUID()) { "ran again" }
+            }
+        }
+        let result = try await coordinator.execute(
+            TurnRequest(message: "new", timelineID: UUID(), clientTurnID: "new"), ascendantID: UUID()
+        ) { "new answer" }
+        #expect(result.text == "new answer")
+    }
+
+    @Test("A Turn that is evicted as it ends does not come back as a running one")
+    func evictedTurnDoesNotReopen() async throws {
+        // The update budget is so small that every finished entry is evicted at once.
+        let ledger = AscendantTurnUpdateStore(maxBytes: 256, maxEntries: 2)
+        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        for index in 0..<8 {
+            let timelineID = UUID()
+            _ = try await coordinator.execute(
+                TurnRequest(message: "p", timelineID: timelineID, clientTurnID: "turn-\(index)"), ascendantID: UUID()
+            ) {
+                for _ in 0..<4 {
+                    _ = try await ledger.append(
+                        timelineID: timelineID, clientTurnID: "turn-\(index)", kind: TurnUpdateKind.assistantText.rawValue,
+                        text: String(repeating: "x", count: 100)
+                    )
+                }
+                return String(repeating: "x", count: 400)
+            }
+        }
+        #expect(await ledger.retainedStateCounts.entries <= 2)
     }
 
     @Test("Definite active entry-capacity rejection leaves no durable admission")

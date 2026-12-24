@@ -39,9 +39,21 @@ gnostic config show --json
 ```
 
 The default manifest lives at `~/.gnostic/config.json`. Use `--config PATH` or
-`GNOSTIC_CONFIG` to select another file. `GNOSTIC_MQTT_HOST`,
-`GNOSTIC_MQTT_PORT`, and `GNOSTIC_MQTT_NAMESPACE` override the broker values
-when a command reads the manifest.
+`GNOSTIC_CONFIG` to select another file. `GNOSTIC_TRANSPORT`,
+`GNOSTIC_MQTT_HOST`, `GNOSTIC_MQTT_PORT`, and `GNOSTIC_MQTT_NAMESPACE` override
+the broker values when a command reads the manifest.
+
+Nodes and clients find each other through an MQTT broker. Start one on the
+address that the manifest names (`127.0.0.1:1883` by default):
+
+```sh
+mosquitto -p 1883
+```
+
+To use a Zenoh router, run `gnostic config broker set --transport zenoh`. Zenoh
+has no credentials in Gnostic, so keep the router on a trusted network. See
+[transport selection](Documentation/Compatibility/0.5.0.md#transport-selection)
+for the settings and limits.
 
 Configure an ACP Runtime command and its arguments, then start the Node. The
 Runtime owns its model and provider selection:
@@ -53,7 +65,7 @@ gnostic config validate
 GNOSTIC_STATE_HOME=~/.local/state/gnostic gnostic serve
 ```
 
-Use `--host`, `--port`, and `--namespace` for one serve process without
+Use `--transport`, `--host`, `--port`, and `--namespace` for one serve process without
 changing the manifest. Use `--approve-mode deny` to reject Workspace
 attachment requests.
 
@@ -218,6 +230,7 @@ let session = try GnosticConsumerSession(
         host: "127.0.0.1",
         port: 1883,
         namespace: "gnostic",
+        transport: .mqtt,
         username: nil,
         password: nil
     ),
@@ -601,7 +614,7 @@ another branch.
 
 The wrapper forwards the `GNOSTIC_*` variables the CLI reads: `GNOSTIC_CONFIG`,
 `GNOSTIC_HOST`, `GNOSTIC_PORT`, `GNOSTIC_NAMESPACE`, `GNOSTIC_STATE_HOME`,
-`GNOSTIC_MQTT_*`, and `GNOSTIC_LLM_*`. The container sees `~/.gnostic` at
+`GNOSTIC_TRANSPORT`, `GNOSTIC_MQTT_*`, and `GNOSTIC_LLM_*`. The container sees `~/.gnostic` at
 `/root/.gnostic` and `~/.local/state/gnostic` at `/root/.local/state/gnostic`.
 `GNOSTIC_CONFIG` and `GNOSTIC_STATE_HOME` must name paths under those host
 directories; the wrapper rejects any other path with a diagnostic instead of

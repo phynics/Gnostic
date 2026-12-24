@@ -21,6 +21,27 @@ struct AscendantTurnUpdateTextBoundTests {
         }
     }
 
+    @Test("a page holds up to 65,536 bytes of updates, and the pages together hold all of them once")
+    func pagesAreLarge() async throws {
+        let store = AscendantTurnUpdateStore()
+        let timelineID = UUID()
+        let text = String(repeating: "\u{1}", count: 65_536)
+        _ = try await store.append(timelineID: timelineID, clientTurnID: "turn", kind: "assistant_text", text: text)
+        var updates: [TurnUpdate] = []
+        var pages = 0, after: Int? = 0
+        while let cursor = after {
+            let page = try await store.replay(timelineID: timelineID, clientTurnID: "turn", afterSequence: cursor)
+            let size = try GnosticWirePayload.encode(page, context: "page").count
+            #expect(size <= GnosticWirePayload.maximumReplayPageBytes + 512)
+            updates += page.updates
+            pages += 1
+            after = page.nextSequence
+        }
+        #expect((2..<12).contains(pages))
+        #expect(updates.map(\.sequence) == Array(1...updates.count))
+        #expect(Self.assembled(updates) == text)
+    }
+
     private static func assembled(_ updates: [TurnUpdate]) -> String {
         updates.filter(\.carriesAssistantText).compactMap(\.text).joined()
     }

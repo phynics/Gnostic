@@ -187,9 +187,13 @@ public final class NodeTransport {
                 create: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     let selectedID = try await operations.selectAscendant(requested: request.runtimeInstanceID)
-                    return try await operations.createTimeline(
-                        title: request.title, ascendantID: selectedID, project: request.project
-                    )
+                    guard let communication = self.communication else { throw NodeRuntimeError.notRunning }
+                    // A client can't find a Timeline that is not advertised.
+                    return try await communication.withProjectionSlot {
+                        try await operations.createTimeline(
+                            title: request.title, ascendantID: selectedID, project: request.project
+                        )
+                    }
                 },
                 list: { [weak self] in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
@@ -357,12 +361,13 @@ public final class NodeTransport {
     }
 
     private func discoverableObjects() async -> [CoatyObject] {
-        var objects: [CoatyObject] = []
+        // Timelines come last: Zenoh limits the number of advertised objects,
+        // and no Turn runs without its Runtime instance.
+        var objects: [CoatyObject] = runtimeInstanceObjects().map(networkRuntimeInstance(from:))
+        objects += await workspaceReferences().map { GnosticWorkspaceObject(workspace: $0) }
         if let registry {
             objects += await registry.listTimelines().map { GnosticTimelineObject(timeline: $0, nodeID: nodeID) }
         }
-        objects += runtimeInstanceObjects().map(networkRuntimeInstance(from:))
-        objects += await workspaceReferences().map { GnosticWorkspaceObject(workspace: $0) }
         return objects
     }
 

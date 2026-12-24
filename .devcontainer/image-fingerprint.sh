@@ -15,6 +15,8 @@ fingerprint_inputs='
 Scripts/build-chibi-rlm.sh
 Scripts/gnostic-rlm-limit-exec.c
 Scripts/install-rlm-limit-exec.sh
+Scripts/install-zenoh.sh
+nix/zenoh-artifacts.json
 '
 
 fingerprint_material=

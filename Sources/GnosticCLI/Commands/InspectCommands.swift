@@ -15,14 +15,7 @@ struct InspectCommand: AsyncParsableCommand {
 
     /// Common broker connection options, overridable per invocation.
     struct ConnectionOptions: ParsableArguments {
-        @Option(name: .long, help: "MQTT broker host (overrides config).")
-        var host: String?
-
-        @Option(name: .long, help: "MQTT broker port (overrides config).")
-        var port: Int?
-
-        @Option(name: .long, help: "MQTT namespace (overrides config).")
-        var namespace: String?
+        @OptionGroup var broker: BrokerOptions
 
         @Option(name: .long, help: "Discovery collection window in seconds.")
         var observeSeconds: Double = 1.0
@@ -33,9 +26,10 @@ struct InspectCommand: AsyncParsableCommand {
         /// The plain connection values used by the session.
         func values() -> InspectConnectionValues {
             InspectConnectionValues(
-                host: host,
-                port: port,
-                namespace: namespace,
+                transport: broker.transport,
+                host: broker.host,
+                port: broker.port,
+                namespace: broker.namespace,
                 observeSeconds: observeSeconds,
                 configPath: configOptions.configPath.map { URL(fileURLWithPath: $0) }
             )

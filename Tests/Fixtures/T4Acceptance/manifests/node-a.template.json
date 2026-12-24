@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "broker": { "host": "@@BROKER_HOST@@", "port": "@@BROKER_PORT@@", "namespace": "@@NAMESPACE@@" },
+  "broker": { "transport": "@@TRANSPORT@@", "host": "@@BROKER_HOST@@", "port": "@@BROKER_PORT@@", "namespace": "@@NAMESPACE@@" },
   "node": { "id": "@@NODE_A_ID@@", "kind": "node", "approvalMode": "auto", "logLevel": "info" },
   "runtimeInstances": [
     {

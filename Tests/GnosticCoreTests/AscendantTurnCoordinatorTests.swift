@@ -257,6 +257,30 @@ struct AscendantTurnCoordinatorTests {
         #expect(counts.completedBytes <= completedCapacity * GnosticWirePayload.maximumEmbeddedValueBytes)
     }
 
+    @Test("finished results are bounded in memory by size as well as by count")
+    func retainedResultsAreBoundedByBytes() async throws {
+        let coordinator = AscendantTurnCoordinator()
+        let largest = String(repeating: "x", count: GnosticWirePayload.maximumTurnResultTextBytes)
+        let timelineID = UUID()
+        func run(_ index: Int, text: String) async throws -> TurnResult {
+            try await coordinator.execute(
+                TurnRequest(message: "large", timelineID: timelineID, clientTurnID: "large-\(index)"), ascendantID: UUID()
+            ) { text }
+        }
+        for index in 0..<80 { _ = try await run(index, text: largest + "beyond what a result can carry") }
+
+        let counts = await coordinator.retainedStateCounts
+        #expect(counts.identities == 80)
+        #expect(counts.completed < 80)
+        #expect(counts.completedBytes <= AscendantTurnUpdateStore.maxCompletedBytes)
+        let newest = try await run(79, text: "must not run")
+        #expect(newest.replayed)
+        #expect(newest.text == largest)
+        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "large-0")) {
+            _ = try await run(0, text: "must not run")
+        }
+    }
+
     @Test("newer evicted identities remain conflict-checked and non-retryable")
     func newerEvictedIdentitiesNeverRerun() async throws {
         let coordinator = AscendantTurnCoordinator(completedCapacity: 1, identityCapacity: 3)

@@ -922,6 +922,7 @@ struct ACPAscendantBackendTests {
             params: ["name": .string(toolName), "arguments": .object(["query": .string("needle")])]
         )
         #expect(successfulCall.response.statusCode == 200)
+        _ = try #require(successfulCall.message, "No reply arrived.")
         #expect(successfulCall.message?.error == nil)
         #expect(workspaceService.invocations == [BackendWorkspaceInvocation(
             timelineID: timelineID,
@@ -2585,12 +2586,13 @@ struct ACPAscendantBackendTests {
         let backend = try backend(
             settings: fixtureSettings(
                 stateHome: stateHome.url,
-                promptProgressDurationMilliseconds: 900,
-                promptProgressIntervalMilliseconds: 100
+                promptProgressDurationMilliseconds: 2_500,
+                promptProgressIntervalMilliseconds: 250
             ),
             timelines: [.init(id: timelineID, title: "Long Turn")],
-            protocolTimeoutSeconds: 0.5,
-            promptTimeoutSeconds: 5
+            // Also bounds `initialize`, which starts the Node.js fixture.
+            protocolTimeoutSeconds: 2,
+            promptTimeoutSeconds: 10
         )
         let sink = RecordingUpdateSink()
 

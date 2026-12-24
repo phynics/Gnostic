@@ -14,25 +14,45 @@ struct AxolotyPayloadCodec: Sendable {
         case malformed
     }
 
-    func encodeReturn(result: String, executionInfo: String? = nil) throws -> [UInt8] {
+    /// The largest encoded Call or Return of one operation. Only the operations
+    /// that carry a Turn prompt or result may exceed the common event limit.
+    static func maximumBytes(forOperation operation: String) -> Int {
+        switch operation {
+        case AscendantTurnProvider.turnOperation, AscendantTurnProvider.replayOperation:
+            GnosticWirePayload.maximumBytes
+        default:
+            GnosticWirePayload.maximumStandardEventBytes
+        }
+    }
+
+    func encodeReturn(
+        result: String, executionInfo: String? = nil,
+        maximumBytes: Int = GnosticWirePayload.maximumStandardEventBytes
+    ) throws -> [UInt8] {
         var envelope = ["result": try JSONSerialization.jsonObject(with: Data(result.utf8))]
         if let executionInfo {
             envelope["executionInfo"] = try JSONSerialization.jsonObject(with: Data(executionInfo.utf8))
         }
-        return try encode(envelope, family: .returnEvent)
+        return try encode(envelope, family: .returnEvent, maximumBytes: maximumBytes)
     }
 
-    func encode(_ envelope: [String: Any], family: RuntimeEventFamily) throws -> [UInt8] {
+    func encode(
+        _ envelope: [String: Any], family: RuntimeEventFamily,
+        maximumBytes: Int = GnosticWirePayload.maximumStandardEventBytes
+    ) throws -> [UInt8] {
         let json = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
-        try GnosticWirePayload.validateEvent(json, context: "Axoloty event payload")
-        return try encode(json, family: family)
+        return try encode(json, family: family, maximumBytes: maximumBytes)
     }
 
-    func encode(_ json: Data, family: RuntimeEventFamily) throws -> [UInt8] {
+    func encode(
+        _ json: Data, family: RuntimeEventFamily,
+        maximumBytes: Int = GnosticWirePayload.maximumStandardEventBytes
+    ) throws -> [UInt8] {
+        try GnosticWirePayload.validateEvent(json, context: "Axoloty event payload", maximumBytes: maximumBytes)
         guard profile == .axoloty1CBOR else { return Array(json) }
-        try GnosticWirePayload.validateEvent(json, context: "Axoloty event payload")
         let envelope = try JSONDecoder().decode([String: GnosticJSONValue].self, from: json)
-        var buffer = [UInt8](repeating: 0, count: GnosticWirePayload.maximumBytes)
+        // A tagged UUID is shorter than its JSON text, but a number can be longer.
+        var buffer = [UInt8](repeating: 0, count: min(maximumBytes, json.count * 5 + 16))
         let size = try buffer.withUnsafeMutableBufferPointer { storage in
             var writer = CBORWriter(buffer: storage.baseAddress!, capacity: storage.count)
             try Self.write(.dictionary(envelope), slot: .event(family), to: &writer, depth: 0)
@@ -41,15 +61,17 @@ struct AxolotyPayloadCodec: Sendable {
         return Array(buffer.prefix(size))
     }
 
-    func json(_ payload: [UInt8], family: RuntimeEventFamily) throws -> Data {
+    func json(_ payload: [UInt8], family: RuntimeEventFamily, maximumBytes: Int? = nil) throws -> Data {
+        try GnosticWirePayload.validateEvent(
+            payload, context: "Axoloty event payload", maximumBytes: maximumBytes ?? Self.acceptedBytes(family)
+        )
         guard profile == .axoloty1CBOR else { return Data(payload) }
-        try GnosticWirePayload.validateEvent(Data(payload), context: "Axoloty event payload")
         let envelope = try payload.withUnsafeBufferPointer { bytes in
             guard let base = bytes.baseAddress else { throw InvalidPayload.malformed }
-            var validator = CBORReader(bytes: base, length: bytes.count)
+            var validator = CBORReader(bytes: base, length: bytes.count, maximumStringLength: bytes.count)
             try validator.skipItem()
             guard validator.isAtEnd else { throw InvalidPayload.malformed }
-            var reader = CBORReader(bytes: base, length: bytes.count)
+            var reader = CBORReader(bytes: base, length: bytes.count, maximumStringLength: bytes.count)
             let value = try Self.read(bytes, from: &reader, slot: .event(family))
             guard case .dictionary = value else { throw InvalidPayload.malformed }
             return value
@@ -59,11 +81,21 @@ struct AxolotyPayloadCodec: Sendable {
         return try encoder.encode(envelope)
     }
 
-    func object(_ payload: [UInt8], family: RuntimeEventFamily) throws -> [String: Any] {
-        guard let object = try JSONSerialization.jsonObject(with: json(payload, family: family)) as? [String: Any] else {
+    func object(_ payload: [UInt8], family: RuntimeEventFamily, maximumBytes: Int? = nil) throws -> [String: Any] {
+        let data = try json(payload, family: family, maximumBytes: maximumBytes)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw InvalidPayload.malformed
         }
         return object
+    }
+
+    /// A received Call or Return does not always name its operation, so its
+    /// family allows the size of a Turn.
+    private static func acceptedBytes(_ family: RuntimeEventFamily) -> Int {
+        switch family {
+        case .call, .returnEvent: GnosticWirePayload.maximumBytes
+        default: GnosticWirePayload.maximumStandardEventBytes
+        }
     }
 
     func advertisedObject(in envelope: [UInt8]) -> [UInt8]? {

@@ -198,6 +198,9 @@ test_image_fingerprint_reuses_and_invalidates_builds() {
     cp "$root_dir/Scripts/build-chibi-rlm.sh" "$context/Scripts/build-chibi-rlm.sh"
     cp "$root_dir/Scripts/gnostic-rlm-limit-exec.c" "$context/Scripts/gnostic-rlm-limit-exec.c"
     cp "$root_dir/Scripts/install-rlm-limit-exec.sh" "$context/Scripts/install-rlm-limit-exec.sh"
+    cp "$root_dir/Scripts/install-zenoh.sh" "$context/Scripts/install-zenoh.sh"
+    mkdir -p "$context/nix"
+    cp "$root_dir/nix/zenoh-artifacts.json" "$context/nix/zenoh-artifacts.json"
     runtime="$fixture_dir/image-runtime"
     cat > "$runtime" <<'RUNTIME'
 #!/bin/sh

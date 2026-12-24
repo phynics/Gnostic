@@ -37,14 +37,16 @@ final class InspectSession {
     /// - Returns: The broker settings `inspect` connects with.
     /// - Throws: The store's load error when the manifest cannot be read.
     static func brokerSettings(values: InspectConnectionValues) throws -> GnosticBrokerSettings {
-        let stored = try store(for: values).load()
+        let connection = try store(for: values).load().connecting(
+            transport: values.transport, host: values.host, port: values.port, namespace: values.namespace
+        )
         return GnosticBrokerSettings(
-            host: values.host ?? stored.mqttHost,
-            port: values.port ?? stored.mqttPort,
-            namespace: values.namespace ?? stored.mqttNamespace,
-            transport: stored.transport ?? .mqtt,
-            username: stored.mqttUsername,
-            password: stored.mqttPassword
+            host: connection.mqttHost,
+            port: connection.mqttPort,
+            namespace: connection.mqttNamespace,
+            transport: connection.effectiveTransport,
+            username: connection.mqttUsername,
+            password: connection.mqttPassword
         )
     }
 

@@ -120,7 +120,10 @@ final class RemoteTurnRouter {
             let owner = try await resolveOwner(for: request.timelineID)
             try Task.checkCancellation()
             relay.owner = owner
-            observation.bind(owner: owner)
+            observation.bind(owner: owner) { [weak self] afterSequence in
+                guard let self else { throw CancellationError() }
+                return try await self.replay(key, owner: owner, afterSequence: afterSequence, timeout: .seconds(5))
+            }
             let result = try await callWithOwnerEviction(
                 owner: owner,
                 timelineID: request.timelineID,
@@ -143,10 +146,10 @@ final class RemoteTurnRouter {
             } else { error }
             // A rejected request does not determine the admitted Turn's outcome.
             // In particular a conflicting retry cannot finish its shared relay.
-            // A busy rejection admitted no Turn at all (ADR 0021), so the relay
+            // A busy or full Node admitted no Turn at all (ADR 0021), so the relay
             // publishes no terminal update for an identity that never ran.
             let rejection = (mapped as? TurnError)?.reasonCode
-            if rejection != "turnConflict", rejection != "timelineBusy" {
+            if !["turnConflict", "timelineBusy", "turnCapacityExceeded"].contains(rejection) {
                 relay.failure = mapped
                 if let failure = error as? RemoteTurnRouteFailure, case .remote = failure {
                     relay.ownerResponded = true
@@ -166,19 +169,7 @@ final class RemoteTurnRouter {
                     await observation.stopAndWait()
                 } else if relay.ownerResponded, let owner = relay.owner {
                     do {
-                        try await observation.finish { afterSequence in
-                            try Task.checkCancellation()
-                            return try await self.call(
-                                owner: owner,
-                                operation: AscendantTurnProvider.replayOperation,
-                                request: TurnReplayRequest(
-                                    timelineID: key.timelineID, clientTurnID: key.clientTurnID,
-                                    afterSequence: afterSequence
-                                ),
-                                context: "turn.replay request",
-                                returning: TurnReplay.self
-                            )
-                        }
+                        try await observation.finish { try await self.replay(key, owner: owner, afterSequence: $0) }
                     } catch {
                         await observation.finish(error: relay.failure ?? error)
                     }
@@ -192,6 +183,20 @@ final class RemoteTurnRouter {
         }
         relay.finishing = finishing
         await finishing.value
+    }
+
+    private func replay(_ key: Key, owner: String, afterSequence: Int, timeout: Duration? = nil) async throws -> TurnReplay {
+        try Task.checkCancellation()
+        return try await call(
+            owner: owner,
+            operation: AscendantTurnProvider.replayOperation,
+            request: TurnReplayRequest(
+                timelineID: key.timelineID, clientTurnID: key.clientTurnID, afterSequence: afterSequence
+            ),
+            context: "turn.replay request",
+            timeout: timeout,
+            returning: TurnReplay.self
+        )
     }
 
     func cancel(timelineID: UUID, clientTurnID: String) async -> Bool {
@@ -249,6 +254,7 @@ final class RemoteTurnRouter {
         operation: String,
         request: Request,
         context: String,
+        timeout: Duration? = nil,
         returning _: Response.Type = Response.self
     ) async throws -> Response {
         let payload = try GnosticWirePayload.encode(request, context: context)
@@ -258,7 +264,7 @@ final class RemoteTurnRouter {
                 operation: operation,
                 parameters: String(decoding: payload, as: UTF8.self),
                 context: .provider(owner),
-                timeout: timeout
+                timeout: timeout ?? self.timeout
             )
         } catch let failure as RemoteCallFailure {
             throw RemoteTurnRouteFailure.remote(failure)
@@ -424,6 +430,7 @@ private final class RemoteEvictionFlag {
 private final class RemoteTurnObservation {
     private let communication: CommunicationManager
     private var owner: String?
+    private var recover: (@MainActor (Int) async throws -> TurnReplay)?
     private let timelineID: UUID
     private let clientTurnID: String
     private let stream: AsyncStream<ChannelEventSnapshot>
@@ -461,7 +468,10 @@ private final class RemoteTurnObservation {
         self.stream = stream
     }
 
-    func bind(owner: String) { self.owner = owner }
+    func bind(owner: String, recover: @escaping @MainActor (Int) async throws -> TurnReplay) {
+        self.owner = owner
+        self.recover = recover
+    }
 
     func stop() { task?.cancel() }
 
@@ -483,16 +493,43 @@ private final class RemoteTurnObservation {
                       event.timelineID == timelineID,
                       event.clientTurnID == clientTurnID,
                       event.update.sequence > lastSequence else { continue }
-                lastSequence = max(lastSequence, event.update.sequence)
-                if let channelEvent = try? AscendantTurnProvider.updateEvent(event) {
-                    communication.publishChannel(channelEvent)
+                if event.update.sequence > lastSequence + 1 {
+                    // A later update would hide the gap. The next live update
+                    // or the end of the Turn asks for all of them again.
+                    guard await relayMissed(before: event.update.sequence) else { continue }
                 }
-                if event.update.terminal {
-                    terminalSeen = true
-                    return
-                }
+                relay(event.update)
+                if terminalSeen { return }
             }
         }
+    }
+
+    /// Relays an update that this observation has not relayed yet.
+    private func relay(_ update: TurnUpdate) {
+        guard update.sequence > lastSequence, !terminalSeen else { return }
+        lastSequence = update.sequence
+        terminalSeen = update.terminal
+        let event = AscendantTurnUpdateStore.Event(timelineID: timelineID, clientTurnID: clientTurnID, update: update)
+        if let channelEvent = try? AscendantTurnProvider.updateEvent(event) {
+            communication.publishChannel(channelEvent)
+        }
+    }
+
+    /// Asks the owner for the updates that the live events skipped.
+    ///
+    /// - Returns: `false` if the owner did not answer.
+    private func relayMissed(before sequence: Int) async -> Bool {
+        guard let recover else { return false }
+        while lastSequence + 1 < sequence, !terminalSeen {
+            let cursor = lastSequence
+            guard !Task.isCancelled, let replay = try? await recover(cursor) else { return false }
+            let missed = replay.updates.filter { $0.sequence > cursor && $0.sequence < sequence }
+            // The owner no longer keeps them.
+            guard !missed.isEmpty else { return true }
+            // `finish` can relay some of these first; `relay` skips those.
+            for update in missed.sorted(by: { $0.sequence < $1.sequence }) { relay(update) }
+        }
+        return true
     }
 
     func finish(
@@ -500,20 +537,14 @@ private final class RemoteTurnObservation {
     ) async throws {
         await waitForTerminal()
         var cursor = lastSequence
-        // Fetch retained pages only to recover the owner's terminal identity.
+        // Fetch retained pages to relay the updates that the live events missed.
         // Never invent a success event or replay the prompt.
         while !terminalSeen {
             try Task.checkCancellation()
             let replay = try await recover(cursor)
             if terminalSeen { break }
-            if let update = replay.updates.last(where: { $0.terminal }) {
-                let event = AscendantTurnUpdateStore.Event(
-                    timelineID: timelineID, clientTurnID: clientTurnID, update: update
-                )
-                communication.publishChannel(try AscendantTurnProvider.updateEvent(event))
-                terminalSeen = true
-                break
-            }
+            for update in replay.updates.sorted(by: { $0.sequence < $1.sequence }) { relay(update) }
+            if terminalSeen { break }
             guard let next = replay.nextSequence, next > cursor else {
                 throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: clientTurnID)
             }
@@ -547,6 +578,7 @@ private final class RemoteTurnObservation {
                 statusCode: status,
                 retryable: retryable
             )
+            terminalSeen = true
         }
         task?.cancel()
     }

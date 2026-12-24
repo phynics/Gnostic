@@ -72,9 +72,8 @@ struct TwoNodeMQTTIntegrationTests {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = ["inspect"] + arguments + [
-            "--config", config.path, "--host", "127.0.0.1",
-            "--port", "1883", "--namespace", namespace, "--format", "json",
-        ]
+            "--config", config.path, "--format", "json",
+        ] + TestBroker.arguments(namespace: namespace)
         process.standardOutput = handle
         process.standardError = handle
         try process.run()
@@ -92,7 +91,11 @@ struct TwoNodeMQTTIntegrationTests {
         return try JSONDecoder().decode(type, from: data)
     }
 
-    @Test("Nodes rejoin after their broker restarts", arguments: [false, true])
+    @Test(
+        "Nodes rejoin after their broker restarts",
+        .enabled(if: TestBroker.transport == .mqtt, "This test runs its own Mosquitto broker"),
+        arguments: [false, true]
+    )
     @MainActor
     func nodesRejoinAfterBrokerRestart(longOutage: Bool) async throws {
         let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
@@ -140,16 +143,16 @@ struct TwoNodeMQTTIntegrationTests {
         do {
             try await awaitBroker()
             let workspaceID = UUID()
-            let workspace = try await launchWorkspaceNode(namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: "workspace://rejoin-\(workspaceID.uuidString.lowercased())", serveBinary: serveBinary, agentFixture: agentFixture, brokerPort: port)
+            let workspace = try await launchWorkspaceNode(namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: "workspace://rejoin-\(workspaceID.uuidString.lowercased())", serveBinary: serveBinary, agentFixture: agentFixture, mqttPort: port)
             runningNodes.append(workspace.process)
-            let first = try await launchNode(name: "first", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, timelineID: UUID(), brokerPort: port)
+            let first = try await launchNode(name: "first", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, timelineID: UUID(), mqttPort: port)
             runningNodes.append(first)
             let promptStarted = scratch.appendingPathComponent("prompt-started")
-            let second = try await launchNode(name: "second", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, fixtureEnvironment: ["GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": promptStarted.path], brokerPort: port)
+            let second = try await launchNode(name: "second", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, fixtureEnvironment: ["GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": promptStarted.path], mqttPort: port)
             runningNodes.append(second)
-            let extra = longOutage ? try await launchNode(name: "shutdown", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, brokerPort: port) : nil
+            let extra = longOutage ? try await launchNode(name: "shutdown", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch, mqttPort: port) : nil
             if let extra { runningNodes.append(extra) }
-            let session = try GnosticConsumerSession(broker: .init(host: "127.0.0.1", port: port, namespace: namespace), connectTimeout: .seconds(3), discoverTimeout: .seconds(2))
+            let session = try GnosticConsumerSession(broker: .init(host: "127.0.0.1", port: port, namespace: namespace, transport: .mqtt), connectTimeout: .seconds(3), discoverTimeout: .seconds(2))
             consumer = session
             try await session.start()
             try await session.discover(timeout: .seconds(2))
@@ -341,7 +344,7 @@ struct TwoNodeMQTTIntegrationTests {
         }
 
         let session = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(3)
         )
@@ -424,7 +427,10 @@ struct TwoNodeMQTTIntegrationTests {
             while completedRetryCollector.received.last?.terminal != true && ContinuousClock.now < retryDeadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            #expect(completedRetryCollector.received.last == ownerTerminal)
+            #expect(
+                completedRetryCollector.received.last == ownerTerminal,
+                "Received \(completedRetryCollector.received), the owner has \(ownerTerminal)."
+            )
 
             let attributedOwners = await session.networkObjects().filter {
                 $0.objectType == GnosticObjectType.timeline && $0.objectID == owner.timelineID
@@ -620,12 +626,12 @@ struct TwoNodeMQTTIntegrationTests {
             fixtureEnvironment: ["GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE": promptStarted.path]
         )
         let manifest = NodeManifest(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             node: .init(id: UUID()), ascendants: [], timelines: [], workspaces: []
         )
         let router = try await NodeRuntime(plan: manifest.compileLaunchPlan())
         let session = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3), discoverTimeout: .seconds(3)
         )
         do {
@@ -706,7 +712,7 @@ struct TwoNodeMQTTIntegrationTests {
         defer { try? FileManager.default.removeItem(at: scratch) }
 
         let session = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(3)
         )
@@ -755,7 +761,10 @@ struct TwoNodeMQTTIntegrationTests {
             let ownerProvider = try #require(advertised?.providerID)
             let routerProvider = try #require(await providerID(for: survivor.timelineID, session: session))
             let observedProvider = routed ? routerProvider : ownerProvider
-            let client = try session.turnClient(timeout: .seconds(3), promptTimeout: .seconds(20))
+            // The MQTT broker reports a lost Node at once. Zenoh has no such
+            // report: the Node's objects expire 45 seconds after its last refresh.
+            let detection: Duration = TestBroker.transport == .zenoh ? .seconds(60) : .seconds(8)
+            let client = try session.turnClient(timeout: .seconds(3), promptTimeout: detection + .seconds(12))
             let clientTurnID = "peer-loss-turn"
             let updates = try await client.updates(
                 for: clientTurnID,
@@ -807,7 +816,7 @@ struct TwoNodeMQTTIntegrationTests {
                 runFailure = error
             }
             let elapsed = clock.now - started
-            #expect(elapsed < .seconds(8), "The Turn waited \(elapsed) for a dead owner.")
+            #expect(elapsed < detection, "The Turn waited \(elapsed) for a dead owner.")
             let failureReason = (runFailure as? GnosticTurnClientError)?.reasonCode
             #expect(
                 failureReason == "providerOffline" || failureReason == "transportFailure",
@@ -919,7 +928,7 @@ struct TwoNodeMQTTIntegrationTests {
             throw error
         }
         let consumer = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(3)
         )
@@ -1058,7 +1067,7 @@ struct TwoNodeMQTTIntegrationTests {
             throw error
         }
         let session = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(3)
         )
@@ -1172,7 +1181,7 @@ struct TwoNodeMQTTIntegrationTests {
                 agentFixture: agentFixture, scratch: scratch, timelineID: timelineID
             )
             let consumer = try GnosticConsumerSession(
-                broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+                broker: .test(namespace: namespace),
                 connectTimeout: .seconds(3),
                 discoverTimeout: .seconds(3)
             )
@@ -1416,7 +1425,7 @@ struct TwoNodeMQTTIntegrationTests {
         let session: GnosticConsumerSession
         do {
             session = try GnosticConsumerSession(
-                broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+                broker: .test(namespace: namespace),
                 connectTimeout: .seconds(3),
                 discoverTimeout: .seconds(3)
             )
@@ -1640,7 +1649,7 @@ struct TwoNodeMQTTIntegrationTests {
     ) async throws {
         trace.record("third-peer.construct")
         let peer = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(3)
         )
@@ -1759,7 +1768,7 @@ struct TwoNodeMQTTIntegrationTests {
     @MainActor
     private func runConsumer(namespace: String, nodes: [NodeProcess]) async throws {
         let session = try GnosticConsumerSession(
-            broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+            broker: .test(namespace: namespace),
             connectTimeout: .seconds(3),
             discoverTimeout: .seconds(3)
         )
@@ -1827,7 +1836,7 @@ struct TwoNodeMQTTIntegrationTests {
         additionalRuntimeCount: Int = 0,
         diagnosticTimelineCounts: [Int] = [],
         restarting: Bool = false,
-        brokerPort: Int = 1883
+        mqttPort: Int? = nil
     ) async throws -> NodeProcess {
         let configDirectory = scratch.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
@@ -1910,8 +1919,7 @@ struct TwoNodeMQTTIntegrationTests {
         process.executableURL = URL(fileURLWithPath: serveBinary)
         process.arguments = [
             "serve", "--config", store.path().path,
-            "--host", "127.0.0.1", "--port", String(brokerPort), "--namespace", namespace,
-        ]
+        ] + TestBroker.arguments(namespace: namespace, mqttPort: mqttPort)
         var environment = ProcessInfo.processInfo.environment
         environment["GNOSTIC_STATE_HOME"] = configDirectory.appendingPathComponent("state", isDirectory: true).path
         environment["GNOSTIC_TEST_WORKSPACE_FIXTURE"] = nil
@@ -1969,7 +1977,7 @@ struct TwoNodeMQTTIntegrationTests {
         workspaceKind: String = "test-revocable-peer",
         serveBinary: String,
         agentFixture: String,
-        brokerPort: Int = 1883,
+        mqttPort: Int? = nil,
         restarting: Bool = false
     ) async throws -> WorkspaceNodeProcess {
         let configDirectory = scratch.appendingPathComponent("workspace-owner", isDirectory: true)
@@ -2008,8 +2016,7 @@ struct TwoNodeMQTTIntegrationTests {
         process.executableURL = URL(fileURLWithPath: serveBinary)
         process.arguments = [
             "serve", "--config", store.path().path,
-            "--host", "127.0.0.1", "--port", String(brokerPort), "--namespace", namespace,
-        ]
+        ] + TestBroker.arguments(namespace: namespace, mqttPort: mqttPort)
         var environment = ProcessInfo.processInfo.environment
         environment["GNOSTIC_STATE_HOME"] = configDirectory.appendingPathComponent("state", isDirectory: true).path
         environment["GNOSTIC_TEST_WORKSPACE_FIXTURE"] = "revocable-peer"
@@ -2248,9 +2255,8 @@ private final class ACPClientProcess {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = [
-            "acp", "--host", "127.0.0.1", "--port", "1883", "--namespace", namespace,
-            "--runtime", runtimeID.uuidString.lowercased(),
-        ]
+            "acp", "--runtime", runtimeID.uuidString.lowercased(),
+        ] + TestBroker.arguments(namespace: namespace)
         var environment = ProcessInfo.processInfo.environment
         environment["GNOSTIC_STATE_HOME"] = scratch.appendingPathComponent("acp-state", isDirectory: true).path
         process.environment = environment

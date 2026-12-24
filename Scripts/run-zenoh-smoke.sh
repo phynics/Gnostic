@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
+# Runs the Zenoh suite against a real router. FILTER selects other tests. The
+# integration suites also support Zenoh, but Axoloty 1.3.0 loses messages in a
+# burst (phynics/axoloty#1255). Add them here with the release that fixes it:
+# EventBurstTests|TwoNodeMQTTIntegrationTests|ACPPromptSizeTests|
+# ACPUpdateTextBoundTests|TimelineHistoryConsumerTests|ClientProjectChoiceTests
 set -euo pipefail
-run=${GNOSTIC_ZENOH_SMOKE_DIR:?Set the prepared smoke directory}
-sdk="$run/zenoh-c"
-export PKG_CONFIG_PATH="$sdk/lib/pkgconfig"
-export LD_LIBRARY_PATH="$sdk/lib"
+cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
+mkdir -p .testing
 version=$(node -p 'require("./nix/zenoh-artifacts.json").version')
 pkg-config --modversion zenohc | grep -Fx "$version"
-port=$(node -e 'const server = require("node:net").createServer(); server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close() })')
-restart_port=$(node -e 'const server = require("node:net").createServer(); server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close() })')
-export GNOSTIC_TEST_ZENOH_RESTART_PORT="$restart_port"
-export GNOSTIC_TEST_ZENOHD="$run/zenoh/zenohd"
+free_port() {
+    node -e 'const server = require("node:net").createServer(); server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close() })'
+}
+port=$(free_port)
+GNOSTIC_TEST_ZENOH_RESTART_PORT=$(free_port)
+GNOSTIC_TEST_ZENOHD=$(command -v zenohd)
+export GNOSTIC_TEST_ZENOH_RESTART_PORT GNOSTIC_TEST_ZENOHD
 export GNOSTIC_TEST_ZENOH_PORT="$port"
-endpoint="tcp/127.0.0.1:$port"
-"$run/zenoh/zenohd" -l "$endpoint" > .testing/gnostic-zenoh-router.log 2>&1 &
+export GNOSTIC_TEST_TRANSPORT=zenoh
+zenohd -l "tcp/127.0.0.1:$port" --no-multicast-scouting > .testing/gnostic-zenoh-router.log 2>&1 &
 router=$!
 trap 'kill "$router" 2>/dev/null || true; wait "$router" 2>/dev/null || true' EXIT
 for _ in {1..50}; do
@@ -21,9 +27,6 @@ for _ in {1..50}; do
     sleep .1
 done
 ( : > "/dev/tcp/127.0.0.1/$port" )
-swift_flags=("$@" --traits Zenoh)
-swift build "${swift_flags[@]}" --product gnostic
-export GNOSTIC_TEST_ZENOH_SERVE="$(swift build "${swift_flags[@]}" --show-bin-path)/gnostic"
-swift test "${swift_flags[@]}" --no-parallel \
-    --filter ZenohCompatibilityTests 2>&1 | tee .testing/zenoh-smoke.log
-grep -Eq 'Test run with [1-9][0-9]* tests?.*passed' .testing/zenoh-smoke.log
+FILTER=${FILTER:-ZenohCompatibilityTests}
+export FILTER TEST_SETUP=integration
+Scripts/run-focused-tests.sh

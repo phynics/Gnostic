@@ -1,13 +1,17 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticProtocol
 
 /// A configuration key in the `gnostic` CLI's dotted-key store.
 ///
-/// Keys cover MQTT broker connection details and LLM provider details.
+/// Keys cover the transport, its broker or router, and LLM provider details.
+/// The `mqtt.` names also set the Zenoh router; they keep their old spelling.
 /// Secrets are excluded from `redactedDescription` output and stored with
 /// restrictive file permissions.
 public enum ConfigurationKey: String, CaseIterable, Sendable {
+    // First, because it can move the default port that `mqtt.port` then sets.
+    case transport
     case mqttHost = "mqtt.host"
     case mqttPort = "mqtt.port"
     case mqttNamespace = "mqtt.namespace"
@@ -32,6 +36,7 @@ public enum ConfigurationKey: String, CaseIterable, Sendable {
     /// The environment variable that overrides this key, when one exists.
     public var environmentVariable: String? {
         switch self {
+        case .transport: "GNOSTIC_TRANSPORT"
         case .mqttHost: "GNOSTIC_MQTT_HOST"
         case .mqttPort: "GNOSTIC_MQTT_PORT"
         case .mqttNamespace: "GNOSTIC_MQTT_NAMESPACE"
@@ -54,6 +59,11 @@ public enum ConfigurationKey: String, CaseIterable, Sendable {
     ///   represented for this key (for example an out-of-range port).
     public func validatedValue(_ value: String) throws -> String {
         switch self {
+        case .transport:
+            guard GnosticTransport(rawValue: value) != nil else {
+                throw CLIConfigurationError.invalidValue(key: self, value: value)
+            }
+            return value
         case .mqttPort:
             guard let port = Int(value), (1...65535).contains(port) else {
                 throw CLIConfigurationError.invalidValue(key: self, value: value)

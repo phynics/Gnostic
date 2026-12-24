@@ -119,6 +119,54 @@ struct CatalogTargetResolverTests {
             == .success(CatalogTarget(providerID: "node-a", runtimeInstanceID: runtimeID)))
     }
 
+    @Test("a call waits for a Runtime instance that its Node withdraws and publishes again", arguments: [true, false])
+    func waitsForAChangedRuntimeInstance(comesBack: Bool) async throws {
+        let timelineID = UUID()
+        let runtimeID = UUID()
+        let catalog = NetworkCatalog()
+        let manager = try CommunicationManager(
+            identity: .init(name: "resolver"),
+            communicationOptions: .init(
+                namespace: "resolver", mqttClientOptions: .init(host: "127.0.0.1", port: 1883)
+            ),
+            commonOptions: nil
+        )
+        let resolver = CatalogTargetResolver(lookup: GnosticCatalogLookup(
+            manager: manager, catalog: catalog,
+            subscription: GnosticSubscription(catalog: catalog, communicationManager: manager),
+            timeout: .seconds(1)
+        ))
+        await catalog.ingest(advertisement(
+            GnosticObjectType.timeline, id: timelineID,
+            payload: ["runtimeInstanceID": runtimeID.uuidString, "protocolMajor": GnosticProtocol.currentMajor]
+        ))
+        let publication = Task {
+            try await Task.sleep(for: .milliseconds(200))
+            if comesBack {
+                await catalog.ingest(advertisement(
+                    GnosticObjectType.runtimeInstance, id: runtimeID,
+                    payload: ["runtimeID": runtimeID.uuidString, "protocolMajor": GnosticProtocol.currentMajor]
+                ))
+            }
+        }
+
+        let result = await resolver.resolve(.timeline, id: timelineID, requiringRuntimeInstance: true)
+        try await publication.value
+        #expect(result == (comesBack
+            ? .success(CatalogTarget(providerID: "node-a", runtimeInstanceID: runtimeID))
+            : .failure(.runtimeInstanceUnavailable(runtimeID))))
+    }
+
+    private nonisolated func advertisement(
+        _ objectType: String, id: UUID, payload: [String: Any]
+    ) -> AdvertiseEventSnapshot {
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        return AdvertiseEventSnapshot(sourceId: "node-a", object: CoatyObjectSnapshot(
+            objectId: id.uuidString, coreType: .coatyObject, objectType: objectType, name: "entry",
+            payload: String(decoding: data, as: UTF8.self)
+        ))
+    }
+
     @Test("the public mismatch error has one meaning in every client")
     func mismatchMapsToProviderMismatchEverywhere() {
         let id = UUID()

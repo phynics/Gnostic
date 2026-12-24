@@ -5,7 +5,7 @@
 # It works in bash and zsh and uses no bash-only syntax. It needs these
 # variables, which `render.mjs --print-env` and the runbook set:
 #   T4_WORK T4_NAMESPACE T4_NODE_A_ID T4_RUNTIME_ID T4_WORKSPACE_ID
-#   T4_BROKER_HOST T4_BROKER_PORT
+#   T4_TRANSPORT (zenoh or mqtt) T4_BROKER_HOST T4_BROKER_PORT
 #   T4_BIN        the directory that holds the release gnostic binary
 #   T4_FIXTURES   the Tests/Fixtures/T4Acceptance directory
 # Every process runs in the background. Its log is $T4_WORK/logs/<name>.log and
@@ -61,25 +61,38 @@ _t4_signal() {
 	kill -"$2" "$_t4_pid" 2> /dev/null
 }
 
+# _t4_port_open: succeed when something accepts a connection on the broker's port.
+_t4_port_open() {
+	node -e 'require("node:net").connect(Number(process.argv[2]), process.argv[1]).on("connect", () => process.exit(0)).on("error", () => process.exit(1))' \
+		"$T4_BROKER_HOST" "$T4_BROKER_PORT" > /dev/null 2>&1
+}
+
+# The "broker" is the Zenoh router (`zenohd`), or Mosquitto with T4_TRANSPORT=mqtt.
 t4_broker_start() {
 	if _t4_owned broker; then
 		echo "broker is already running (pid $_t4_pid); run t4_broker_stop first" >&2
 		return 1
 	fi
 	mkdir -p "$T4_WORK/logs" "$T4_WORK/pids"
-	cat > "$T4_WORK/mosquitto.conf" <<EOF
+	if [ "$T4_TRANSPORT" = zenoh ]; then
+		zenohd --no-multicast-scouting -l "tcp/$T4_BROKER_HOST:$T4_BROKER_PORT" > "$T4_WORK/logs/broker.log" 2>&1 &
+	else
+		cat > "$T4_WORK/mosquitto.conf" <<EOF
 per_listener_settings true
 listener $T4_BROKER_PORT $T4_BROKER_HOST
 allow_anonymous true
 persistence false
 log_dest stderr
 EOF
-	mosquitto -c "$T4_WORK/mosquitto.conf" > "$T4_WORK/logs/broker.log" 2>&1 &
+		mosquitto -c "$T4_WORK/mosquitto.conf" > "$T4_WORK/logs/broker.log" 2>&1 &
+	fi
 	echo $! > "$T4_WORK/pids/broker"
 	for _ in $(seq 1 50); do
-		if mosquitto_pub -h "$T4_BROKER_HOST" -p "$T4_BROKER_PORT" -t t4/probe -m ready > /dev/null 2>&1; then
+		# A broker that exited must not look ready because another one owns the port.
+		kill -0 "$(cat "$T4_WORK/pids/broker")" 2> /dev/null || break
+		if _t4_port_open; then
 			_t4_record broker "$(cat "$T4_WORK/pids/broker")"
-			echo "broker online at $T4_BROKER_HOST:$T4_BROKER_PORT (pid $(cat "$T4_WORK/pids/broker"))"
+			echo "$T4_TRANSPORT broker online at $T4_BROKER_HOST:$T4_BROKER_PORT (pid $(cat "$T4_WORK/pids/broker"))"
 			return 0
 		fi
 		sleep 0.2
@@ -100,7 +113,7 @@ t4_node_start() {
 	fi
 	mkdir -p "$T4_WORK/logs" "$T4_WORK/pids" "$_state"
 	GNOSTIC_STATE_HOME="$_state" "$T4_BIN/gnostic" serve --config "$_manifest" \
-		--host "$T4_BROKER_HOST" --port "$T4_BROKER_PORT" --namespace "$T4_NAMESPACE" \
+		--transport "$T4_TRANSPORT" --host "$T4_BROKER_HOST" --port "$T4_BROKER_PORT" --namespace "$T4_NAMESPACE" \
 		> "$T4_WORK/logs/$_name.log" 2>&1 &
 	echo $! > "$T4_WORK/pids/$_name"
 	rm -f "$T4_WORK/pids/$_name.id"
@@ -235,14 +248,14 @@ t4_kill_during_call() {
 t4_client() {
 	GNOSTIC_STATE_HOME="$T4_WORK/client-state" node "$T4_FIXTURES/client.mjs" "$@" -- \
 		"$T4_BIN/gnostic" acp --config "$T4_WORK/node-a.json" \
-		--host "$T4_BROKER_HOST" --port "$T4_BROKER_PORT" --namespace "$T4_NAMESPACE" \
+		--transport "$T4_TRANSPORT" --host "$T4_BROKER_HOST" --port "$T4_BROKER_PORT" --namespace "$T4_NAMESPACE" \
 		--runtime "$T4_RUNTIME_ID" --node "$T4_NODE_A_ID"
 }
 
 # Pass this to `client.mjs --on-session`. The client sets T4_SESSION_TIMELINE_ID
 # to the Timeline that `session/new` created, and the command attaches Node B's
 # Workspace to it.
-T4_ATTACH_CMD="$T4_BIN/gnostic-workspace-attach --host $T4_BROKER_HOST --port $T4_BROKER_PORT --namespace $T4_NAMESPACE --workspace $T4_WORKSPACE_ID --timeline \"\$T4_SESSION_TIMELINE_ID\""
+T4_ATTACH_CMD="$T4_BIN/gnostic-workspace-attach --transport $T4_TRANSPORT --host $T4_BROKER_HOST --port $T4_BROKER_PORT --namespace $T4_NAMESPACE --workspace $T4_WORKSPACE_ID --timeline \"\$T4_SESSION_TIMELINE_ID\""
 
 # t4_journal <timeline-id>: print the Node A journal path of a Timeline.
 t4_journal() {

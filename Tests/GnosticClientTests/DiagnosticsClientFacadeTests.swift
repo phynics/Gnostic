@@ -45,7 +45,7 @@ struct DiagnosticsClientFacadeTests {
         )
         defer { registrations.forEach { $0.cancel() } }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(2))
 
@@ -66,7 +66,7 @@ struct DiagnosticsClientFacadeTests {
         let provider = try await startProvider(namespace: namespace, advertisesRuntimeInstance: false)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
@@ -91,7 +91,7 @@ struct DiagnosticsClientFacadeTests {
         let provider = try await startProvider(namespace: namespace, advertisesRuntimeInstance: false)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
@@ -118,7 +118,7 @@ struct DiagnosticsClientFacadeTests {
         )
         defer { second.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
@@ -133,7 +133,7 @@ struct DiagnosticsClientFacadeTests {
     @Test("rejects an unadvertised Ascendant")
     func rejectsUnadvertisedAscendant() async throws {
         let namespace = namespaced("unadvertised")
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.diagnosticsClient(timeout: .milliseconds(300))
             let ascendantID = UUID()
             do {
@@ -151,7 +151,7 @@ struct DiagnosticsClientFacadeTests {
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
@@ -178,7 +178,7 @@ struct DiagnosticsClientFacadeTests {
             return .success(result: String(decoding: data, as: UTF8.self))
         }
         defer { registration.cancel() }
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(2))
             do {
@@ -214,7 +214,7 @@ struct DiagnosticsClientFacadeTests {
             return .success(result: String(decoding: data, as: UTF8.self))
         }
         defer { registration.cancel() }
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(2))
             do {
@@ -245,7 +245,7 @@ struct DiagnosticsClientFacadeTests {
         }
         defer { registration.cancel() }
 
-        try await withSession(broker: .init(host: host, port: port, namespace: namespace)) { session in
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
@@ -261,7 +261,7 @@ struct DiagnosticsClientFacadeTests {
     @Test("diagnostics client requires a running session")
     func requiresRunningSession() async throws {
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: port, namespace: namespaced("not-started")),
+            broker: .init(host: host, port: port, namespace: namespaced("not-started"), transport: .mqtt),
             connectTimeout: .milliseconds(500)
         )
         defer { Task { @MainActor in await session.stop() } }

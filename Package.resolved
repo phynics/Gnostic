@@ -1,13 +1,13 @@
 {
-  "originHash" : "61a9bbe021b9b3c2c56e7b5247d43982738d901e7bcfd27954051840757592e1",
+  "originHash" : "540be8f16fdf3cee2b8f28b7ec6cac1f6dc5c8392adc44f700bb7dd198cf58d9",
   "pins" : [
     {
       "identity" : "axoloty",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/phynics/Axoloty.git",
       "state" : {
-        "revision" : "058b093f1435c029a6bbced15c712dd4fec5cbc0",
-        "version" : "1.2.0"
+        "revision" : "d0ec734dc8add6227ee49ed9099f3e1b711943b7",
+        "version" : "1.3.0"
       }
     },
     {
@@ -132,8 +132,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio.git",
       "state" : {
-        "revision" : "0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b",
-        "version" : "2.101.3"
+        "revision" : "ba59188d8fe2b3ae302e70d8836c62a0d50fc38d",
+        "version" : "2.106.1"
       }
     },
     {

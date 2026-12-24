@@ -40,6 +40,7 @@ struct ACPUpdateTextBoundTests {
         let expected = Self.longText(bytes: bytes)
         let id = await harness.prompt(directive)
         let response = await harness.wire.response(id: id, timeout: .seconds(90))
+        _ = try #require(response, "No reply arrived.")
         #expect(response?.error == nil, "The prompt failed: \(String(describing: response?.error)).")
 
         let chunks = await Self.agentChunks(harness.wire.notificationsAfterBoundary())
@@ -69,10 +70,12 @@ struct ACPUpdateTextBoundTests {
         let directive = "[fixture:long-chunk:12000]"
         let expected = Self.longText(bytes: 12_000)
         let first = await harness.prompt(directive, clientTurnID: "long-retry")
-        #expect(await harness.wire.response(id: first, timeout: .seconds(90))?.error == nil)
+        let firstReply = try #require(await harness.wire.response(id: first, timeout: .seconds(90)))
+        #expect(firstReply.error == nil)
 
         let retry = await harness.prompt(directive, clientTurnID: "long-retry")
-        #expect(await harness.wire.response(id: retry, timeout: .seconds(30))?.error == nil)
+        let retryReply = try #require(await harness.wire.response(id: retry, timeout: .seconds(30)))
+        #expect(retryReply.error == nil)
         let replayed = await Self.agentChunks(harness.wire.notificationsAfterBoundary(), replayed: true)
         #expect(replayed.map(\.text).joined() == expected)
         await harness.tearDown()

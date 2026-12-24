@@ -62,7 +62,8 @@ struct ACPThoughtAndPlanTests {
         let directive = "[fixture:thought:\(bytes)]"
         let expected = Self.thoughtText(bytes: bytes)
         let id = await harness.prompt(directive, clientTurnID: "thought-turn")
-        #expect(await harness.wire.response(id: id, timeout: .seconds(90))?.error == nil)
+        let response = try #require(await harness.wire.response(id: id, timeout: .seconds(90)))
+        #expect(response.error == nil)
 
         let notifications = await harness.wire.notificationsAfterBoundary()
         let thoughts = Self.rendered(notifications, sessionUpdate: "agent_thought_chunk")
@@ -78,7 +79,8 @@ struct ACPThoughtAndPlanTests {
 
         // A retry replays the completed Turn: the thought replays whole, and the result is the reply alone.
         let retry = await harness.prompt(directive, clientTurnID: "thought-turn")
-        #expect(await harness.wire.response(id: retry, timeout: .seconds(30))?.error == nil)
+        let retryReply = try #require(await harness.wire.response(id: retry, timeout: .seconds(30)))
+        #expect(retryReply.error == nil)
         let replayedNotifications = await harness.wire.notificationsAfterBoundary()
         let replayedThought = Self.rendered(replayedNotifications, sessionUpdate: "agent_thought_chunk", replayed: true)
         #expect(replayedThought.compactMap(\.text).joined() == expected)
@@ -99,7 +101,8 @@ struct ACPThoughtAndPlanTests {
     func planIsDeliveredAsReplacement() async throws {
         guard let harness = try await ACPFrontendHarness.start(promptTimeout: .seconds(90)) else { return }
         let id = await harness.prompt("[fixture:plan]", clientTurnID: "plan-turn")
-        #expect(await harness.wire.response(id: id, timeout: .seconds(60))?.error == nil)
+        let response = try #require(await harness.wire.response(id: id, timeout: .seconds(60)))
+        #expect(response.error == nil)
 
         let notifications = await harness.wire.notificationsAfterBoundary()
         let plans = Self.rendered(notifications, sessionUpdate: "plan_update")
@@ -130,7 +133,8 @@ struct ACPThoughtAndPlanTests {
     func overlongPlanIsVisiblyCut() async throws {
         guard let harness = try await ACPFrontendHarness.start(promptTimeout: .seconds(90)) else { return }
         let id = await harness.prompt("[fixture:plan-long:60]", clientTurnID: "plan-long-turn")
-        #expect(await harness.wire.response(id: id, timeout: .seconds(60))?.error == nil)
+        let response = try #require(await harness.wire.response(id: id, timeout: .seconds(60)))
+        #expect(response.error == nil)
 
         let plans = Self.rendered(await harness.wire.notificationsAfterBoundary(), sessionUpdate: "plan_update")
         let plan = try #require(plans.first)

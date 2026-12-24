@@ -5,6 +5,8 @@ import Foundation
 import GnosticClient
 import GnosticCore
 
+extension GnosticTransport: ExpressibleByArgument {}
+
 /// Drives scripted Turns against a running `gnostic serve` for the soak target
 /// (GNO-PLAT-062, #454). It composes nothing: it is a consumer over the public
 /// client API, exactly as an external client would be.
@@ -15,13 +17,16 @@ struct GnosticSoakDriver: AsyncParsableCommand {
         abstract: "Run scripted Turns against a serve node for the soak target."
     )
 
-    @Option(name: .long, help: "MQTT broker host.")
+    @Option(name: .long, help: "Network transport: zenoh or mqtt.")
+    var transport = GnosticTransport.preferred
+
+    @Option(name: .long, help: "Zenoh router or MQTT broker host.")
     var host = "127.0.0.1"
 
-    @Option(name: .long, help: "MQTT broker port.")
-    var port = 1883
+    @Option(name: .long, help: "Zenoh router or MQTT broker port. Defaults to the usual port of the transport.")
+    var port: Int?
 
-    @Option(name: .long, help: "MQTT namespace.")
+    @Option(name: .long, help: "Network namespace.")
     var namespace: String
 
     @Option(name: .long, help: "Timeline UUID to address.")
@@ -42,7 +47,7 @@ struct GnosticSoakDriver: AsyncParsableCommand {
             throw ValidationError("--timeline must be a Timeline UUID.")
         }
         let session = try GnosticConsumerSession(
-            broker: .init(host: host, port: port, namespace: namespace),
+            broker: .init(host: host, port: port ?? transport.defaultPort, namespace: namespace, transport: transport),
             identityName: "gnostic-soak-\(UUID().uuidString.lowercased())"
         )
         try await session.start()

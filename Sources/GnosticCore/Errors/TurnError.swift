@@ -73,13 +73,13 @@ public enum TurnError: Error, Sendable, Equatable, LocalizedError {
         }
     }
 
-    /// Whether an identical retry could succeed. A busy Timeline can accept the
-    /// Turn once the active Turn ends. A Turn whose insertion is unknown is
+    /// Whether an identical retry could succeed. A busy Timeline or a
+    /// full Node can accept the Turn once an active Turn ends. A Turn whose insertion is unknown is
     /// never sent again.
     public var retryable: Bool {
         switch self {
         case let .terminal(_, _, _, _, retryable, _): retryable
-        case .timelineBusy: true
+        case .timelineBusy, .capacityExceeded: true
         default: false
         }
     }

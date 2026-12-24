@@ -268,6 +268,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     }
 
     private func resultFields(_ message: ACPJSONRPCResponse?) throws -> [String: ACPValue] {
+        _ = try #require(message, "No reply arrived.")
         #expect(message?.error == nil)
         guard case let .object(fields)? = message?.result else {
             Issue.record("tools/call must return a result object.")
@@ -540,6 +541,7 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         let reply = try await fixture.call(arguments: nil)
 
+        _ = try #require(reply.message, "No reply arrived.")
         #expect(reply.message?.error == nil)
         #expect(fixture.service.invocations.first?.arguments == [:])
     }
@@ -611,6 +613,7 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         try fixture.registry.attachWorkspace(fixture.workspaceID, to: fixture.timelineID)
         let restored = try await fixture.call()
+        _ = try #require(restored.message, "No reply arrived.")
         #expect(restored.message?.error == nil)
         #expect(fixture.service.invocations.count == 1)
     }
@@ -833,6 +836,7 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         #expect(try await fixture.listedTools()[toolName] != nil)
         let late = try await fixture.call()
+        _ = try #require(late.message, "No reply arrived.")
         #expect(late.message?.error == nil)
         #expect(fixture.service.invocations.count == 1)
     }
@@ -848,6 +852,7 @@ struct WorkspaceMCPGatewayConformanceTests {
         fixture.service.workspaceReference = fixture.reference(tools: [Self.searchTool(requiresPermission: true)])
         let reply = try await fixture.call()
 
+        _ = try #require(reply.message, "No reply arrived.")
         #expect(reply.message?.error == nil)
         #expect(await fixture.permission.requests.count == 1)
         #expect(fixture.service.invocations.first?.permissionApproved == true)

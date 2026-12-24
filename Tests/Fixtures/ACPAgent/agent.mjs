@@ -238,6 +238,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     if (process.env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE, `${params.sessionId}\n`);
     }
+    if (process.env.GNOSTIC_ACP_FIXTURE_PROMPT_TEXT_FILE) {
+      const text = params.prompt.map((block) => block.text ?? "").join("");
+      await appendFile(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_TEXT_FILE, `${JSON.stringify(text)}\n`);
+    }
     if (!sessions.has(params.sessionId)) throw new Error("unknown fixture session");
     if (toolsOnce && !activeSessions.has(params.sessionId)) throw new Error("fixture session is closed");
     if (rejectNextPrompt) {

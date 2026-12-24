@@ -29,13 +29,13 @@ struct TimelineHistoryConsumerTests {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         }
 
-        var broker: GnosticBrokerSettings { .init(host: "127.0.0.1", port: 1883, namespace: namespace) }
+        var broker: GnosticBrokerSettings { .test(namespace: namespace) }
 
         func start(withJournal: Bool = true) async throws {
             let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
             let environment = ["GNOSTIC_ACP_FIXTURE_STATE": scratch.appendingPathComponent("agent-sessions.json").path]
             let manifest = NodeManifest(
-                broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
+                broker: .test(namespace: namespace),
                 node: .init(id: nodeID),
                 ascendants: [.init(
                     id: runtimeID, name: "History fixture", defaultTimelineID: timelineID,

@@ -17,6 +17,11 @@ cat > "$fixture_dir/bin/pgrep" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
+cat > "$fixture_dir/bin/zenohd" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${SOAK_TEST_NO_ROUTER:-}" ]; then exit 1; fi
+exec node -e 'require("node:net").createServer(s => s.destroy()).listen(Number(process.argv.at(-1).split(":").at(-1)), "127.0.0.1")' -- "$@"
+SH
 cat > "$fixture_dir/bin/npm" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -56,6 +61,7 @@ JS
 cat > "$fixture_dir/bin/gnostic-soak-driver" <<'SH'
 #!/usr/bin/env bash
 if [ "${SOAK_TEST_NO_TURNS:-0}" = 1 ]; then exit 0; fi
+echo "arguments: $*"
 printf 'soak turn 1 ok chars=10 replayed=false duration_ms=1.5\n'
 if [ "${SOAK_TEST_DRIVER_LATE_FAIL:-0}" = 1 ]; then sleep 0.5; echo fatal >&2; exit 9; fi
 if [ "${SOAK_TEST_DRIVER_FAIL:-0}" = 1 ]; then echo fatal >&2; exit 9; fi
@@ -95,6 +101,18 @@ run_case stale-metrics 7 SOAK_TEST_STALE_METRICS=1 SOAK_DURATION_SECONDS=5
 run_case healthy-fast-samples 0 SOAK_DURATION_SECONDS=3 SOAK_TEST_METRICS_CADENCE_MS=1200
 run_case no-turns 5 SOAK_TEST_NO_TURNS=1
 run_case missing-metrics 7 SOAK_TEST_NO_METRICS=1
+run_case mqtt 0 SOAK_TRANSPORT=mqtt
+run_case missing-router 8 SOAK_TEST_NO_ROUTER=1
+run_case unknown-transport 2 SOAK_TRANSPORT=carrier-pigeon
+for case in healthy:zenoh mqtt:mqtt; do
+    name=${case%%:*} expected=${case#*:}
+    manifest=$(find "$fixture_dir/artifacts-$name" -name manifest.json | head -1)
+    if [ "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).broker.transport' "$manifest")" != "$expected" ] ||
+       ! grep -q -- "--transport $expected" "$(dirname "$manifest")/driver.log"; then
+        echo "FAIL: the $name soak did not use $expected for the Node and the driver" >&2
+        failures=$((failures + 1))
+    fi
+done
 artifact=$(find "$fixture_dir/artifacts-healthy" -mindepth 1 -maxdepth 1 -type d | head -1)
 if [ -z "$artifact" ] || [ ! -r "$artifact/samples.tsv" ] || [ ! -r "$artifact/driver.log" ] ||
    [ "$(cat "$artifact/status.txt" 2>/dev/null)" != 0 ] ||
@@ -110,4 +128,4 @@ if [ "$(cat "$failed_artifact/status.txt" 2>/dev/null)" != 1 ]; then
     failures=$((failures + 1))
 fi
 [ "$failures" -eq 0 ] || exit 1
-echo '14 soak harness checks passed'
+echo '19 soak harness checks passed'

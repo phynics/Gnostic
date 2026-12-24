@@ -19,6 +19,8 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
     case turnFailed(String)
     case startInProgress
     case notRunning
+    /// The Node advertises as many objects as its transport allows.
+    case timelineLimitReached(Int)
 
     public var errorDescription: String? {
         switch self {
@@ -37,6 +39,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case let .turnFailed(detail): detail
         case .startInProgress: "The node runtime is already starting."
         case .notRunning: "The node runtime is not running."
+        case let .timelineLimitReached(limit): "The Node cannot offer another Timeline over Zenoh: its Runtime instances, Workspaces and Timelines already use all \(limit) places, or other participants use the shared ones."
         }
     }
 
@@ -55,13 +58,14 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case .turnFailed: "turnFailed"
         case .startInProgress: "startInProgress"
         case .notRunning: "notRunning"
+        case .timelineLimitReached: "timelineLimitReached"
         }
     }
 
     public var statusCode: Int {
         switch self {
         case .missingTimeline, .missingWorkspace, .unknownAscendant: 404
-        case .noOperatingAscendant: 409
+        case .noOperatingAscendant, .timelineLimitReached: 409
         case .startInProgress, .notRunning: 503
         case .workspaceCapabilityUnavailable: 501
         case .turnFailed: 500
@@ -86,6 +90,7 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
         case .turnFailed: "The Turn failed."
         case .startInProgress: "The node runtime is already starting."
         case .notRunning: "The node runtime is not running."
+        case .timelineLimitReached: errorDescription ?? ""
         }
     }
 }

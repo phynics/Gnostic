@@ -171,7 +171,7 @@ struct AscendantTurnUpdateStoreJournalTests {
         #expect(conflict.updates.isEmpty)
     }
 
-    @Test("recovery skips a start beyond the live retention bound")
+    @Test("recovery keeps the newest started Turns when more were recorded than fit")
     func recoverySkipsCapacityOverflow() async throws {
         let url = makeURL()
         let writer = AscendantTurnUpdateStore(maxEntries: 5)
@@ -184,9 +184,9 @@ struct AscendantTurnUpdateStoreJournalTests {
 
         let reader = AscendantTurnUpdateStore(maxEntries: 2)
         try await reader.enableDurability(at: url)
-        #expect(try await reader.replay(timelineID: timelines[0], clientTurnID: "turn-0").updates.map(\.text) == ["0"])
+        #expect(try await reader.replay(timelineID: timelines[0], clientTurnID: "turn-0").updates.isEmpty)
         #expect(try await reader.replay(timelineID: timelines[1], clientTurnID: "turn-1").updates.map(\.text) == ["1"])
-        #expect(try await reader.replay(timelineID: timelines[2], clientTurnID: "turn-2").updates.isEmpty)
+        #expect(try await reader.replay(timelineID: timelines[2], clientTurnID: "turn-2").updates.map(\.text) == ["2"])
     }
 
     @Test("compaction keeps the journal within its byte bound and preserves recovery")
@@ -245,7 +245,7 @@ struct AscendantTurnUpdateStoreJournalTests {
         #expect(conflict.updates.isEmpty)
     }
 
-    @Test("recovery skips a checkpoint beyond the live retention bound")
+    @Test("recovery keeps the newest checkpoints when more were recorded than fit")
     func recoverySkipsCheckpointOverflow() async throws {
         let url = makeURL()
         let timelines = (0..<3).map { _ in UUID() }
@@ -267,9 +267,9 @@ struct AscendantTurnUpdateStoreJournalTests {
 
         let reader = AscendantTurnUpdateStore(maxEntries: 2)
         try await reader.enableDurability(at: url)
-        #expect(try await reader.replay(timelineID: timelines[0], clientTurnID: "turn-0").updates.map(\.text) == ["0"])
+        #expect(try await reader.replay(timelineID: timelines[0], clientTurnID: "turn-0").updates.isEmpty)
         #expect(try await reader.replay(timelineID: timelines[1], clientTurnID: "turn-1").updates.map(\.text) == ["1"])
-        #expect(try await reader.replay(timelineID: timelines[2], clientTurnID: "turn-2").updates.isEmpty)
+        #expect(try await reader.replay(timelineID: timelines[2], clientTurnID: "turn-2").updates.map(\.text) == ["2"])
     }
 
     @Test("a recovered success replays through admission and rejects a different message")
