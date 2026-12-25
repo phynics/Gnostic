@@ -82,7 +82,7 @@ final class ACPDispatcher: Sendable {
             "info": .dictionary([
                 "name": .string("gnostic-acp"),
                 "title": .string("Gnostic ACP"),
-                "version": .string("0.5.0"),
+                "version": .string(GnosticRelease.version),
             ]),
             "capabilities": .dictionary([
                 "session": .dictionary([:]),
@@ -173,7 +173,14 @@ final class ACPDispatcher: Sendable {
     private func listSessions(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPListParameters = try decode(params ?? .dictionary([:]))
         let cwd = try input.cwd.map { try canonicalCWD($0) }
-        let selected = try await currentRuntime()
+        var selected = try await currentRuntime()
+        // A restarted Node has another provider. Without it, every session of the
+        // Node would stay out of the list.
+        if client.evictedProviderIDs.contains(selected.providerID.lowercased()),
+           let replacement = try? await resolveRuntime() {
+            runtime = replacement
+            selected = replacement
+        }
         let records = await registry.list(cwd: cwd)
         var sessions: [GnosticJSONValue] = []
         var unresolved: [ACPSessionRecord] = []
@@ -511,6 +518,7 @@ final class ACPDispatcher: Sendable {
         }
         var lastSequence = 0
         var endedUnspecified = false
+        var deliveredEnd = false
 
         var deliveredTextBytes = 0
 
@@ -532,6 +540,7 @@ final class ACPDispatcher: Sendable {
             )
             lastSequence = max(lastSequence, update.sequence)
             endedUnspecified = endedUnspecified || Self.endedUnspecified([update])
+            deliveredEnd = deliveredEnd || update.terminal
         }
 
         // Live events are best effort: a burst can overflow a buffer, and a
@@ -556,6 +565,7 @@ final class ACPDispatcher: Sendable {
                     replayFailed = true
                     break
                 }
+                if turnEnded, !deliveredEnd, ACPReplayCatchUp.missesTheEnd(page) { replayFailed = true }
                 guard let last = page.updates.last, last.sequence > after else { break }
                 missed += page.updates.filter { $0.sequence > after }
                 after = last.sequence

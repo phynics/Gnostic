@@ -63,6 +63,54 @@ struct AscendantPermissionCoordinatorTests {
         #expect(!lateAnswer)
     }
 
+    /// The control never asks for approval, so it differs only in that step.
+    @Test("a running Turn keeps its updates while other Turns fill the store", arguments: [false, true])
+    func runningTurnIsNotEvicted(approval: Bool) async throws {
+        let updates = AscendantTurnUpdateStore()
+        let coordinator = AscendantPermissionCoordinator(updates: updates)
+        let timelineID = UUID(), turn = "long-turn"
+        try await updates.start(timelineID: timelineID, clientTurnID: turn, message: "go")
+        for index in 1...5 {
+            try await updates.append(timelineID: timelineID, clientTurnID: turn, kind: "assistant_text", text: "part \(index) ")
+        }
+        if approval {
+            let request = BackendPermissionRequest(
+                correlationID: "p1", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1", title: "Write file"
+            )
+            async let decision = coordinator.requestApproval(for: request)
+            while await coordinator.pendingCount == 0 { await Task.yield() }
+            #expect(await coordinator.respond(correlationID: "p1", timelineID: timelineID, clientTurnID: turn, approved: true))
+            #expect(await decision == .approved)
+        }
+        let before = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.last?.sequence ?? 0
+        let text = String(repeating: "x", count: 780)
+        for other in 0..<6 {
+            let id = UUID()
+            try await updates.start(timelineID: id, clientTurnID: "other-\(other)", message: "m")
+            for _ in 0..<400 { try await updates.append(timelineID: id, clientTurnID: "other-\(other)", kind: "assistant_text", text: text) }
+        }
+        let after = try await updates.append(timelineID: timelineID, clientTurnID: turn, kind: "assistant_text", text: "after")
+        let replayed = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.count
+        #expect(after.sequence == before + 1, "approval=\(approval) before=\(before) after=\(after.sequence) replayed=\(replayed)")
+    }
+
+    @Test("a request outside an admitted Turn leaves no entry that stays active")
+    func unadmittedTurnIsFinished() async throws {
+        let updates = AscendantTurnUpdateStore(maxEntries: 1)
+        let coordinator = AscendantPermissionCoordinator(updates: updates)
+        let request = BackendPermissionRequest(
+            correlationID: "p1", timelineID: UUID(), clientTurnID: "unadmitted", toolCallID: "c1", title: "Write file"
+        )
+        async let decision = coordinator.requestApproval(for: request)
+        while await coordinator.pendingCount == 0 { await Task.yield() }
+        #expect(await coordinator.respond(
+            correlationID: "p1", timelineID: request.timelineID, clientTurnID: "unadmitted", approved: true
+        ))
+        #expect(await decision == .approved)
+        // The only slot is free again.
+        try await updates.start(timelineID: UUID(), clientTurnID: "next", message: "go")
+    }
+
     @Test("an answer inside the bound wins and the bound does not fire afterwards")
     func answerInsideTheBound() async throws {
         let updates = AscendantTurnUpdateStore()

@@ -275,11 +275,16 @@ struct TimelineJournalMemoryTests {
                 reports.withLock { $0.append(reason) }
             })
             try await Self.turn(1, bytes: 10, on: timelineID, in: journal)
-            // A folder in the place of the file opens, but every read of it fails.
-            try FileManager.default.removeItem(at: url)
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-            await #expect(throws: (any Error).self) { try await journal.replay() }
-            #expect(reports.withLock { $0 }.count == 1)
+            // An error of the request says nothing about the file.
+            await journal.report(TimelineJournalError.reservedPayload)
+            #expect(reports.withLock { $0 }.isEmpty)
+            // A folder opens as a file, but every read of it fails.
+            let failure = try #require(throws: (any Error).self) {
+                try FileHandle(forReadingFrom: directory).read(upToCount: 1)
+            }
+            await journal.report(failure)
+            await journal.report(failure)
+            #expect(reports.withLock { $0 }.count == 1, "\(type(of: failure)): \(failure)")
         }
     }
 }

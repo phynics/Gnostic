@@ -62,7 +62,8 @@ An advertisement is a hint and not the list of Timelines. A Timeline that is not
 advertised still exists, and its Node serves it like any other. The Node returns
 all its Timelines from `timeline.list` and answers `timeline.status` for each of
 them. A client or Node that needs the owner of such a Timeline asks the visible
-Nodes, and waits for all of them so that two owners are found.
+Nodes, and waits up to 3 seconds for all of them. It finds two owners only when both
+answer in that time.
 
 An Axoloty runtime that ends by itself cannot start again. The compatibility
 layer then replaces it with a new one and keeps the identity, handlers and

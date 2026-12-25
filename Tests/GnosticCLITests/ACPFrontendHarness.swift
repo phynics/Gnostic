@@ -18,7 +18,8 @@ final class ACPFrontendHarness {
     let scratch: URL
     let wire: ACPWireCapture
     let sessionID: String
-    private let runtime: NodeRuntime
+    private var runtime: NodeRuntime
+    private let makeRuntime: @MainActor () async throws -> NodeRuntime
     private let client: RemoteTurnClient
     private let session: JSONRPCSession
     private let registry: ACPSessionRegistry
@@ -80,11 +81,14 @@ final class ACPFrontendHarness {
                 timelines: timelines
             )
         }
-        let runtime = try await NodeRuntime(
-            plan: manifest.compileLaunchPlan(),
-            adapters: adapters,
-            timelineJournalDirectory: scratch.appendingPathComponent("timeline-journals")
-        )
+        let makeRuntime: @MainActor () async throws -> NodeRuntime = { [adapters] in
+            try await NodeRuntime(
+                plan: manifest.compileLaunchPlan(),
+                adapters: adapters,
+                timelineJournalDirectory: scratch.appendingPathComponent("timeline-journals")
+            )
+        }
+        let runtime = try await makeRuntime()
         try await runtime.start()
         let client = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport, promptTimeout: promptTimeout)
         try await client.connect()
@@ -121,20 +125,22 @@ final class ACPFrontendHarness {
             return nil
         }
         return ACPFrontendHarness(
-            scratch: scratch, wire: wire, sessionID: sessionID, runtime: runtime, client: client, session: session,
-            registry: registry, namespace: namespace, runtimeID: runtimeID
+            scratch: scratch, wire: wire, sessionID: sessionID, runtime: runtime, makeRuntime: makeRuntime, client: client,
+            session: session, registry: registry, namespace: namespace, runtimeID: runtimeID
         )
     }
 
     private init(
         scratch: URL, wire: ACPWireCapture, sessionID: String,
-        runtime: NodeRuntime, client: RemoteTurnClient, session: JSONRPCSession,
+        runtime: NodeRuntime, makeRuntime: @escaping @MainActor () async throws -> NodeRuntime,
+        client: RemoteTurnClient, session: JSONRPCSession,
         registry: ACPSessionRegistry, namespace: String, runtimeID: UUID
     ) {
         self.scratch = scratch
         self.wire = wire
         self.sessionID = sessionID
         self.runtime = runtime
+        self.makeRuntime = makeRuntime
         self.client = client
         self.session = session
         self.registry = registry
@@ -226,6 +232,30 @@ final class ACPFrontendHarness {
             try await Task.sleep(for: .milliseconds(100))
         }
         Issue.record("The second provider of the Node is not visible.")
+    }
+
+    /// Replaces the Node by a new process of the same Node, which has another
+    /// provider identity, and waits until the client sees the change.
+    func restartNode() async throws {
+        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        await runtime.shutdown()
+        runtime = try await makeRuntime()
+        try await runtime.start()
+        for _ in 0..<100 {
+            let providers = await client.timelinePresenceSnapshot().providers(of: nodeID)
+            if providers.count == 1, !client.evictedProviderIDs.isEmpty,
+               !providers.contains(where: { client.evictedProviderIDs.contains($0.lowercased()) }) { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("The new provider of the Node is not visible.")
+    }
+
+    /// Whether the Node has a Timeline that no process knows, after `silent`
+    /// did not answer an earlier call.
+    func presenceOfUnknownTimeline(silent: Set<String>) async throws -> TimelinePresence {
+        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        var silent = silent
+        return await client.timelinePresence(of: UUID(), ownedBy: nodeID, in: nil, silentProviders: &silent)
     }
 
     private func countUnansweredStatusCall() { unansweredStatusCalls += 1 }

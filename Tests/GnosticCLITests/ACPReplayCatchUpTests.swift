@@ -31,6 +31,12 @@ struct ACPReplayCatchUpTests {
         #expect(ACPReplayCatchUp.permissionsToSkip(in: updates, turnEnded: true) == ["open"])
     }
 
+    @Test("an empty page is complete only when the Node knows that the Turn ended")
+    func emptyPageOfALostTurn() {
+        #expect(!ACPReplayCatchUp.missesTheEnd(TurnReplay(updates: [], compacted: false, terminal: true)))
+        #expect(ACPReplayCatchUp.missesTheEnd(TurnReplay(updates: [], compacted: false, terminal: false)))
+    }
+
     @Test("a snapshot gives a client only the text it does not hold")
     func snapshotDropsDeliveredText() {
         let result = ACPReplayCatchUp.removingDeliveredText(from: snapshot("Aé日BC"), deliveredTextBytes: 6)

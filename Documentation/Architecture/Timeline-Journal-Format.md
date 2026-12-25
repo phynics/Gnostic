@@ -215,9 +215,11 @@ does not return a shorter history, and a repeated Turn does not run again. A rea
 does not check the completion record of a Turn, because the index holds its
 outcome.
 
-The Node logs one warning for each journal when a read first finds a damaged
-record or cannot read the file. The journal stays writable until an append finds that the file has another
-size, or until the Node restarts and validates all records.
+The Node logs one warning for each open journal when a read first finds a damaged
+record or cannot read the file. A file that cannot be read when the journal opens
+gives no such warning: the request that opens the journal fails. An open journal stays
+writable until an append finds that the file has another size, or until the Node
+restarts and validates all records.
 
 ## History read
 

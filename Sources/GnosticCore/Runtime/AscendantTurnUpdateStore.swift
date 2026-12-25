@@ -407,6 +407,15 @@ public actor AscendantTurnUpdateStore {
         try insert(key: key, timelineID: timelineID, messageDigest: messageDigest, recovered: false)
     }
 
+    /// Opens an entry for a Turn that has none.
+    ///
+    /// - Returns: Whether the entry is new.
+    internal func startIfNeeded(timelineID: UUID, clientTurnID: ValidatedClientTurnID) throws -> Bool {
+        let isNew = entries[Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)] == nil
+        try start(timelineID: timelineID, clientTurnID: clientTurnID)
+        return isNew
+    }
+
     /// Admits one identified Turn, or classifies a retry against the ledger.
     ///
     /// ``TurnLedgerAdmission/new`` means the identity was journaled as started and the

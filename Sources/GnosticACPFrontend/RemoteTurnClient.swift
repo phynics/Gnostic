@@ -162,7 +162,7 @@ public final class RemoteTurnClient: Sendable {
     public var hasLostConnection: Bool { session.hasLostConnection }
 
     /// Providers that left or were lost, and did not advertise again.
-    /// Diagnostic surface for tests and inspection; not part of the ACP contract.
+    /// Not part of the ACP contract.
     var evictedProviderIDs: Set<String> { offlineProviders }
 
     /// Returns provider-scoped discovered objects after one active refresh.
@@ -472,7 +472,9 @@ public final class RemoteTurnClient: Sendable {
                 if Self.isTimeout(error) { silentProviders.insert(providerID) }
             }
         }
-        return missing > 0 && missing == providers.count ? .absent : .indeterminate
+        // A provider that did not answer earlier can be gone from the snapshot by
+        // now. It still proves nothing.
+        return silentProviders.isEmpty && missing > 0 && missing == providers.count ? .absent : .indeterminate
     }
 
     /// Whether a Timeline call failed because its provider did not answer in time.

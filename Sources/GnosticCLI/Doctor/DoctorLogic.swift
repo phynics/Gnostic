@@ -91,17 +91,12 @@ public struct SystemDoctorProbe: DoctorProbing {
 public struct DoctorOptions: Sendable, Equatable {
     /// Whether the online checks run.
     public var online: Bool
-    /// Whether the provider endpoint is also probed. Implies online.
-    public var checkProvider: Bool
 
     /// Creates one options value.
     ///
-    /// - Parameters:
-    ///   - online: Whether the online checks run.
-    ///   - checkProvider: Whether the provider endpoint is probed.
-    public init(online: Bool = false, checkProvider: Bool = false) {
+    /// - Parameter online: Whether the online checks run.
+    public init(online: Bool = false) {
         self.online = online
-        self.checkProvider = checkProvider
     }
 
     /// The default, fully offline options.
@@ -158,9 +153,9 @@ public enum DoctorLogic {
         }
 
         var checkedOnline = false
-        if options.online || options.checkProvider {
+        if options.online {
             checkedOnline = true
-            findings.append(contentsOf: onlineFindings(manifest: manifest, composition: composition, options: options, probe: probe))
+            findings.append(contentsOf: onlineFindings(manifest: manifest, probe: probe))
         }
         return report(findings: findings, manifestPath: manifestPath, online: checkedOnline)
     }
@@ -324,8 +319,6 @@ public enum DoctorLogic {
 
     private static func onlineFindings(
         manifest: NodeManifest,
-        composition: BackendComposition,
-        options: DoctorOptions,
         probe: some DoctorProbing
     ) -> [DoctorFinding] {
         var findings: [DoctorFinding] = []
@@ -352,25 +345,6 @@ public enum DoctorLogic {
                     hint: "Rebuild the CLI and the Node from the same revision."
                 )
             )
-        }
-        if options.checkProvider {
-            let endpoints = manifest.ascendants.compactMap { ascendant -> String? in
-                guard composition.settingsSchema(for: ascendant.backend.kind)?.key(named: "provider") != nil else { return nil }
-                return ProviderBackendConfiguration(backend: ascendant.backend).endpoint
-            }
-            for endpoint in endpoints {
-                guard let url = URL(string: endpoint), let host = url.host else { continue }
-                let port = url.port ?? (url.scheme == "http" ? 80 : 443)
-                let up = probe.tcpReachable(host: host, port: port, timeout: 3)
-                findings.append(
-                    DoctorFinding(
-                        check: "provider",
-                        severity: up ? .ok : .warning,
-                        message: up ? "Provider endpoint \(endpoint) is reachable." : "Provider endpoint \(endpoint) is unreachable.",
-                        hint: up ? nil : "Check the endpoint, network access, and provider status."
-                    )
-                )
-            }
         }
         return findings
     }

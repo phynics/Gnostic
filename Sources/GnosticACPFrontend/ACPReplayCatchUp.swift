@@ -5,6 +5,11 @@ import GnosticCore
 /// What a prompt that missed live updates may take from replay. Replay holds
 /// history, so it can repeat what a client saw and name requests already settled.
 enum ACPReplayCatchUp {
+    /// Whether `page`, read after the Turn ended, does not know that it ended.
+    /// The Node then no longer holds the Turn, so an empty page does not show
+    /// that the client has everything.
+    static func missesTheEnd(_ page: TurnReplay) -> Bool { !page.terminal }
+
     /// Permission requests the client must not be asked about. A request
     /// resolved later in `updates` is settled. Once the Turn has ended, none
     /// can still be answered.

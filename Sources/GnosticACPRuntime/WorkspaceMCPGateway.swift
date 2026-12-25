@@ -118,7 +118,7 @@ final class WorkspaceMCPGateway {
             return response(id: request.id, result: .object([
                 "protocolVersion": .string(version),
                 "capabilities": .object(["tools": .object([:])]),
-                "serverInfo": .object(["name": .string("gnostic-workspace-gateway"), "version": .string("0.5.0")]),
+                "serverInfo": .object(["name": .string("gnostic-workspace-gateway"), "version": .string(GnosticRelease.version)]),
             ]))
         case "ping":
             return response(id: request.id, result: .object([:]))

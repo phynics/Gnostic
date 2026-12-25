@@ -386,6 +386,79 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
+    @Test("a full Node does not answer a Turn addressed to an idle Node", .enabled(if: brokerIsConfigured))
+    func fullNodeLeavesOtherTurnsAlone() async throws {
+        let namespace = "gnostic-full-\(UUID().uuidString.lowercased())"
+        let full = try Self.manager("full", namespace: namespace)
+        let idle = try Self.manager("idle", namespace: namespace)
+        let client = try Self.manager("client", namespace: namespace)
+        for node in [full, idle, client] { try await node.startAndWaitUntilReady() }
+        let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        let gate = Task { for await _ in release.stream {} }
+        let operation = AscendantTurnProvider.turnOperation
+        let first = try await full.registerCallHandler(operation: operation, context: full.identity) { _ in
+            started.continuation.yield()
+            await gate.value
+            return .success(result: "{}")
+        }
+        let second = try await idle.registerCallHandler(operation: operation, context: idle.identity) { _ in
+            try await Task.sleep(for: .milliseconds(500))
+            return .success(result: #"{"from":"idle"}"#)
+        }
+        defer { first.cancel(); second.cancel() }
+        let fullID = full.identity.objectId.string, idleID = idle.identity.objectId.string
+        // With room on the other Node, the idle Node's answer arrives.
+        let control = try await client.call(operation: operation, context: .provider(idleID), timeout: .seconds(10))
+        #expect(control.result == #"{"from":"idle"}"#)
+        let waiting = (0..<CommunicationManager.turnRequestCapacity).map { _ in
+            Task { try await client.call(operation: operation, context: .provider(fullID), timeout: .seconds(40)) }
+        }
+        var running = 0
+        for await _ in started.stream {
+            running += 1
+            if running == waiting.count { break }
+        }
+        do {
+            let response = try await client.call(operation: operation, context: .provider(idleID), timeout: .seconds(10))
+            #expect(response.result == #"{"from":"idle"}"#)
+        } catch let failure as RemoteCallFailure {
+            Issue.record("The full Node answered for the idle Node: \(failure.code) \(failure.message)")
+        }
+        // The full Node still refuses a Turn that is addressed to it.
+        await #expect { try await client.call(operation: operation, context: .provider(fullID), timeout: .seconds(10)) }
+            throws: { ($0 as? RemoteCallFailure)?.code == 429 }
+        release.continuation.finish()
+        for call in waiting { _ = try await call.value }
+        for node in [client, idle, full] { await node.stopAndWait() }
+    }
+
+    @Test("a Call to one Node ignores the answer of another Node", .enabled(if: brokerIsConfigured), arguments: [true, false])
+    func foreignAnswerIsIgnored(fails: Bool) async throws {
+        let namespace = "gnostic-foreign-\(UUID().uuidString.lowercased())"
+        let addressed = try Self.manager("addressed", namespace: namespace)
+        let other = try Self.manager("other", namespace: namespace)
+        let client = try Self.manager("client", namespace: namespace)
+        for node in [addressed, other, client] { try await node.startAndWaitUntilReady() }
+        let operation = AscendantTurnProvider.cancelOperation
+        // A handler without an identity takes every Call.
+        let foreign = try await other.registerCallHandler(operation: operation) { _ in
+            fails ? .failure(code: 429, message: "full") : .success(result: #"{"from":"other"}"#)
+        }
+        let right = try await addressed.registerCallHandler(operation: operation, context: addressed.identity) { _ in
+            try await Task.sleep(for: .milliseconds(500))
+            return .success(result: #"{"from":"addressed"}"#)
+        }
+        defer { foreign.cancel(); right.cancel() }
+        let id = addressed.identity.objectId.string
+        do {
+            let answer = try await client.call(operation: operation, context: .provider(id), answeredBy: id, timeout: .seconds(10))
+            #expect(answer.result == #"{"from":"addressed"}"#)
+        } catch let failure as RemoteCallFailure {
+            Issue.record("The other Node answered: \(failure.code) \(failure.message)")
+        }
+        for node in [client, other, addressed] { await node.stopAndWait() }
+    }
+
     enum RoutedTurn { case gap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
 
     @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
