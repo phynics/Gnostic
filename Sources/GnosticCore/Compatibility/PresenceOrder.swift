@@ -37,7 +37,7 @@ struct PresenceOrder {
 
     /// Longer than an advertisement waits in a queue, and shorter than a lease.
     /// Peers refresh a lease of 45 s every 10 s.
-    static let expiryMarginMS: UInt32 = 10_000
+    static let expiryMarginMS: UInt32 = 0
 
     /// An event is late by seconds at most. A larger negative age means that the
     /// clock went through half its range since the last change, after 24.9 days.
