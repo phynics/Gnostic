@@ -9,13 +9,20 @@ enum PresenceEvent: Sendable {
     case expired(DeadvertiseEventSnapshot)
 }
 
-/// Puts the advertisements and withdrawals of an object back in order.
+/// Puts the advertisements, withdrawals and expiries of an object back in order.
 ///
 /// Axoloty delivers the two event families and the expired leases through
-/// separate streams. An expiry counts as a withdrawal here. A
-/// withdrawal can reach Gnostic after the advertisement that followed it. A
-/// peer withdraws an object before each change, and the late
+/// separate streams. A withdrawal can reach Gnostic after the advertisement that
+/// followed it. A peer withdraws an object before each change, and the late
 /// withdrawal would then remove the changed object for good.
+///
+/// Two events of a peer are in the order in which Axoloty received them. An
+/// expiry is different: Axoloty makes it itself, and an advertisement that was
+/// received before it can still wait in a queue. Axoloty forgets the object when
+/// it reports the expiry. An advertisement that it delivers later therefore
+/// tracks the object again, also when it was received earlier. If the peer is
+/// gone after all, a second expiry follows. So the delivery time of an
+/// advertisement decides, and no time limit has to be guessed.
 struct PresenceOrder {
     private struct Key: Hashable {
         let sourceID: String?
@@ -28,16 +35,35 @@ struct PresenceOrder {
     }
 
     private struct Change {
-        let receivedAtMS: UInt32
-        let isAdvertisement: Bool
+        enum Kind {
+            case advertisement(deliveredAtMS: UInt32)
+            case withdrawal
+            case expiry
+        }
+
+        /// The receipt time of a peer's event, or the time of the expiry.
+        let atMS: UInt32
+        let kind: Kind
+
+        /// Whether `last` is the newer state, although this change arrived later.
+        func isOutdated(by last: Change) -> Bool {
+            switch (last.kind, kind) {
+            case let (.advertisement(deliveredAtMS), .expiry):
+                let age = PresenceOrder.elapsed(from: deliveredAtMS, to: atMS)
+                return age == 0 || PresenceOrder.isEarlier(age)
+            case let (.expiry, .advertisement(deliveredAtMS)):
+                return PresenceOrder.isEarlier(PresenceOrder.elapsed(from: last.atMS, to: deliveredAtMS))
+            case (.advertisement, .withdrawal):
+                let age = PresenceOrder.elapsed(from: last.atMS, to: atMS)
+                return age == 0 || PresenceOrder.isEarlier(age)
+            default:
+                return PresenceOrder.isEarlier(PresenceOrder.elapsed(from: last.atMS, to: atMS))
+            }
+        }
     }
 
     /// An event waits in a stream for much less than this time.
     static let retentionMS: Int32 = 60_000
-
-    /// Longer than an advertisement waits in a queue, and shorter than a lease.
-    /// Peers refresh a lease of 45 s every 10 s.
-    static let expiryMarginMS: UInt32 = 10_000
 
     /// An event is late by seconds at most. A larger negative age means that the
     /// clock went through half its range since the last change, after 24.9 days.
@@ -53,11 +79,19 @@ struct PresenceOrder {
     var trackedObjectCount: Int { newest.count }
 
     /// Returns `false` when a later change of the object was already seen.
-    mutating func admitAdvertisement(of objectID: String, from sourceID: String?, receivedAtMS: UInt32) -> Bool {
+    ///
+    /// - Parameters:
+    ///   - receivedAtMS: When Axoloty received the advertisement.
+    ///   - deliveredAtMS: When Axoloty delivered it, on the same clock.
+    mutating func admitAdvertisement(
+        of objectID: String, from sourceID: String?, receivedAtMS: UInt32, deliveredAtMS: UInt32
+    ) -> Bool {
+        let change = Change(atMS: receivedAtMS, kind: .advertisement(deliveredAtMS: deliveredAtMS))
         // A peer that leaves withdraws its own identity, and all its objects with it.
-        if let sourceID, let last = newest[Key(sourceID: sourceID, objectID: sourceID)], !last.isAdvertisement,
-           Self.isEarlier(Self.elapsed(from: last.receivedAtMS, to: receivedAtMS)) { return false }
-        return admit(Change(receivedAtMS: receivedAtMS, isAdvertisement: true), objectID, sourceID)
+        if let sourceID, let last = newest[Key(sourceID: sourceID, objectID: sourceID)] {
+            if case .advertisement = last.kind {} else if change.isOutdated(by: last) { return false }
+        }
+        return admit(change, objectID, sourceID)
     }
 
     /// Returns `false` when a later change of the object was already seen.
@@ -66,29 +100,24 @@ struct PresenceOrder {
     /// advertisement is the later one, because peers withdraw an object before
     /// each change of it, and wait a moment before they remove one for good.
     mutating func admitWithdrawal(of objectID: String, from sourceID: String?, receivedAtMS: UInt32) -> Bool {
-        admit(Change(receivedAtMS: receivedAtMS, isAdvertisement: false), objectID, sourceID)
+        admit(Change(atMS: receivedAtMS, kind: .withdrawal), objectID, sourceID)
     }
 
     /// Returns `false` when a later change of the object was already seen.
     ///
-    /// Axoloty takes the expiry time when it looks at the leases, but the
-    /// receipt time of an advertisement before that advertisement waits in a
-    /// queue. An advertisement from just before the expiry is therefore a new
-    /// one: an advertisement of the lease that ran out is a lease time old.
+    /// An advertisement from shortly before the expiry does not keep the object.
+    /// On Zenoh, a killed peer expires 2.5 seconds after its last sign of life,
+    /// and Axoloty reports that only once.
     mutating func admitExpiry(of objectID: String, from sourceID: String?, expiredAtMS: UInt32) -> Bool {
-        admitWithdrawal(of: objectID, from: sourceID, receivedAtMS: expiredAtMS &- Self.expiryMarginMS)
+        admit(Change(atMS: expiredAtMS, kind: .expiry), objectID, sourceID)
     }
 
     private mutating func admit(_ change: Change, _ objectID: String, _ sourceID: String?) -> Bool {
         let key = Key(sourceID: sourceID, objectID: objectID)
-        if let last = newest[key] {
-            let age = Self.elapsed(from: last.receivedAtMS, to: change.receivedAtMS)
-            let isEarlierHalf = last.isAdvertisement && !change.isAdvertisement
-            if Self.isEarlier(age) || (age == 0 && isEarlierHalf) { return false }
-        }
+        if let last = newest[key], change.isOutdated(by: last) { return false }
         newest[key] = change
         if newest.count > pruningThreshold {
-            newest = newest.filter { Self.elapsed(from: $0.value.receivedAtMS, to: change.receivedAtMS) < Self.retentionMS }
+            newest = newest.filter { Self.elapsed(from: $0.value.atMS, to: change.atMS) < Self.retentionMS }
         }
         return true
     }

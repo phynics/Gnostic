@@ -71,7 +71,7 @@ already provides.
 | Swift 6.4.0 toolchain | In the container image `swift:6.4.0-noble` | Install Swift 6.4.0 from swift.org. `Package.swift` declares `swift-tools-version: 6.4` and macOS 26. Not run on current code. |
 | Container runtime | `podman` or `docker`, for `container-shell.sh` | Not needed |
 | Node.js 22 | In the container (22.18.0) | `brew install node@22`. Not run on current code. |
-| Zenoh C library and `zenohd` 1.10.0 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.0` before you build. Not run on current code. |
+| Zenoh C library and `zenohd` 1.10.2 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.2` before you build. Not run on current code. |
 | Mosquitto broker, only for an MQTT run | In the container | `brew install mosquitto`. Not run on current code. |
 | Git | From your distribution | Xcode command line tools |
 

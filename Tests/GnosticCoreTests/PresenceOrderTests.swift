@@ -10,7 +10,8 @@ import Testing
 @Suite("Order of advertisements and withdrawals")
 struct PresenceOrderTests {
     private enum Change {
-        case advertise(String, from: String = "node", at: UInt32)
+        /// Axoloty delivers an advertisement at once, unless it says otherwise.
+        case advertise(String, from: String = "node", at: UInt32, deliveredAt: UInt32? = nil)
         case withdraw(String, from: String = "node", at: UInt32)
         case expire(String, at: UInt32)
     }
@@ -20,7 +21,8 @@ struct PresenceOrderTests {
         var order = PresenceOrder()
         return changes.map { change in
             switch change {
-            case let .advertise(id, source, time): order.admitAdvertisement(of: id, from: source, receivedAtMS: time)
+            case let .advertise(id, source, time, deliveredAt):
+                order.admitAdvertisement(of: id, from: source, receivedAtMS: time, deliveredAtMS: deliveredAt ?? time)
             case let .withdraw(id, source, time): order.admitWithdrawal(of: id, from: source, receivedAtMS: time)
             case let .expire(id, time): order.admitExpiry(of: id, from: "node", expiredAtMS: time)
             }
@@ -68,9 +70,35 @@ struct PresenceOrderTests {
     /// although it received the advertisement before.
     @Test("an advertisement that waited while the old lease ran out is newer than the expiry")
     func advertisementAcrossExpiry() {
-        #expect(admitted([.advertise("a", at: 99_000), .expire("a", at: 100_000)]) == [true, false])
-        #expect(admitted([.expire("a", at: 100_000), .advertise("a", at: 99_000)]) == [true, true])
-        #expect(admitted([.expire("node", at: 100_000), .advertise("a", at: 99_000)]) == [true, true])
+        for deliveredAt in [UInt32(100_000), 100_001, 130_000] {
+            let late = Change.advertise("a", at: 99_000, deliveredAt: deliveredAt)
+            #expect(admitted([late, .expire("a", at: 100_000)]) == [true, false])
+            #expect(admitted([.expire("a", at: 100_000), late]) == [true, true])
+            #expect(admitted([.expire("node", at: 100_000), late]) == [true, true])
+        }
+    }
+
+    /// On Zenoh, Axoloty reports a killed peer 2.5 seconds after its last sign of
+    /// life, and only once (#928).
+    @Test("a peer that is killed right after an advertisement is gone")
+    func expiryRightAfterAdvertisement() {
+        let last = Change.advertise("a", at: 97_500, deliveredAt: 97_501)
+        #expect(admitted([last, .expire("a", at: 100_000)]) == [true, true])
+        #expect(admitted([.expire("a", at: 100_000), last]) == [true, false])
+        #expect(admitted([.expire("node", at: 100_000), last]) == [true, false])
+        #expect(admitted([last, .expire("a", at: 100_000), .advertise("a", at: 100_500)]) == [true, true, true])
+    }
+
+    @Test("a Node whose advertisement was late is lost only after its second expiry")
+    func secondExpiry() {
+        let late = Change.advertise("a", at: 99_000, deliveredAt: 100_200)
+        #expect(admitted([late, .expire("a", at: 100_000), .expire("a", at: 145_300)]) == [true, false, true])
+    }
+
+    @Test("the delivery time can wrap")
+    func wrappingDelivery() {
+        #expect(admitted([.advertise("a", at: .max - 9, deliveredAt: 4), .expire("a", at: 2)]) == [true, false])
+        #expect(admitted([.advertise("a", at: .max - 9, deliveredAt: .max - 8), .expire("a", at: 2)]) == [true, true])
     }
 
     @Test("an expiry is newer than the advertisement of the lease that ran out")
@@ -83,7 +111,7 @@ struct PresenceOrderTests {
     func pruning() {
         var order = PresenceOrder(pruningThreshold: 2)
         for (id, time) in [("a", UInt32(0)), ("b", 1), ("c", 120_000)] {
-            _ = order.admitAdvertisement(of: id, from: "node", receivedAtMS: time)
+            _ = order.admitAdvertisement(of: id, from: "node", receivedAtMS: time, deliveredAtMS: time)
         }
         #expect(order.trackedObjectCount == 1)
     }
@@ -104,7 +132,7 @@ struct PresenceOrderTests {
         let changes = manager.observePresenceStream()
         let source = UUID16(bytes: UUID().uuid), object = UUID(), last = UUID()
         // A little later than now, so a slow machine does not use up the hold.
-        let expiredAt = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000) &+ 500
+        let expiredAt = CommunicationManager.uptimeMS() &+ 500
         func advertise() {
             let id = object.uuidString.lowercased()
             let json = #"{"object":{"objectId":"\#(id)","coreType":"CoatyObject","objectType":"gnostic.test","name":"live"}}"#
@@ -112,7 +140,7 @@ struct PresenceOrderTests {
                 family: .advertise,
                 context: RuntimeEventContext(sourceID: source, namespace: "late-expiry", receiptTimeMS: expiredAt &- 1),
                 value: Array(json.utf8)
-            ), family: .advertise)
+            ), family: .advertise, deliveredAtMS: expiredAt &+ 1)
         }
         let (expiries, input) = AsyncStream<RuntimePresenceExpiry>.makeStream()
         for id in [object, last] {
