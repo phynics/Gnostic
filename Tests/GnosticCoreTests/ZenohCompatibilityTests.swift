@@ -542,10 +542,12 @@ struct ZenohCompatibilityTests {
             })
             killOwner()
 
-            // The early client sees the provider's identity lease. The late
-            // client can discover the Timeline before seeing that identity.
-            // Its Timeline lease can expire independently.
-            async let earlyRemoval = first(in: changes, timeout: .seconds(55)) { change in
+            // The early client sees the provider's identity, and Axoloty reports
+            // the killed provider after about 3 seconds. The lease alone would
+            // take 35 seconds or more. The late client can discover the Timeline
+            // before it sees that identity. It then keeps the Timeline for up to
+            // 45 seconds.
+            async let earlyRemoval = first(in: changes, timeout: .seconds(20)) { change in
                 if case let .providerEvicted(provider) = change { return provider == providerID }
                 return false
             }

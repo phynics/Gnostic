@@ -712,7 +712,13 @@ public final class CommunicationManager {
         )
     }
 
-    private var relayedEvents: [AsyncStream<RuntimeEventValue>] = []
+    /// An event with the time at which Axoloty delivered it.
+    struct RelayedEvent: Sendable {
+        let value: RuntimeEventValue
+        let deliveredAtMS: UInt32
+    }
+
+    private var relayedEvents: [AsyncStream<RelayedEvent>] = []
     private var relayTasks: [Task<Void, Never>] = []
 
     public func start() throws {
@@ -954,23 +960,34 @@ public final class CommunicationManager {
     /// The unread events of all streams share a limited number of bytes in
     /// Axoloty, and the main actor can be busy for a while. The relays don't run
     /// on it, so they free these bytes at once. A relay keeps the newest 64
-    /// events, as a stream of Axoloty does.
+    /// events, as a stream of Axoloty does. It also notes the delivery time,
+    /// which must not include the time that the main actor was busy.
     private func startEventRelays() {
         guard relayedEvents.isEmpty else { return }
         for stream in link.eventStreams {
-            let relay = AsyncStream<RuntimeEventValue>.makeStream(bufferingPolicy: .bufferingNewest(64))
-            relayedEvents.append(relay.stream)
-            relayTasks.append(Task.detached {
-                for await value in stream { relay.continuation.yield(value) }
-                relay.continuation.finish()
-            })
+            let relay = Self.relay(stream)
+            relayedEvents.append(relay.events)
+            relayTasks.append(relay.task)
         }
+    }
+
+    nonisolated static func relay(
+        _ stream: some AsyncSequence<RuntimeEventValue, Never> & Sendable
+    ) -> (events: AsyncStream<RelayedEvent>, task: Task<Void, Never>) {
+        let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let task = Task.detached {
+            for await value in stream {
+                relay.continuation.yield(RelayedEvent(value: value, deliveredAtMS: uptimeMS()))
+            }
+            relay.continuation.finish()
+        }
+        return (relay.stream, task)
     }
 
     private func startEventPumps() {
         guard eventTasks.isEmpty else { return }
         let eventStreams = relayedEvents
-        var entries: [(RuntimeEventFamily, String?, AsyncStream<RuntimeEventValue>)] = [
+        var entries: [(RuntimeEventFamily, String?, AsyncStream<RelayedEvent>)] = [
             (.advertise, nil, eventStreams[0]),
             (.deadvertise, nil, eventStreams[1]),
             (.resolve, nil, eventStreams[2]),
@@ -992,7 +1009,9 @@ public final class CommunicationManager {
         for (family, channelID, stream) in entries {
             eventTasks.append(Task { @MainActor [weak self] in
                 guard let self else { return }
-                for await value in stream { self.emit(value, family: family, channelID: channelID) }
+                for await event in stream {
+                    self.emit(event.value, family: family, channelID: channelID, deliveredAtMS: event.deliveredAtMS)
+                }
             })
         }
     }
@@ -1017,10 +1036,10 @@ public final class CommunicationManager {
 
     /// Reports an expired lease a moment later. An advertisement that Axoloty
     /// received before the expiry can still wait in its queue, and a Node that
-    /// is lost for a moment ends the Turns that run on it.
+    /// is lost for a moment ends the Turns that run on it. An advertisement that
+    /// waits longer than this still reports a living Node as lost for a moment.
     private func settle(_ expiry: RuntimePresenceExpiry) async {
-        let now = UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
-        let elapsed = max(0, Int32(bitPattern: now &- expiry.atMS))
+        let elapsed = max(0, Int32(bitPattern: Self.uptimeMS() &- expiry.atMS))
         // The time counts from the expiry, so many at once wait together.
         try? await Task.sleep(for: .milliseconds(max(0, Self.expirySettleMS - elapsed)), clock: .suspending)
         guard !Task.isCancelled else { return }
@@ -1028,6 +1047,11 @@ public final class CommunicationManager {
     }
 
     private static let expirySettleMS: Int32 = 500
+
+    /// The clock of Axoloty's receipt and expiry times. It wraps at 32 bits.
+    nonisolated static func uptimeMS() -> UInt32 {
+        UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    }
 
     /// Reports an expired lease, unless the peer advertised the object again
     /// since. The two arrive through separate streams, and Axoloty takes both
@@ -1791,7 +1815,7 @@ public final class CommunicationManager {
         return pair.stream
     }
 
-    func emit(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil) {
+    func emit(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil, deliveredAtMS: UInt32) {
         // A channel event reaches both the identifier-scoped pump and the
         // family-wide pump. Project the raw diagnostic once, from the
         // family-wide pump (no identifier), so an event is not duplicated.
@@ -1804,7 +1828,8 @@ public final class CommunicationManager {
         case .advertise:
             if let event = convertAdvertise(value),
                presenceOrder.admitAdvertisement(
-                   of: event.object.objectId, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS
+                   of: event.object.objectId, from: event.sourceId,
+                   receivedAtMS: value.context.receiptTimeMS, deliveredAtMS: deliveredAtMS
                ) {
                 advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } }
                 presenceContinuations.values.forEach { _ = $0.yield(.advertised(event)) }
@@ -1812,7 +1837,10 @@ public final class CommunicationManager {
         case .deadvertise:
             if let event = convertDeadvertise(value) {
                 let current = event.objectIds.filter {
-                    presenceOrder.admitWithdrawal(of: $0, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS)
+                    presenceOrder.admitWithdrawal(
+                        of: $0, from: event.sourceId,
+                        receivedAtMS: value.context.receiptTimeMS, deliveredAtMS: deliveredAtMS
+                    )
                 }
                 if !current.isEmpty {
                     let event = DeadvertiseEventSnapshot(sourceId: event.sourceId, objectIds: current)

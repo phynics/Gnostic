@@ -111,7 +111,7 @@ remote Workspace calls, permissions, and recovery.
 
 ## Test a Zenoh deployment
 
-The flake provides the pinned Zenoh 1.10.0 router and C SDK for
+The flake provides the pinned Zenoh 1.10.2 router and C SDK for
 `x86_64-linux` and `aarch64-linux`. Run the router with
 `nix run .#zenoh-router -- -l tcp/127.0.0.1:7447`. Build the C SDK with
 `nix build .#zenoh-sdk`. Axoloty doesn't support or test Zenoh on

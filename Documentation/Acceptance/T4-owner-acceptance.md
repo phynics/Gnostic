@@ -71,7 +71,7 @@ already provides.
 | Swift 6.4.0 toolchain | In the container image `swift:6.4.0-noble` | Install Swift 6.4.0 from swift.org. `Package.swift` declares `swift-tools-version: 6.4` and macOS 26. Not run on current code. |
 | Container runtime | `podman` or `docker`, for `container-shell.sh` | Not needed |
 | Node.js 22 | In the container (22.18.0) | `brew install node@22`. Not run on current code. |
-| Zenoh C library and `zenohd` 1.10.0 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.0` before you build. Not run on current code. |
+| Zenoh C library and `zenohd` 1.10.2 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.2` before you build. Not run on current code. |
 | Mosquitto broker, only for an MQTT run | In the container | `brew install mosquitto`. Not run on current code. |
 | Git | From your distribution | Xcode command line tools |
 
@@ -724,6 +724,12 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    Node A relays the first update, the client may print the failure without the
    `running` update. The five seconds before the first line are the start of
    `gnostic acp`, not a wait.
+
+   On Zenoh, the loss takes longer: about 3 seconds after the kill, or up to 45
+   seconds if the client had received no advertisement of Node A yet
+   ([0.6.0](../Compatibility/0.6.0.md#axoloty-170-and-zenoh-1102)). The
+   `inspect list` command is a new client that starts after the kill, so it must not
+   show Node A. This step was not run again with Axoloty 1.7.0.
 
 4. Restart Node A and retry the same Turn ID. Gnostic must not send the prompt
    again:
