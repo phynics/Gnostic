@@ -82,10 +82,10 @@ active entry, and rejects a target that is not declared in `Package.swift`. The
 registry is research lifecycle metadata. It does not compile descriptors into
 the host or make a research target a dependency of a release executable. A
 `runnable` entry names its isolated package targets; an empty `targets` array
-means the design has no implementation target yet. The `verify` workflow
-passes `GITHUB_TOKEN` to `make verify`, so the issue-state rule runs on every
-pull request and every push to `main`; the checker self-test pins the closed-
-owner rejection.
+means that this repository holds no code for the Module. The issue-state rule
+applies only to an active entry, and there is none now. The `verify` workflow
+still passes `GITHUB_TOKEN` to `make verify` for it, and the checker self-test
+pins the closed-owner rejection.
 
 The checker also rejects a target with the name of a retired target, such as
 `GnosticKit`, `GnosticRLM*`, or `GnosticExperimentCLI`. New experiments belong

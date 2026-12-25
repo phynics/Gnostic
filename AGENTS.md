@@ -147,7 +147,7 @@ any of these:
 
 - a public contract: a public symbol of a library product, a `gnostic`
   command or option, the wire protocol, a capability, or the manifest schema.
-  Only the public symbols of the stable products count.
+  Once 0.6.0 declares the stable products, only their public symbols count.
   `make verify` fails on an unreviewed change to the public API of
   `GnosticProtocol` and `GnosticClient`. A pull request that changes
   `Documentation/Compatibility/API/` is review-required. Regenerate the

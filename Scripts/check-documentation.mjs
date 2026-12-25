@@ -11,6 +11,13 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 // compatibility declaration.
 const PACKAGE_VERSION = "0.6.0";
 const COMPATIBILITY_FILE = `Documentation/Compatibility/${PACKAGE_VERSION}.md`;
+// The full contract that COMPATIBILITY_FILE changes. It must keep the statements
+// about the reset baseline and the migration.
+const BASE_COMPATIBILITY_FILE = "Documentation/Compatibility/0.5.0.md";
+const COMPATIBILITY_PHRASES = {
+  [COMPATIBILITY_FILE]: [PACKAGE_VERSION, "protocol major", BASE_COMPATIBILITY_FILE.split("/").pop()],
+  [BASE_COMPATIBILITY_FILE]: ["0.5.0", "protocol major", "manifest v2", "v1", "migration", "bundled", "atlas", "narrative", "0.2"],
+};
 
 const REQUIRED_FILES = [
   "CONTEXT.md",
@@ -23,6 +30,7 @@ const REQUIRED_FILES = [
   "Documentation/Architecture/exceptions.json",
   "Documentation/Architecture/experiments.json",
   COMPATIBILITY_FILE,
+  BASE_COMPATIBILITY_FILE,
 ];
 
 const ADR_FILES = REQUIRED_FILES.filter((file) => file.includes("/ADRs/"));
@@ -242,10 +250,10 @@ function packageTargetNames(packageText) {
   return names;
 }
 
-// Code that left this repository. Its `experiments.json` entry or its ADR names
-// the last commit that holds it. A target with one of these names must not come
-// back: experiments are Gnostic consumers in their own projects (#795).
-const RETIRED_TARGET_PATTERN = /^Gnostic(?:Kit(?:Tests)?$|Experiment|RLM|Atlas|Ouroboros|Akasha|Context|Letta|Positronic|Legacy)/;
+// Names of retired code and of archived designs. Each one is a prefix, so a
+// variant or a test target of it matches too. A target with one of these names
+// must not come back: experiments live in their own projects (#795).
+const RETIRED_TARGET_PATTERN = /^Gnostic(?:Kit|Experiment|RLM|Atlas|Ouroboros|Akasha|Context|Letta|Positronic|Legacy)/;
 
 // `reviewBy` is a UTC calendar date. Reject anything Date cannot parse as an
 // exact ISO day so a typo cannot silently defer a review forever.
@@ -373,9 +381,11 @@ function validateResetBaseline(root, failures) {
     if (/import\s+GnosticPositronicAtlas\b/.test(text)) failures.push(`${relative(root, path)}: GnosticCore must not import Atlas`);
   }
 
-  const compatibility = readText(root, COMPATIBILITY_FILE).toLowerCase();
-  for (const phrase of [PACKAGE_VERSION, "protocol major"]) {
-    if (!compatibility.includes(phrase)) failures.push(`${COMPATIBILITY_FILE}: compatibility declaration must mention '${phrase}'`);
+  for (const [file, phrases] of Object.entries(COMPATIBILITY_PHRASES)) {
+    const compatibility = readText(root, file).toLowerCase();
+    for (const phrase of phrases) {
+      if (!compatibility.includes(phrase)) failures.push(`${file}: compatibility declaration must mention '${phrase}'`);
+    }
   }
 }
 
@@ -562,7 +572,8 @@ function writeFixture(root) {
     ]
 )
 `,
-    [COMPATIBILITY_FILE]: `# Compatibility\n\n- Package version: \`${PACKAGE_VERSION}\`.\n- Protocol major: \`3\`.\n`,
+    [COMPATIBILITY_FILE]: `# Compatibility\n\n- Package version: \`${PACKAGE_VERSION}\`.\n- Protocol major: \`3\`.\n\nThe base contract is [0.5.0](0.5.0.md).\n`,
+    [BASE_COMPATIBILITY_FILE]: "# Compatibility\n\nPackage 0.5.0 uses protocol major 2 and manifest v2; v1 migration is supported. Bundled Atlas status is scaffold-only, and Narrative is superseded after the intentional 0.2 break.\n",
     "Sources/GnosticCore/Core.swift": "let core = true\n",
     "Sources/GnosticHost/Host.swift": "let host = true\n",
     "Sources/GnosticCLI/CLI.swift": "let cli = true\n",
@@ -667,6 +678,8 @@ async function selfTest() {
     );
     await expectFailure(root, options, () => writeFileSync(join(root, COMPATIBILITY_FILE), "# Compatibility\n"), `must mention '${PACKAGE_VERSION}'`);
     writeFixture(root);
+    await expectFailure(root, options, () => writeFileSync(join(root, BASE_COMPATIBILITY_FILE), "# Compatibility 0.5.0\n\nProtocol major 3.\n"), `${BASE_COMPATIBILITY_FILE}: compatibility declaration must mention 'migration'`);
+    writeFixture(root);
     await expectFailure(root, options, () => writeFileSync(join(root, "Documentation/Architecture/README.md"), "[broken](missing.md)"), "broken local Markdown link");
     writeFixture(root);
     const unindexedADR = "Documentation/Architecture/ADRs/0023-unindexed.md";
@@ -761,6 +774,12 @@ async function selfTest() {
       ["target", "GnosticRLMGuile"],
       ["executableTarget", "GnosticExperimentCLI"],
       ["target", "GnosticPositronicAtlas"],
+      ["target", "GnosticAtlas"],
+      ["target", "GnosticOuroboros"],
+      ["target", "GnosticAkasha"],
+      ["target", "GnosticContextCompiler"],
+      ["target", "GnosticLettaBackend"],
+      ["executableTarget", "GnosticLegacyCLI"],
     ]) {
       await expectFailure(root, options, () => {
         const packageText = readText(root, "Package.swift").replace(
