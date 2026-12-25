@@ -84,7 +84,7 @@ the host or make a research target a dependency of a release executable. A
 `runnable` entry names its isolated package targets; an empty `targets` array
 means that this repository holds no code for the Module. The issue-state rule
 applies only to an active entry, and there is none now. The `verify` workflow
-still passes `GITHUB_TOKEN` to `make verify` for it, and the checker self-test
+still passes `GH_TOKEN` to `make verify` for it, and the checker self-test
 pins the closed-owner rejection.
 
 The checker also rejects a target with the name of a retired target, such as

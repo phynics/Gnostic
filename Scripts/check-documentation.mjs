@@ -12,7 +12,8 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 const PACKAGE_VERSION = "0.6.0";
 const COMPATIBILITY_FILE = `Documentation/Compatibility/${PACKAGE_VERSION}.md`;
 // The full contract that COMPATIBILITY_FILE changes. It must keep the statements
-// about the reset baseline and the migration.
+// about the reset baseline and the migration. When a later declaration holds the
+// full contract, change this path and its phrases together with PACKAGE_VERSION.
 const BASE_COMPATIBILITY_FILE = "Documentation/Compatibility/0.5.0.md";
 const COMPATIBILITY_PHRASES = {
   [COMPATIBILITY_FILE]: [PACKAGE_VERSION, "protocol major", BASE_COMPATIBILITY_FILE.split("/").pop()],

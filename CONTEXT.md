@@ -105,6 +105,7 @@ foreground Turn is active. Cross-Runtime context handoff is deferred (ADR
 
 A Timeline label is a key and value on a Timeline. The `experiment` key is
 reserved: it marks a Timeline that belongs to an outer experiment (ADR 0020).
+No release implements labels yet. A manifest Timeline has only `flags`.
 
 ## Span
 
@@ -321,8 +322,8 @@ registry is archived, and experiments live in their own projects (#795).
 
 An outer module is an outer experiment: a Gnostic consumer that works with every
 Runtime. It uses Gnostic's client surface to set up its test, and presents as
-special Workspaces (its tools) and as Timelines labelled `experiment`. It is not
-a host hook (ADR 0020).
+special Workspaces (its tools) and as Timelines labelled `experiment`, once labels
+exist. It is not a host hook (ADR 0020).
 
 ## Inner module
 
