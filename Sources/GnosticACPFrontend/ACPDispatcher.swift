@@ -420,8 +420,10 @@ final class ACPDispatcher: Sendable {
         let (result, lastSequence) = (streamed.result, streamed.lastSequence)
         var updates: [TurnUpdate] = []
         var hasAllUpdates = false
-        var after = lastSequence
-        while let page = try? await client.replay(
+        var after = 0
+        // Only for a client that got no update. Any other client has the end or
+        // the marker already, and nothing may follow the marker.
+        while lastSequence == 0, let page = try? await client.replay(
             timelineID: record.timelineID,
             clientTurnID: turnID,
             message: text,
@@ -438,7 +440,8 @@ final class ACPDispatcher: Sendable {
         let mayMissText: Bool
         if updates.isEmpty, lastSequence == 0 {
             updates = [TurnUpdate(sequence: 1, kind: .assistantText, text: result.text)]
-            // A result holds a bounded prefix, cut between two scalars.
+            // A result holds a bounded prefix, cut between two scalars. It does
+            // not say whether it was cut, so a text this long gets the marker.
             mayMissText = result.text.utf8.count > GnosticWirePayload.maximumTurnResultTextBytes - 4
         } else {
             mayMissText = !updates.isEmpty && !hasAllUpdates

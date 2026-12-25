@@ -24,11 +24,13 @@ struct ACPPromptReplayTests {
         case lateReplay
         /// The same, but the second page fails.
         case lateReplayBreaks
+        /// The first update arrives live, and replay answers only after the marker.
+        case replayAfterTheMarker
 
         var live: [TurnUpdate] {
             switch self {
             case .endArrives: ACPPromptReplayTests.updates
-            case .endIsLost: Array(ACPPromptReplayTests.updates.prefix(1))
+            case .endIsLost, .replayAfterTheMarker: Array(ACPPromptReplayTests.updates.prefix(1))
             default: []
             }
         }
@@ -38,7 +40,7 @@ struct ACPPromptReplayTests {
         var expected: String {
             switch self {
             case .endArrives, .onlyTheResult, .lateReplay: "first second"
-            case .endIsLost, .lateReplayBreaks: "first " + TurnUpdate.truncationMarker
+            case .endIsLost, .lateReplayBreaks, .replayAfterTheMarker: "first " + TurnUpdate.truncationMarker
             case .onlyACutResult:
                 String(repeating: "x", count: GnosticWirePayload.maximumTurnResultTextBytes) + TurnUpdate.truncationMarker
             }
@@ -50,8 +52,8 @@ struct ACPPromptReplayTests {
             switch self {
             case .endArrives, .onlyTheResult, .onlyACutResult: return nil
             case .endIsLost: return TurnReplay(updates: [], compacted: false, terminal: false)
-            case .lateReplay, .lateReplayBreaks:
-                guard count > 3, self == .lateReplay || sequence == 0 else { return nil }
+            case .lateReplay, .lateReplayBreaks, .replayAfterTheMarker:
+                guard count > 3, self != .lateReplayBreaks || sequence == 0 else { return nil }
                 let rest = ACPPromptReplayTests.updates.filter { $0.sequence > sequence }
                 let page = sequence == 0 ? Array(rest.prefix(1)) : rest
                 return TurnReplay(
