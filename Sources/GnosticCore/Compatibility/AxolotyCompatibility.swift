@@ -734,7 +734,10 @@ public final class CommunicationManager {
                 await self.flushPendingAdvertisements()
                 guard self.isStarted else { return }
                 self.lossCheckTask = Task { @MainActor [weak self] in
-                    while (try? await Task.sleep(for: Self.lossCheckInterval)) != nil { await self?.noteLosses() }
+                    while (try? await Task.sleep(for: Self.lossCheckInterval)) != nil {
+                        guard let self else { return }
+                        await self.noteLosses()
+                    }
                 }
                 self.supervisionTask = Task { @MainActor [weak self] in
                     var diagnostics = diagnostics
@@ -768,6 +771,7 @@ public final class CommunicationManager {
                     emitState(.offline)
                     ServeLogging.warn("broker connection lost", component: "transport")
                     await noteLosses()
+                    guard isStarted, !Task.isCancelled else { return false }
                 }
                 if !isRuntimeReady, state == .reconnecting {
                     let recovers = await transportRecovers(after: diagnostic)
@@ -781,6 +785,8 @@ public final class CommunicationManager {
                     guard isStarted, !Task.isCancelled else { return false }
                     emitState(.online)
                     ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).transport").info("broker connection regained")
+                    await noteLosses()
+                    guard isStarted, !Task.isCancelled else { return false }
                 }
             } else {
                 let state = await runtime.state()
@@ -838,6 +844,8 @@ public final class CommunicationManager {
             let ended = link
             await ended.runtime.stop()
             await ended.transport.stop()
+            // The stop can count more messages.
+            await noteLosses()
             do { try await Task.sleep(for: delay) } catch { return nil }
             guard isStarted, !Task.isCancelled else { return nil }
             endEventDelivery()
@@ -943,9 +951,9 @@ public final class CommunicationManager {
 
     /// Moves received events out of Axoloty as they arrive.
     ///
-    /// Axoloty has a limited number of places for the unread events of all
-    /// streams, and the main actor can be busy for a while. The relays don't run
-    /// on it, so they free these places at once. A relay keeps the newest 64
+    /// The unread events of all streams share a limited number of bytes in
+    /// Axoloty, and the main actor can be busy for a while. The relays don't run
+    /// on it, so they free these bytes at once. A relay keeps the newest 64
     /// events, as a stream of Axoloty does.
     private func startEventRelays() {
         guard relayedEvents.isEmpty else { return }

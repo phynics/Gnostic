@@ -82,9 +82,9 @@ release tests and the soak run use.
 Zenoh in every macOS build would make each contributor install the native
 library. There is no packaged library for macOS in this repository.
 
-Advertising every Timeline would fill the shared table: a Node with more
-Timelines than places could then hide its own Runtime instance and those of
-other Nodes.
+Advertising every Timeline would fill the table of 64 places that all
+participants share in Axoloty 1.4: a Node with more Timelines than places could
+then hide its own Runtime instance and those of other Nodes.
 
 A larger limit for every value would let one participant fill the 128 MiB that
 Axoloty retains for each direction. Only Turn text needs the larger frames.

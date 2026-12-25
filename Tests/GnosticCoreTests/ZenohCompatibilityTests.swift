@@ -396,13 +396,14 @@ struct ZenohCompatibilityTests {
     }
 
     /// A send waits up to 5 seconds for a router that reads nothing, and then the
-    /// connection ends. The large prompts fill the network buffers of the system,
-    /// about 4 MiB, so that sends really wait.
+    /// connection ends. The network buffers here are small, so that sends really
+    /// wait. Without a blocked send, Zenoh needs about 11 seconds to find the loss,
+    /// and the stall is shorter.
     @Test func aStalledRouterChangesNoPrompt() async throws {
         let port = try restartPort()
-        let endpoint = "tcp/127.0.0.1:\(port)"
+        let endpoint = "tcp/127.0.0.1:\(port)#so_sndbuf=65536"
         let namespace = "gnostic-stall-\(UUID().uuidString.lowercased())"
-        let router = try await startRouter(port: port)
+        let router = try await startRouter(port: port, options: "#so_rcvbuf=65536")
         defer { stopRouter(router) }
         let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
         let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
@@ -420,12 +421,8 @@ struct ZenohCompatibilityTests {
         let timelineID = UUID.makeVersion4()
         func request(_ index: Int) -> TurnRequest {
             let tag = String(10_000 + index)
-            // JSON spends 6 bytes on a control character, so a message takes 340 KB.
-            let filler = index % 3 == 2 ? String(repeating: "\u{1}", count: 54) : ""
             var text = ""
-            for position in 0..<[20, 400, 1_000][index % 3] {
-                text += tag + String(10_000 + position) + filler
-            }
+            for position in 0..<[20, 400, 6_000][index % 3] { text += tag + String(10_000 + position) }
             return TurnRequest(message: text, timelineID: timelineID, clientTurnID: "\(index)")
         }
         /// Whether the answer is right, or `nil` when none came: its message can be lost.
@@ -444,7 +441,7 @@ struct ZenohCompatibilityTests {
             #expect(try await turn(0) == true)
             var next = 1
             for _ in 0..<2 {
-                // The messages are ready before the stall, which must last longer than a send waits.
+                let lossesBefore = client.loggedLosses
                 let messages = try (next..<next + 60).map { index in
                     let request = request(index)
                     return (request, String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
@@ -454,7 +451,7 @@ struct ZenohCompatibilityTests {
                 let running = messages.map { request, parameters in
                     Task { @MainActor in (request.clientTurnID, await turn(request, parameters: parameters)) }
                 }
-                try await Task.sleep(for: .seconds(10))
+                try await Task.sleep(for: .seconds(9))
                 #expect(kill(router.processIdentifier, SIGCONT) == 0)
                 for task in running {
                     let (id, isRight) = await task.value
@@ -468,6 +465,9 @@ struct ZenohCompatibilityTests {
                     next += 1
                 }
                 #expect(recovered)
+                let limit = ContinuousClock.now + CommunicationManager.lossCheckInterval * 2
+                while client.loggedLosses == lossesBefore, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(100)) }
+                #expect(client.loggedLosses > lossesBefore, "No send was blocked, so the stall tested nothing")
             }
             let changed = received.withLock { $0 }.filter { got in
                 guard let got, let index = got.clientTurnID.flatMap(Int.init), index < next else { return true }
@@ -475,9 +475,6 @@ struct ZenohCompatibilityTests {
                 return got.message != sent.message || got.timelineID != sent.timelineID
             }.count
             #expect(changed == 0, "\(changed) requests arrived changed")
-            let limit = ContinuousClock.now + CommunicationManager.lossCheckInterval * 2
-            while client.loggedLosses == 0, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(100)) }
-            #expect(client.loggedLosses > 0, "The stalls took no message, so they tested nothing")
         } catch {
             await client.stopAndWait()
             await owner.stopAndWait()
@@ -599,10 +596,10 @@ struct ZenohCompatibilityTests {
         return try #require(UInt16(value))
     }
 
-    private func startRouter(port: UInt16) async throws -> Process {
+    private func startRouter(port: UInt16, options: String = "") async throws -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOHD"]))
-        process.arguments = ["-l", "tcp/127.0.0.1:\(port)"]
+        process.arguments = ["-l", "tcp/127.0.0.1:\(port)\(options)"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()

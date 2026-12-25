@@ -50,6 +50,8 @@ struct EventBurstTests {
         case fullRuntimeQueue
         /// The Zenoh session was full. The runtime waits, but the session stays lost.
         case fullSessionQueue
+        /// The same, but Axoloty dropped the report. Only its counter shows the loss.
+        case unreportedFullSessionQueue
     }
 
     @Test(
@@ -89,7 +91,13 @@ struct EventBurstTests {
 
         switch fault {
         case .fullRuntimeQueue: transports.current?.flood()
-        case .fullSessionQueue: transports.current?.fail(.capacityExceeded)
+        // The Zenoh binding counts the lost message, and then it reports the failure.
+        case .fullSessionQueue:
+            transports.current?.recordDrop()
+            transports.current?.fail(.capacityExceeded)
+        case .unreportedFullSessionQueue:
+            transports.current?.recordDrop()
+            transports.current?.fail(.brokerUnavailable)
         }
 
         var seen: [CommunicationState] = []
