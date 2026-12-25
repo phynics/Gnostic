@@ -91,7 +91,7 @@ Axoloty retains for each direction. Only Turn text needs the larger frames.
 
 ## Consequences
 
-- A default Linux build needs `zenohc` 1.10.0. `Scripts/install-zenoh.sh`
+- A default Linux build needs `zenohc` 1.10.2 (1.10.0 before 0.6.0, #928). `Scripts/install-zenoh.sh`
   installs the pinned release, and the development image contains it.
   `swift build --disable-default-traits` builds without it.
 - Zenoh has no credentials in Gnostic. The router must be reachable only for

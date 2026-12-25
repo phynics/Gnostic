@@ -725,6 +725,11 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    `running` update. The five seconds before the first line are the start of
    `gnostic acp`, not a wait.
 
+   On Zenoh, the loss takes longer: about 3 seconds after the kill, or up to 45
+   seconds if the client had received no advertisement of Node A yet
+   ([0.6.0](../Compatibility/0.6.0.md#axoloty-170-and-zenoh-1102)). Node A can stay
+   in `inspect list` for as long. This step was not run again with Axoloty 1.7.0.
+
 4. Restart Node A and retry the same Turn ID. Gnostic must not send the prompt
    again:
 

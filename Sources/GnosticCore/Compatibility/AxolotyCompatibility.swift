@@ -713,7 +713,7 @@ public final class CommunicationManager {
     }
 
     /// An event with the time at which Axoloty delivered it.
-    private struct RelayedEvent: Sendable {
+    struct RelayedEvent: Sendable {
         let value: RuntimeEventValue
         let deliveredAtMS: UInt32
     }
@@ -965,15 +965,23 @@ public final class CommunicationManager {
     private func startEventRelays() {
         guard relayedEvents.isEmpty else { return }
         for stream in link.eventStreams {
-            let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
-            relayedEvents.append(relay.stream)
-            relayTasks.append(Task.detached {
-                for await value in stream {
-                    relay.continuation.yield(RelayedEvent(value: value, deliveredAtMS: Self.uptimeMS()))
-                }
-                relay.continuation.finish()
-            })
+            let relay = Self.relay(stream)
+            relayedEvents.append(relay.events)
+            relayTasks.append(relay.task)
         }
+    }
+
+    nonisolated static func relay(
+        _ stream: some AsyncSequence<RuntimeEventValue, Never> & Sendable
+    ) -> (events: AsyncStream<RelayedEvent>, task: Task<Void, Never>) {
+        let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let task = Task.detached {
+            for await value in stream {
+                relay.continuation.yield(RelayedEvent(value: value, deliveredAtMS: uptimeMS()))
+            }
+            relay.continuation.finish()
+        }
+        return (relay.stream, task)
     }
 
     private func startEventPumps() {
@@ -1028,7 +1036,8 @@ public final class CommunicationManager {
 
     /// Reports an expired lease a moment later. An advertisement that Axoloty
     /// received before the expiry can still wait in its queue, and a Node that
-    /// is lost for a moment ends the Turns that run on it.
+    /// is lost for a moment ends the Turns that run on it. An advertisement that
+    /// waits longer than this still reports a living Node as lost for a moment.
     private func settle(_ expiry: RuntimePresenceExpiry) async {
         let elapsed = max(0, Int32(bitPattern: Self.uptimeMS() &- expiry.atMS))
         // The time counts from the expiry, so many at once wait together.
@@ -1828,7 +1837,10 @@ public final class CommunicationManager {
         case .deadvertise:
             if let event = convertDeadvertise(value) {
                 let current = event.objectIds.filter {
-                    presenceOrder.admitWithdrawal(of: $0, from: event.sourceId, receivedAtMS: value.context.receiptTimeMS)
+                    presenceOrder.admitWithdrawal(
+                        of: $0, from: event.sourceId,
+                        receivedAtMS: value.context.receiptTimeMS, deliveredAtMS: deliveredAtMS
+                    )
                 }
                 if !current.isEmpty {
                     let event = DeadvertiseEventSnapshot(sourceId: event.sourceId, objectIds: current)

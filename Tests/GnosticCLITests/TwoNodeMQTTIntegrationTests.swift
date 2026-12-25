@@ -766,9 +766,9 @@ struct TwoNodeMQTTIntegrationTests {
             let ownerProvider = try #require(advertised?.providerID)
             let routerProvider = try #require(await providerID(for: survivor.timelineID, session: session))
             let observedProvider = routed ? routerProvider : ownerProvider
-            // The MQTT broker reports a lost Node at once. Zenoh has no such
-            // report: the Node's objects expire 45 seconds after its last refresh.
-            let detection: Duration = TestBroker.transport == .zenoh ? .seconds(60) : .seconds(8)
+            // The MQTT broker reports a lost Node at once. On Zenoh, Axoloty does
+            // it after about 3 seconds. The lease alone would take 35 seconds or more.
+            let detection: Duration = TestBroker.transport == .zenoh ? .seconds(20) : .seconds(8)
             let client = try session.turnClient(timeout: .seconds(3), promptTimeout: detection + .seconds(12))
             let clientTurnID = "peer-loss-turn"
             let updates = try await client.updates(
@@ -965,7 +965,8 @@ struct TwoNodeMQTTIntegrationTests {
             // The wait follows discovery's eviction of the owner, not the 300 s
             // prompt timeout. The cap here only keeps a regression from
             // holding the suite. It is timed apart from the cleanup below.
-            // Zenoh has no last will, so the lease of the owner must run out first.
+            // On Zenoh, `gnostic acp` can know the owner only from an answer to its
+            // discovery. It then keeps the owner for up to 45 seconds.
             let limit: Duration = TestBroker.transport == .zenoh ? .seconds(55) : .seconds(10)
             let wire = acp.wire
             let answer = Task { @MainActor in

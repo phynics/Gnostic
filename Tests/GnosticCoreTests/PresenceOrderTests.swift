@@ -10,9 +10,9 @@ import Testing
 @Suite("Order of advertisements and withdrawals")
 struct PresenceOrderTests {
     private enum Change {
-        /// Axoloty delivers an advertisement at once, unless it says otherwise.
+        /// Axoloty delivers an event at once, unless `deliveredAt` says otherwise.
         case advertise(String, from: String = "node", at: UInt32, deliveredAt: UInt32? = nil)
-        case withdraw(String, from: String = "node", at: UInt32)
+        case withdraw(String, from: String = "node", at: UInt32, deliveredAt: UInt32? = nil)
         case expire(String, at: UInt32)
     }
 
@@ -23,7 +23,8 @@ struct PresenceOrderTests {
             switch change {
             case let .advertise(id, source, time, deliveredAt):
                 order.admitAdvertisement(of: id, from: source, receivedAtMS: time, deliveredAtMS: deliveredAt ?? time)
-            case let .withdraw(id, source, time): order.admitWithdrawal(of: id, from: source, receivedAtMS: time)
+            case let .withdraw(id, source, time, deliveredAt):
+                order.admitWithdrawal(of: id, from: source, receivedAtMS: time, deliveredAtMS: deliveredAt ?? time)
             case let .expire(id, time): order.admitExpiry(of: id, from: "node", expiredAtMS: time)
             }
         }
@@ -87,6 +88,45 @@ struct PresenceOrderTests {
         #expect(admitted([.expire("a", at: 100_000), last]) == [true, false])
         #expect(admitted([.expire("node", at: 100_000), last]) == [true, false])
         #expect(admitted([last, .expire("a", at: 100_000), .advertise("a", at: 100_500)]) == [true, true, true])
+    }
+
+    /// The queue can hold an advertisement for longer than any fixed margin.
+    @Test("an advertisement that waited for a long time is newer than the expiry")
+    func longWait() {
+        let late = Change.advertise("a", at: 60_000, deliveredAt: 100_001)
+        #expect(admitted([late, .expire("a", at: 100_000)]) == [true, false])
+        #expect(admitted([.expire("a", at: 100_000), late]) == [true, true])
+    }
+
+    /// Axoloty handles the late advertisement and then the late withdrawal, so no
+    /// second expiry follows. The two reach Gnostic through separate streams.
+    @Test("an object that its peer withdrew around an expiry stays gone", arguments: ["a", "node"])
+    func withdrawalAcrossExpiry(withdrawn: String) {
+        let expiry = Change.expire(withdrawn, at: 100_000)
+        let advertisement = Change.advertise("a", at: 99_000, deliveredAt: 100_001)
+        let withdrawal = Change.withdraw(withdrawn, at: 99_500, deliveredAt: 100_002)
+        #expect(admitted([expiry, withdrawal, advertisement]) == [true, true, false])
+        #expect(admitted([withdrawal, expiry, advertisement]) == [true, false, false])
+        #expect(admitted([expiry, advertisement, withdrawal]) == [true, true, true])
+        let earlier = Change.withdraw(withdrawn, at: 99_500)
+        #expect(admitted([expiry, earlier, .advertise("a", at: 100_500)]) == [true, false, true])
+    }
+
+    @Test("the delivery time does not include the time that an event waits in Gnostic")
+    func relayedDeliveryTime() async throws {
+        let (events, input) = AsyncStream<RuntimeEventValue>.makeStream()
+        let context = RuntimeEventContext(sourceID: UUID16(bytes: UUID().uuid), namespace: "relay", receiptTimeMS: 0)
+        let start = CommunicationManager.uptimeMS()
+        input.yield(RuntimeEventValue(family: .advertise, context: context, value: []))
+        input.finish()
+        let relay = CommunicationManager.relay(events)
+        await relay.task.value
+        let relayed = CommunicationManager.uptimeMS()
+        try await Task.sleep(for: .milliseconds(50))
+        var iterator = relay.events.makeAsyncIterator()
+        let event = try #require(await iterator.next())
+        #expect(Int32(bitPattern: event.deliveredAtMS &- start) >= 0)
+        #expect(Int32(bitPattern: relayed &- event.deliveredAtMS) >= 0)
     }
 
     @Test("a Node whose advertisement was late is lost only after its second expiry")
