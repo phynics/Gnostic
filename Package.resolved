@@ -1,13 +1,13 @@
 {
-  "originHash" : "6f408c436c12fc7d36b0f27a238d52255722149157bdf03e2dcda059f9afea68",
+  "originHash" : "6e5f419ec5a642e4f1edf0054aec4d0db1c83ca486a7f06fe3ced7ec9bcba33c",
   "pins" : [
     {
       "identity" : "axoloty",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/phynics/Axoloty.git",
       "state" : {
-        "revision" : "ec4037ecba86def46c843d360b5fafa7db731632",
-        "version" : "1.4.0"
+        "revision" : "26f1b920a56cab5d8a6265bbe08b55fd4113e765",
+        "version" : "1.6.1"
       }
     },
     {

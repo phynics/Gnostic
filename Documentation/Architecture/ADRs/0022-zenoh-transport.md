@@ -42,9 +42,9 @@ Gnostic catalog consumes expiry through its existing provider and object
 removal paths. A late consumer may receive a Resolve before a leased
 Advertise. The catalog expires that provisional record if neither a leased
 Advertise nor another Resolve arrives within the lease window. A Node
-answers discovery from the projections with accepted Zenoh leases and
-defers publication while the shared Axoloty presence table is full. The table
-has 64 slots. A Timeline
+answers discovery from the projections with accepted Zenoh leases. A
+participant on Zenoh tracks 256 objects of the namespace, and a new object of
+its own takes the place of a peer's object when that table is full. A Timeline
 still has one owner, and its journal remains the authority for Turn replay.
 Runtime processes still connect over ACP stdio.
 [ADR 0021](0021-gnostic-v0-5-architecture-reconciliation.md) governs these
@@ -82,9 +82,9 @@ release tests and the soak run use.
 Zenoh in every macOS build would make each contributor install the native
 library. There is no packaged library for macOS in this repository.
 
-Advertising every Timeline would fill the shared table: a Node with more
-Timelines than places could then hide its own Runtime instance and those of
-other Nodes.
+Advertising every Timeline would fill the table of 64 places that all
+participants share in Axoloty 1.4: a Node with more Timelines than places could
+then hide its own Runtime instance and those of other Nodes.
 
 A larger limit for every value would let one participant fill the 128 MiB that
 Axoloty retains for each direction. Only Turn text needs the larger frames.
@@ -101,9 +101,10 @@ Axoloty retains for each direction. Only Turn text needs the larger frames.
   does not show every Timeline. A Workspace on another Node accepts calls only
   for a Timeline that is advertised, so a Turn waits up to 1 second for the
   advertisement of its Timeline.
-- The limit of 32 objects on Zenoh has a reason: Axoloty keeps one of its 64
-  outbound frames for each of them, and a reply that finds no free frame is
-  lost. Leases of all participants also share one table with 64 slots.
+- The limit of 32 objects on Zenoh had two reasons. Axoloty 1.4 kept one of its 64
+  outbound frames for each of them, and leases of all participants shared one table
+  with 64 slots. Both numbers are larger in Axoloty 1.6. The limit did not change
+  with that version ([#915](https://github.com/phynics/Gnostic/issues/915)).
 
 ## Verification
 

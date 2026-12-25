@@ -57,6 +57,9 @@ expected_skips=(
     'Test "the shutdown scenarios repeat in one process" skipped'
     'Suite "ProcessExitProbe" skipped'
     'Test "waitUntilExit after an immediate SIGKILL" skipped'
+    # EventBurstTests.earlierDropKeepsTheRecoveryTime needs a Zenoh router, and
+    # macOS builds here have no Zenoh (ADR 0022).
+    'Test "a damaged message does not shorten a later recovery" skipped'
 )
 
 swift_flags=(

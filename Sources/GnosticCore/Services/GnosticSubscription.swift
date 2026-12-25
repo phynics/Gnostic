@@ -197,8 +197,9 @@ public final class GnosticSubscription {
         }
     }
 
-    /// A peer may finish recovering after our first Discover. Axoloty
-    /// suppresses unchanged lease refresh delivery, so retry while online.
+    /// A peer may finish recovering after our first Discover. Axoloty does not
+    /// deliver the unchanged refresh of an object that it tracks, so retry while
+    /// online.
     private nonisolated func repeatDiscovery(using manager: CommunicationManager) -> Task<Void, Never> {
         Task { @MainActor [weak self, catalog] in
             while self != nil, !Task.isCancelled {
