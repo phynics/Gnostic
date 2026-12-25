@@ -397,7 +397,7 @@ struct ZenohCompatibilityTests {
 
     /// A send waits up to 5 seconds for a router that reads nothing, and then the
     /// connection ends. The network buffers here are small, so that sends really
-    /// wait. Without a blocked send, Zenoh needs about 11 seconds to find the loss,
+    /// wait. Without a blocked send, Zenoh needs about 10 seconds to find the loss,
     /// and the stall is shorter.
     @Test func aStalledRouterChangesNoPrompt() async throws {
         let port = try restartPort()
@@ -440,7 +440,9 @@ struct ZenohCompatibilityTests {
             try await client.startAndWaitUntilReady()
             #expect(try await turn(0) == true)
             var next = 1
-            for _ in 0..<2 {
+            for round in 0..<2 {
+                // The timer can still log a loss of the first stall.
+                if round > 0 { try await Task.sleep(for: CommunicationManager.lossCheckInterval + .seconds(1)) }
                 let lossesBefore = client.loggedLosses
                 let messages = try (next..<next + 60).map { index in
                     let request = request(index)
@@ -451,7 +453,7 @@ struct ZenohCompatibilityTests {
                 let running = messages.map { request, parameters in
                     Task { @MainActor in (request.clientTurnID, await turn(request, parameters: parameters)) }
                 }
-                try await Task.sleep(for: .seconds(9))
+                try await Task.sleep(for: .seconds(8))
                 #expect(kill(router.processIdentifier, SIGCONT) == 0)
                 for task in running {
                     let (id, isRight) = await task.value

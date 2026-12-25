@@ -5,11 +5,12 @@ const dir = process.argv[2];
 let blackhole = false;
 let accepted = 0;
 let closed = 0;
+let stalled = 0; // Connections that sent their first bytes and get no answer.
 const sockets = new Set();
 function record() {
   // Write then rename, so a reader never sees a partial file.
   const tmp = path.join(dir, 'counts.tmp');
-  fs.writeFileSync(tmp, `${accepted} ${closed}`);
+  fs.writeFileSync(tmp, `${accepted} ${closed} ${stalled}`);
   fs.renameSync(tmp, path.join(dir, 'counts'));
 }
 const server = net.createServer(socket => {
@@ -18,7 +19,11 @@ const server = net.createServer(socket => {
   record();
   socket.on('error', () => {});
   socket.on('close', () => { sockets.delete(socket); closed++; record(); });
-  if (blackhole) { socket.resume(); return; }
+  if (blackhole) {
+    socket.once('data', () => { stalled++; record(); });
+    socket.resume();
+    return;
+  }
   const upstream = net.createConnection({host: '127.0.0.1', port: 1883});
   upstream.on('error', () => socket.destroy());
   socket.on('close', () => upstream.destroy());

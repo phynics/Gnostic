@@ -50,7 +50,7 @@ struct EventBurstTests {
         case fullRuntimeQueue
         /// The Zenoh session was full. The runtime waits, but the session stays lost.
         case fullSessionQueue
-        /// The same, but Axoloty dropped the report. Only its counter shows the loss.
+        /// The same, but the report names another failure. Only the counter shows the full queue.
         case unreportedFullSessionQueue
     }
 
@@ -123,14 +123,23 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
-    @Test("a damaged message does not shorten a later recovery", .enabled(if: zenohPort != nil))
-    func earlierDropKeepsTheRecoveryTime() async throws {
+    @Test("a damaged message does not shorten a later recovery", .enabled(if: zenohPort != nil), arguments: [false, true])
+    func earlierDropKeepsTheRecoveryTime(duringALoss: Bool) async throws {
         let transports = FloodableTransports()
         let owner = try Self.manager("owner", namespace: "gnostic-drop-\(UUID().uuidString.lowercased())", transports: transports)
         try await owner.startAndWaitUntilReady()
-        transports.current?.recordDrop()
-        try await Task.sleep(for: CommunicationManager.lossCheckInterval + .seconds(1))
         let states = await owner.observeCommunicationStateStream()
+        transports.current?.recordDrop()
+        #expect(await owner.runtimeDiagnosticsForTesting().receiveDrops == 1)
+        if duringALoss {
+            // The second loss follows before the timer reads the count.
+            transports.current?.fail(.brokerUnavailable)
+            for await state in states where state == .offline { break }
+            transports.current?.recover()
+            for await state in states where state == .online { break }
+        } else {
+            try await Task.sleep(for: CommunicationManager.lossCheckInterval + .seconds(1))
+        }
         transports.current?.fail(.brokerUnavailable)
         for await state in states where state == .offline { break }
         // A router that is away for 3 seconds comes back in time.

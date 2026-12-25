@@ -375,9 +375,11 @@ private func scenarioHandshakeStall() async throws {
             try await start(manager)
             proxy.switchToBlackhole()
             // The first reconnect connects a socket that never answers CONNACK.
+            // Axoloty can close it only after the CONNECT went out: before that, a
+            // stop waits for the whole attempt.
             try await poll("reconnect handshake suspended") {
                 guard let counts = proxy.counts() else { return false }
-                return counts.accepted >= 2 && counts.open >= 1
+                return counts.stalled >= 1 && counts.open >= 1
             }
 
             let started = ContinuousClock.now
@@ -846,6 +848,8 @@ private final class BrokerProxy: @unchecked Sendable {
     struct Counts: CustomStringConvertible {
         var accepted: Int
         var closed: Int
+        /// Connections that sent their first bytes and get no answer.
+        var stalled: Int
         var open: Int { accepted - closed }
         var description: String { "accepted \(accepted), closed \(closed)" }
     }
@@ -902,8 +906,8 @@ private final class BrokerProxy: @unchecked Sendable {
     func counts() -> Counts? {
         let values = ((try? String(contentsOf: directory.appendingPathComponent("counts"), encoding: .utf8)) ?? "")
             .split(separator: " ").compactMap { Int($0) }
-        guard values.count == 2 else { return nil }
-        return Counts(accepted: values[0], closed: values[1])
+        guard values.count == 3 else { return nil }
+        return Counts(accepted: values[0], closed: values[1], stalled: values[2])
     }
 
     /// Kills the proxy and waits for the termination handler, never for

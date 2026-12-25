@@ -651,7 +651,7 @@ public final class CommunicationManager {
     /// finds one.
     ///
     /// Each running request also keeps its message in Axoloty, which holds a
-    /// limited number of them. The others stay free for a burst of events.
+    /// limited number of them. The others stay free for messages that arrive.
     nonisolated static let handlerCapacity = 32
     /// How many Turn requests may wait for their Turn at once.
     nonisolated static let turnRequestCapacity = 16
@@ -1120,6 +1120,8 @@ public final class CommunicationManager {
         phase("final transport stop begin")
         await transport.stop()
         phase("final transport stop end")
+        // The timer ended before, and the stop can count more messages.
+        await noteLosses()
         phase("finished")
         presencePublications?.cancel()
         announcer?.cancel()
