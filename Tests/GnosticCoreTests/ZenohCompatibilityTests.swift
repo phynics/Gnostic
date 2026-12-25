@@ -4,6 +4,7 @@
 import Foundation
 import GnosticClient
 import GnosticWorkspaceTestSupport
+import Synchronization
 import Testing
 #if os(Linux)
 import Glibc
@@ -318,37 +319,10 @@ struct ZenohCompatibilityTests {
     /// each participant starts a new runtime.
     @Test(arguments: [Duration.zero, .seconds(12)])
     func clientsResumeCallsAfterRouterRestart(outage: Duration) async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let executable = try #require(environment["GNOSTIC_TEST_ZENOHD"])
-        let portString = try #require(environment["GNOSTIC_TEST_ZENOH_RESTART_PORT"])
-        let port = try #require(UInt16(portString))
+        let port = try restartPort()
         let endpoint = "tcp/127.0.0.1:\(port)"
         let namespace = "gnostic-restart-\(UUID().uuidString.lowercased())"
-        func startRouter() async throws -> Process {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = ["-l", endpoint]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            do {
-                let deadline = ContinuousClock.now + .seconds(5)
-                while process.isRunning, ContinuousClock.now < deadline {
-                    if routerAcceptsConnections(port: port) { return process }
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                throw RouterStartupFailure()
-            } catch {
-                stopRouter(process)
-                throw error
-            }
-        }
-        func stopRouter(_ process: Process) {
-            if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
-        }
-
-        var router = try await startRouter()
+        var router = try await startRouter(port: port)
         defer { stopRouter(router) }
         let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
         let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
@@ -399,7 +373,7 @@ struct ZenohCompatibilityTests {
             // The Timeline gets a slot that becomes free without a connection.
             owner.publishDeadvertise(fillers[0])
             try await Task.sleep(for: outage)
-            router = try await startRouter()
+            router = try await startRouter(port: port)
             try #require(await first(in: clientStates, timeout: .seconds(25)) { $0 == .online } == .online)
             try #require(await first(in: ownerStates, timeout: .seconds(25)) { $0 == .online } == .online)
             let response = try await client.call(operation: operation, timeout: .seconds(5))
@@ -417,6 +391,69 @@ struct ZenohCompatibilityTests {
             throw error
         }
         await catalogClient.stop()
+        await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    /// A send waits up to 5 seconds for a router that reads nothing. Axoloty 1.4
+    /// could lose a small message without a report, and deliver wrong bytes
+    /// after such a wait.
+    @Test func aStalledRouterChangesNoPrompt() async throws {
+        let port = try restartPort()
+        let endpoint = "tcp/127.0.0.1:\(port)"
+        let namespace = "gnostic-stall-\(UUID().uuidString.lowercased())"
+        let router = try await startRouter(port: port)
+        defer { stopRouter(router) }
+        let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
+        let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
+        let operation = AscendantTurnProvider.turnOperation
+        let received = Mutex<[String]>([])
+        let registration = try await owner.registerCallHandler(operation: operation) { call in
+            let request = try JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))
+            received.withLock { $0.append(request.message) }
+            return try .encoded(TurnResult(clientTurnID: request.clientTurnID, text: request.message), context: "result")
+        }
+        defer { registration.cancel() }
+        try await owner.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+
+        // Each prompt says what it must contain, so a changed byte is visible.
+        func prompt(_ index: Int) -> String {
+            let size = [200, 4_000, 60_000][index % 3]
+            return String((0..<size / 8).map { String(format: "%04d%04d", index, $0 % 10_000) }.joined())
+        }
+        func turn(_ index: Int) async -> String? {
+            let request = TurnRequest(message: prompt(index), timelineID: .makeVersion4(), clientTurnID: "\(index)")
+            guard let parameters = try? String(decoding: JSONEncoder().encode(request), as: UTF8.self),
+                  let response = try? await client.call(operation: operation, parameters: parameters, timeout: .seconds(12))
+            else { return nil }
+            return try? JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8)).text
+        }
+        try #require(await turn(0) == prompt(0))
+        var next = 1
+        for _ in 0..<2 {
+            #expect(kill(router.processIdentifier, SIGSTOP) == 0)
+            let running = (next..<next + 12).map { index in Task { @MainActor in (index, await turn(index)) } }
+            next += running.count
+            try await Task.sleep(for: .seconds(8))
+            #expect(kill(router.processIdentifier, SIGCONT) == 0)
+            // A Turn may fail, because its message can be lost. An answer must be right.
+            for task in running {
+                let (index, answer) = await task.value
+                if let answer { #expect(answer == prompt(index), "Turn \(index) returned another text") }
+            }
+            // Both participants go on without a restart.
+            let deadline = ContinuousClock.now + .seconds(25)
+            var recovered = false
+            while !recovered, ContinuousClock.now < deadline {
+                recovered = await turn(next) == prompt(next)
+                next += 1
+            }
+            #expect(recovered)
+        }
+        let sent = Set((0..<next).map(prompt))
+        let changed = received.withLock { $0.filter { !sent.contains($0) }.count }
+        #expect(changed == 0, "\(changed) prompts arrived with another text")
         await client.stopAndWait()
         await owner.stopAndWait()
     }
@@ -527,6 +564,36 @@ struct ZenohCompatibilityTests {
     }
 
     private struct RouterStartupFailure: Error {}
+
+    private func restartPort() throws -> UInt16 {
+        let value = try #require(ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOH_RESTART_PORT"])
+        return try #require(UInt16(value))
+    }
+
+    private func startRouter(port: UInt16) async throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["GNOSTIC_TEST_ZENOHD"]))
+        process.arguments = ["-l", "tcp/127.0.0.1:\(port)"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        do {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while process.isRunning, ContinuousClock.now < deadline {
+                if routerAcceptsConnections(port: port) { return process }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw RouterStartupFailure()
+        } catch {
+            stopRouter(process)
+            throw error
+        }
+    }
+
+    private func stopRouter(_ process: Process) {
+        if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
+        process.waitUntilExit()
+    }
 
     private func routerAcceptsConnections(port: UInt16) -> Bool {
         #if os(Linux)
