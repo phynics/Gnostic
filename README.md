@@ -2,11 +2,14 @@
 
 Gnostic hosts Runtime processes and exposes Timeline orchestration over
 Axoloty. Every Runtime is a separate process that uses ACP v2 over stdio. This
-repository contains no Runtime. The 0.5.0 line is in development
-([#551](https://github.com/phynics/Gnostic/issues/551)).
+repository contains no Runtime. Version 0.6.0 is in development
+([#930](https://github.com/phynics/Gnostic/issues/930)). The latest release candidate is `0.5.0-rc.1`, and the 0.5.0
+line stops there.
 
-The [0.5.0 compatibility declaration](Documentation/Compatibility/0.5.0.md)
-records what changes from 0.4.2. It is a source-breaking minor for Swift
+The [0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
+records what changes from `0.5.0-rc.1`. The
+[0.5.0 compatibility declaration](Documentation/Compatibility/0.5.0.md) is its
+base contract and records what changes from 0.4.2. It is a source-breaking minor for Swift
 consumers: public types moved into new library products. It is wire-breaking
 from 0.4.2 and migrates operator configuration without converting execution
 history. The
@@ -157,20 +160,6 @@ is the last state the journal confirmed, not a verified Runtime connection; an
 command supports `--format json`. Every `inspect` command also accepts
 `--config PATH`, which resolves the broker from the same manifest that
 `gnostic serve --config PATH` reads.
-
-## Run experiments
-
-`gnostic experiment` forwards to the separately packaged
-`gnostic-experiment` executable. Install it beside `gnostic` or on `PATH`.
-The experiment tools keep their research dependencies out of the host build.
-
-```sh
-gnostic experiment replay --trace Documentation/Experiments/kit-replay-self-check.trace.json
-gnostic experiment rlm-scenario-rating --artifact <artifact.json> --write-sheet <sheet.json>
-```
-
-There is no command for a live RLM round, because #611 retired the in-process
-model loop. #624 owns the design of a consumer that can run one.
 
 `gnostic config validate` reports every problem with its manifest path and a
 remediation hint, and exits non-zero when the manifest is invalid. Every
@@ -460,7 +449,6 @@ Runtime and on confirmed resume. See the
 
 - [Integrate an ACP Runtime](Documentation/Extending/acp-runtime.md)
 - [Implement a Workspace adapter](Documentation/Extending/workspace-adapters.md)
-- [Build an experiment on the platform kit](Documentation/Extending/experiment-kit.md)
 
 ## Develop and validate
 
@@ -544,14 +532,6 @@ covers the manual drills.
 
 The retained ledger metrics describe Gnostic admission state. Runtime memory
 and model context remain Runtime-owned.
-
-### Rate an RLM scenario artifact
-
-The live stages of the RLM scenario (#354) cannot run in 0.5, because #611 retired
-the in-process model loop. For an artifact of an earlier round,
-`gnostic experiment rlm-scenario-rating` writes a blind rating sheet
-(`--write-sheet`) for an evaluator LLM and applies its 0–10 scores
-(`--apply-scores`).
 
 ### Generate an SBOM
 

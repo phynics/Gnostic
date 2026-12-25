@@ -6,13 +6,12 @@
 # matches Scripts/run-focused-tests.sh, except that paths point into this
 # checkout instead of /workspace.
 #
-# Requires macOS, Homebrew with `mosquitto` and `guile` installed, and Node.js.
+# Requires macOS, Homebrew with `mosquitto` installed, and Node.js.
 
 set -euo pipefail
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
-source Scripts/swift-test-partition.sh
 
 if [[ "$(uname -s)" != Darwin ]]; then
     echo "macOS product proof requires macOS" >&2
@@ -25,7 +24,6 @@ prefix=$(brew --prefix)
 mosquitto_bin="$prefix/sbin/mosquitto"
 [[ -x "$mosquitto_bin" ]] || mosquitto_bin=$(command -v mosquitto)
 command -v mosquitto_pub >/dev/null
-command -v guile >/dev/null
 
 log_dir=.testing/macos-product-proof
 rm -rf "$log_dir"
@@ -37,7 +35,6 @@ mkdir -p "$log_dir"
     swift --version
     node --version
     "$mosquitto_bin" -h | head -n 1
-    guile --version | head -n 1
 } 2>&1 | tee "$log_dir/toolchain.log"
 
 # Tests that do not run on macOS, each with its reason. This is the complete
@@ -47,9 +44,6 @@ mkdir -p "$log_dir"
 # - FilesystemWorkspaceTests.canonicallyEqualSiblingIsOutsideTheRoot: APFS treats
 #   the test's two directory names as one directory.
 expected_skips=(
-    # RLMChibiWorkerSessionTests.fileDescriptorsAbsent reads /proc, which macOS
-    # does not have.
-    'the worker process holds only its standard file descriptors'
     # Opt-in diagnostics for the #738 shutdown hang, which run only when their
     # environment variable is set (GNOSTIC_RECONNECT_SHUTDOWN_REPEAT and
     # GNOSTIC_PROCESS_EXIT_PROBE). They are skipped on every platform by default.
@@ -125,13 +119,6 @@ if (( broker_ready == 0 )); then
 fi
 
 bash Scripts/ensure-acp-agent-fixture.sh
-
-# The RLM suites in the full run need the Guile and Chibi executors, which the
-# Linux container bakes in.
-PREFIX="$prefix" bash Scripts/install-rlm-limit-exec.sh
-PREFIX="$prefix" bash Scripts/build-chibi-rlm.sh
-export GNOSTIC_GUILE="$(command -v guile)"
-export GNOSTIC_CHIBI="$prefix/bin/chibi-scheme"
 
 # Release products: the shipped configuration.
 swift build "${build_flags[@]}" -c release --product gnostic
@@ -253,9 +240,7 @@ run_suite release-filesystem-workspace "$release_gnostic" \
     '1 test' \
     --no-parallel --filter 'TwoNodeMQTTIntegrationTests/runtimeReadsPeerFilesystemWorkspace' || failed=1
 
-run_suite parallel-suite "$debug_bin_dir/gnostic" \
-    '[1-9][0-9]* tests' --parallel --filter "$parallel_test_filter" || failed=1
 run_suite full-suite "$debug_bin_dir/gnostic" \
-    '[1-9][0-9]* tests' --no-parallel --skip "$parallel_test_filter" || failed=1
+    '[1-9][0-9]* tests' --no-parallel || failed=1
 
 exit "$failed"

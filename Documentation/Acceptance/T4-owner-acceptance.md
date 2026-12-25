@@ -164,7 +164,7 @@ metadata for a worktree, so run `git rev-parse HEAD` on the host.
    Expected output:
 
    ```text
-   0.5.0-rc.1
+   0.6.0-dev
    ```
 
 3. Install the fixture dependencies. Both packages pin `@agentclientprotocol/sdk`
@@ -1044,8 +1044,7 @@ found that the live update lost text without a marker, did not reproduce.
 
 The fixture Runtime proves the path but calls no model. Run the journey again
 with an ACP v2 Runtime that you use, such as an adapter for a coding agent.
-Nobody has run this section. The final 0.5.0 needs a recorded run of it, and a
-release candidate does not ([#684](https://github.com/phynics/Gnostic/issues/684)).
+Nobody has run this section. 0.6.0 needs a recorded run of it ([#684](https://github.com/phynics/Gnostic/issues/684)).
 Do this after Drill 5, in the same shell. With `container-shell.sh`, the Runtime, its
 login data and the variable with its key must be inside the container.
 
@@ -1106,7 +1105,7 @@ Paste these into #552 under T4:
 - The transport, and the versions of Axoloty and of the Zenoh router (`zenohd
   --version`) or MQTT broker.
 - The Runtime: the fixture, or an external Runtime with its version and the model
-  name. The final 0.5.0 needs a run with an external Runtime.
+  name. 0.6.0 needs a run with an external Runtime.
 
 ## Findings from the proof runs
 

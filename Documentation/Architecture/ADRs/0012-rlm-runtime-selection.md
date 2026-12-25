@@ -4,6 +4,13 @@
 
 Accepted and amended 2026-09-22 for issue #350.
 
+**Amended by owner decision (2026-12-25, [#795](https://github.com/phynics/Gnostic/issues/795)).** The RLM
+experiment leaves this repository and moves to a separate project. Its outcome
+is `ARCHIVE` ([#624](https://github.com/phynics/Gnostic/issues/624)). The tag [`experiments-final`](https://github.com/phynics/Gnostic/tree/experiments-final)
+marks the last commit with both executors, the benchmark, and the scenario
+manifest. No default executor was selected, because the live stages of #354 did
+not run. Paths and targets named below exist only at that tag.
+
 **Amended by owner decision (2026-12-24, [#908](https://github.com/phynics/Gnostic/issues/908)).** Issues #180 (speculative
 subordinate calls) and #355 (Swift in-process executor) are retired as not
 planned. Both waited on issue #354, whose live stages cannot run because the
@@ -66,12 +73,7 @@ RLM experiment. Keep Guile as the semantic reference worker and Chibi as the
 Linux production-shaped candidate, but promote neither runtime and do not
 start speculative subordinate calls from issue #180.
 
-The repository now contains a reproducible benchmark command:
-
-```text
-make benchmark
-```
-
+The repository contained a reproducible benchmark, the Make target `benchmark`.
 It runs the same bounded corpus/question fixture through the scripted RLM
 engine, Guile, and Chibi. It records worker startup, fixture evaluation,
 cancellation latency, sampled child RSS and CPU, host-operation counts, model

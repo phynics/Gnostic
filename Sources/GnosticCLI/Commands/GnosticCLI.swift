@@ -13,6 +13,6 @@ struct GnosticCLI: AsyncParsableCommand {
         commandName: "gnostic",
         abstract: "Inspect Axoloty objects, configure the broker and Runtime instances, and expose ACP.",
         version: GnosticRelease.version,
-        subcommands: [ConfigCommand.self, InspectCommand.self, ServeCommand.self, ACPCommand.self, ExperimentCommand.self, DoctorCommand.self, TurnLogCommand.self]
+        subcommands: [ConfigCommand.self, InspectCommand.self, ServeCommand.self, ACPCommand.self, DoctorCommand.self, TurnLogCommand.self]
     )
 }

@@ -2,16 +2,13 @@
 
 /// The one SHA-256 implementation in the Gnostic package.
 ///
-/// Gnostic derives stable, host-independent identity from content on four
-/// layers: Atlas host identity, the experiment kit, the semantic context
-/// compiler, and the bounded RLM harness. Every layer must produce the same
-/// digest on every host and every run, so the package keeps exactly one
-/// implementation and one set of test vectors.
+/// Gnostic derives stable, host-independent identity from content, such as the
+/// fingerprint of a Runtime launch. The digest must be the same on every host
+/// and every run, so the package keeps exactly one implementation and one set of
+/// test vectors.
 ///
 /// The type is package-scoped: the layers that need it share it without
-/// widening any library product's public surface. `ExperimentDigest` (kit) and
-/// `RLMDigest` (RLM) stay the public entry points their callers use, and both
-/// delegate here.
+/// widening any library product's public surface.
 package enum SHA256 {
     /// Returns the 32-byte SHA-256 digest of `bytes`.
     package static func digest(_ bytes: [UInt8]) -> [UInt8] {

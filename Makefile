@@ -33,10 +33,10 @@ DEV_BROKER_PORT ?= 1884
 DEV_STACK_ENV = CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" GNOSTIC_IMAGE="$(IMAGE)" GNOSTIC_BUILD_ROOT="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" DEV_BROKER_PORT="$(DEV_BROKER_PORT)"
 CONTAINER_RUN_ENV = BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV)" IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)"
 
-.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke zenoh-smoke benchmark scenario-stage0 scenario-stage1 docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
+.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke zenoh-smoke docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
 
 help:
-	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke zenoh-smoke benchmark scenario-stage0 scenario-stage1 docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
+	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke zenoh-smoke docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
 
 image:
 	@CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" IMAGE="$(IMAGE)" ./.devcontainer/build-image.sh "$(CONTAINER_RUNTIME)" "$(IMAGE)" .
@@ -84,21 +84,8 @@ two-node-smoke: require-package require-build-configuration require-repeat-count
 zenoh-smoke: require-package require-build-configuration require-test-timeout image
 	@FILTER="$(FILTER)" N=1 TEST_TIMEOUT="$(TEST_TIMEOUT)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/run-zenoh-smoke.sh
 
-benchmark: require-package require-build-configuration image
-	@mkdir -p Documentation/Experiments
-	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'git config --global --add safe.directory /workspace; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-rlm-benchmark; bin=$$(swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-rlm-benchmark --show-bin-path)/gnostic-rlm-benchmark; test -x "$$bin" || { echo "Could not locate benchmark executable at $$bin" >&2; exit 1; }; GNOSTIC_BENCHMARK_COMMIT=$$(git rev-parse HEAD) "$$bin" | tee Documentation/Experiments/rlm-runtime-benchmark.json'
-
-scenario-stage0: build
-	@mkdir -p Documentation/Experiments
-	@commit="$$(git rev-parse HEAD)"; image_digest="$$($(CONTAINER_RUNTIME) image inspect "$(IMAGE)" --format '{{.Id}}')"; \
-		$(CONTAINER_RUN_ENV) \
-		./.devcontainer/run.sh bash -o pipefail -c "export GNOSTIC_SCENARIO_COMMIT='$$commit' GNOSTIC_SCENARIO_IMAGE_DIGEST='$$image_digest'; bash /workspace/Scripts/run-rlm-scenario-stage0.sh"
-
-scenario-stage1: require-package
-	@bash Scripts/run-rlm-scenario-stage1.sh
-
 docs-check: build
-	@$(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e GH_TOKEN -e GITHUB_TOKEN" ./.devcontainer/run.sh bash -o pipefail -c 'set -e; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-experiment; node /workspace/Scripts/check-documentation.mjs --self-test; bin=$$(cat .build/gnostic-bin-path); test -x "$$bin" || { echo "Could not locate built gnostic executable at $$bin" >&2; exit 1; }; node /workspace/Scripts/check-documentation.mjs --root /workspace --cli "$$bin"'
+	@$(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e GH_TOKEN -e GITHUB_TOKEN" ./.devcontainer/run.sh bash -o pipefail -c 'set -e; node /workspace/Scripts/check-documentation.mjs --self-test; bin=$$(cat .build/gnostic-bin-path); test -x "$$bin" || { echo "Could not locate built gnostic executable at $$bin" >&2; exit 1; }; node /workspace/Scripts/check-documentation.mjs --root /workspace --cli "$$bin"'
 
 lint: require-package
 	@./Scripts/check-unchecked-sendable.sh
@@ -147,9 +134,6 @@ container-smoke: image
 # is not part of verify; run it deliberately and read the summary.
 soak: require-package image
 	@GNOSTIC_BUILD_REVISION="$$(git rev-parse HEAD)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e SOAK_TRANSPORT -e SOAK_DURATION_SECONDS -e SOAK_TURNS -e SOAK_TURN_INTERVAL_MS -e SOAK_PROMPT_BYTES -e SOAK_SAMPLE_INTERVAL_SECONDS -e SOAK_MAX_RSS_KB -e SOAK_MAX_THREADS -e SOAK_TURN_TIMEOUT_SECONDS -e SOAK_BROKER_HOST -e SOAK_BROKER_PORT -e SOAK_NAMESPACE -e SOAK_ARTIFACT_ROOT" ./.devcontainer/run.sh /workspace/Scripts/soak.sh
-
-macos-rlm-smoke: require-package
-	@bash Scripts/macos-rlm-smoke.sh
 
 # Runs on macOS only (CI job `macos-product`): release build, full Swift test
 # suite against a local broker, and the filesystem Workspace release proof.

@@ -13,7 +13,6 @@ RUN apt-get update \
         mosquitto \
         mosquitto-clients \
         ca-certificates \
-        guile-3.0 \
         unzip \
     && rm -rf /var/lib/apt/lists/*
 
@@ -62,21 +61,5 @@ RUN printf '%s\n' \
     && mosquitto_passwd -b -c /etc/mosquitto/gnostic.passwd gnostic-test gnostic-secret \
     && chown mosquitto:mosquitto /etc/mosquitto/gnostic.passwd \
     && chmod 0644 /etc/mosquitto/gnostic.passwd
-
-ARG CHIBI_VERSION=0.12
-ARG CHIBI_SHA256=b70a1147bc70a0f90df3fb6081bc99808237fd17a9accf9ee7a2cc20d95a4df0
-COPY .devcontainer/patches/chibi-cell-timeout.patch /tmp/gnostic-chibi/.devcontainer/patches/chibi-cell-timeout.patch
-COPY Scripts/build-chibi-rlm.sh Scripts/gnostic-rlm-limit-exec.c /tmp/gnostic-chibi/Scripts/
-
-# Pin the patched Chibi build with the same script used for macOS validation.
-# The interpreter is outside SwiftPM's dependency and SBOM coverage.
-RUN CHIBI_VERSION="${CHIBI_VERSION}" CHIBI_SHA256="${CHIBI_SHA256}" \
-        PREFIX=/usr/local bash /tmp/gnostic-chibi/Scripts/build-chibi-rlm.sh \
-    && rm -rf /tmp/gnostic-chibi
-
-COPY Scripts/gnostic-rlm-limit-exec.c /tmp/gnostic-rlm-limit-exec.c
-COPY Scripts/install-rlm-limit-exec.sh /tmp/install-rlm-limit-exec.sh
-RUN bash /tmp/install-rlm-limit-exec.sh \
-    && rm /tmp/gnostic-rlm-limit-exec.c /tmp/install-rlm-limit-exec.sh
 
 WORKDIR /workspace

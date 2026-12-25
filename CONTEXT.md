@@ -314,7 +314,8 @@ extends a Regime. Every Module has an entry in the module registry with an
 owning issue and a lifecycle status (`incubating`, `gated`, `promoted`,
 `parked`, or `archived`). A Module may be an outer consumer or an inner
 Runtime experiment. No research Module is required to build or run the v0.5
-host (ADR 0021).
+host (ADR 0021). This repository holds no Module now: every entry in the
+registry is archived, and experiments live in their own projects (#795).
 
 ## Outer module
 

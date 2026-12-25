@@ -6,6 +6,14 @@
 
 **Amended by [ADR 0021](0021-gnostic-v0-5-architecture-reconciliation.md) (2026-10-20).** No research Module is required to build or run the v0.5 host. An outer experiment is a Gnostic consumer. An experiment that needs a model loop runs as an independent ACP Runtime process, not inside a shared host harness.
 
+**Amended by owner decision (2026-12-25, [#795](https://github.com/phynics/Gnostic/issues/795)).** This repository holds no
+experiments. The platform kit (`GnosticKit`), the RLM targets, and the
+`gnostic-experiment` executable are removed and move to a separate project. The
+tag [`experiments-final`](https://github.com/phynics/Gnostic/tree/experiments-final)
+marks the last commit that holds them. The module registry stays as the record
+of the archived Modules. An experiment is now a Gnostic consumer or an ACP
+Runtime in its own project, and the layering below is historical.
+
 Accepted and delivered. Owning issue:
 [GNO-PLAT-001 #440](https://github.com/phynics/Gnostic/issues/440). The
 umbrella [Epic #438](https://github.com/phynics/Gnostic/issues/438) and its

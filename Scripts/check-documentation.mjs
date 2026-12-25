@@ -6,9 +6,10 @@ import { mkdtempSync, chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, w
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 
-// The released package version. A release bumps this constant, the CLI
-// version string, and adds the matching compatibility declaration.
-const PACKAGE_VERSION = "0.5.0";
+// The version that `main` works towards. The first change after a release line
+// closes bumps this constant and the CLI version string, and adds the matching
+// compatibility declaration.
+const PACKAGE_VERSION = "0.6.0";
 const COMPATIBILITY_FILE = `Documentation/Compatibility/${PACKAGE_VERSION}.md`;
 
 const REQUIRED_FILES = [
@@ -157,7 +158,7 @@ function validateTerminology(root, failures) {
     // Decision records, migration references, and dated research evidence
     // need their original terms so readers can identify the old contracts.
     if (file.startsWith("Documentation/Architecture/ADRs/") || file.startsWith("Documentation/Compatibility/")) continue;
-    if (file === "Documentation/Architecture/ACP-SDK-Evaluation.md" || file === "Documentation/Experiments/rlm-scenario-questions.md") continue;
+    if (file === "Documentation/Architecture/ACP-SDK-Evaluation.md") continue;
 
     let inDeprecatedTerms = false;
     for (const [index, line] of readText(root, file).split("\n").entries()) {
@@ -241,16 +242,10 @@ function packageTargetNames(packageText) {
   return names;
 }
 
-// Non-test targets in Package.swift used for reverse module-registry checks.
-function nonTestPackageTargetNames(packageText) {
-  const names = new Set();
-  const pattern = /\.(?:target|executableTarget)\(\s*name:\s*"([^"]+)"/g;
-  for (const match of packageText.matchAll(pattern)) names.add(match[1]);
-  return names;
-}
-
-const EXPERIMENT_TARGET_PATTERN = /^Gnostic(?:RLM|Atlas|Ouroboros|Akasha|Context|Letta)/;
-const PLATFORM_INFRASTRUCTURE_TARGETS = new Set(["GnosticKit", "GnosticExperimentCLI"]);
+// Code that left this repository. Its `experiments.json` entry or its ADR names
+// the last commit that holds it. A target with one of these names must not come
+// back: experiments are Gnostic consumers in their own projects (#795).
+const RETIRED_TARGET_PATTERN = /^Gnostic(?:Kit(?:Tests)?$|Experiment|RLM|Atlas|Ouroboros|Akasha|Context|Letta|Positronic|Legacy)/;
 
 // `reviewBy` is a UTC calendar date. Reject anything Date cannot parse as an
 // exact ISO day so a typo cannot silently defer a review forever.
@@ -279,7 +274,6 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
   }
   const packageText = readText(root, "Package.swift");
   const targets = packageTargetNames(packageText);
-  const declaredTargets = new Set();
   const ids = new Set();
   const stateByUrl = new Map();
   for (const [index, entry] of document.modules.entries()) {
@@ -313,7 +307,6 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
       for (const target of entry.targets) {
         if (typeof target !== "string" || target.trim() === "") failures.push(`${prefix}.targets entries must be non-empty strings`);
         else if (!targets.has(target)) failures.push(`${prefix}.targets names unknown Package.swift target '${target}'`);
-        else declaredTargets.add(target);
       }
     }
     if (entry.owningIssue && typeof entry.owningIssue === "string" && !ISSUE_URL_PATTERN.test(entry.owningIssue)) {
@@ -353,18 +346,6 @@ async function validateExperiments(root, failures, { issueState = null } = {}) {
       failures.push(`${MODULE_FILE}: runnable entry '${entry.id}' must name at least one isolated package target`);
     }
   }
-
-  // Reverse check: every experiment module target in Package.swift must be
-  // declared by an entry in experiments.json so new RLM/experiment targets
-  // cannot bypass registry tracking.
-  for (const target of nonTestPackageTargetNames(packageText)) {
-    if (declaredTargets.has(target) || PLATFORM_INFRASTRUCTURE_TARGETS.has(target)) continue;
-    const block = swiftTargetBlock(packageText, target);
-    const dependsOnKit = block !== null && /"GnosticKit"/.test(block);
-    if (EXPERIMENT_TARGET_PATTERN.test(target) || dependsOnKit) {
-      failures.push(`${MODULE_FILE}: Package.swift target '${target}' is not declared by any module entry`);
-    }
-  }
 }
 
 function swiftTargetBlock(packageText, name) {
@@ -383,8 +364,8 @@ function validateResetBaseline(root, failures) {
   } else if (coreTarget.includes("GnosticPositronicAtlas")) {
     failures.push("Package.swift: GnosticCore must not depend on GnosticPositronicAtlas");
   }
-  for (const target of ["GnosticPositronicBackend", "GnosticPositronicAtlas", "GnosticPositronicContext", "GnosticLettaBackend", "GnosticLegacyPositronicHost", "GnosticLegacyCLI"]) {
-    if (swiftTargetBlock(packageText, target)) failures.push(`Package.swift: retired target ${target} must not remain`);
+  for (const target of packageTargetNames(packageText)) {
+    if (RETIRED_TARGET_PATTERN.test(target)) failures.push(`Package.swift: retired target ${target} must not remain`);
   }
 
   for (const { path, text } of sourceFiles(root, "Sources/GnosticCore")) {
@@ -393,88 +374,8 @@ function validateResetBaseline(root, failures) {
   }
 
   const compatibility = readText(root, COMPATIBILITY_FILE).toLowerCase();
-  for (const phrase of [PACKAGE_VERSION, "protocol major", "manifest v2", "v1", "migration", "bundled", "atlas", "narrative", "0.2"]) {
+  for (const phrase of [PACKAGE_VERSION, "protocol major"]) {
     if (!compatibility.includes(phrase)) failures.push(`${COMPATIBILITY_FILE}: compatibility declaration must mention '${phrase}'`);
-  }
-}
-
-// ADR 0013/0021: experiment libraries remain optional consumers. No stable
-// host executable may reach them through a direct or transitive target edge.
-function validatePlatformKit(root, failures) {
-  const packageText = readText(root, "Package.swift");
-  const coreTarget = swiftTargetBlock(packageText, "GnosticCore");
-  if (!coreTarget) {
-    failures.push("Package.swift: GnosticCore target is missing");
-  } else if (coreTarget.includes("GnosticKit")) {
-    failures.push("Package.swift: GnosticCore must not depend on GnosticKit");
-  }
-  const kitTarget = swiftTargetBlock(packageText, "GnosticKit");
-  if (!kitTarget) {
-    failures.push("Package.swift: GnosticKit target is missing");
-  } else {
-    if (!kitTarget.includes('"GnosticCore"')) failures.push("Package.swift: GnosticKit target must depend on GnosticCore");
-    if (kitTarget.includes("PositronicKit")) failures.push("Package.swift: GnosticKit must not depend on PositronicKit");
-    for (const target of ["GnosticCLI", "GnosticHost", "GnosticACPRuntime", "GnosticRLM", "GnosticRLMGuile", "GnosticRLMChibi", "GnosticRLMProcessWorker"]) {
-      if (kitTarget.includes(`"${target}"`)) failures.push(`Package.swift: GnosticKit must not depend on ${target}`);
-    }
-  }
-  const internalTargets = new Set(
-    [...packageText.matchAll(/\.(?:target|executableTarget|testTarget)\(\s*name:\s*"([^"]+)"/g)].map((match) => match[1])
-  );
-  const dependenciesFor = (target) => {
-    const block = swiftTargetBlock(packageText, target);
-    if (!block) {
-      failures.push(`Package.swift: ${target} target is missing`);
-      return [];
-    }
-    return [...block.matchAll(/^\s*"([^"]+)"\s*,?\s*$/gm)]
-      .map((match) => match[1])
-      .filter((name) => internalTargets.has(name));
-  };
-  const forbidden = new Set([
-    "GnosticKit",
-    "GnosticExperimentCLI",
-    "GnosticRLM",
-    "GnosticRLMScenario",
-    "GnosticRLMBenchmark",
-    "GnosticRLMGuile",
-    "GnosticRLMChibi",
-    "GnosticRLMProcessWorker",
-    "GnosticRLMWorkerSupport",
-  ]);
-  for (const rootTarget of ["GnosticCore", "GnosticHost", "GnosticCLI"]) {
-    const visited = new Set();
-    const pending = [rootTarget];
-    while (pending.length > 0) {
-      const current = pending.pop();
-      if (visited.has(current)) continue;
-      visited.add(current);
-      if (current !== rootTarget && forbidden.has(current)) {
-        failures.push(`Package.swift: ${rootTarget} dependency closure must not include experimental target ${current}`);
-      }
-      pending.push(...dependenciesFor(current));
-    }
-  }
-  const experimentTarget = swiftTargetBlock(packageText, "GnosticExperimentCLI");
-  if (!experimentTarget) {
-    failures.push("Package.swift: GnosticExperimentCLI target is missing");
-  } else if (!experimentTarget.includes('"GnosticKit"') || !experimentTarget.includes('"GnosticRLM"')) {
-    failures.push("Package.swift: GnosticExperimentCLI must own the GnosticKit and GnosticRLM dependencies");
-  }
-  for (const { path, text } of sourceFiles(root, "Sources/GnosticCore")) {
-    if (/import\s+GnosticKit\b/.test(text)) failures.push(`${relative(root, path)}: GnosticCore must not import GnosticKit`);
-  }
-  for (const directory of ["Sources/GnosticHost", "Sources/GnosticCLI"]) {
-    for (const { path, text } of sourceFiles(root, directory)) {
-      if (/import\s+(?:GnosticKit|GnosticExperimentCLI|GnosticRLM[A-Za-z]*)\b/.test(text)) {
-        failures.push(`${relative(root, path)}: stable host sources must not import experiment targets`);
-      }
-    }
-  }
-  for (const { path, text } of sourceFiles(root, "Sources/GnosticKit")) {
-    if (/import\s+(?:PositronicKit|PKContracts|PK[A-Za-z]+Provider)\b/.test(text)) {
-      failures.push(`${relative(root, path)}: GnosticKit must not import a backend`);
-    }
   }
 }
 
@@ -597,11 +498,6 @@ export async function checkRepository({ root = process.cwd(), cliPath = null, cl
     failures.push(`RESET-006 baseline: ${error.message}`);
   }
   try {
-    validatePlatformKit(root, failures);
-  } catch (error) {
-    failures.push(`ADR 0013 platform kit: ${error.message}`);
-  }
-  try {
     validateADRs(root, failures);
   } catch (error) {
     failures.push(`Documentation/Architecture/ADRs: ${error.message}`);
@@ -644,28 +540,12 @@ function writeFixture(root) {
     "CONTEXT.md": "# Context\n\n## Deprecated terms\n\n| Deprecated term | Use instead | Why (decision) |\n| --- | --- | --- |\n| Ascendant | Timeline and Runtime instance | ADR 0021 |\n",
     "Makefile": "docs-check:\nverify:\n",
     "Package.swift": `let package = Package(
-    products: [
-        .library(name: "GnosticKit", targets: ["GnosticKit"]),
-    ],
     targets: [
         .target(
             name: "GnosticCore"
         ),
         .target(
-            name: "GnosticKit",
-            dependencies: [
-                "GnosticCore",
-            ]
-        ),
-        .target(
-            name: "GnosticRLM"
-        ),
-        .executableTarget(
-            name: "GnosticExperimentCLI",
-            dependencies: [
-                "GnosticKit",
-                "GnosticRLM",
-            ]
+            name: "FixtureModule"
         ),
         .target(
             name: "GnosticHost",
@@ -682,12 +562,10 @@ function writeFixture(root) {
     ]
 )
 `,
-    [COMPATIBILITY_FILE]: `# Compatibility\n\n- Package version: \`${PACKAGE_VERSION}\`.\n\nPackage ${PACKAGE_VERSION} uses protocol major 2 and manifest v2; v1 migration is supported. Bundled Atlas status is scaffold-only, and Narrative is superseded after the intentional 0.2 break.\n`,
+    [COMPATIBILITY_FILE]: `# Compatibility\n\n- Package version: \`${PACKAGE_VERSION}\`.\n- Protocol major: \`3\`.\n`,
     "Sources/GnosticCore/Core.swift": "let core = true\n",
-    "Sources/GnosticKit/Kit.swift": "let kit = true\n",
     "Sources/GnosticHost/Host.swift": "let host = true\n",
     "Sources/GnosticCLI/CLI.swift": "let cli = true\n",
-    "Sources/GnosticExperimentCLI/Experiment.swift": "let experiment = true\n",
     "Sources/Protocol.swift": "let route = \"me.atkn.gnostic.workspace.invoke\"\n",
     "Documentation/Architecture/README.md": "# Architecture\n\n[ADR 0001 — Ascendant history](ADRs/0001-axoloty-native-multi-backend-host.md) [ADR 0002](ADRs/0002-gnostic-identity-vs-backend-state.md) [ADR 0003](ADRs/0003-pre-1-0-manifest-and-protocol-reset.md) [ADR 0004](ADRs/0004-atlas-supersedes-narrative.md) [ADR 0021](ADRs/0021-gnostic-v0-5-architecture-reconciliation.md)\n",
     "Documentation/Compatibility/Configuration-Migration.md": "# Migration\n\nConvert `ascendants` to `runtimeInstances`.\n",
@@ -698,7 +576,7 @@ function writeFixture(root) {
       modules: [{
         id: "GNO-MOD-TEST",
         name: "Fixture module",
-        targets: ["GnosticKit", "GnosticRLM"],
+        targets: ["FixtureModule"],
         status: "incubating",
         owningIssue: "https://github.com/phynics/Gnostic/issues/449",
         gateIssues: ["https://github.com/phynics/Gnostic/issues/382"],
@@ -789,8 +667,6 @@ async function selfTest() {
     );
     await expectFailure(root, options, () => writeFileSync(join(root, COMPATIBILITY_FILE), "# Compatibility\n"), `must mention '${PACKAGE_VERSION}'`);
     writeFixture(root);
-    await expectFailure(root, options, () => writeFileSync(join(root, "Package.swift"), readText(root, "Package.swift").replace('                "GnosticCore",\n            ]', '            ]')), "GnosticKit target must depend on GnosticCore");
-    writeFixture(root);
     await expectFailure(root, options, () => writeFileSync(join(root, "Documentation/Architecture/README.md"), "[broken](missing.md)"), "broken local Markdown link");
     writeFixture(root);
     const unindexedADR = "Documentation/Architecture/ADRs/0023-unindexed.md";
@@ -877,78 +753,25 @@ async function selfTest() {
       writeFileSync(registryFile, JSON.stringify(document));
     }, "must name at least one isolated package target");
     writeFixture(root);
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        '.target(\n            name: "GnosticRLM"\n        ),',
-        '.target(\n            name: "GnosticRLM"\n        ),\n        .target(\n            name: "GnosticRLMExtra"\n        ),'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "Package.swift target 'GnosticRLMExtra' is not declared by any module entry");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        '.target(\n            name: "GnosticRLM"\n        ),',
-        '.target(\n            name: "GnosticRLM"\n        ),\n        .target(\n            name: "GnosticNewExperiment",\n            dependencies: [\n                "GnosticKit",\n            ]\n        ),'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "Package.swift target 'GnosticNewExperiment' is not declared by any module entry");
+    // Retired code must not return under any of its names, as a library, an
+    // executable, or a test target.
+    for (const [kind, name] of [
+      ["target", "GnosticKit"],
+      ["testTarget", "GnosticKitTests"],
+      ["target", "GnosticRLMGuile"],
+      ["executableTarget", "GnosticExperimentCLI"],
+      ["target", "GnosticPositronicAtlas"],
+    ]) {
+      await expectFailure(root, options, () => {
+        const packageText = readText(root, "Package.swift").replace(
+          "    targets: [\n",
+          `    targets: [\n        .${kind}(\n            name: "${name}"\n        ),\n`
+        );
+        writeFileSync(join(root, "Package.swift"), packageText);
+      }, `Package.swift: retired target ${name} must not remain`);
+      writeFixture(root);
+    }
 
-    writeFixture(root);
-    // ADR 0013: the kernel stays below the platform kit.
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        '.target(\n            name: "GnosticCore"\n        ),',
-        '.target(\n            name: "GnosticCore",\n            dependencies: [\n                "GnosticKit",\n            ]\n        ),'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "GnosticCore must not depend on GnosticKit");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      writeFileSync(join(root, "Sources/GnosticCore/KitImport.swift"), "import GnosticKit\n");
-    }, "GnosticCore must not import GnosticKit");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        'name: "GnosticHost",\n            dependencies: [\n                "GnosticCore",',
-        'name: "GnosticHost",\n            dependencies: [\n                "GnosticCore",\n                "GnosticKit",'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "GnosticHost dependency closure must not include experimental target GnosticKit");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        'name: "GnosticCLI",\n            dependencies: [\n                "GnosticHost",',
-        'name: "GnosticCLI",\n            dependencies: [\n                "GnosticHost",\n                "GnosticRLM",'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "GnosticCLI dependency closure must not include experimental target GnosticRLM");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      writeFileSync(join(root, "Sources/GnosticCLI/ExperimentImport.swift"), "import GnosticRLM\n");
-    }, "stable host sources must not import experiment targets");
-    writeFixture(root);
-    // The kit depends on the kernel only: no module or composition target.
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        '            dependencies: [\n                "GnosticCore",\n            ]',
-        '            dependencies: [\n                "GnosticCore",\n                "GnosticRLM",\n            ]'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "GnosticKit must not depend on GnosticRLM");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      const packageText = readText(root, "Package.swift").replace(
-        '.target(\n            name: "GnosticKit",\n            dependencies: [\n                "GnosticCore",\n            ]\n        ),',
-        '.target(\n            name: "GnosticKit"\n        ),'
-      );
-      writeFileSync(join(root, "Package.swift"), packageText);
-    }, "GnosticKit target must depend on GnosticCore");
-    writeFixture(root);
-    await expectFailure(root, options, () => {
-      writeFileSync(join(root, "Sources/GnosticKit/Backend.swift"), "import PositronicKit\n");
-    }, "GnosticKit must not import a backend");
-
-    writeFixture(root);
     // A resolver that cannot reach GitHub must not fail the check; only a
     // confirmed closed owner does.
     assert.deepEqual(await checkRepository({ root, ...options, issueState: async () => "unknown" }), { checked: REQUIRED_FILES.length, failures: [] });
@@ -987,7 +810,7 @@ async function selfTest() {
         name: "Archived module",
         status: "archived",
         runnable: false,
-        targets: ["GnosticRLM"],
+        targets: ["FixtureModule"],
         owningIssue: "https://github.com/phynics/Gnostic/issues/999",
       });
       writeFileSync(registryFile, JSON.stringify(document));
