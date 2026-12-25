@@ -23,7 +23,7 @@ whether its decision is delivered or remains a target.
 12. [ADR 0014 — Durable Turn event log](ADRs/0014-durable-turn-event-log.md)
 13. [ADR 0015 — File-backed Timeline runtime repository](ADRs/0015-file-backed-timeline-runtime-repository.md) — historical Positronic transcript store, superseded by the authoritative Timeline journal. ADR 0021 defines the v0.5 journal contract and does not migrate the old transcript files.
 14. [ADR 0013 — Gnostic as an experimentation platform](ADRs/0013-experimentation-platform.md) — layering, dependency rule, and Module lifecycle; delivered by [Epic #438](https://github.com/phynics/Gnostic/issues/438) (P0–P8). ADR 0021 makes clear that no research Module is required by the v0.5 host; model-loop experiments use independent ACP Runtimes.
-15. [ADR 0016 — Ouroboros and Akasha executor placement](ADRs/0016-ouroboros-akasha-executor-placement.md) — both experiments remain parked design references. ADR 0021 removes any v0.5 host-harness requirement and uses independent ACP Runtime processes for future experiments that need a model loop.
+15. [ADR 0016 — Ouroboros and Akasha executor placement](ADRs/0016-ouroboros-akasha-executor-placement.md) — both experiments are archived here ([#616](https://github.com/phynics/Gnostic/issues/616)) and move to a separate Runtime project. They never had code in this repository. ADR 0021 removes any v0.5 host-harness requirement and uses independent ACP Runtime processes for future experiments that need a model loop.
 16. [ADR 0017 — ACP-first host and PositronicKit firewall](ADRs/0017-acp-first-host-and-harness-agent.md) — historical decision for the ACP boundary, Timeline record, Workspace gateway, and PositronicKit firewall. ADR 0021 defines Gnostic identity in terms of Timelines and Runtime instances and supersedes mandatory subagent lineage, the single harness agent, and the broad harness-target exception. #883 removed PositronicKit completely.
 17. [ADR 0018 — Gnostic primitives after the ACP pivot](ADRs/0018-gnostic-primitives-after-the-acp-pivot.md) — historical direction for Agent identity, spans, ACP payloads, Axoloty routing, and Workspace roots. ADR 0020 removed the Agent primitive. ADR 0021 supersedes the remaining v0.5 contracts for Turn admission, Workspace placement, and Runtime boundaries.
 18. [ADR 0019 — ACP v2 as Gnostic's protocol baseline](ADRs/0019-acp-v2-protocol-baseline.md) — strict ACP v2 only, with no v1 path; the 0.5.0 ACP interface is an opt-in preview, and unanswered permissions receive the v2 `cancelled` outcome. ADR 0021 replaces its Runtime queue and quiet-period idle inference with busy rejection before insertion and durable Timeline journaling. Other retained protocol rules are identified in ADR 0021.
@@ -74,7 +74,8 @@ Every Module has an entry with a unique `id`, a `name`, the `targets` it adds
 to `Package.swift`, a lifecycle `status` (`incubating`, `gated`, `promoted`,
 `parked`, or `archived`), its `owningIssue` and one or more `gateIssues`,
 whether it is `runnable` from a manifest, and a `reviewBy` date. An archived
-entry also names the `lastCommit` on `main` that holds its code.
+entry also names the `lastCommit` on `main` that holds its code, unless the
+Module never had code.
 
 `make docs-check` validates the schema, rejects a closed owning issue on an
 active entry, and rejects a target that is not declared in `Package.swift`. The

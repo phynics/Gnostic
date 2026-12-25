@@ -25,7 +25,10 @@ later, it is a new decision.
 
 **Amended by owner decision (2026-12-24, [#908](https://github.com/phynics/Gnostic/issues/908)).** Atlas and the semantic context
 compiler are archived. Both were built on PositronicKit. Ouroboros and Akasha
-remain parked design references.
+remained parked design references until #616.
+
+**Amended by owner decision (2026-12-25, [#616](https://github.com/phynics/Gnostic/issues/616)).** Ouroboros and Akasha are
+archived too. They become part of a separate project, a custom agent Runtime.
 
 This decision changes no code, wire contract, manifest, or stored format by
 itself. Delivery is tracked by the #602 and #551 child issues named below.
@@ -167,7 +170,7 @@ fitness checks in this record govern v0.5.
   Timeline journal supersedes the Positronic transcript store. v0.5 does not
   migrate those historical files.
 - [ADR 0016](0016-ouroboros-akasha-executor-placement.md): Ouroboros and Akasha
-  remain parked design references. A future experiment that needs a model loop
+  are archived (#616). A future experiment that needs a model loop
   runs as an independent ACP Runtime process.
 
 ## Decision
@@ -410,8 +413,8 @@ uses the same ACP v2 stdio boundary, regardless of its language or model loop.
 Experiments that need a model loop run as independent Runtime processes.
 Research consumers that need only Timeline data use the stable Gnostic
 consumer products. No experiment, benchmark, or research package is required
-to build or run the Gnostic host for v0.5. Ouroboros and Akasha remain parked
-until a separate issue defines their need and owner.
+to build or run the Gnostic host for v0.5. Ouroboros and Akasha are archived
+(#616) and belong to a separate Runtime project.
 
 ### v0.5 release contract
 
