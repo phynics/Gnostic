@@ -1306,25 +1306,32 @@ struct ACPAscendantBackendTests {
         await instance.shutdown()
     }
 
-    @Test("a new Session that lost one of its own updates to a full queue is not used")
+    /// The first new Session sends more updates than Gnostic keeps, and one more while Gnostic closes it.
+    @Test("a new Session that lost one of its own updates fails alone, and the connection stays")
     @MainActor
-    func newSessionThatLostAnUpdateFails() async throws {
+    func newSessionThatLostAnUpdateFailsAlone() async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
         let runtimeID = UUID()
         let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
         try await store.ensureTimelineCreated(timelineID: timelineID, title: "Lost", runtimeInstanceID: runtimeID, attachments: [])
-        var settings = try fixtureSettings(
-            stateHome: stateHome.url, adjacentRawFrame: Self.framesForUnknownSession[2], adjacentRawFrameCount: 1_100
-        )
-        settings["env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE"] = .string("before")
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_FLOOD_FIRST_SESSION"] = .string("1100")
         let instance = try backend(
             settings: settings, timelines: [.init(id: timelineID, title: "Lost")], ascendantID: runtimeID,
             optionalCapabilities: [TimelineJournalRecorder(journals: store)]
         )
-        await #expect(throws: (any Error).self) { try await instance.operatedTimelines() }
+        do {
+            _ = try await instance.operatedTimelines()
+            Issue.record("a Session that lost an update was used")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.message.contains("Too many ACP updates arrived before a Session binding"))
+        }
         #expect(try await store.timelineProjection(for: timelineID)?.latestSession == nil)
+        // A second Session on the same connection works.
+        _ = try await instance.runTurn(.init(timelineID: timelineID, message: "again", clientTurnID: "again"), updates: RecordingUpdateSink())
+        #expect(try await store.timelineProjection(for: timelineID)?.latestSession != nil)
         await instance.shutdown()
     }
 

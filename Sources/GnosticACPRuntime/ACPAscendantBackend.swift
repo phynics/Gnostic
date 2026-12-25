@@ -77,6 +77,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var pendingSessionUpdates: [String: [ReceivedACPUpdate]] = [:]
     /// Sessions that lost an update because the queue was full while a Session was created.
     private var sessionIDsWithLostUpdates: Set<String> = []
+    /// Whether more Sessions lost an update than ``sessionIDsWithLostUpdates`` holds.
+    private var hasUnnamedLostUpdates = false
     /// Sessions that this backend does not know and has already warned about.
     private var reportedUnknownSessionIDs: Set<String> = []
     private static let maximumPendingSessionUpdates = 1_024
@@ -1427,11 +1429,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 ? pendingSessionUpdates[sessionID, default: []].count
                 : pendingSessionUpdates.values.reduce(0) { $0 + $1.count }
             guard queuedCount < Self.maximumPendingSessionUpdates else {
-                // The updates can belong to a subagent. Only a new Session that lost one must fail.
-                guard !isBound, sessionIDsWithLostUpdates.count < Self.maximumPendingSessionUpdates else {
-                    throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
+                guard !isBound else {
+                    throw TimelineJournalError.invalidPayload("Too many ACP updates arrived while a Session was being recorded")
                 }
-                sessionIDsWithLostUpdates.insert(sessionID)
+                // The updates can belong to a subagent. Only a new Session that lost one must fail.
+                if sessionIDsWithLostUpdates.count < Self.maximumPendingSessionUpdates {
+                    sessionIDsWithLostUpdates.insert(sessionID)
+                } else if !sessionIDsWithLostUpdates.contains(sessionID) {
+                    hasUnnamedLostUpdates = true
+                }
                 return false
             }
             pendingSessionUpdates[sessionID, default: []].append(update)
@@ -1445,6 +1451,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         for sessionID in Set(pendingSessionUpdates.keys).union(sessionIDsWithLostUpdates) { warnUnknownSession(sessionID) }
         pendingSessionUpdates.removeAll()
         sessionIDsWithLostUpdates.removeAll()
+        hasUnnamedLostUpdates = false
     }
 
     /// - Returns: `false` when the backend does not know the Session.
@@ -1541,7 +1548,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             pendingSessionUpdates.removeValue(forKey: response.sessionId)
         }
         do {
-            guard !sessionIDsWithLostUpdates.contains(response.sessionId) else {
+            guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
                 throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
             }
             try await timelineJournalRecorder?.appendSessionTransition(
@@ -1554,6 +1561,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 unused: true
             )
         } catch {
+            // The Session is not used. What it still sends while it is closed must not end the connection.
+            bindingTimelineIDsBySessionID.removeValue(forKey: response.sessionId)
+            pendingSessionUpdates.removeValue(forKey: response.sessionId)
             if sessionCapabilities?.supportsClose == true {
                 _ = try? await connection.closeSession(request: ACPCloseSessionRequest(sessionId: response.sessionId))
             }

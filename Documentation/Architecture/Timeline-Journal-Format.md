@@ -110,9 +110,13 @@ Turn as `insertionUnknown` when its timeout expires, and a skipped idle
   know, for example the Session of a subagent. This includes one that arrives
   while a Session is being created for another Timeline. The backend logs one
   warning for each of the first 64 such Sessions, which names no Runtime content,
-  and the connection stays. While a Session is being created, the backend holds
-  up to 1,024 updates. If the new Session itself loses an update to that limit,
-  its creation fails.
+  and the connection stays.
+- An update above the limit for a Session creation. The backend holds up to 1,024
+  updates until the answer to `session/new` names the new Session, and drops the
+  rest. If the new Session itself lost one, its creation fails and the connection
+  stays. After the answer, the new Session has a limit of 1,024 updates of its
+  own, until the journal has recorded them. More than that is an error that ends
+  the connection, because the journal would miss an update.
 - A line that is not valid JSON-RPC is not a message. The transport drops it
   without a log entry, as it always has. That includes a frame too malformed to
   decode.
