@@ -117,6 +117,41 @@ An archived entry keeps an empty `targets` array and retains its historical
 `reviewBy` date; `make docs-check` validates that `reviewBy` is a valid ISO
 date without treating it as an active review deadline.
 
+## Design review criteria
+
+Apply these criteria to every new or changed capability. A proposal states the
+answers in its owning issue, and a reviewer checks them. A finding names its
+severity, its failure scenario, and whether it is reproduced or only suspected.
+
+- **Authority:** each durable fact has one owner. A cache, a projection, or a
+  Runtime observation never becomes a second authority. The design names who may
+  cause a side effect and where that is checked.
+- **Lifecycle:** admission, time limits, resource limits, and cancellation are
+  explicit. An unknown outcome is reported as unknown. "Cancellation requested"
+  and "execution stopped" are different states.
+- **Observability:** live clients, remote subscribers, diagnostics, and replay
+  agree on durable outcomes. Lost or cut information is marked.
+- **Contract:** protocols, capabilities, tool schemas, and compatibility claims
+  have a version and a test. A change names the release that carries it and the
+  counterpart that it depends on.
+- **Protocol fidelity:** a payload that crosses Gnostic keeps its content, its
+  unknown fields, and its IDs, or the design says what is lost. Tests use a
+  pinned peer.
+- **Application fitness:** the public interface works in a real client. Look for
+  duplicate identities, and for tasks, correlation, or cleanup that each caller
+  must write again.
+
+Each kind of state has one owner (ADR 0021):
+
+| State | Owner |
+| --- | --- |
+| Timeline, Turn, and orchestration events | The Timeline's owning Node, in its journal |
+| Workspace attachment intent | The Timeline's owning Node, in its journal |
+| Workspace availability, tools, and the final authorization of a call | The Node that owns the Workspace |
+| Model conversation, inference, and context | The ACP Runtime |
+| Discovery, liveness, and routing between Nodes | Axoloty |
+| Interfaces and monitoring | None. They are read-only projections |
+
 ## Architecture exceptions
 
 [`exceptions.json`](exceptions.json) is the versioned machine-readable

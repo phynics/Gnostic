@@ -161,7 +161,8 @@ Before a review-required pull request merges:
 1. An independent reviewer with fresh context, such as a separate agent run,
    reviews the issue, constitutional documents, exception policy, production
    diff, tests, and evidence. It reports each finding as Critical, Important,
-   or Minor, with a failure scenario.
+   or Minor, with a failure scenario. It applies the
+   [design review criteria](Documentation/Architecture/README.md#design-review-criteria).
 2. Fix every verified Critical or Important finding, or record an explicit
    acceptance rationale.
 3. Record the findings and dispositions in the owning issue.
