@@ -20,7 +20,7 @@ public enum GnosticTimelineClientError: Error, Sendable, Equatable, LocalizedErr
     /// More than one provider advertised the addressed Timeline.
     case timelineAmbiguous(UUID)
 
-    /// The response came from a different provider than the addressed one.
+    /// The addressed provider does not own the target.
     case providerMismatch
 
     /// The serve rejected the operation with a structured protocol failure.
@@ -54,7 +54,7 @@ public enum GnosticTimelineClientError: Error, Sendable, Equatable, LocalizedErr
         case let .timelineAmbiguous(id):
             "Timeline \(id.uuidString.lowercased()) is advertised by more than one provider."
         case .providerMismatch:
-            "The response came from a provider other than the one selected from the catalog."
+            "The provider does not own the requested target."
         case let .callFailed(reasonCode, statusCode, _, message):
             "The serve rejected the operation: \(message.map { "\($0) (\(reasonCode), status \(statusCode))" } ?? "\(reasonCode) (status \(statusCode))")."
         }

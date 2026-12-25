@@ -48,7 +48,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case let .nodeUnavailable(id): "Node \(id.uuidString.lowercased()) was not discovered."
         case let .timelineUnavailable(id): "Timeline \(id.uuidString.lowercased()) was not discovered."
         case let .timelineAmbiguous(id): "Timeline \(id.uuidString.lowercased()) is advertised by more than one Node."
-        case .providerMismatch: "The response came from a different provider than the addressed Node."
+        case .providerMismatch: "The addressed provider does not own the requested target."
         case .promptTooLarge:
             "The prompt exceeds the maximum size the Turn wire accepts. Shorten it and retry."
         case .timelineBusy: "Timeline is busy"

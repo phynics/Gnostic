@@ -25,7 +25,7 @@ extension GnosticDiagnosticsClientError: GnosticClientCallFailure {}
 /// clients.
 ///
 /// The channel encodes the request within the wire payload budget, filters the
-/// call to the addressed provider, rejects a response from any other provider,
+/// call to the addressed provider, ignores a response from any other provider,
 /// and decodes the result. Failures are normalized into `Failure`:
 ///
 /// - a serve's ``GnosticProtocolFailure`` keeps its reason, status,

@@ -96,19 +96,24 @@ struct AscendantPermissionCoordinatorTests {
 
     @Test("a request outside an admitted Turn leaves no entry that stays active")
     func unadmittedTurnIsFinished() async throws {
-        let updates = AscendantTurnUpdateStore(maxEntries: 1)
+        let updates = AscendantTurnUpdateStore(maxEntries: 2)
         let coordinator = AscendantPermissionCoordinator(updates: updates)
         let request = BackendPermissionRequest(
             correlationID: "p1", timelineID: UUID(), clientTurnID: "unadmitted", toolCallID: "c1", title: "Write file"
         )
         async let decision = coordinator.requestApproval(for: request)
         while await coordinator.pendingCount == 0 { await Task.yield() }
+        // A second request with the same correlation ID is refused, and keeps no slot.
+        let duplicate = await coordinator.requestApproval(for: BackendPermissionRequest(
+            correlationID: "p1", timelineID: UUID(), clientTurnID: "other", toolCallID: "c1", title: "Write file"
+        ))
+        #expect(duplicate == .unavailable(reason: "duplicateCorrelationID"))
         #expect(await coordinator.respond(
             correlationID: "p1", timelineID: request.timelineID, clientTurnID: "unadmitted", approved: true
         ))
         #expect(await decision == .approved)
-        // The only slot is free again.
-        try await updates.start(timelineID: UUID(), clientTurnID: "next", message: "go")
+        // Both slots are free again.
+        for turn in ["next", "last"] { try await updates.start(timelineID: UUID(), clientTurnID: turn, message: "go") }
     }
 
     @Test("an answer inside the bound wins and the bound does not fire afterwards")

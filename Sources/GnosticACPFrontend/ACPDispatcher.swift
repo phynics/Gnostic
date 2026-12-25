@@ -175,11 +175,14 @@ final class ACPDispatcher: Sendable {
         let cwd = try input.cwd.map { try canonicalCWD($0) }
         var selected = try await currentRuntime()
         // A restarted Node has another provider. Without it, every session of the
-        // Node would stay out of the list.
-        if client.evictedProviderIDs.contains(selected.providerID.lowercased()),
-           let replacement = try? await resolveRuntime() {
-            runtime = replacement
-            selected = replacement
+        // Node would stay out of the list. Another Node never takes its place.
+        if requestedProviderID == nil, client.evictedProviderIDs.contains(selected.providerID.lowercased()),
+           let nodeID = selected.nodeID,
+           let current = try? await client.promptRuntime(id: selected.runtimeID, nodeID: nodeID) {
+            selected = RuntimeInstance(
+                runtimeID: current.runtimeID, name: current.name, providerID: current.providerID, nodeID: nodeID
+            )
+            runtime = selected
         }
         let records = await registry.list(cwd: cwd)
         var sessions: [GnosticJSONValue] = []
@@ -201,7 +204,7 @@ final class ACPDispatcher: Sendable {
             do {
                 status = try await client.timelineStatus(timelineID: record.timelineID, providerID: selected.providerID)
             } catch {
-                if RemoteTurnClient.isTimeout(error) { silentProviders.insert(selected.providerID) }
+                if RemoteTurnClient.gaveNoAnswer(error) { silentProviders.insert(selected.providerID) }
                 unresolved.append(record)
                 continue
             }
@@ -594,30 +597,37 @@ final class ACPDispatcher: Sendable {
             return !replayFailed
         }
 
+        func deliverLive(turnEnded: Bool) async throws {
+            for update in await inbox.drain(afterSequence: lastSequence) where update.sequence > lastSequence {
+                if update.sequence > lastSequence + 1, try await !catchUp(turnEnded: turnEnded) { return }
+                if update.sequence == lastSequence + 1 {
+                    let skipped = ACPReplayCatchUp.permissionsToSkip(in: [update], turnEnded: turnEnded)
+                    try await deliver(update, skippingPermissions: turnEnded ? skipped : [])
+                } else if update.sequence > lastSequence {
+                    // A bounded pass stopped short of this update. Replay still holds it.
+                    return
+                }
+            }
+        }
+
         while true {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(40))
-
-            drained: for update in await inbox.drain(afterSequence: lastSequence) where update.sequence > lastSequence {
-                if update.sequence > lastSequence + 1, try await !catchUp(turnEnded: false) { break drained }
-                if update.sequence == lastSequence + 1 {
-                    try await deliver(update)
-                } else if update.sequence > lastSequence {
-                    // A bounded pass stopped short of this update. Replay still holds it.
-                    break drained
-                }
-            }
+            try await deliverLive(turnEnded: false)
 
             switch await completion.value() {
             case .completed(let result):
                 // The owner may have stopped answering for only a moment, so a
                 // failure is retried before the client is told text may be missing.
+                // The last live updates can also still be in transit.
                 var replayed = try await catchUp(turnEnded: true)
                 for _ in 0..<2 where !replayed {
                     try await Task.sleep(for: .milliseconds(500))
+                    try await deliverLive(turnEnded: true)
                     replayed = try await catchUp(turnEnded: true)
                 }
-                if !replayed {
+                // A client that got no update receives the complete result text.
+                if !replayed, lastSequence > 0 {
                     try await deliver(TurnUpdate(
                         sequence: lastSequence,
                         kind: .assistantText,

@@ -164,7 +164,7 @@ metadata for a worktree, so run `git rev-parse HEAD` on the host.
    Expected output:
 
    ```text
-   0.5.0
+   0.5.0-rc.1
    ```
 
 3. Install the fixture dependencies. Both packages pin `@agentclientprotocol/sdk`

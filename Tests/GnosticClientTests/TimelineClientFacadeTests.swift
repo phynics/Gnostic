@@ -256,8 +256,8 @@ struct TimelineClientFacadeTests {
         }
     }
 
-    @Test("a response from a different provider is rejected")
-    func forgedResponseProviderIsRejected() async throws {
+    @Test("a response from a different provider is ignored")
+    func forgedResponseIsIgnored() async throws {
         let namespace = namespaced("forged-provider")
         let fixture = try await TimelineClientFacadeBridge.makeForgedResponseFixture(
             namespace: namespace,
@@ -268,9 +268,10 @@ struct TimelineClientFacadeTests {
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
-            let client = try session.timelineClient(timeout: .seconds(2))
+            let client = try session.timelineClient(timeout: .seconds(1), runtimeStartTimeout: .seconds(1))
 
-            await #expect(throws: GnosticTimelineClientError.providerMismatch) {
+            await #expect(throws: GnosticTimelineClientError
+                .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)) {
                 _ = try await client.create(title: "Forged", runtimeInstanceID: fixture.ascendantID)
             }
         }

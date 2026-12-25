@@ -469,7 +469,7 @@ public final class RemoteTurnClient: Sendable {
             } catch let GnosticTimelineClientError.callFailed(reasonCode, _, _, _) where reasonCode == "missingTimeline" {
                 missing += 1
             } catch {
-                if Self.isTimeout(error) { silentProviders.insert(providerID) }
+                if Self.gaveNoAnswer(error) { silentProviders.insert(providerID) }
             }
         }
         // A provider that did not answer earlier can be gone from the snapshot by
@@ -477,8 +477,10 @@ public final class RemoteTurnClient: Sendable {
         return silentProviders.isEmpty && missing > 0 && missing == providers.count ? .absent : .indeterminate
     }
 
-    /// Whether a Timeline call failed because its provider did not answer in time.
-    static func isTimeout(_ error: any Error) -> Bool {
+    /// Whether a Timeline call failed because its provider did not answer in time
+    /// or left before it answered.
+    static func gaveNoAnswer(_ error: any Error) -> Bool {
+        if case RemoteTurnClientError.providerOffline = error { return true }
         if case GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) = error { return true }
         return false
     }

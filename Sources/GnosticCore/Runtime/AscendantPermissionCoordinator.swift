@@ -76,6 +76,7 @@ public actor AscendantPermissionCoordinator {
             return .unavailable(reason: "retentionCapacityExceeded")
         }
         guard pending[request.correlationID] == nil else {
+            if ownsEntry { await updates.finish(timelineID: request.timelineID, clientTurnID: clientTurnID) }
             return .unavailable(reason: "duplicateCorrelationID")
         }
         let (decisions, continuation) = AsyncStream<AscendantPermissionDecision>.makeStream()
