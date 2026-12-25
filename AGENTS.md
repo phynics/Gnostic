@@ -17,7 +17,8 @@ Before material work:
    pull requests, and the Roadmap.
 2. Confirm that the work is not complete, superseded, or owned elsewhere.
 3. Record the plan, pre-change evidence, dependencies, and validation commands
-   in the owning issue.
+   in the owning issue. For a new or changed capability, also answer the
+   [design review criteria](Documentation/Architecture/README.md#design-review-criteria).
 4. Move the issue and its active epic to `In progress`.
 
 Material work includes behavior, contracts, schemas, dependencies,
@@ -161,7 +162,8 @@ Before a review-required pull request merges:
 1. An independent reviewer with fresh context, such as a separate agent run,
    reviews the issue, constitutional documents, exception policy, production
    diff, tests, and evidence. It reports each finding as Critical, Important,
-   or Minor, with a failure scenario.
+   or Minor, with a failure scenario. It applies the
+   [design review criteria](Documentation/Architecture/README.md#design-review-criteria).
 2. Fix every verified Critical or Important finding, or record an explicit
    acceptance rationale.
 3. Record the findings and dispositions in the owning issue.
