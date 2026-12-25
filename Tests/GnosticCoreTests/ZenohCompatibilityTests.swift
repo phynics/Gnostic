@@ -420,20 +420,23 @@ struct ZenohCompatibilityTests {
         let timelineID = UUID.makeVersion4()
         func request(_ index: Int) -> TurnRequest {
             let tag = String(10_000 + index)
+            // JSON spends 6 bytes on a control character, so a message takes 340 KB.
+            let filler = index % 3 == 2 ? String(repeating: "\u{1}", count: 54) : ""
             var text = ""
-            for position in 0..<[200, 4_000, 400_000][index % 3] / 10 {
-                text += tag
-                text += String(10_000 + position % 90_000)
+            for position in 0..<[20, 400, 1_000][index % 3] {
+                text += tag + String(10_000 + position) + filler
             }
             return TurnRequest(message: text, timelineID: timelineID, clientTurnID: "\(index)")
         }
         /// Whether the answer is right, or `nil` when none came: its message can be lost.
-        func turn(_ index: Int) async throws -> Bool? {
-            let request = request(index)
-            let parameters = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
-            guard let response = try? await client.call(operation: operation, parameters: parameters, timeout: .seconds(12)) else { return nil }
+        func turn(_ request: TurnRequest, parameters: String) async -> Bool? {
+            guard let response = try? await client.call(operation: operation, parameters: parameters, timeout: .seconds(16)) else { return nil }
             let result = try? JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8))
             return result?.text == request.message && result?.clientTurnID == request.clientTurnID
+        }
+        func turn(_ index: Int) async throws -> Bool? {
+            let request = request(index)
+            return await turn(request, parameters: String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
         }
         do {
             try await owner.startAndWaitUntilReady()
@@ -441,14 +444,21 @@ struct ZenohCompatibilityTests {
             #expect(try await turn(0) == true)
             var next = 1
             for _ in 0..<2 {
+                // The messages are ready before the stall, which must last longer than a send waits.
+                let messages = try (next..<next + 60).map { index in
+                    let request = request(index)
+                    return (request, String(decoding: try JSONEncoder().encode(request), as: UTF8.self))
+                }
+                next += messages.count
                 #expect(kill(router.processIdentifier, SIGSTOP) == 0)
-                let running = (next..<next + 48).map { index in Task { @MainActor in (index, try await turn(index)) } }
-                next += running.count
-                try await Task.sleep(for: .seconds(8))
+                let running = messages.map { request, parameters in
+                    Task { @MainActor in (request.clientTurnID, await turn(request, parameters: parameters)) }
+                }
+                try await Task.sleep(for: .seconds(10))
                 #expect(kill(router.processIdentifier, SIGCONT) == 0)
                 for task in running {
-                    let (index, isRight) = try await task.value
-                    #expect(isRight != false, "Turn \(index) got a changed answer")
+                    let (id, isRight) = await task.value
+                    #expect(isRight != false, "Turn \(id ?? "") got a changed answer")
                 }
                 // Both participants recover by themselves.
                 let deadline = ContinuousClock.now + .seconds(25)
