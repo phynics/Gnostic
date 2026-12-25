@@ -3,7 +3,6 @@
 set -euo pipefail
 
 cd /workspace
-source Scripts/swift-test-partition.sh
 read -r -a swift_flags <<< "${SWIFT_FLAGS:?pass the repository Swift flags}"
 mkdir -p .testing
 
@@ -18,15 +17,10 @@ fi
 export GNOSTIC_ACP_AGENT_FIXTURE=/workspace/Tests/Fixtures/ACPAgent/agent.mjs
 export GNOSTIC_SERVE_BINARY="$bin" GNOSTIC_CLI_BINARY="$bin" GNOSTIC_ACP_BINARY="$bin"
 
-run_lane() {
-    local log=$1
-    shift
-    swift test "${swift_flags[@]}" "$@" | tee "$log"
-    if ! grep -Eq 'Test run with [1-9][0-9]* tests?' "$log"; then
-        echo "No tests executed; see $log" >&2
-        return 1
-    fi
-}
-
-run_lane .testing/swift-test-parallel.log --parallel --filter "$parallel_test_filter"
-run_lane .testing/swift-test.log --skip-build --no-parallel --skip "$parallel_test_filter"
+# Broker and Runtime fixtures are shared, so the tests run one after another.
+log=.testing/swift-test.log
+swift test "${swift_flags[@]}" --no-parallel | tee "$log"
+if ! grep -Eq 'Test run with [1-9][0-9]* tests?' "$log"; then
+    echo "No tests executed; see $log" >&2
+    exit 1
+fi

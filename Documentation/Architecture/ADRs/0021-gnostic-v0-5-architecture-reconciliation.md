@@ -30,6 +30,16 @@ remained parked design references until #616.
 **Amended by owner decision (2026-12-25, [#616](https://github.com/phynics/Gnostic/issues/616)).** Ouroboros and Akasha are
 archived too. They become part of a separate project, a custom agent Runtime.
 
+**Amended by owner decision (2026-12-25, [#795](https://github.com/phynics/Gnostic/issues/795)).** The last research
+code, `GnosticKit` and the RLM targets, is removed and moves to a separate
+project. The experiment rules below do not change: an experiment is a consumer
+of the stable products or an independent ACP Runtime process.
+
+**Amended by owner decision D70 on #551 (2026-12-25).** The 0.5.0 line stops at
+`0.5.0-rc.1`. This record stays the architecture contract for 0.6.0
+([#930](https://github.com/phynics/Gnostic/issues/930)). Its rules for v0.5
+also apply to 0.6.0 until a later decision changes them.
+
 This decision changes no code, wire contract, manifest, or stored format by
 itself. Delivery is tracked by the #602 and #551 child issues named below.
 

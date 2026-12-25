@@ -11,10 +11,6 @@ test "$(id -u)" = "${GNOSTIC_HOST_UID:-$(id -u)}"
 test "$(id -g)" = "${GNOSTIC_HOST_GID:-$(id -g)}"
 test -w /workspace
 test -w /workspace/.build
-guile --version | grep -F "GNU Guile) 3.0."
-chibi-scheme -V | grep -F "chibi-scheme 0.12"
-test "$(chibi-scheme -p '(+ 2 3)')" = "5"
-bash /workspace/Scripts/test-rlm-limit-exec.sh /usr/local/bin/gnostic-rlm-limit-exec
 test -w /workspace/.swiftpm-cache
 smoke_dir=$(mktemp -d)
 smoke_output="$smoke_dir/output"

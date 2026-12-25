@@ -29,13 +29,10 @@ let package = Package(
         .library(name: "GnosticACPWire", targets: ["GnosticACPWire"]),
         .library(name: "GnosticProtocol", targets: ["GnosticProtocol"]),
         .library(name: "GnosticClient", targets: ["GnosticClient"]),
-        .executable(name: "gnostic-rlm-benchmark", targets: ["GnosticRLMBenchmark"]),
-        .executable(name: "gnostic-rlm-scenario", targets: ["GnosticRLMScenario"]),
         .executable(name: "gnostic-acp-live-smoke", targets: ["GnosticACPLiveSmoke"]),
         .executable(name: "gnostic-soak-driver", targets: ["GnosticSoakDriver"]),
         .executable(name: "gnostic-workspace-attach", targets: ["GnosticWorkspaceAttach"]),
         .executable(name: "gnostic", targets: ["GnosticCLI"]),
-        .executable(name: "gnostic-experiment", targets: ["GnosticExperimentCLI"]),
     ],
     traits: [
         .default(enabledTraits: defaultTraits),
@@ -90,15 +87,6 @@ let package = Package(
             ]
         ),
         .target(
-            name: "GnosticKit",
-            dependencies: [
-                "GnosticCore",
-            ]
-        ),
-        .target(
-            name: "GnosticRLM"
-        ),
-        .target(
             name: "GnosticACPFrontend",
             dependencies: [
                 "GnosticACPWire",
@@ -138,76 +126,6 @@ let package = Package(
             ],
             path: "Tests/Support/GnosticWorkspaceTestSupport"
         ),
-        .target(
-            name: "GnosticRLMProcessWorker",
-            dependencies: [
-                "GnosticRLM",
-            ]
-        ),
-        .target(
-            name: "GnosticRLMGuile",
-            dependencies: [
-                "GnosticRLM",
-                "GnosticRLMProcessWorker",
-            ],
-            resources: [.copy("Resources/worker.scm")]
-        ),
-        .target(
-            name: "GnosticRLMChibi",
-            dependencies: [
-                "GnosticRLM",
-                "GnosticRLMProcessWorker",
-            ],
-            resources: [.copy("Resources/worker.scm")]
-        ),
-        .target(
-            name: "GnosticRLMWorkerSupport",
-            dependencies: [
-                "GnosticRLM",
-                "GnosticRLMGuile",
-                "GnosticRLMChibi",
-                "GnosticRLMProcessWorker",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRLMWorkerSupportTests",
-            dependencies: [
-                "GnosticRLM",
-                "GnosticRLMGuile",
-                "GnosticRLMChibi",
-                "GnosticRLMProcessWorker",
-                "GnosticRLMWorkerSupport",
-            ]
-        ),
-        .executableTarget(
-            name: "GnosticRLMBenchmark",
-            dependencies: [
-                "GnosticRLM",
-                "GnosticRLMWorkerSupport",
-            ]
-        ),
-        .executableTarget(
-            name: "GnosticRLMScenario",
-            dependencies: [
-                "GnosticKit",
-                "GnosticRLM",
-                "GnosticRLMGuile",
-                "GnosticRLMChibi",
-                "GnosticRLMWorkerSupport",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRLMScenarioTests",
-            dependencies: [
-                "GnosticRLM",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRLMBenchmarkTests",
-            dependencies: [
-                "GnosticRLMBenchmark",
-            ]
-        ),
         .testTarget(
             name: "GnosticCoreTests",
             dependencies: [
@@ -229,40 +147,6 @@ let package = Package(
                 .product(name: "Axoloty", package: "Axoloty"),
             ]
         ),
-        .testTarget(
-            name: "GnosticRLMTests",
-            dependencies: [
-                "GnosticRLM",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticKitTests",
-            dependencies: [
-                "GnosticKit",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRLMGuileTests",
-            dependencies: [
-                "GnosticRLMGuile",
-                "GnosticRLM",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRLMChibiTests",
-            dependencies: [
-                "GnosticRLMChibi",
-                "GnosticRLM",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticRLMWorkerParityTests",
-            dependencies: [
-                "GnosticRLMGuile",
-                "GnosticRLMChibi",
-                "GnosticRLM",
-            ]
-        ),
         .executableTarget(
             name: "GnosticACPLiveSmoke",
             dependencies: ["GnosticACPRuntime", "GnosticCore"]
@@ -280,14 +164,6 @@ let package = Package(
             dependencies: [
                 "GnosticClient",
                 "GnosticProtocol",
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
-            ]
-        ),
-        .executableTarget(
-            name: "GnosticExperimentCLI",
-            dependencies: [
-                "GnosticKit",
-                "GnosticRLM",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
@@ -322,13 +198,6 @@ let package = Package(
             dependencies: [
                 "GnosticCore",
                 "GnosticHost",
-            ]
-        ),
-        .testTarget(
-            name: "GnosticExperimentCLITests",
-            dependencies: [
-                "GnosticExperimentCLI",
-                .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
     ],

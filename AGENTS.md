@@ -96,7 +96,7 @@ After a change, start with the narrowest focused tests. For example:
 ```sh
 make test-one FILTER='GnosticSomeTests'
 make test-one-repeat FILTER='GnosticSomeTests' N=5
-make test-one FILTER='RLMDigestTests' TEST_SETUP=unit
+make test-one FILTER='PresenceOrderTests' TEST_SETUP=unit
 ```
 
 Focused runs preserve warnings-as-errors, run serially, fail when the filter
@@ -147,7 +147,7 @@ any of these:
 
 - a public contract: a public symbol of a library product, a `gnostic`
   command or option, the wire protocol, a capability, or the manifest schema.
-  Once #551 declares the stable products, only their public symbols count.
+  Once 0.6.0 declares the stable products, only their public symbols count.
   `make verify` fails on an unreviewed change to the public API of
   `GnosticProtocol` and `GnosticClient`. A pull request that changes
   `Documentation/Compatibility/API/` is review-required. Regenerate the
@@ -226,9 +226,10 @@ separate process that uses ACP v2 over stdio. This repository contains no
 Runtime and has no PositronicKit dependency (#883). Keep Gnostic-owned contracts
 free of the types of any Runtime implementation. Build an experiment that needs a
 model loop as an independent ACP Runtime process. Build other experiments as
-Gnostic consumers that work with every Runtime (ADR 0021).
+Gnostic consumers that work with every Runtime (ADR 0021). Keep both outside this
+repository (#795).
 
-Use ADR 0021 as the v0.5 architecture contract. Read its supersession map
+Use ADR 0021 as the architecture contract for 0.5 and 0.6. Read its supersession map
 before treating ADRs 0017–0020 as current guidance.
 
 Update the owning issue and architecture record when an accepted decision or

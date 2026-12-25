@@ -11,10 +11,6 @@ context=$(CDPATH= cd -- "$1" && pwd -P)
 fingerprint_inputs='
 .devcontainer/Dockerfile
 .dockerignore
-.devcontainer/patches/chibi-cell-timeout.patch
-Scripts/build-chibi-rlm.sh
-Scripts/gnostic-rlm-limit-exec.c
-Scripts/install-rlm-limit-exec.sh
 Scripts/install-zenoh.sh
 nix/zenoh-artifacts.json
 '

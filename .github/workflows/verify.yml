@@ -179,8 +179,8 @@ jobs:
             macos-xcode27-${{ hashFiles('Package.resolved') }}-
             macos-xcode27-
 
-      - name: Install broker and Guile
-        run: brew install mosquitto guile
+      - name: Install broker
+        run: brew install mosquitto
 
       - name: Build release binaries, run the test suite and the release proof
         run: make macos-product-proof
