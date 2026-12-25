@@ -169,9 +169,8 @@ gnostic experiment replay --trace Documentation/Experiments/kit-replay-self-chec
 gnostic experiment rlm-scenario-rating --artifact <artifact.json> --write-sheet <sheet.json>
 ```
 
-The RLM live scenario remains unavailable after #611 retired the in-process
-model loop. Its outer-consumer design is owned by #624 and its gateway tool is
-deferred in #615.
+There is no command for a live RLM round, because #611 retired the in-process
+model loop. #624 owns the design of a consumer that can run one.
 
 `gnostic config validate` reports every problem with its manifest path and a
 remediation hint, and exits non-zero when the manifest is invalid. Every
@@ -182,14 +181,12 @@ Run the offline diagnostics before starting the Node. `gnostic doctor` checks
 the manifest, backend-specific Runtime configuration, missing secrets, and
 Workspace paths. ACP Runtime model selection stays in the Runtime
 configuration. Add `--online` to also check broker reachability and the
-protocol major, or `--check-provider` to probe endpoints for backend kinds
-that declare provider settings:
+protocol major:
 
 ```sh
 gnostic doctor
 gnostic doctor --format json
 gnostic doctor --online
-gnostic doctor --check-provider
 ```
 
 `gnostic doctor` exits non-zero when any check is an error; warnings do not
@@ -548,46 +545,13 @@ covers the manual drills.
 The retained ledger metrics describe Gnostic admission state. Runtime memory
 and model context remain Runtime-owned.
 
-### Run the RLM scenario live stages
+### Rate an RLM scenario artifact
 
-The #354 pilot (Stage 2) and full matrix (Stage 3) live stages are unavailable
-in v0.5 after #611 retired the in-process `positronic` model loop (ADR 0021);
-the historical command shape and artifact-resume behavior are preserved here
-for reference until the experiment migrates to an independent ACP Runtime
-(#614, #615). The round runner, artifact resume, metering, scoring rule, and
-spend guard live in `GnosticKit`, and only the corpus snapshot, worker
-preflight, and pinned-image gate are RLM-specific. When re-enabled through a
-supported Runtime, run through the container so each run records the pinned
-image:
-
-```sh
-make scenario-live CONFIG=path/to/manifest.json ARGS="--stage pilot --runtime-instance <uuid>"
-```
-
-Validate the handoff without spending first. This synthesises a throwaway
-Ollama-backed manifest, starts both executors, and stops before any provider
-call:
-
-```sh
-make scenario-live-preflight
-```
-
-It fails unless the run reaches `Dry run: no provider was contacted.`
-
-Without `--confirm-spend` the command prints the plan and a worst-case ceiling,
-checks that each executor starts, and contacts no provider. To run, add
-`--confirm-spend` to `ARGS`. Each question runs once per executor by default;
-`--repetitions` raises that (up to 3), and `--questions Q2 Q7` limits the
-matrix to named questions. Tokens are always metered. On a per-token plan,
-also pass `--input-price`, `--output-price`, and `--prices-date` to record
-dollar cost; such a priced round also requires a `--max-cost` ceiling. The artifact under
-`Documentation/Experiments/` is rewritten after every run, so re-running the
-same command resumes the round. The command refuses to resume an artifact
-whose fixed parameters differ. The matrix (`--stage matrix`) also needs
-`--pilot` pointing at the completed pilot artifact, which carries the measured
-cost projection. After a round, `gnostic experiment rlm-scenario-rating`
-writes a blind rating sheet (`--write-sheet`) for an evaluator LLM and applies
-its 0–10 scores (`--apply-scores`).
+The live stages of the RLM scenario (#354) cannot run in 0.5, because #611 retired
+the in-process model loop. For an artifact of an earlier round,
+`gnostic experiment rlm-scenario-rating` writes a blind rating sheet
+(`--write-sheet`) for an evaluator LLM and applies its 0–10 scores
+(`--apply-scores`).
 
 ### Generate an SBOM
 
@@ -624,7 +588,7 @@ another branch.
 
 The wrapper forwards the `GNOSTIC_*` variables the CLI reads: `GNOSTIC_CONFIG`,
 `GNOSTIC_HOST`, `GNOSTIC_PORT`, `GNOSTIC_NAMESPACE`, `GNOSTIC_STATE_HOME`,
-`GNOSTIC_TRANSPORT`, `GNOSTIC_MQTT_*`, and `GNOSTIC_LLM_*`. The container sees `~/.gnostic` at
+`GNOSTIC_TRANSPORT`, and `GNOSTIC_MQTT_*`. The container sees `~/.gnostic` at
 `/root/.gnostic` and `~/.local/state/gnostic` at `/root/.local/state/gnostic`.
 `GNOSTIC_CONFIG` and `GNOSTIC_STATE_HOME` must name paths under those host
 directories; the wrapper rejects any other path with a diagnostic instead of

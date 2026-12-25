@@ -22,6 +22,9 @@ public actor AscendantPermissionCoordinator {
     private struct Pending {
         let request: BackendPermissionRequest
         let clientTurnID: AscendantTurnUpdateStore.ValidatedClientTurnID
+        /// Whether the request opened the Turn's entry in the update store. The
+        /// ledger finishes only the entries of the Turns that it admitted.
+        let ownsEntry: Bool
         let continuation: AsyncStream<AscendantPermissionDecision>.Continuation
     }
 
@@ -65,17 +68,21 @@ public actor AscendantPermissionCoordinator {
             logger.warning("permission request rejected: invalid client turn ID")
             return .unavailable(reason: "invalidClientTurnID")
         }
+        let ownsEntry: Bool
         do {
-            try await updates.start(timelineID: request.timelineID, clientTurnID: clientTurnID)
+            ownsEntry = try await updates.startIfNeeded(timelineID: request.timelineID, clientTurnID: clientTurnID)
         } catch {
             logger.warning("permission request rejected: update retention capacity is full")
             return .unavailable(reason: "retentionCapacityExceeded")
         }
         guard pending[request.correlationID] == nil else {
+            if ownsEntry { await updates.finish(timelineID: request.timelineID, clientTurnID: clientTurnID) }
             return .unavailable(reason: "duplicateCorrelationID")
         }
         let (decisions, continuation) = AsyncStream<AscendantPermissionDecision>.makeStream()
-        pending[request.correlationID] = Pending(request: request, clientTurnID: clientTurnID, continuation: continuation)
+        pending[request.correlationID] = Pending(
+            request: request, clientTurnID: clientTurnID, ownsEntry: ownsEntry, continuation: continuation
+        )
         await append(request, clientTurnID: clientTurnID, status: .pending)
         let bound = unansweredBound
         let correlationID = request.correlationID
@@ -102,7 +109,7 @@ public actor AscendantPermissionCoordinator {
     private func resolveUnavailable(_ value: Pending, reason: String, status: TurnPermissionStatus) async {
         try? await updates.recordPermissionDecision(request: value.request, decision: .unavailable(reason: reason))
         await append(value.request, clientTurnID: value.clientTurnID, status: status)
-        await updates.finish(timelineID: value.request.timelineID, clientTurnID: value.clientTurnID)
+        await finishOwnedEntry(of: value)
         value.continuation.yield(.unavailable(reason: reason))
         value.continuation.finish()
     }
@@ -132,7 +139,7 @@ public actor AscendantPermissionCoordinator {
             try await updates.recordPermissionDecision(request: value.request, decision: approved ? .approved : .denied)
         } catch {
             await append(value.request, clientTurnID: value.clientTurnID, status: .unavailable)
-            await updates.finish(timelineID: value.request.timelineID, clientTurnID: value.clientTurnID)
+            await finishOwnedEntry(of: value)
             value.continuation.yield(.unavailable(reason: "journalUnavailable"))
             value.continuation.finish()
             return false
@@ -143,7 +150,7 @@ public actor AscendantPermissionCoordinator {
             return false
         }
         await append(value.request, clientTurnID: value.clientTurnID, status: approved ? .selected : .denied)
-        await updates.finish(timelineID: value.request.timelineID, clientTurnID: value.clientTurnID)
+        await finishOwnedEntry(of: value)
         value.continuation.yield(approved ? .approved : .denied)
         value.continuation.finish()
         return true
@@ -156,6 +163,13 @@ public actor AscendantPermissionCoordinator {
         for value in values {
             await resolveUnavailable(value, reason: reason.rawValue, status: reason)
         }
+    }
+
+    /// The Turn goes on after an answer, and the store can drop a finished entry.
+    /// So the entry of an admitted Turn stays active until the Turn ends.
+    private func finishOwnedEntry(of value: Pending) async {
+        guard value.ownsEntry else { return }
+        await updates.finish(timelineID: value.request.timelineID, clientTurnID: value.clientTurnID)
     }
 
     private func append(

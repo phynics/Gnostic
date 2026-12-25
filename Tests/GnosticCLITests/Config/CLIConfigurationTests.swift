@@ -28,22 +28,16 @@ struct CLIConfigurationTests {
         #expect(config.mqttNamespace == "gnostic")
         #expect(config.mqttUsername == nil)
         #expect(config.mqttPassword == nil)
-        #expect(config.llmProvider == nil)
-        #expect(config.llmAPIKey == nil)
     }
 
-    @Test("generic compatibility keys cannot create an implicit Positronic target")
-    func genericLLMSettingRequiresExplicitAscendantSelection() throws {
-        let folder = try TemporaryFolder()
-        let store = self.store(folder: folder)
-
-        #expect(throws: CLIConfigurationError.self) {
-            try store.setValue("anthropic", for: .llmProvider)
-        }
-        #expect(!FileManager.default.fileExists(atPath: store.path().path))
+    @Test("the store has keys only for the connection")
+    func keysCoverTheConnection() {
+        #expect(ConfigurationKey.allCases.map(\.rawValue) == [
+            "transport", "mqtt.host", "mqtt.port", "mqtt.namespace", "mqtt.username", "mqtt.password",
+        ])
     }
 
-    @Test("broker compatibility round-trips without creating provider settings")
+    @Test("broker compatibility round-trips")
     func setThenShowRoundTripsNonSecretKeys() throws {
         let folder = try TemporaryFolder()
         let store = self.store(folder: folder)
@@ -59,9 +53,6 @@ struct CLIConfigurationTests {
         #expect(config.mqttPort == 1884)
         #expect(config.mqttNamespace == "my-namespace")
         #expect(config.mqttUsername == "alice")
-        #expect(config.llmProvider == nil)
-        #expect(config.llmEndpoint == nil)
-        #expect(config.llmModel == nil)
     }
 
     @Test("new manifest defaults require no unregistered Workspace adapter")

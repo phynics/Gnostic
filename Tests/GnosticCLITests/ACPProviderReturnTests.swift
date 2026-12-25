@@ -61,6 +61,18 @@ struct ACPProviderReturnTests {
         }
     }
 
+    @Test("a provider that left before it answered counts as one that did not answer")
+    @MainActor
+    func leftProviderGaveNoAnswer() {
+        #expect(RemoteTurnClient.gaveNoAnswer(RemoteTurnClientError.providerOffline("node-a")))
+        #expect(RemoteTurnClient.gaveNoAnswer(GnosticTimelineClientError.callFailed(
+            reasonCode: "callTimedOut", statusCode: 504, retryable: true, message: nil
+        )))
+        #expect(!RemoteTurnClient.gaveNoAnswer(GnosticTimelineClientError.callFailed(
+            reasonCode: "missingTimeline", statusCode: 404, retryable: false, message: nil
+        )))
+    }
+
     @Test("a missing advertisement does not make a Timeline absent")
     func missingAdvertisementIsNoAbsence() {
         let timeline = UUID(), owner = UUID(), other = UUID()

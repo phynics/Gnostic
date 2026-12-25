@@ -5,7 +5,7 @@ import GnosticProtocol
 
 /// A configuration key in the `gnostic` CLI's dotted-key store.
 ///
-/// Keys cover the transport, its broker or router, and LLM provider details.
+/// Keys cover the transport and its broker or router.
 /// The `mqtt.` names also set the Zenoh router; they keep their old spelling.
 /// Secrets are excluded from `redactedDescription` output and stored with
 /// restrictive file permissions.
@@ -17,18 +17,12 @@ public enum ConfigurationKey: String, CaseIterable, Sendable {
     case mqttNamespace = "mqtt.namespace"
     case mqttUsername = "mqtt.username"
     case mqttPassword = "mqtt.password"
-    case llmProvider = "llm.provider"
-    case llmEndpoint = "llm.endpoint"
-    case llmModel = "llm.model"
-    case llmUtilityModel = "llm.utilityModel"
-    case llmFastModel = "llm.fastModel"
-    case llmAPIKey = "llm.apiKey"
 
     /// Whether the key stores a secret that must be redacted and written with
     /// restrictive permissions.
     public var isSecret: Bool {
         switch self {
-        case .mqttPassword, .llmAPIKey: return true
+        case .mqttPassword: return true
         default: return false
         }
     }
@@ -42,12 +36,6 @@ public enum ConfigurationKey: String, CaseIterable, Sendable {
         case .mqttNamespace: "GNOSTIC_MQTT_NAMESPACE"
         case .mqttUsername: "GNOSTIC_MQTT_USERNAME"
         case .mqttPassword: "GNOSTIC_MQTT_PASSWORD"
-        case .llmProvider: "GNOSTIC_LLM_PROVIDER"
-        case .llmEndpoint: "GNOSTIC_LLM_ENDPOINT"
-        case .llmModel: "GNOSTIC_LLM_MODEL"
-        case .llmUtilityModel: "GNOSTIC_LLM_UTILITY_MODEL"
-        case .llmFastModel: "GNOSTIC_LLM_FAST_MODEL"
-        case .llmAPIKey: "GNOSTIC_LLM_API_KEY"
         }
     }
 

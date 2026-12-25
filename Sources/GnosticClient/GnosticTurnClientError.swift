@@ -12,8 +12,7 @@ public enum GnosticTurnClientError: Error, Sendable, Equatable, LocalizedError {
     /// More than one provider advertised the addressed Timeline.
     case timelineAmbiguous(UUID)
 
-    /// The addressed provider does not own the Timeline, or the response came
-    /// from a different provider than the addressed one.
+    /// The addressed provider does not own the Timeline.
     case providerMismatch
 
     /// The Runtime instance that operates the Timeline is not advertised by
@@ -46,7 +45,7 @@ public enum GnosticTurnClientError: Error, Sendable, Equatable, LocalizedError {
         case let .timelineAmbiguous(id):
             "Timeline \(id.uuidString.lowercased()) is advertised by more than one provider."
         case .providerMismatch:
-            "The provider does not own the requested Timeline, or the response came from another provider."
+            "The provider does not own the requested Timeline."
         case let .runtimeInstanceUnavailable(id):
             "Runtime instance \(id.uuidString.lowercased()) was not discovered, or is not advertised by the Timeline's provider."
         case let .callFailed(reasonCode, statusCode, _, message):

@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+@testable import GnosticACPFrontend
+@testable import GnosticCore
+import GnosticProtocol
+import Synchronization
+import Testing
+
+/// The answer text that an ACP client sees when live updates or replay fail.
+/// The Node is simulated, because a real one does not lose its Turns on demand.
+@Suite("gnostic acp with failed replay", .serialized)
+struct ACPPromptReplayTests {
+    enum Case: CaseIterable {
+        /// Every update arrives live, and replay fails.
+        case endArrives
+        /// The end of the Turn is lost, and the Node no longer holds the Turn.
+        case endIsLost
+        /// Nothing arrives live, and replay fails.
+        case onlyTheResult
+        /// The same, for an answer that is longer than a result can hold.
+        case onlyACutResult
+        /// Nothing arrives live, and replay answers late, in two pages.
+        case lateReplay
+        /// The same, but the second page fails.
+        case lateReplayBreaks
+        /// The first update arrives live, and replay answers only after the marker.
+        case replayAfterTheMarker
+
+        var live: [TurnUpdate] {
+            switch self {
+            case .endArrives: ACPPromptReplayTests.updates
+            case .endIsLost, .replayAfterTheMarker: Array(ACPPromptReplayTests.updates.prefix(1))
+            default: []
+            }
+        }
+
+        var answer: String { self == .onlyACutResult ? String(repeating: "x", count: 70_000) : "first second" }
+
+        var expected: String {
+            switch self {
+            case .endArrives, .onlyTheResult, .lateReplay: "first second"
+            case .endIsLost, .lateReplayBreaks, .replayAfterTheMarker: "first " + TurnUpdate.truncationMarker
+            case .onlyACutResult:
+                String(repeating: "x", count: GnosticWirePayload.maximumTurnResultTextBytes) + TurnUpdate.truncationMarker
+            }
+        }
+
+        /// The reply to replay request number `count`, which counts from 1.
+        /// The first three belong to the prompt loop.
+        func page(_ count: Int, after sequence: Int) -> TurnReplay? {
+            switch self {
+            case .endArrives, .onlyTheResult, .onlyACutResult: return nil
+            case .endIsLost: return TurnReplay(updates: [], compacted: false, terminal: false)
+            case .lateReplay, .lateReplayBreaks, .replayAfterTheMarker:
+                guard count > 3, self != .lateReplayBreaks || sequence == 0 else { return nil }
+                let rest = ACPPromptReplayTests.updates.filter { $0.sequence > sequence }
+                let page = sequence == 0 ? Array(rest.prefix(1)) : rest
+                return TurnReplay(
+                    updates: page, compacted: false, terminal: true, nextSequence: sequence == 0 ? page.last?.sequence : nil
+                )
+            }
+        }
+    }
+
+    private static let updates = [
+        TurnUpdate(sequence: 1, kind: .assistantText, text: "first "),
+        TurnUpdate(sequence: 2, kind: .assistantText, text: "second"),
+        TurnUpdate(sequence: 3, kind: .completion, terminal: true),
+    ]
+
+    @Test(
+        "the client gets the complete answer, or a marker where text can be missing",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "the test needs the broker of the integration setup"
+        ),
+        arguments: Case.allCases
+    )
+    @MainActor
+    func answerIsCompleteOrMarked(state: Case) async throws {
+        let namespace = "acp-replay-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-acp-replay-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let runtimeID = UUID.makeVersion4(), timelineID = UUID.makeVersion4(), nodeID = UUID.makeVersion4()
+
+        let node = try TestBroker.makeManager(name: "node", namespace: namespace)
+        let turns = try await node.registerCallHandler(
+            operation: AscendantTurnProvider.turnOperation, context: node.identity
+        ) { call in
+            let request = try JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))
+            for update in state.live {
+                await node.publishChannel(try AscendantTurnProvider.updateEvent(
+                    .init(timelineID: timelineID, clientTurnID: request.clientTurnID ?? "", update: update)
+                ))
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            return try .encoded(TurnResult(clientTurnID: request.clientTurnID, text: state.answer), context: "result")
+        }
+        let replayCalls = Mutex(0)
+        let replays = try await node.registerCallHandler(
+            operation: AscendantTurnProvider.replayOperation, context: node.identity
+        ) { call in
+            let request = try JSONDecoder().decode(TurnReplayRequest.self, from: Data((call.parameters ?? "").utf8))
+            let count = replayCalls.withLock { $0 += 1; return $0 }
+            guard let page = state.page(count, after: request.afterSequence) else {
+                return .failure(code: 503, message: "not now")
+            }
+            return try .encoded(page, context: "replay")
+        }
+        defer { turns.cancel(); replays.cancel() }
+        node.publishAdvertise(GnosticRuntimeInstanceObject(
+            id: runtimeID, name: "Runtime", kind: "fixture", nodeID: nodeID, rawCapabilities: ["session": .dictionary([:])]
+        ))
+        node.publishAdvertise(GnosticTimelineObject(
+            id: timelineID, title: "Timeline", runtimeInstanceID: runtimeID, createdAt: .now, updatedAt: .now
+        ))
+        try await node.startAndWaitUntilReady()
+
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport)
+        try await client.connect()
+        while await client.listNetworkObjects().count < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
+        let session = try await registry.create(
+            profileFingerprint: "\(namespace):\(runtimeID.uuidString.lowercased())", ascendantID: runtimeID,
+            timelineID: timelineID, cwd: scratch.path, title: "Timeline", nodeID: nodeID
+        ).id
+        let wire = ACPWireCapture()
+        let dispatcher = ACPDispatcher(
+            client: client,
+            registry: registry,
+            requestedRuntimeID: runtimeID,
+            publish: { method, params in wire.record(notification: method, params: params) },
+            requestPermission: { _ in throw CancellationError() }
+        )
+        let connection = JSONRPCSession(
+            handler: { request in try await dispatcher.handle(request) },
+            output: { data in wire.record(frame: data) },
+            initialize: { try await dispatcher.initialize() }
+        )
+        await connection.receive(Data((
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n"
+                + #"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"\#(session)","#
+                + #""prompt":[{"type":"text","text":"go"}]}}"# + "\n"
+        ).utf8))
+        let response = await wire.response(id: 2, timeout: .seconds(30))
+        #expect(response != nil && response?.error == nil, "\(String(describing: response))")
+        let text = ACPThoughtAndPlanTests.rendered(
+            await wire.notificationsAfterBoundary(), sessionUpdate: "agent_message_chunk"
+        ).compactMap(\.text).joined()
+        #expect(text == state.expected, "got \(text.utf8.count) bytes: \(text.prefix(60))…\(text.suffix(30))")
+
+        await connection.finish()
+        await client.stop()
+        await node.stopAndWait()
+    }
+}

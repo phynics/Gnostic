@@ -319,6 +319,15 @@ private actor CompatibilityDispatch {
               let correlationID = delivery.routingKey.correlationID else {
             return .noResponse
         }
+        let maximumBytes = AxolotyPayloadCodec.maximumBytes(forOperation: operation)
+        let json = try codec.object(delivery.payload, family: .call, maximumBytes: maximumBytes)
+        let parameters = json["parameters"].flatMap(rawString)
+        let filter = json["filter"].flatMap(rawString)
+        // Every Node gets every Call. A Node that is not addressed stays silent,
+        // also when it is full: the caller takes the first answer.
+        guard let handler = callHandlers.values.first(where: {
+            $0.operation == operation && matches($0.providerID, filter: filter)
+        })?.handler else { return .noResponse }
         let isTurn = operation == AscendantTurnProvider.turnOperation
         if isTurn {
             guard waitingTurnRequests < CommunicationManager.turnRequestCapacity else {
@@ -332,10 +341,6 @@ private actor CompatibilityDispatch {
             waitingTurnRequests += 1
         }
         defer { if isTurn { waitingTurnRequests -= 1 } }
-        let maximumBytes = AxolotyPayloadCodec.maximumBytes(forOperation: operation)
-        let json = try codec.object(delivery.payload, family: .call, maximumBytes: maximumBytes)
-        let parameters = json["parameters"].flatMap(rawString)
-        let filter = json["filter"].flatMap(rawString)
         let snapshot = CallEventSnapshot(
             sourceId: uuid(delivery.routingKey.sourceID).uuidString.lowercased(),
             correlationId: uuid(correlationID).uuidString.lowercased(),
@@ -343,23 +348,14 @@ private actor CompatibilityDispatch {
             parameters: parameters,
             filter: filter
         )
-        for entry in callHandlers.values {
-            guard entry.operation == operation && matches(entry.providerID, filter: filter) else { continue }
-            do {
-                let handler = entry.handler
-                switch try await Self.untilCancelled({ try await handler(snapshot) }) {
-                case let .success(result, executionInfo):
-                    return .response(try codec.encodeReturn(
-                        result: result, executionInfo: executionInfo, maximumBytes: maximumBytes
-                    ))
-                case let .failure(code, message, _):
-                    return .remoteError(code: UInt16(clamping: code), message: message)
-                }
-            } catch {
-                throw error
-            }
+        switch try await Self.untilCancelled({ try await handler(snapshot) }) {
+        case let .success(result, executionInfo):
+            return .response(try codec.encodeReturn(
+                result: result, executionInfo: executionInfo, maximumBytes: maximumBytes
+            ))
+        case let .failure(code, message, _):
+            return .remoteError(code: UInt16(clamping: code), message: message)
         }
-        return .noResponse
     }
 
     /// Runs `operation`, but returns at once when the caller is cancelled.
@@ -1194,10 +1190,15 @@ public final class CommunicationManager {
     /// table is full. Nothing was sent then, so the Call is offered again
     /// until `timeout`.
     ///
+    /// - Parameter provider: The identity whose answer counts, or `nil` for the
+    ///   first answer of any peer. An answer of another peer is ignored.
     /// - Throws: ``RequestNotSentError`` when no peer has seen the Call,
     ///   ``RemoteCallFailure`` when the peer reports an error, and an
     ///   `AxolotyError` when no answer arrives in time.
-    public func call(operation: String, parameters: String? = nil, context: ObjectFilter? = nil, timeout: Duration) async throws -> UnaryCallResult {
+    public func call(
+        operation: String, parameters: String? = nil, context: ObjectFilter? = nil, answeredBy provider: String? = nil,
+        timeout: Duration
+    ) async throws -> UnaryCallResult {
         var payload: [String: Any] = [:]
         if let parameters { payload["parameters"] = try JSONSerialization.jsonObject(with: Data(parameters.utf8)) }
         if let context { payload["filter"] = try filterObject(context) }
@@ -1206,6 +1207,7 @@ public final class CommunicationManager {
             payload: try codec.encode(
                 payload, family: .call, maximumBytes: AxolotyPayloadCodec.maximumBytes(forOperation: operation)
             ),
+            answeredBy: provider,
             timeout: timeout
         )
         guard let envelope = response.decodePayload(ReturnEnvelope.self) else {
@@ -1217,7 +1219,9 @@ public final class CommunicationManager {
         throw RemoteCallFailure(code: error.code, message: error.message)
     }
 
-    private func exchange(operation: String, payload: [UInt8], timeout: Duration) async throws -> ResponseEventSnapshot {
+    private func exchange(
+        operation: String, payload: [UInt8], answeredBy provider: String?, timeout: Duration
+    ) async throws -> ResponseEventSnapshot {
         let id = UUID()
         let responses = subscribeResponse(correlationID: id)
         let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -1249,7 +1253,9 @@ public final class CommunicationManager {
         }
         // Axoloty holds the slot until it is cancelled, answered or not.
         do {
-            let response = try await firstResponse(from: responses, timeout: ContinuousClock.now.duration(to: deadline))
+            let response = try await firstResponse(
+                from: responses, answeredBy: provider, timeout: ContinuousClock.now.duration(to: deadline)
+            )
             await runtime.cancel(correlationID: uuid16(id))
             return response
         } catch {
@@ -1977,10 +1983,13 @@ private struct ReturnEnvelope: Decodable {
 }
 private struct ErrorEnvelope: Decodable { let code: Int; let message: String }
 
-private func firstResponse(from stream: AsyncStream<ResponseEventSnapshot>, timeout: Duration) async throws -> ResponseEventSnapshot {
+private func firstResponse(
+    from stream: AsyncStream<ResponseEventSnapshot>, answeredBy provider: String?, timeout: Duration
+) async throws -> ResponseEventSnapshot {
     try await withThrowingTaskGroup(of: ResponseEventSnapshot?.self) { group in
         group.addTask {
             for await response in stream {
+                if let provider, response.sourceId?.caseInsensitiveCompare(provider) != .orderedSame { continue }
                 return response
             }
             return nil

@@ -642,7 +642,7 @@ function writeFixture(root) {
     "AGENTS.md": "# Agent Instructions\n\nUse CONTEXT.md and the architecture index.\n",
     "README.md": "# Fixture\n\nRun `make docs-check`. Protocol: `me.atkn.gnostic.workspace.invoke`.\n\n```sh\ngnostic acp profiles --json\n```\n",
     "CONTEXT.md": "# Context\n\n## Deprecated terms\n\n| Deprecated term | Use instead | Why (decision) |\n| --- | --- | --- |\n| Ascendant | Timeline and Runtime instance | ADR 0021 |\n",
-    "Makefile": "docs-check:\nverify:\nscenario-live:\n",
+    "Makefile": "docs-check:\nverify:\n",
     "Package.swift": `let package = Package(
     products: [
         .library(name: "GnosticKit", targets: ["GnosticKit"]),

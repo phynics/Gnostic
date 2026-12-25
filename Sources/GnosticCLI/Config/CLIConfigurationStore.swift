@@ -171,15 +171,7 @@ public struct CLIConfigurationStore: Sendable {
     }
 
     /// Sets a broker compatibility key in the manifest, preserving all unrelated graph data.
-    /// Backend fields require an explicitly selected Ascendant through
-    /// `config backend` and cannot be mutated through this compatibility API.
     public func setValue(_ value: String, for key: ConfigurationKey) throws {
-        switch key {
-        case .llmProvider, .llmEndpoint, .llmModel, .llmUtilityModel, .llmFastModel, .llmAPIKey:
-            throw CLIConfigurationError.invalidArgument("Use `gnostic config backend` with an explicit Runtime instance ID.")
-        default:
-            break
-        }
         let validated = try key.validatedValue(value)
         try ManifestStoreLock.withLock(at: path()) {
             var manifest = try existingManifestOrEmptyUnlocked()
@@ -272,24 +264,9 @@ public struct CLIConfigurationStore: Sendable {
             mqttPort: broker.port,
             mqttNamespace: broker.namespace,
             mqttUsername: broker.username,
-            mqttPassword: broker.password,
-            llmProvider: nil,
-            llmEndpoint: nil,
-            llmModel: nil,
-            llmUtilityModel: nil,
-            llmFastModel: nil,
-            llmAPIKey: nil
+            mqttPassword: broker.password
         )
         result.transport = broker.transport
-        if let ascendant = manifest.ascendants.first(where: { $0.backend.kind == "positronic" }) {
-            let configuration = ProviderBackendConfiguration(backend: ascendant.backend)
-            result.llmProvider = configuration.provider
-            result.llmEndpoint = configuration.endpoint
-            result.llmModel = configuration.model
-            result.llmUtilityModel = configuration.utilityModel
-            result.llmFastModel = configuration.fastModel
-            result.llmAPIKey = configuration.apiKey
-        }
         return result
     }
 

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPFrontend
 import GnosticProtocol
 import Testing
 
@@ -106,12 +107,40 @@ struct ACPUnadvertisedTimelineTests {
         await harness.tearDown()
     }
 
+    @Test(
+        "a restarted Node still has its sessions, and a provider that left without an answer proves nothing",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    @MainActor
+    func restartedNodeKeepsItsSessions() async throws {
+        guard let harness = try await ACPFrontendHarness.start() else { return }
+        do {
+            #expect(try await harness.presenceOfUnknownTimeline(silent: []) == .absent)
+            #expect(try await harness.presenceOfUnknownTimeline(silent: ["provider-that-left"]) == .indeterminate)
+            // The connection keeps the provider that it used before the restart.
+            try await harness.restartNode()
+            let list = await harness.send("session/list", "{}")
+            #expect(try Self.sessions(in: await harness.wire.response(id: list, timeout: .seconds(30))) == [harness.sessionID])
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
     private struct UnexpectedAnswer: Error { let text: String }
 
     @MainActor
     private func sessions(in connection: ACPFrontendHarness.SecondConnection) async throws -> [String] {
         let id = await connection.send("session/list", "{}")
-        let response = await connection.wire.response(id: id, timeout: .seconds(30))
+        return try Self.sessions(in: await connection.wire.response(id: id, timeout: .seconds(30)))
+    }
+
+    private static func sessions(in response: JSONRPCResponse?) throws -> [String] {
         guard case let .dictionary(result)? = response?.result, case let .array(sessions)? = result["sessions"] else {
             throw UnexpectedAnswer(text: String(describing: response))
         }

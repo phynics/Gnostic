@@ -1093,7 +1093,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             try await protocolConnection.start()
             let initialize = ACPInitializeRequest(
                 protocolVersion: ACPv2Protocol.protocolVersion,
-                info: ACPImplementation(name: "Gnostic", version: "0.5.0"),
+                info: ACPImplementation(name: "Gnostic", version: GnosticRelease.version),
                 capabilities: ACPClientCapabilities()
             )
             connectionStage = "initialize ACP agent"

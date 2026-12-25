@@ -18,18 +18,6 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
     public var mqttUsername: String?
     /// Optional MQTT password (secret).
     public var mqttPassword: String?
-    /// LLM provider name, when configured.
-    public var llmProvider: String?
-    /// LLM endpoint URL, when configured.
-    public var llmEndpoint: String?
-    /// Primary LLM model name, when configured.
-    public var llmModel: String?
-    /// Utility LLM model name, when configured.
-    public var llmUtilityModel: String?
-    /// Fast LLM model name, when configured.
-    public var llmFastModel: String?
-    /// LLM API key (secret).
-    public var llmAPIKey: String?
     /// The selected transport. `nil` is a manifest that names none, which means MQTT.
     var transport: GnosticTransport? = nil
 
@@ -43,12 +31,6 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
         mqttNamespace: "gnostic",
         mqttUsername: nil,
         mqttPassword: nil,
-        llmProvider: nil,
-        llmEndpoint: nil,
-        llmModel: nil,
-        llmUtilityModel: nil,
-        llmFastModel: nil,
-        llmAPIKey: nil,
         transport: .preferred
     )
 
@@ -82,12 +64,6 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
         case .mqttNamespace: mqttNamespace
         case .mqttUsername: mqttUsername
         case .mqttPassword: mqttPassword
-        case .llmProvider: llmProvider
-        case .llmEndpoint: llmEndpoint
-        case .llmModel: llmModel
-        case .llmUtilityModel: llmUtilityModel
-        case .llmFastModel: llmFastModel
-        case .llmAPIKey: llmAPIKey
         }
     }
 
@@ -108,12 +84,6 @@ public struct CLIConfiguration: Sendable, Equatable, Codable {
         case .mqttNamespace: copy.mqttNamespace = validated
         case .mqttUsername: copy.mqttUsername = validated.isEmpty ? nil : validated
         case .mqttPassword: copy.mqttPassword = validated.isEmpty ? nil : validated
-        case .llmProvider: copy.llmProvider = validated
-        case .llmEndpoint: copy.llmEndpoint = validated
-        case .llmModel: copy.llmModel = validated
-        case .llmUtilityModel: copy.llmUtilityModel = validated
-        case .llmFastModel: copy.llmFastModel = validated
-        case .llmAPIKey: copy.llmAPIKey = validated
         }
         return copy
     }

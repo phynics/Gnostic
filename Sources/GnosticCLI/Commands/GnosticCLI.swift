@@ -2,6 +2,7 @@
 
 import ArgumentParser
 import Foundation
+import GnosticProtocol
 
 /// The `gnostic` command-line tool.
 ///
@@ -11,7 +12,7 @@ struct GnosticCLI: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "gnostic",
         abstract: "Inspect Axoloty objects, configure the broker and Runtime instances, and expose ACP.",
-        version: "0.5.0",
+        version: GnosticRelease.version,
         subcommands: [ConfigCommand.self, InspectCommand.self, ServeCommand.self, ACPCommand.self, ExperimentCommand.self, DoctorCommand.self, TurnLogCommand.self]
     )
 }

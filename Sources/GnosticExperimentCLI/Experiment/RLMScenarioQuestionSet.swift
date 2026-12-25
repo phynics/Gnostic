@@ -46,7 +46,6 @@ enum RLMScenarioError: Error, Equatable, CustomStringConvertible {
     case questionSetChanged(expected: String, actual: String)
     case malformedQuestionSet(String)
     case invalidArguments(String)
-    case configuration(String)
     case roundMismatch(String)
     case pilotRequired(String)
 
@@ -57,8 +56,6 @@ enum RLMScenarioError: Error, Equatable, CustomStringConvertible {
         case let .malformedQuestionSet(reason):
             "the frozen question set could not be parsed: \(reason)"
         case let .invalidArguments(reason):
-            reason
-        case let .configuration(reason):
             reason
         case let .roundMismatch(reason):
             "the existing artifact belongs to a different round and cannot be resumed (manifest §7 void-round rule): \(reason)"

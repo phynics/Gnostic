@@ -4,12 +4,12 @@ import Foundation
 import GnosticACPRuntime
 import GnosticCore
 
-private enum SmokeError: Error, CustomStringConvertible {
+private enum SmokeError: LocalizedError {
     case usage
     case missingAuthentication(String)
     case turnDidNotWriteFile
 
-    var description: String {
+    var errorDescription: String? {
         switch self {
         case .usage:
             "Usage: gnostic-acp-live-smoke <opencode|codex|claude-agent>"

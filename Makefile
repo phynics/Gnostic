@@ -33,10 +33,10 @@ DEV_BROKER_PORT ?= 1884
 DEV_STACK_ENV = CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" GNOSTIC_IMAGE="$(IMAGE)" GNOSTIC_BUILD_ROOT="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" DEV_BROKER_PORT="$(DEV_BROKER_PORT)"
 CONTAINER_RUN_ENV = BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV)" IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)"
 
-.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke zenoh-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
+.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke zenoh-smoke benchmark scenario-stage0 scenario-stage1 docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
 
 help:
-	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke zenoh-smoke benchmark scenario-stage0 scenario-stage1 scenario-live scenario-live-preflight docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
+	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke zenoh-smoke benchmark scenario-stage0 scenario-stage1 docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-rlm-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
 
 image:
 	@CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" IMAGE="$(IMAGE)" ./.devcontainer/build-image.sh "$(CONTAINER_RUNTIME)" "$(IMAGE)" .
@@ -97,18 +97,6 @@ scenario-stage0: build
 scenario-stage1: require-package
 	@bash Scripts/run-rlm-scenario-stage1.sh
 
-scenario-live: build
-	@CONFIG="$(CONFIG)" ARGS="$(ARGS)" IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" SWIFT_LOCKED_ARGS="$(SWIFT_LOCKED_ARGS)" \
-		BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" \
-		bash Scripts/run-rlm-scenario-live.sh
-
-# Validates the live-stage handoff (executors start, no provider contacted)
-# with a throwaway Ollama-backed manifest. No spend, no credentials needed.
-scenario-live-preflight: build
-	@IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" SWIFT_LOCKED_ARGS="$(SWIFT_LOCKED_ARGS)" \
-		BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" \
-		bash Scripts/rlm-scenario-live-preflight.sh
-
 docs-check: build
 	@$(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e GH_TOKEN -e GITHUB_TOKEN" ./.devcontainer/run.sh bash -o pipefail -c 'set -e; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-experiment; node /workspace/Scripts/check-documentation.mjs --self-test; bin=$$(cat .build/gnostic-bin-path); test -x "$$bin" || { echo "Could not locate built gnostic executable at $$bin" >&2; exit 1; }; node /workspace/Scripts/check-documentation.mjs --root /workspace --cli "$$bin"'
 
@@ -150,7 +138,7 @@ ACP_LIVE_AGENT ?=
 ACP_LIVE_TIMEOUT ?= 180
 acp-live-smoke: build
 	@test -n "$(ACP_LIVE_AGENT)" || { echo "Set ACP_LIVE_AGENT to opencode, codex, or claude-agent" >&2; exit 2; }
-	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'set -e; bin=$$(swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-acp-live-smoke --show-bin-path)/gnostic-acp-live-smoke; test -x "$$bin" || { echo "Could not locate live smoke executable at $$bin" >&2; exit 1; }; timeout --signal=TERM --kill-after=5s "$(ACP_LIVE_TIMEOUT)s" "$$bin" "$(ACP_LIVE_AGENT)"'
+	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash -o pipefail -c 'set -e; swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-acp-live-smoke; bin=$$(swift build $(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS) --product gnostic-acp-live-smoke --show-bin-path)/gnostic-acp-live-smoke; test -x "$$bin" || { echo "Could not locate live smoke executable at $$bin" >&2; exit 1; }; timeout --signal=TERM --kill-after=5s "$(ACP_LIVE_TIMEOUT)s" "$$bin" "$(ACP_LIVE_AGENT)"'
 
 container-smoke: image
 	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh /workspace/Scripts/container-smoke.sh

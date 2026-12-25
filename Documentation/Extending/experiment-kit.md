@@ -161,17 +161,16 @@ authorised cost ceiling. A completed pilot carries an `ExperimentProjection`,
 and `ExperimentArtifactFile.authorisingPilot` refuses a matrix whose fixed
 parameters differ from its pilot (the void-round rule).
 
-The spend guard has two required halves for a live round:
+No command in this repository runs a live round. A command that does must have
+both halves of the spend guard:
 
-- `--confirm-spend` is the consent to contact a provider. Without it the
-  command prints the plan and the worst-case ceiling, runs the preflight, and
-  stops. No provider is contacted.
-- `--max-cost` is the ceiling for a priced round. A priced round refuses
-  `--confirm-spend` without a positive ceiling.
+- An explicit consent to contact a provider. Without it, the command prints the
+  plan and the worst-case ceiling, and stops.
+- A cost ceiling for a priced round. The command refuses a priced round without a
+  positive ceiling.
 
-Pass `--input-price`, `--output-price`, and `--prices-date` together, or none
-of them for a flat-rate subscription. `make scenario-live-preflight` proves the
-dry-run path end to end without spending.
+Take the input price, the output price, and their date together, or none of them
+for a flat-rate subscription.
 
 ## Shared planted-obligation fixtures
 
@@ -207,9 +206,8 @@ gnostic experiment rlm-scenario-rating --artifact <file.json> --write-sheet <she
 
 `replay` checks a recorded tape against the built-in harness without provider
 contact. `rlm-scenario-rating` exports or applies blind scores for an existing
-RLM artifact. The RLM live scenario remains an error because its in-process
-model path was retired; the isolated executable does not restore host model
-execution or the deferred gateway tool (#615).
+RLM artifact. The command for a live RLM round is removed, because the host has no
+model loop.
 
 ## Trace and replay
 

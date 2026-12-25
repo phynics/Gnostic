@@ -82,7 +82,7 @@ final class ACPDispatcher: Sendable {
             "info": .dictionary([
                 "name": .string("gnostic-acp"),
                 "title": .string("Gnostic ACP"),
-                "version": .string("0.5.0"),
+                "version": .string(GnosticRelease.version),
             ]),
             "capabilities": .dictionary([
                 "session": .dictionary([:]),
@@ -173,7 +173,17 @@ final class ACPDispatcher: Sendable {
     private func listSessions(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPListParameters = try decode(params ?? .dictionary([:]))
         let cwd = try input.cwd.map { try canonicalCWD($0) }
-        let selected = try await currentRuntime()
+        var selected = try await currentRuntime()
+        // A restarted Node has another provider. Without it, every session of the
+        // Node would stay out of the list. Another Node never takes its place.
+        if requestedProviderID == nil, client.evictedProviderIDs.contains(selected.providerID.lowercased()),
+           let nodeID = selected.nodeID,
+           let current = try? await client.promptRuntime(id: selected.runtimeID, nodeID: nodeID) {
+            selected = RuntimeInstance(
+                runtimeID: current.runtimeID, name: current.name, providerID: current.providerID, nodeID: nodeID
+            )
+            runtime = selected
+        }
         let records = await registry.list(cwd: cwd)
         var sessions: [GnosticJSONValue] = []
         var unresolved: [ACPSessionRecord] = []
@@ -194,7 +204,7 @@ final class ACPDispatcher: Sendable {
             do {
                 status = try await client.timelineStatus(timelineID: record.timelineID, providerID: selected.providerID)
             } catch {
-                if RemoteTurnClient.isTimeout(error) { silentProviders.insert(selected.providerID) }
+                if RemoteTurnClient.gaveNoAnswer(error) { silentProviders.insert(selected.providerID) }
                 unresolved.append(record)
                 continue
             }
@@ -408,30 +418,46 @@ final class ACPDispatcher: Sendable {
             return .dictionary(["messageId": .string(messageID)])
         }
         let (result, lastSequence) = (streamed.result, streamed.lastSequence)
-        let replay = try? await client.replay(
+        var updates: [TurnUpdate] = []
+        var hasAllUpdates = false
+        var after = 0
+        // Only for a client that got no update. Any other client has the end or
+        // the marker already, and nothing may follow the marker.
+        while lastSequence == 0, let page = try? await client.replay(
             timelineID: record.timelineID,
             clientTurnID: turnID,
             message: text,
-            afterSequence: lastSequence,
+            afterSequence: after,
             providerID: try await boundProviderID(for: record)
-        )
-        let updates = replay?.updates ?? []
+        ) {
+            updates += page.updates
+            guard page.nextSequence != nil, let last = page.updates.last, last.sequence > after else {
+                hasAllUpdates = page.terminal
+                break
+            }
+            after = last.sequence
+        }
+        let mayMissText: Bool
         if updates.isEmpty, lastSequence == 0 {
+            updates = [TurnUpdate(sequence: 1, kind: .assistantText, text: result.text)]
+            // A result holds a bounded prefix, cut between two scalars. It does
+            // not say whether it was cut, so a text this long gets the marker.
+            mayMissText = result.text.utf8.count > GnosticWirePayload.maximumTurnResultTextBytes - 4
+        } else {
+            mayMissText = !updates.isEmpty && !hasAllUpdates
+        }
+        if mayMissText {
+            updates.append(TurnUpdate(
+                sequence: updates.last?.sequence ?? lastSequence, kind: .assistantText, text: TurnUpdate.truncationMarker
+            ))
+        }
+        for update in updates {
             publishUpdate(
                 sessionID: record.id,
                 turnID: turnID,
-                update: TurnUpdate(sequence: 1, kind: .assistantText, text: result.text),
+                update: update,
                 replayed: result.replayed
             )
-        } else {
-            for update in updates {
-                publishUpdate(
-                    sessionID: record.id,
-                    turnID: turnID,
-                    update: update,
-                    replayed: result.replayed
-                )
-            }
         }
         try await registry.touch(id: record.id)
         // An idle update without a stop reason reaches the client as it came:
@@ -511,6 +537,7 @@ final class ACPDispatcher: Sendable {
         }
         var lastSequence = 0
         var endedUnspecified = false
+        var deliveredEnd = false
 
         var deliveredTextBytes = 0
 
@@ -532,6 +559,7 @@ final class ACPDispatcher: Sendable {
             )
             lastSequence = max(lastSequence, update.sequence)
             endedUnspecified = endedUnspecified || Self.endedUnspecified([update])
+            deliveredEnd = deliveredEnd || update.terminal
         }
 
         // Live events are best effort: a burst can overflow a buffer, and a
@@ -556,6 +584,7 @@ final class ACPDispatcher: Sendable {
                     replayFailed = true
                     break
                 }
+                if turnEnded, !deliveredEnd, ACPReplayCatchUp.missesTheEnd(page) { replayFailed = true }
                 guard let last = page.updates.last, last.sequence > after else { break }
                 missed += page.updates.filter { $0.sequence > after }
                 after = last.sequence
@@ -584,30 +613,38 @@ final class ACPDispatcher: Sendable {
             return !replayFailed
         }
 
+        func deliverLive(turnEnded: Bool) async throws {
+            for update in await inbox.drain(afterSequence: lastSequence) where update.sequence > lastSequence {
+                if update.sequence > lastSequence + 1, try await !catchUp(turnEnded: turnEnded) { return }
+                if update.sequence == lastSequence + 1 {
+                    let skipped = ACPReplayCatchUp.permissionsToSkip(in: [update], turnEnded: turnEnded)
+                    try await deliver(update, skippingPermissions: turnEnded ? skipped : [])
+                } else if update.sequence > lastSequence {
+                    // A bounded pass stopped short of this update. Replay still holds it.
+                    return
+                }
+            }
+        }
+
         while true {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(40))
-
-            drained: for update in await inbox.drain(afterSequence: lastSequence) where update.sequence > lastSequence {
-                if update.sequence > lastSequence + 1, try await !catchUp(turnEnded: false) { break drained }
-                if update.sequence == lastSequence + 1 {
-                    try await deliver(update)
-                } else if update.sequence > lastSequence {
-                    // A bounded pass stopped short of this update. Replay still holds it.
-                    break drained
-                }
-            }
+            try await deliverLive(turnEnded: false)
 
             switch await completion.value() {
             case .completed(let result):
                 // The owner may have stopped answering for only a moment, so a
                 // failure is retried before the client is told text may be missing.
-                var replayed = try await catchUp(turnEnded: true)
+                // The last live updates can also still be in transit. Delivery never
+                // skips a gap, so a client that has the end has everything.
+                var replayed = try await catchUp(turnEnded: true) || deliveredEnd
                 for _ in 0..<2 where !replayed {
                     try await Task.sleep(for: .milliseconds(500))
-                    replayed = try await catchUp(turnEnded: true)
+                    try await deliverLive(turnEnded: true)
+                    replayed = try await catchUp(turnEnded: true) || deliveredEnd
                 }
-                if !replayed {
+                // A client that got no update receives the result text from `prompt`.
+                if !replayed, lastSequence > 0 {
                     try await deliver(TurnUpdate(
                         sequence: lastSequence,
                         kind: .assistantText,

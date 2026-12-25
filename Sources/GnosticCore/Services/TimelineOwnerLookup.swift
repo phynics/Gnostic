@@ -44,8 +44,10 @@ package struct TimelineOwnerLookup {
 
     /// Asks the visible Nodes that have not answered this lookup yet.
     ///
-    /// It waits for all of them, also after one reports the Timeline. Otherwise a
-    /// Turn could run on one of two Nodes that both have it, and nobody would know.
+    /// It waits for all of them up to a time limit, also after one reports the
+    /// Timeline. Otherwise a Turn could run on one of two Nodes that both have it,
+    /// and nobody would know. A second owner that does not answer in time stays
+    /// unknown.
     ///
     /// - Parameter expected: The only provider to ask, or `nil` for each Node
     ///   that advertises a Runtime instance.
@@ -67,7 +69,7 @@ package struct TimelineOwnerLookup {
                     do {
                         let answer = try await communication.call(
                             operation: TimelineStatusProvider.statusOperation, parameters: parameters,
-                            context: .provider(providerID), timeout: Self.answerTimeout
+                            context: .provider(providerID), answeredBy: providerID, timeout: Self.answerTimeout
                         )
                         guard answer.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
                               let status = try? JSONDecoder().decode(TimelineStatus.self, from: Data(answer.result.utf8)),
