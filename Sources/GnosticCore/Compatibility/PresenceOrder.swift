@@ -25,10 +25,12 @@ enum PresenceEvent: Sendable {
 /// of a late advertisement is gone after all, a second expiry follows when its
 /// lease ends.
 ///
-/// Two limits remain. Axoloty does not track an object while its table is full,
+/// Three limits remain. Axoloty does not track an object while its table is full,
 /// so no second expiry follows then (#917). The noted delivery time is a little
 /// later than the real one. An old advertisement that Axoloty handles just before
 /// the expiry can therefore look newer than the expiry.
+/// The catalog removes a peer with all its objects when its identity expires, also
+/// an object that the peer advertised after the expiry (#933).
 struct PresenceOrder {
     private struct Key: Hashable {
         let sourceID: String?

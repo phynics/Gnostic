@@ -108,6 +108,10 @@ struct PresenceOrderTests {
         #expect(admitted([expiry, withdrawal, advertisement]) == [true, true, false])
         #expect(admitted([withdrawal, expiry, advertisement]) == [true, false, false])
         #expect(admitted([expiry, advertisement, withdrawal]) == [true, true, true])
+        // The expiry of the peer itself says nothing about the order of the object.
+        #expect(admitted([advertisement, expiry, withdrawal]) == [true, withdrawn == "node", true])
+        #expect(admitted([advertisement, withdrawal, expiry]) == [true, true, false])
+        #expect(admitted([withdrawal, advertisement, expiry]) == [true, false, false])
         let earlier = Change.withdraw(withdrawn, at: 99_500)
         #expect(admitted([expiry, earlier, .advertise("a", at: 100_500)]) == [true, false, true])
     }
