@@ -92,7 +92,7 @@ open owning issue, a status, and a review date. Statuses:
 | `gated` | Waiting on a recorded evidence gate. |
 | `promoted` | Supported module with a compatibility promise. |
 | `parked` | Kept building and testing; no active owner work; has a review date. |
-| `archived` | Removed; the entry records the tag or commit that still holds it. |
+| `archived` | Removed; the entry records the tag or commit that still holds it, unless the Module never had code. |
 
 A gate records exactly one outcome — `PROCEED`, `SIMPLIFY`,
 `CONTINUE_EXPERIMENT`, or `ARCHIVE` — in its owning issue, as ADR 0007 and
