@@ -864,6 +864,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
 
 // `GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME` is written as it is, before every `session/new`
 // response, so Gnostic reads it while the Session creation is pending.
+// `GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME_COUNT` repeats it.
 const fixtureOutput = process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE || process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME
   ? new Writable({
       write(chunk, encoding, callback) {
@@ -871,7 +872,8 @@ const fixtureOutput = process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE ||
         if (message.result?.sessionId) {
           const frames = [];
           if (process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME) {
-            frames.push(Buffer.from(`${process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME}\n`));
+            const count = Number(process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME_COUNT ?? 1);
+            frames.push(Buffer.from(`${process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME}\n`.repeat(count)));
           }
           if (process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE) {
             const update = {
