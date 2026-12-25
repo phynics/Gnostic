@@ -6,6 +6,8 @@
 
 **Amended by [ADR 0021](0021-gnostic-v0-5-architecture-reconciliation.md) (2026-10-20).** The placement records remain research references, not v0.5 host requirements. Any future experiment that needs a model loop runs as an independent ACP Runtime process.
 
+**Archived by owner decision (2026-12-25, [#616](https://github.com/phynics/Gnostic/issues/616)).** Both experiments leave this repository without code. They become part of a separate project, a custom agent Runtime. This record and the design references ([#616](https://github.com/phynics/Gnostic/issues/616), [#617](https://github.com/phynics/Gnostic/issues/617)) stay as input for that project.
+
 Accepted (2026-10-11). Owning issue:
 [GNO-OURO-001 #465](https://github.com/phynics/Gnostic/issues/465), with
 [Epic #464](https://github.com/phynics/Gnostic/issues/464) (Ouroboros) and

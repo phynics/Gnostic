@@ -244,24 +244,15 @@ The built-in `kit replay-self-check` harness replays the committed fixture
 
 ## Consumer handoff
 
-The kit is the handoff target for the first two consumers:
-
-- **Context (#437)** builds its three baselines on `ScriptedScenarioDriver`,
-  `ExperimentAssertionScorer`, `ExperimentRunRecord`, and the shared fixtures.
-  Its baselines record no live provider.
-- **Ouroboros (#476)** uses the shared planted-obligation fixtures and harness
-  gate for its deterministic gate in `make verify`, and `experiment run` with
-  the spend guard for its recorded live rounds.
-
-The regime/run surface and the payload-free instrumentation hooks are the
-handoff points to the CLI console (#463) and the module instrumentation issues
-(#492 Ouroboros, #493 Akasha).
+The kit was built for Context (#437) and Ouroboros (#476). Both are archived.
+RLM (#624) is the only Module that still uses it. #795 moves the experiments out
+of this repository after 0.5.0.
 
 ## Runtime-owned model loops
 
 The host does not expose Kit interceptors or module hooks to ACP Runtimes.
-Ouroboros and Akasha remain parked design references. Context compilation and
-Atlas are archived. An experiment that needs to alter a model loop must
+Ouroboros, Akasha, context compilation, and Atlas are archived. An experiment
+that needs to alter a model loop must
 implement an independent ACP Runtime; an outer consumer uses the public
 `GnosticClient` products over Axoloty. Neither path adds experiment dependencies to the host.
 

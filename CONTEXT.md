@@ -328,7 +328,7 @@ a host hook (ADR 0020).
 An inner module is a research experiment that needs a model loop, such as
 context projection or compaction. It is not part of the v0.5 host. A later
 implementation may run it as an independent ACP Runtime process. Ouroboros
-and Akasha are parked design references (ADR 0021).
+and Akasha are archived here and belong to a separate Runtime project (ADR 0016).
 
 ## Run
 
