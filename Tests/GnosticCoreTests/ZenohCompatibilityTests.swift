@@ -395,9 +395,9 @@ struct ZenohCompatibilityTests {
         await owner.stopAndWait()
     }
 
-    /// A send waits up to 5 seconds for a router that reads nothing. Axoloty 1.4
-    /// could lose a small message without a report, and deliver wrong bytes
-    /// after such a wait.
+    /// A send waits up to 5 seconds for a router that reads nothing, and then the
+    /// connection ends. The large prompts fill the network buffers of the system,
+    /// about 4 MiB, so that sends really wait.
     @Test func aStalledRouterChangesNoPrompt() async throws {
         let port = try restartPort()
         let endpoint = "tcp/127.0.0.1:\(port)"
@@ -407,53 +407,72 @@ struct ZenohCompatibilityTests {
         let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
         let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
         let operation = AscendantTurnProvider.turnOperation
-        let received = Mutex<[String]>([])
+        let received = Mutex<[TurnRequest?]>([])
         let registration = try await owner.registerCallHandler(operation: operation) { call in
-            let request = try JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))
-            received.withLock { $0.append(request.message) }
+            let request = try? JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))
+            received.withLock { $0.append(request) }
+            guard let request else { return .success(result: "unreadable") }
             return try .encoded(TurnResult(clientTurnID: request.clientTurnID, text: request.message), context: "result")
         }
         defer { registration.cancel() }
-        try await owner.startAndWaitUntilReady()
-        try await client.startAndWaitUntilReady()
 
         // Each prompt says what it must contain, so a changed byte is visible.
-        func prompt(_ index: Int) -> String {
-            let size = [200, 4_000, 60_000][index % 3]
-            return String((0..<size / 8).map { String(format: "%04d%04d", index, $0 % 10_000) }.joined())
-        }
-        func turn(_ index: Int) async -> String? {
-            let request = TurnRequest(message: prompt(index), timelineID: .makeVersion4(), clientTurnID: "\(index)")
-            guard let parameters = try? String(decoding: JSONEncoder().encode(request), as: UTF8.self),
-                  let response = try? await client.call(operation: operation, parameters: parameters, timeout: .seconds(12))
-            else { return nil }
-            return try? JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8)).text
-        }
-        try #require(await turn(0) == prompt(0))
-        var next = 1
-        for _ in 0..<2 {
-            #expect(kill(router.processIdentifier, SIGSTOP) == 0)
-            let running = (next..<next + 12).map { index in Task { @MainActor in (index, await turn(index)) } }
-            next += running.count
-            try await Task.sleep(for: .seconds(8))
-            #expect(kill(router.processIdentifier, SIGCONT) == 0)
-            // A Turn may fail, because its message can be lost. An answer must be right.
-            for task in running {
-                let (index, answer) = await task.value
-                if let answer { #expect(answer == prompt(index), "Turn \(index) returned another text") }
+        let timelineID = UUID.makeVersion4()
+        func request(_ index: Int) -> TurnRequest {
+            let tag = String(10_000 + index)
+            var text = ""
+            for position in 0..<[200, 4_000, 400_000][index % 3] / 10 {
+                text += tag
+                text += String(10_000 + position % 90_000)
             }
-            // Both participants go on without a restart.
-            let deadline = ContinuousClock.now + .seconds(25)
-            var recovered = false
-            while !recovered, ContinuousClock.now < deadline {
-                recovered = await turn(next) == prompt(next)
-                next += 1
-            }
-            #expect(recovered)
+            return TurnRequest(message: text, timelineID: timelineID, clientTurnID: "\(index)")
         }
-        let sent = Set((0..<next).map(prompt))
-        let changed = received.withLock { $0.filter { !sent.contains($0) }.count }
-        #expect(changed == 0, "\(changed) prompts arrived with another text")
+        /// Whether the answer is right, or `nil` when none came: its message can be lost.
+        func turn(_ index: Int) async throws -> Bool? {
+            let request = request(index)
+            let parameters = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+            guard let response = try? await client.call(operation: operation, parameters: parameters, timeout: .seconds(12)) else { return nil }
+            let result = try? JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8))
+            return result?.text == request.message && result?.clientTurnID == request.clientTurnID
+        }
+        do {
+            try await owner.startAndWaitUntilReady()
+            try await client.startAndWaitUntilReady()
+            #expect(try await turn(0) == true)
+            var next = 1
+            for _ in 0..<2 {
+                #expect(kill(router.processIdentifier, SIGSTOP) == 0)
+                let running = (next..<next + 48).map { index in Task { @MainActor in (index, try await turn(index)) } }
+                next += running.count
+                try await Task.sleep(for: .seconds(8))
+                #expect(kill(router.processIdentifier, SIGCONT) == 0)
+                for task in running {
+                    let (index, isRight) = try await task.value
+                    #expect(isRight != false, "Turn \(index) got a changed answer")
+                }
+                // Both participants recover by themselves.
+                let deadline = ContinuousClock.now + .seconds(25)
+                var recovered = false
+                while !recovered, ContinuousClock.now < deadline {
+                    recovered = try await turn(next) == true
+                    next += 1
+                }
+                #expect(recovered)
+            }
+            let changed = received.withLock { $0 }.filter { got in
+                guard let got, let index = got.clientTurnID.flatMap(Int.init), index < next else { return true }
+                let sent = request(index)
+                return got.message != sent.message || got.timelineID != sent.timelineID
+            }.count
+            #expect(changed == 0, "\(changed) requests arrived changed")
+            let limit = ContinuousClock.now + CommunicationManager.lossCheckInterval * 2
+            while client.loggedLosses == 0, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(100)) }
+            #expect(client.loggedLosses > 0, "The stalls took no message, so they tested nothing")
+        } catch {
+            await client.stopAndWait()
+            await owner.stopAndWait()
+            throw error
+        }
         await client.stopAndWait()
         await owner.stopAndWait()
     }

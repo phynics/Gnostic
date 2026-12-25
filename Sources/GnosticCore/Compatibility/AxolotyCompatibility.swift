@@ -488,6 +488,15 @@ public final class CommunicationManager {
     private static let reconnectMaximumDelay: Duration = .seconds(10)
     private static let transportRecoveryLimit: Duration = .seconds(10)
     private var supervisionTask: Task<Void, Never>?
+    /// How often ``noteLosses()`` runs without a report of a lost connection.
+    nonisolated static let lossCheckInterval: Duration = .seconds(5)
+    private var lossCheckTask: Task<Void, Never>?
+    /// How many sent messages of all runtimes may be lost, as named in the log.
+    private(set) var loggedLosses: UInt64 = 0
+    /// The part of ``loggedLosses`` that the current runtime counted.
+    private var loggedRuntimeLosses: UInt64 = 0
+    /// The received messages that this runtime had dropped while it was connected.
+    private var knownReceiveDrops: UInt64 = 0
     /// True from the moment the supervisor commits to a recovery until it has
     /// returned. Shutdown waits for the cancelled attempt to finish cleanup.
     private var recoveryActive = false
@@ -724,6 +733,9 @@ public final class CommunicationManager {
                 if self.codec.profile == .axoloty1CBOR { self.observePresenceExpiries() }
                 await self.flushPendingAdvertisements()
                 guard self.isStarted else { return }
+                self.lossCheckTask = Task { @MainActor [weak self] in
+                    while (try? await Task.sleep(for: Self.lossCheckInterval)) != nil { await self?.noteLosses() }
+                }
                 self.supervisionTask = Task { @MainActor [weak self] in
                     var diagnostics = diagnostics
                     while true {
@@ -754,7 +766,8 @@ public final class CommunicationManager {
                 if isRuntimeReady, diagnostic.kind == .transportFailed || state == .reconnecting {
                     isRuntimeReady = false
                     emitState(.offline)
-                    logConnectionLoss(diagnostic)
+                    ServeLogging.warn("broker connection lost", component: "transport")
+                    await noteLosses()
                 }
                 if !isRuntimeReady, state == .reconnecting {
                     let recovers = await transportRecovers(after: diagnostic)
@@ -772,7 +785,7 @@ public final class CommunicationManager {
             } else {
                 let state = await runtime.state()
                 guard diagnostic.kind == .transportFailed || state == .reconnecting else { continue }
-                await recoverConnection(after: diagnostic)
+                await recoverConnection()
                 if await runtimeHasEnded() { return true }
             }
         }
@@ -786,9 +799,8 @@ public final class CommunicationManager {
     private func transportRecovers(after diagnostic: RuntimeDiagnostic) async -> Bool {
         if case let .transportFailure(failure)? = diagnostic.observation, failure.code == .capacityExceeded { return false }
         // Axoloty can drop the diagnostic that names the full queue. It also counts
-        // it, with damaged messages and other lost samples, so a count above zero
-        // shortens the wait.
-        let lostSamples = await runtime.diagnosticsSnapshot().receiveDrops > 0
+        // it, with damaged messages, so a new drop shortens the wait.
+        let lostSamples = await runtime.diagnosticsSnapshot().receiveDrops > knownReceiveDrops
         let deadline = ContinuousClock.now + (lostSamples ? .seconds(1) : Self.transportRecoveryLimit)
         while await runtime.state() == .reconnecting {
             guard ContinuousClock.now < deadline else { return false }
@@ -819,6 +831,7 @@ public final class CommunicationManager {
             isRuntimeReady = false
             emitState(.offline)
         }
+        await noteLosses()
         ServeLogging.warn("the Axoloty runtime cannot go on (for example, too many messages arrived at once); starting a new one", component: "transport")
         var delay = Self.reconnectInitialDelay
         while true {
@@ -833,6 +846,8 @@ public final class CommunicationManager {
             do {
                 let next = try makeLink()
                 link = next
+                loggedRuntimeLosses = 0
+                knownReceiveDrops = 0
                 let diagnostics = await next.runtime.diagnostics()
                 await dispatch.attach(runtime: next.runtime)
                 startEventRelays()
@@ -868,19 +883,31 @@ public final class CommunicationManager {
         presenceOrder = PresenceOrder()
     }
 
-    /// The detail of the failure says how many sent messages may be lost.
-    private func logConnectionLoss(_ diagnostic: RuntimeDiagnostic) {
-        let detail = diagnostic.kind == .transportFailed ? ": \(diagnostic.detail)" : ""
-        ServeLogging.warn("broker connection lost\(detail)", component: "transport")
+    /// Logs how many sent messages a lost connection may have taken.
+    ///
+    /// Axoloty gives no diagnostic when a router stalls and comes back at once.
+    /// Only its counter shows that loss, so a timer calls this too.
+    private func noteLosses() async {
+        let runtime = self.runtime
+        let snapshot = await runtime.diagnosticsSnapshot()
+        guard runtime === self.runtime else { return }
+        if snapshot.possiblyLostFrames > loggedRuntimeLosses {
+            let losses = snapshot.possiblyLostFrames - loggedRuntimeLosses
+            ServeLogging.warn("up to \(losses) sent messages may be lost", component: "transport")
+            loggedLosses += losses
+            loggedRuntimeLosses = snapshot.possiblyLostFrames
+        }
+        if snapshot.lifecycle.current == .running { knownReceiveDrops = max(knownReceiveDrops, snapshot.receiveDrops) }
     }
 
-    private func recoverConnection(after diagnostic: RuntimeDiagnostic) async {
+    private func recoverConnection() async {
         recoveryActive = true
         defer { recoveryActive = false }
         guard await runtime.state() == .reconnecting, isStarted, !Task.isCancelled else { return }
         isRuntimeReady = false
         emitState(.offline)
-        logConnectionLoss(diagnostic)
+        ServeLogging.warn("broker connection lost", component: "transport")
+        await noteLosses()
         var delay = Self.reconnectInitialDelay
         while isStarted && !Task.isCancelled {
             do { try await Task.sleep(for: delay) } catch { return }
@@ -916,9 +943,10 @@ public final class CommunicationManager {
 
     /// Moves received events out of Axoloty as they arrive.
     ///
-    /// Axoloty drops the oldest event of a stream that holds 64. The main actor
-    /// can be busy for longer than that takes, so the relays don't run on it. A
-    /// relay that fills drops its oldest event too.
+    /// Axoloty has a limited number of places for the unread events of all
+    /// streams, and the main actor can be busy for a while. The relays don't run
+    /// on it, so they free these places at once. A relay keeps the newest 64
+    /// events, as a stream of Axoloty does.
     private func startEventRelays() {
         guard relayedEvents.isEmpty else { return }
         for stream in link.eventStreams {
@@ -1011,6 +1039,8 @@ public final class CommunicationManager {
         isStarted = false
         supervisionTask?.cancel()
         supervisionTask = nil
+        lossCheckTask?.cancel()
+        lossCheckTask = nil
         emitState(.offline)
         // Coaty-era compatibility entry point: it must stay synchronous, so
         // it cannot await. The teardown handle is stored on `stopTask` instead
@@ -1026,6 +1056,8 @@ public final class CommunicationManager {
         isStarted = false
         supervisionTask?.cancel()
         supervisionTask = nil
+        lossCheckTask?.cancel()
+        lossCheckTask = nil
         emitState(.offline)
         let teardown = beginStop(runtimeWasReady: runtimeWasReady)
         let finished = await BoundedWait.run(timeout: shutdownTimeout) { () -> Bool in
@@ -1093,11 +1125,11 @@ public final class CommunicationManager {
         endEventDelivery()
     }
 
-    /// Waits for the supervisor to leave `recoverConnection(after:)`.
+    /// Waits for the supervisor to leave `recoverConnection()`.
     ///
     /// The wait is bounded by `reconnectSettleTimeout`. At the bound,
     /// shutdown logs a warning and returns; the attempt then closes the
-    /// transport itself when it returns, because `recoverConnection(after:)` sees
+    /// transport itself when it returns, because `recoverConnection()` sees
     /// that shutdown began.
     private func settleReconnectAttempt() async {
         let deadline = ContinuousClock.now + reconnectSettleTimeout

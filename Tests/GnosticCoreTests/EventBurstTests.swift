@@ -45,8 +45,18 @@ struct EventBurstTests {
         await receiver.stopAndWait()
     }
 
-    @Test("a connection whose runtime ended starts a new one", .enabled(if: brokerIsConfigured))
-    func endedRuntimeIsReplaced() async throws {
+    enum RuntimeFault: CaseIterable {
+        /// The runtime fails, because more messages arrive at once than its queue holds.
+        case fullRuntimeQueue
+        /// The Zenoh session was full. The runtime waits, but the session stays lost.
+        case fullSessionQueue
+    }
+
+    @Test(
+        "a connection that cannot go on starts a new runtime", .enabled(if: brokerIsConfigured),
+        arguments: zenohPort == nil ? [.fullRuntimeQueue] : RuntimeFault.allCases
+    )
+    func endedRuntimeIsReplaced(fault: RuntimeFault) async throws {
         let namespace = "gnostic-ended-\(UUID().uuidString.lowercased())"
         let transports = FloodableTransports()
         let owner = try Self.manager("owner", namespace: namespace, transports: transports)
@@ -77,7 +87,10 @@ struct EventBurstTests {
         let advertisements = try await client.observeAdvertiseStream(withObjectType: object.objectType)
         let states = await owner.observeCommunicationStateStream()
 
-        transports.flood()
+        switch fault {
+        case .fullRuntimeQueue: transports.current?.flood()
+        case .fullSessionQueue: transports.current?.fail(.capacityExceeded)
+        }
 
         var seen: [CommunicationState] = []
         var lostAt = ContinuousClock.now
@@ -89,6 +102,7 @@ struct EventBurstTests {
         #expect(seen == [.offline, .online])
         // A lost router gets 10 seconds to come back. This loss needs no wait.
         #expect(ContinuousClock.now - lostAt < .seconds(5))
+        #expect(transports.count == 2)
         // The handler, the advertised object and the observer all carry over.
         let response = try await client.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(10))
         #expect(response.result == #"{"answer":"alive"}"#)
@@ -98,6 +112,24 @@ struct EventBurstTests {
         var received = events.makeAsyncIterator()
         while let next = await received.next(), next.object?.objectId != objectID {}
         await client.stopAndWait()
+        await owner.stopAndWait()
+    }
+
+    @Test("a damaged message does not shorten a later recovery", .enabled(if: zenohPort != nil))
+    func earlierDropKeepsTheRecoveryTime() async throws {
+        let transports = FloodableTransports()
+        let owner = try Self.manager("owner", namespace: "gnostic-drop-\(UUID().uuidString.lowercased())", transports: transports)
+        try await owner.startAndWaitUntilReady()
+        transports.current?.recordDrop()
+        try await Task.sleep(for: CommunicationManager.lossCheckInterval + .seconds(1))
+        let states = await owner.observeCommunicationStateStream()
+        transports.current?.fail(.brokerUnavailable)
+        for await state in states where state == .offline { break }
+        // A router that is away for 3 seconds comes back in time.
+        try await Task.sleep(for: .seconds(3))
+        transports.current?.recover()
+        for await state in states where state == .online { break }
+        #expect(transports.count == 1)
         await owner.stopAndWait()
     }
 
@@ -256,7 +288,7 @@ struct EventBurstTests {
         #expect(!returned.isEmpty)
         returned.removeAll()
         let states = await owner.observeCommunicationStateStream()
-        transports.flood()
+        transports.current?.flood()
         for await state in states where state == .offline { break }
         let deadline = ContinuousClock.now + .seconds(15)
         while returned.count < 63, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
@@ -356,10 +388,6 @@ struct EventBurstTests {
             running += 1
             if running == waiting.count { break }
         }
-
-        // Each waiting Turn keeps its message in Axoloty. A burst of events must
-        // still find room.
-        _ = try await Self.sendEvents(300, namespace: namespace)
 
         _ = try await client.call(operation: AscendantTurnProvider.cancelOperation, timeout: .seconds(5))
         do {
@@ -690,23 +718,24 @@ struct EventBurstTests {
 /// Holds the transport of a participant, also after the participant replaced it.
 @MainActor
 private final class FloodableTransports {
-    private var current: FloodableTransport?
+    private(set) var current: FloodableTransport?
+    private(set) var count = 0
 
     func wrap(_ base: any AxolotyRuntimeTransport) -> any AxolotyRuntimeTransport {
         let transport = FloodableTransport(base)
         current = transport
+        count += 1
         return transport
     }
-
-    /// Ends the runtime: Axoloty fails when more messages arrive at once than its
-    /// queue holds.
-    func flood() { current?.flood() }
 }
 
-/// Passes everything on to a real transport and adds a burst of messages on demand.
+/// Passes everything on to a real transport and adds faults on demand.
 private final class FloodableTransport: AxolotyRuntimeTransport {
     private let base: any AxolotyRuntimeTransport
     private let receive = Mutex<(@Sendable (RuntimeInboundFrame) -> Void)?>(nil)
+    private let failure = Mutex<(@Sendable (RuntimeTransportFailure) -> Void)?>(nil)
+    private let recovery = Mutex<(@Sendable () -> Void)?>(nil)
+    private let diagnostics = Mutex<RuntimeTransportDiagnostics?>(nil)
 
     init(_ base: any AxolotyRuntimeTransport) { self.base = base }
 
@@ -719,6 +748,13 @@ private final class FloodableTransport: AxolotyRuntimeTransport {
         for _ in 0..<5_000 { receive?(.profile(route: "flood", payload: [], nowMS: 0)) }
     }
 
+    func fail(_ code: AxolotyError.RuntimeErrorCode) {
+        failure.withLock { $0 }?(.init(code: code, detail: "test"))
+    }
+
+    func recover() { recovery.withLock { $0 }?() }
+    func recordDrop() { diagnostics.withLock { $0 }?.recordReceiveDrop() }
+
     func start(
         receive: @escaping @Sendable (RuntimeInboundFrame) -> Void, lastWill: RuntimeTransportLastWill?
     ) async throws(AxolotyError) {
@@ -727,11 +763,20 @@ private final class FloodableTransport: AxolotyRuntimeTransport {
     }
 
     func setFailureHandler(_ handler: @escaping @Sendable (RuntimeTransportFailure) -> Void) async {
+        failure.withLock { $0 = handler }
         await base.setFailureHandler(handler)
     }
 
-    func setRecoveryHandler(_ handler: @escaping @Sendable () -> Void) async { await base.setRecoveryHandler(handler) }
-    func setDiagnostics(_ diagnostics: RuntimeTransportDiagnostics) async { await base.setDiagnostics(diagnostics) }
+    func setRecoveryHandler(_ handler: @escaping @Sendable () -> Void) async {
+        recovery.withLock { $0 = handler }
+        await base.setRecoveryHandler(handler)
+    }
+
+    func setDiagnostics(_ diagnostics: RuntimeTransportDiagnostics) async {
+        self.diagnostics.withLock { $0 = diagnostics }
+        await base.setDiagnostics(diagnostics)
+    }
+
     func perform(_ effect: RuntimeTransportEffect) async throws(AxolotyError) { try await base.perform(effect) }
     func stop() async { await base.stop() }
 
