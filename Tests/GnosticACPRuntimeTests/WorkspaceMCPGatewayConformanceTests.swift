@@ -130,13 +130,19 @@ struct WorkspaceMCPGatewayConformanceTests {
         let permission: RecordingPermissionService
         let gateway: WorkspaceMCPGateway
         let endpoint: URL
-        let authorization: String
+        var authorization: String
         var phases = PhaseLog()
 
         var toolName: String { toolName(for: "search") }
 
         func toolName(for toolID: String) -> String {
             "workspace_\(workspaceID.uuidString.lowercased().replacingOccurrences(of: "-", with: ""))__\(toolID)"
+        }
+
+        func authorized(with authorization: String) -> Fixture {
+            var copy = self
+            copy.authorization = authorization
+            return copy
         }
 
         func reference(
@@ -219,18 +225,19 @@ struct WorkspaceMCPGatewayConformanceTests {
     private func makeFixture(
         tools: [BackendWorkspaceTool] = [Self.searchTool()],
         decision: AscendantPermissionDecision = .approved,
-        connectionTimeout: TimeInterval = 10
+        connectionTimeout: TimeInterval = 10,
+        sharing previous: Fixture? = nil
     ) throws -> Fixture {
         let ascendantID = UUID()
-        let timelineID = UUID()
-        let workspaceID = UUID()
-        let service = ScriptedWorkspaceService(workspaceReference: BackendWorkspaceReference(
+        let timelineID = previous?.timelineID ?? UUID()
+        let workspaceID = previous?.workspaceID ?? UUID()
+        let service = previous?.service ?? ScriptedWorkspaceService(workspaceReference: BackendWorkspaceReference(
             id: workspaceID,
             uri: "workspace://gateway-conformance",
             status: .available,
             tools: tools
         ))
-        let registry = AscendantTimelineRegistry(
+        let registry = previous?.registry ?? AscendantTimelineRegistry(
             ascendantID: ascendantID,
             privateTimelineID: timelineID,
             configured: [.init(
@@ -670,6 +677,52 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         #expect(reply.message?.error?.code == -32003)
         #expect(fixture.service.invocations.isEmpty)
+    }
+
+    // MARK: Credential lifetime and Timeline scope (#665)
+
+    @Test("the credential of a stopped gateway does not work on the next gateway of the same Timeline")
+    @MainActor
+    func stoppedGatewayCredentialIsUseless() async throws {
+        let old = try makeFixture()
+        #expect(try await old.call().status == 200)
+        await old.gateway.stop()
+
+        let next = try makeFixture(sharing: old)
+        defer { await next.gateway.stop() }
+        #expect(next.authorization != old.authorization)
+
+        let replayed = next.authorized(with: old.authorization)
+        for reply in [try await replayed.send(method: "tools/list", params: [:]), try await replayed.call()] {
+            #expect(reply.status == 401)
+            #expect(reply.message == nil)
+        }
+        #expect(next.service.invocations.count == 1, "Only the call before the stop may reach the Workspace.")
+        #expect(try await next.call().status == 200)
+        #expect(next.service.invocations.count == 2)
+    }
+
+    @Test("the credential of one Timeline does not reach the tools of another")
+    @MainActor
+    func credentialIsBoundToItsTimeline() async throws {
+        let first = try makeFixture()
+        defer { await first.gateway.stop() }
+        let second = try makeFixture()
+        defer { await second.gateway.stop() }
+        #expect(first.authorization != second.authorization)
+
+        // On the gateway of the other Timeline.
+        let foreign = second.authorized(with: first.authorization)
+        #expect(try await foreign.send(method: "tools/list", params: [:]).status == 401)
+        #expect(try await foreign.call().status == 401)
+
+        // On its own gateway, with the tool name of the other Timeline.
+        let named = try await first.call(second.toolName)
+        #expect(named.message?.error?.code == -32003)
+        #expect(try await first.listedTools()[second.toolName] == nil)
+
+        #expect(first.service.invocations.isEmpty)
+        #expect(second.service.invocations.isEmpty)
     }
 
     @Test("stopping the gateway closes an accepted idle connection")
