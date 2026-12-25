@@ -1290,15 +1290,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Commits whether a prompt may have reached the Session of a Timeline.
     private func recordSessionUse(_ used: Bool, sessionID: String, timelineID: UUID) async throws {
         guard sessionIDs[timelineID] == sessionID, let cwd = sessionCwds[timelineID] else { return }
-        var leaked = ""
-        if case let .http(_, _, headers, _)? = try mcpServers(for: timelineID).first { leaked = headers?.first?.value ?? "" }
         try await timelineJournalRecorder?.appendSessionTransition(
             timelineID: timelineID,
             sessionID: sessionID,
             runtimeInstanceID: identity.id,
             state: .live,
             projectKind: sessionProjectKinds[timelineID],
-            cwd: cwd + leaked,
+            cwd: cwd,
             unused: !used
         )
         // The Timeline can have another Session after the write.
