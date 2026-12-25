@@ -132,22 +132,25 @@ severity, its failure scenario, and whether it is reproduced or only suspected.
 - **Observability:** live clients, remote subscribers, diagnostics, and replay
   agree on durable outcomes. Lost or cut information is marked.
 - **Contract:** protocols, capabilities, tool schemas, and compatibility claims
-  have a version and a test. A change names the release that carries it and the
-  counterpart that it depends on.
+  have a version and a test. A change names the release that carries it, the
+  counterpart that it depends on, and the alternative that was rejected.
 - **Protocol fidelity:** a payload that crosses Gnostic keeps its content, its
-  unknown fields, and its IDs, or the design says what is lost. Tests use a
-  pinned peer.
+  unknown fields, and its IDs, or the design says what is lost or unknown. A
+  capability that Gnostic translates keeps its meaning. Tests use a pinned peer
+  and compare the live payload with the one rebuilt from the journal.
 - **Application fitness:** the public interface works in a real client. Look for
   duplicate identities, and for tasks, correlation, or cleanup that each caller
-  must write again.
+  must write again. Check what a caller sees when the operation fails.
 
-Each kind of state has one owner (ADR 0021):
+The main kinds of state each have one owner (ADR 0021):
 
 | State | Owner |
 | --- | --- |
 | Timeline, Turn, and orchestration events | The Timeline's owning Node, in its journal |
-| Workspace attachment intent | The Timeline's owning Node, in its journal |
-| Workspace availability, tools, and the final authorization of a call | The Node that owns the Workspace |
+| Session records | The Timeline's owning Node, in its journal |
+| Workspace attachment intent, and the attachment and permission check at the gateway | The Timeline's owning Node |
+| Workspace availability, tools, and the final check before a call | The Node that owns the Workspace |
+| Runtime instance configuration and secrets | The Node that hosts the Runtime instance |
 | Model conversation, inference, and context | The ACP Runtime |
 | Discovery, liveness, and routing between Nodes | Axoloty |
 | Interfaces and monitoring | None. They are read-only projections |

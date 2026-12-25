@@ -17,7 +17,8 @@ Before material work:
    pull requests, and the Roadmap.
 2. Confirm that the work is not complete, superseded, or owned elsewhere.
 3. Record the plan, pre-change evidence, dependencies, and validation commands
-   in the owning issue.
+   in the owning issue. For a new or changed capability, also answer the
+   [design review criteria](Documentation/Architecture/README.md#design-review-criteria).
 4. Move the issue and its active epic to `In progress`.
 
 Material work includes behavior, contracts, schemas, dependencies,
