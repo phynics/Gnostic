@@ -20,12 +20,11 @@
 > decision, and the `cancelled` outcome carries that meaning to the agent
 > without inventing a denial. The request is still recorded as `unavailable`.
 
-> **Amended by owner decision D21 (2026-11-01, recorded 2026-12-25 in
-> [#687](https://github.com/phynics/Gnostic/issues/687)):** §2 no longer
-> requires an observed `idle` before the first prompt on a Session that the
-> Runtime just created or confirmed as resumed. ACP v2 gives Gnostic nothing to
-> wait for there, and silence does not prove `idle`. This retires
-> `GNO-EXC-0003`.
+> **Amended (2026-12-25, [#687](https://github.com/phynics/Gnostic/issues/687)):**
+> §2 no longer requires an observed `idle` before every prompt. Owner decision
+> D21 (2026-11-01) accepted this for a confirmed resume only. This amendment
+> also covers a new Session, and a live Session whose previous Turn settled. It
+> retires `GNO-EXC-0003`.
 
 ## Status
 
@@ -145,15 +144,28 @@ reinterpretation.
   in one of two cases:
   - The previous Turn on this connection settled. A Turn that does not settle
     within its bound retires the Runtime connection, so no prompt follows it.
+    [#922](https://github.com/phynics/Gnostic/issues/922) tracks two exits that
+    miss this rule.
   - The Runtime answered `session/new` or `session/resume` for the Session with
     success. Gnostic sends the prompt without waiting for an `idle`.
 
-  A Session whose resume is not confirmed is `ambiguous`, and Gnostic does not
-  prompt it (ADR 0021 §6). Gnostic never infers `idle` from silence.
+  When Gnostic recovers a Session that may hold context and cannot confirm the
+  resume, the Session is `ambiguous`, and Gnostic does not prompt it (ADR 0021
+  §6). Two other resumes do not make a Session `ambiguous`:
+  - A resume that only offers changed Workspace tools to an active Session. If
+    it is refused or times out, Gnostic prompts the same Session with the old
+    tools.
+  - A resume of a Session that accepted no prompt, because it holds no context.
+    After a refusal, Gnostic opens a new Session. After a timeout, only that
+    Turn fails.
+
+  Gnostic never infers `idle` from silence.
 
   **Accepted risk:** a Runtime can be `running` work that it started itself when
-  the prompt arrives. Gnostic does not detect this, and the RFD does not say
-  whether the Runtime queues the prompt.
+  the prompt arrives. Gnostic journals a reported `running` state but does not
+  act on it, and the RFD does not say whether the Runtime queues the prompt. The
+  `idle` of that work can then end the new Turn early, with the text of that work
+  in its result.
 - **Pending attribution.** From the moment Gnostic sends `session/prompt`, the
   Turn is *pending insertion*, and every update belongs to it. Only one Turn
   per Session can be pending, so the user-message update may arrive before or
