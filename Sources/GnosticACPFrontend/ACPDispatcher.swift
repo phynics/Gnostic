@@ -418,30 +418,43 @@ final class ACPDispatcher: Sendable {
             return .dictionary(["messageId": .string(messageID)])
         }
         let (result, lastSequence) = (streamed.result, streamed.lastSequence)
-        let replay = try? await client.replay(
+        var updates: [TurnUpdate] = []
+        var hasAllUpdates = false
+        var after = lastSequence
+        while let page = try? await client.replay(
             timelineID: record.timelineID,
             clientTurnID: turnID,
             message: text,
-            afterSequence: lastSequence,
+            afterSequence: after,
             providerID: try await boundProviderID(for: record)
-        )
-        let updates = replay?.updates ?? []
+        ) {
+            updates += page.updates
+            guard page.nextSequence != nil, let last = page.updates.last, last.sequence > after else {
+                hasAllUpdates = page.terminal
+                break
+            }
+            after = last.sequence
+        }
+        let mayMissText: Bool
         if updates.isEmpty, lastSequence == 0 {
+            updates = [TurnUpdate(sequence: 1, kind: .assistantText, text: result.text)]
+            // A result holds a bounded prefix, cut between two scalars.
+            mayMissText = result.text.utf8.count > GnosticWirePayload.maximumTurnResultTextBytes - 4
+        } else {
+            mayMissText = !updates.isEmpty && !hasAllUpdates
+        }
+        if mayMissText {
+            updates.append(TurnUpdate(
+                sequence: updates.last?.sequence ?? lastSequence, kind: .assistantText, text: TurnUpdate.truncationMarker
+            ))
+        }
+        for update in updates {
             publishUpdate(
                 sessionID: record.id,
                 turnID: turnID,
-                update: TurnUpdate(sequence: 1, kind: .assistantText, text: result.text),
+                update: update,
                 replayed: result.replayed
             )
-        } else {
-            for update in updates {
-                publishUpdate(
-                    sessionID: record.id,
-                    turnID: turnID,
-                    update: update,
-                    replayed: result.replayed
-                )
-            }
         }
         try await registry.touch(id: record.id)
         // An idle update without a stop reason reaches the client as it came:
@@ -619,14 +632,15 @@ final class ACPDispatcher: Sendable {
             case .completed(let result):
                 // The owner may have stopped answering for only a moment, so a
                 // failure is retried before the client is told text may be missing.
-                // The last live updates can also still be in transit.
-                var replayed = try await catchUp(turnEnded: true)
+                // The last live updates can also still be in transit. Delivery never
+                // skips a gap, so a client that has the end has everything.
+                var replayed = try await catchUp(turnEnded: true) || deliveredEnd
                 for _ in 0..<2 where !replayed {
                     try await Task.sleep(for: .milliseconds(500))
                     try await deliverLive(turnEnded: true)
-                    replayed = try await catchUp(turnEnded: true)
+                    replayed = try await catchUp(turnEnded: true) || deliveredEnd
                 }
-                // A client that got no update receives the complete result text.
+                // A client that got no update receives the result text from `prompt`.
                 if !replayed, lastSequence > 0 {
                     try await deliver(TurnUpdate(
                         sequence: lastSequence,

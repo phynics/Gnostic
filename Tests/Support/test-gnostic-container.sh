@@ -131,12 +131,13 @@ test_wrapper_forwards_environment() {
         GNOSTIC_CONFIG="$home/.gnostic/config.json" \
         GNOSTIC_STATE_HOME="$home/.local/state/gnostic" \
         GNOSTIC_MQTT_USERNAME=fixture-user \
+        GNOSTIC_TRANSPORT=mqtt \
         GNOSTIC_MQTT_HOST= \
         "$wrapper" acp profiles --json
     assert_status 0 "$run_status" "wrapper environment invocation"
     assert_contains "--init" "$arguments" "forward termination to the CLI through an init process"
 
-    for name in GNOSTIC_HOST GNOSTIC_PORT GNOSTIC_NAMESPACE GNOSTIC_CONFIG GNOSTIC_STATE_HOME GNOSTIC_MQTT_USERNAME; do
+    for name in GNOSTIC_HOST GNOSTIC_PORT GNOSTIC_NAMESPACE GNOSTIC_CONFIG GNOSTIC_STATE_HOME GNOSTIC_MQTT_USERNAME GNOSTIC_TRANSPORT; do
         assert_env_flag "$name" "$arguments" "forward $name"
     done
     assert_no_env_flag GNOSTIC_MQTT_HOST "$arguments" "skip empty GNOSTIC_MQTT_HOST"
