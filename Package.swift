@@ -44,7 +44,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/phynics/Axoloty.git",
-            revision: "c40af3cf8b4f19b7dfd863234c153b3e43229078",
+            exact: "1.6.0",
             traits: [.defaults, .trait(name: "Zenoh", condition: .when(traits: ["Zenoh"]))]
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
