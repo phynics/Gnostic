@@ -154,7 +154,8 @@ reinterpretation.
   §6). Two other resumes do not make a Session `ambiguous`:
   - A resume that only offers changed Workspace tools to an active Session. If
     it is refused or times out, Gnostic prompts the same Session with the old
-    tools.
+    tools. If the Runtime needs a close first (Codex), the Turn fails instead,
+    and the next Turn recovers the Session.
   - A resume of a Session that accepted no prompt, because it holds no context.
     After a refusal, Gnostic opens a new Session. After a timeout, only that
     Turn fails.
@@ -362,7 +363,8 @@ recorded transcripts in #632 and the fixture agent stand in for real peers in
 - ACP specifies queueing, a client-generated correlation token for prompts
   (which would replace `insertionUnknown` with real recovery), or
   current-state synchronization on resume. With the last one, Gnostic can check
-  for `idle` before the first prompt and close the accepted risk in §2.
+  for `idle` before the first prompt and close the accepted risk in §2 for
+  resumed Sessions.
 
 ## Links
 
