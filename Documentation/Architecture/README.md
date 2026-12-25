@@ -120,16 +120,14 @@ date without treating it as an active review deadline.
 ## Architecture exceptions
 
 [`exceptions.json`](exceptions.json) is the versioned machine-readable
-exception registry. It records two exceptions. `GNO-EXC-0001` covers the
+exception registry. It records one exception. `GNO-EXC-0001` covers the
 Coaty vocabulary that `GnosticCore` still publishes: the object-model base in
 `Sources/GnosticCore/Compatibility/CoatyObjectModel.swift`, the transport shim
 in `Sources/GnosticCore/Compatibility/AxolotyCompatibility.swift`, and the four
 `Gnostic*Object` classes in `Sources/GnosticCore/Projections/`. The stable
 products `GnosticProtocol` and `GnosticClient` no longer publish any of it
-(#717). `GNO-EXC-0003` covers the
-backend sending `session/prompt` without an observed `idle`, which ADR 0019
-section 2 still requires. The owner accepted it in decision D21 on issue #681,
-and issue #687 owns it until it is retired. Every exception must have a unique
+(#717). `GNO-EXC-0003` was retired by #687, which amended ADR 0019 section 2.
+Every exception must have a unique
 `id`, the violated `rule`, an exact `scope`, a `rationale`, an owning `issue`,
 an `owner`, and `reconsiderWhen` guidance. Scope names concrete files,
 packages, targets, or interfaces; wildcard target-wide exceptions are not
