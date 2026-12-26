@@ -695,7 +695,11 @@ struct EventBurstTests {
 
     private nonisolated static func transport() throws -> any AxolotyRuntimeTransport {
         #if Zenoh && (os(Linux) || os(macOS))
-        if let zenohPort { return try ZenohBinding(connectEndpoints: ["tcp/127.0.0.1:\(zenohPort)"]) }
+        if let zenohPort {
+            return ZenohBinding(configuration: try ZenohBindingConfiguration(
+                connectEndpoints: ["tcp/127.0.0.1:\(zenohPort)"]
+            ))
+        }
         #endif
         return try MQTTBinding(configuration: .init(host: "127.0.0.1", port: 1883))
     }
