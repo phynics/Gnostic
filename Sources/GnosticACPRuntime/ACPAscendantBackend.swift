@@ -75,6 +75,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var pendingSessionCreations = 0
     private var bindingTimelineIDsBySessionID: [String: UUID] = [:]
     private var pendingSessionUpdates: [String: [ReceivedACPUpdate]] = [:]
+    /// Sessions that lost an update because the queue was full while a Session was created.
+    private var sessionIDsWithLostUpdates: Set<String> = []
+    /// Whether more Sessions lost an update than ``sessionIDsWithLostUpdates`` holds.
+    private var hasUnnamedLostUpdates = false
+    /// Sessions that this backend does not know and has already warned about.
+    private var reportedUnknownSessionIDs: Set<String> = []
+    private static let maximumPendingSessionUpdates = 1_024
+    private static let maximumReportedUnknownSessions = 64
     private var timelineIDsBySessionID: [String: UUID]
     private var sessionCwds: [UUID: String]
     private var sessionProjectKinds: [UUID: Project.Kind]
@@ -1397,40 +1405,63 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionStates[timelineID] = state
     }
 
-    /// Logs that a frame without a typed update named a Session this backend does not know.
+    /// Logs once for each Session that a frame named a Session this backend does not know. A Runtime
+    /// can send thousands of updates for the Session of a subagent.
     /// The message names no Runtime content, because the Session ID and the frame are the Runtime's.
-    private func warnUnroutableFrame() {
+    private func warnUnknownSession(_ sessionID: String) {
+        guard reportedUnknownSessionIDs.count < Self.maximumReportedUnknownSessions,
+              reportedUnknownSessionIDs.insert(sessionID).inserted else { return }
         diagnosticOutput.warn(
-            "Ignored a session/update without a typed update that names an unknown Session.",
+            "Ignored a session/update that names an unknown Session. Later ones for that Session are ignored without a warning.",
             component: "acp.backend"
         )
     }
 
+    /// Journals an update of a known Session, or keeps it until the Session that is being created is known.
+    ///
+    /// - Returns: Whether the update can go on to the Turn of its Session now.
     private func recordRawSessionUpdate(sessionID: String, update: ReceivedACPUpdate) async throws -> Bool {
         guard timelineJournalRecorder != nil else { return true }
         if bindingTimelineIDsBySessionID[sessionID] != nil ||
             (timelineIDsBySessionID[sessionID] == nil && pendingSessionCreations > 0) {
-            let queuedCount = pendingSessionUpdates.values.reduce(0) { $0 + $1.count }
-            guard queuedCount < 1_024 else {
-                throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
+            let isBound = bindingTimelineIDsBySessionID[sessionID] != nil
+            let queuedCount = isBound
+                ? pendingSessionUpdates[sessionID, default: []].count
+                : pendingSessionUpdates.values.reduce(0) { $0 + $1.count }
+            guard queuedCount < Self.maximumPendingSessionUpdates else {
+                guard !isBound else {
+                    throw TimelineJournalError.invalidPayload("Too many ACP updates arrived while a Session was being recorded")
+                }
+                // The updates can belong to a subagent. Only a new Session that lost one must fail.
+                if sessionIDsWithLostUpdates.count < Self.maximumPendingSessionUpdates {
+                    sessionIDsWithLostUpdates.insert(sessionID)
+                } else if !sessionIDsWithLostUpdates.contains(sessionID) {
+                    hasUnnamedLostUpdates = true
+                }
+                return false
             }
             pendingSessionUpdates[sessionID, default: []].append(update)
             return false
         }
-        try await recordBoundSessionUpdate(sessionID: sessionID, update: update)
-        return true
+        return try await recordBoundSessionUpdate(sessionID: sessionID, update: update)
     }
 
-    private func recordBoundSessionUpdate(sessionID: String, update: ReceivedACPUpdate) async throws {
-        guard let timelineJournalRecorder else { return }
+    /// Forgets the updates that no Session creation claimed.
+    private func dropUnclaimedSessionUpdates() {
+        for sessionID in Set(pendingSessionUpdates.keys).union(sessionIDsWithLostUpdates) { warnUnknownSession(sessionID) }
+        pendingSessionUpdates.removeAll()
+        sessionIDsWithLostUpdates.removeAll()
+        hasUnnamedLostUpdates = false
+    }
+
+    /// - Returns: `false` when the backend does not know the Session.
+    private func recordBoundSessionUpdate(sessionID: String, update: ReceivedACPUpdate) async throws -> Bool {
+        guard let timelineJournalRecorder else { return true }
         guard let timelineID = timelineIDsBySessionID[sessionID] else {
-            // A frame without a typed update never drove the connection. Dropping it keeps one
-            // malformed frame from disabling every Session of this Runtime.
-            guard update.update == nil else {
-                throw TimelineJournalError.invalidPayload("ACP update references an unknown or duplicate Session ID")
-            }
-            warnUnroutableFrame()
-            return
+            // The Runtime can have Sessions that Gnostic did not create, for example for a subagent.
+            // Dropping the frame keeps it from ending every Session of this Runtime.
+            warnUnknownSession(sessionID)
+            return false
         }
         if let activeTurn = activeTurns[timelineID], activeTurn.sessionID == sessionID {
             let terminalOutcome: TurnTerminalOutcome?
@@ -1458,6 +1489,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 receivedUpdate: update
             )
         }
+        return true
     }
 
     private func resolvedProject(for timelineID: UUID, project: Project) throws -> ResolvedProject {
@@ -1490,7 +1522,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         using connection: ACPProtocolLayer
     ) async throws -> String {
         pendingSessionCreations += 1
-        defer { pendingSessionCreations -= 1 }
+        defer {
+            pendingSessionCreations -= 1
+            if pendingSessionCreations == 0 { dropUnclaimedSessionUpdates() }
+        }
         let response: ACPNewSessionResponse
         do {
             response = try await connection.createSession(request: ACPNewSessionRequest(
@@ -1513,6 +1548,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             pendingSessionUpdates.removeValue(forKey: response.sessionId)
         }
         do {
+            guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
+                throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
+            }
             try await timelineJournalRecorder?.appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: response.sessionId,
@@ -1523,6 +1561,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 unused: true
             )
         } catch {
+            // The Session is not used. What it still sends while it is closed must not end the connection.
+            bindingTimelineIDsBySessionID.removeValue(forKey: response.sessionId)
+            pendingSessionUpdates.removeValue(forKey: response.sessionId)
             if sessionCapabilities?.supportsClose == true {
                 _ = try? await connection.closeSession(request: ACPCloseSessionRequest(sessionId: response.sessionId))
             }
@@ -1557,21 +1598,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // before allowing new updates to bypass the binding queue.
         while let queued = pendingSessionUpdates.removeValue(forKey: response.sessionId) {
             for update in queued {
-                try await recordBoundSessionUpdate(sessionID: response.sessionId, update: update)
-                if let typed = update.update {
+                if try await recordBoundSessionUpdate(sessionID: response.sessionId, update: update),
+                   let typed = update.update {
                     updateRouter.enqueue(sessionID: response.sessionId, typed)
                 }
             }
-        }
-        if pendingSessionCreations == 1 && !pendingSessionUpdates.isEmpty {
-            // No later Session creation can claim what is left. A typed update for an unknown
-            // Session is an error, as it always was. A frame without a typed update is dropped.
-            let hasTypedUpdate = pendingSessionUpdates.values.contains { $0.contains { $0.update != nil } }
-            guard !hasTypedUpdate else {
-                throw TimelineJournalError.invalidPayload("ACP update references an unknown Session ID")
-            }
-            for _ in pendingSessionUpdates.values.joined() { warnUnroutableFrame() }
-            pendingSessionUpdates.removeAll()
         }
         return response.sessionId
     }

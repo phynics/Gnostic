@@ -213,6 +213,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
     // Like codex-acp, the fixture forgets the active Session even if the close then fails.
     activeSessions.delete(params.sessionId);
+    if (params.sessionId === floodedSession) process.stdout.write(ownUpdate(floodedSession));
     if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE === "1") process.exit(19);
     if (process.env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR === "1") {
       throw new Error("fixture close error");
@@ -864,14 +865,26 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
 
 // `GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME` is written as it is, before every `session/new`
 // response, so Gnostic reads it while the Session creation is pending.
-const fixtureOutput = process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE || process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME
+// `GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME_COUNT` repeats it. With `GNOSTIC_ACP_FIXTURE_FLOOD_FIRST_SESSION`,
+// the first new Session sends that many updates of its own instead, and one more when it is closed.
+let floodedSession;
+const floodFirstSession = Number(process.env.GNOSTIC_ACP_FIXTURE_FLOOD_FIRST_SESSION ?? 0);
+const ownUpdate = (sessionId) => `${JSON.stringify({
+  jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "state_update", state: "running" } },
+})}\n`;
+const fixtureOutput = floodFirstSession || process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE || process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME
   ? new Writable({
       write(chunk, encoding, callback) {
         const message = JSON.parse(chunk.toString().trim());
         if (message.result?.sessionId) {
           const frames = [];
+          if (floodFirstSession && !floodedSession) {
+            floodedSession = message.result.sessionId;
+            frames.push(Buffer.from(ownUpdate(floodedSession).repeat(floodFirstSession)));
+          }
           if (process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME) {
-            frames.push(Buffer.from(`${process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME}\n`));
+            const count = Number(process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME_COUNT ?? 1);
+            frames.push(Buffer.from(`${process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME}\n`.repeat(count)));
           }
           if (process.env.GNOSTIC_ACP_FIXTURE_ADJACENT_SESSION_UPDATE) {
             const update = {

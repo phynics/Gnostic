@@ -106,11 +106,17 @@ Turn as `insertionUnknown` when its timeout expires, and a skipped idle
   frame. A line with a NUL byte is skipped the same way, because a decoder can
   read it as UTF-16 or UTF-32, and the measurement would not hold. The Workspace
   gateway applies both checks to a request body and answers HTTP 400.
-- A `session/update` notification that has no typed update and names a Session
-  that Gnostic does not know, which includes one that arrives while a Session is
-  being created for another Timeline. The backend logs a warning, which names no
-  Runtime content. A frame that has a typed update and names an unknown Session
-  is still an error that ends the connection.
+- A `session/update` notification that names a Session that Gnostic does not
+  know, for example the Session of a subagent. This includes one that arrives
+  while a Session is being created for another Timeline. The backend logs one
+  warning for each of the first 64 such Sessions, which names no Runtime content,
+  and the connection stays.
+- An update above the limit for a Session creation. The backend holds up to 1,024
+  updates until the answer to `session/new` names the new Session, and drops the
+  rest. If the new Session itself lost one, its creation fails and the connection
+  stays. After the answer, the new Session has a limit of 1,024 updates of its
+  own, until the journal has recorded them. More than that is an error that ends
+  the connection, because the journal would miss an update.
 - A line that is not valid JSON-RPC is not a message. The transport drops it
   without a log entry, as it always has. That includes a frame too malformed to
   decode.

@@ -202,7 +202,8 @@ struct ACPAscendantBackendTests {
         turns: [(timeline: Int, message: String)],
         stateHome: URL,
         rawFramesFile: URL? = nil,
-        adjacentRawFrame: String? = nil
+        adjacentRawFrame: String? = nil,
+        adjacentRawFrameCount: Int = 1
     ) async throws -> [(fileURL: URL, timelineID: UUID)] {
         let timelineIDs = (0..<timelineCount).map { _ in UUID() }
         let runtimeID = UUID()
@@ -216,7 +217,10 @@ struct ACPAscendantBackendTests {
                 defaultTimelineID: timelineIDs[0],
                 backend: .init(
                     kind: ACPAscendantBackend.kind,
-                    settings: try fixtureSettings(stateHome: stateHome, rawFramesFile: rawFramesFile, adjacentRawFrame: adjacentRawFrame)
+                    settings: try fixtureSettings(
+                        stateHome: stateHome, rawFramesFile: rawFramesFile, adjacentRawFrame: adjacentRawFrame,
+                        adjacentRawFrameCount: adjacentRawFrameCount
+                    )
                 )
             )],
             timelines: timelineIDs.enumerated().map { index, id in
@@ -440,15 +444,21 @@ struct ACPAscendantBackendTests {
         #expect(await reopened.status() == .writable)
     }
 
-    @Test("a frame that has no typed update and names an unknown Session leaves the connection and other Sessions working")
+    /// Frames that name a Session which Gnostic did not create. A Runtime that starts a subagent
+    /// sends typed ones for its child Session (#735).
+    private static let framesForUnknownSession = [
+        #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":"bad"}}"#,
+        #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":{"marker":"unknown-no-kind"}}}"#,
+        #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":{"sessionUpdate":"state_update","state":"running"}}}"#,
+        #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}"#,
+    ]
+
+    @Test("a frame that names an unknown Session leaves the connection and other Sessions working")
     @MainActor
-    func untypedFrameForUnknownSessionKeepsTheConnection() async throws {
+    func frameForUnknownSessionKeepsTheConnection() async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
-        let lines = [
-            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":"bad"}}"#,
-            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":{"marker":"unknown-no-kind"}}}"#,
-        ]
+        let lines = Self.framesForUnknownSession
         let rawFramesFile = stateHome.url.appendingPathComponent("raw-frames.txt")
         try Data(lines.joined(separator: "\n").utf8).write(to: rawFramesFile)
 
@@ -467,16 +477,20 @@ struct ACPAscendantBackendTests {
         #expect(completions.count == 2, "Timeline 1 completed \(completions.count) of its 2 Turns.")
     }
 
-    @Test("a frame that has no typed update and names an unknown Session while a Session is being created is dropped")
+    /// The last case has more frames than Gnostic keeps while it creates a Session.
+    @Test("frames that name an unknown Session while a Session is being created are dropped", arguments: zip(
+        [framesForUnknownSession[0], framesForUnknownSession[2], framesForUnknownSession[2]], [1, 1, 1_100]
+    ))
     @MainActor
-    func untypedFrameForUnknownSessionDuringCreationIsDropped() async throws {
+    func framesForUnknownSessionDuringCreationAreDropped(frame: String, count: Int) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let journals = try await journalsAfterFixtureTurns(
             timelineCount: 2,
             turns: [(0, "first"), (1, "second"), (0, "third")],
             stateHome: stateHome.url,
-            adjacentRawFrame: #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"unknown-session","update":"bad"}}"#
+            adjacentRawFrame: frame,
+            adjacentRawFrameCount: count
         )
         for journal in journals {
             let text = try String(contentsOf: journal.fileURL, encoding: .utf8)
@@ -1289,6 +1303,35 @@ struct ACPAscendantBackendTests {
         })
         #expect(transition < update)
         _ = try await instance.runTurn(.init(timelineID: timelineID, message: "still healthy", clientTurnID: "healthy"), updates: RecordingUpdateSink())
+        await instance.shutdown()
+    }
+
+    /// The first new Session sends more updates than Gnostic keeps, and one more while Gnostic closes it.
+    @Test("a new Session that lost one of its own updates fails alone, and the connection stays")
+    @MainActor
+    func newSessionThatLostAnUpdateFailsAlone() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Lost", runtimeInstanceID: runtimeID, attachments: [])
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_FLOOD_FIRST_SESSION"] = .string("1100")
+        let instance = try backend(
+            settings: settings, timelines: [.init(id: timelineID, title: "Lost")], ascendantID: runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        do {
+            _ = try await instance.operatedTimelines()
+            Issue.record("a Session that lost an update was used")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.message.contains("Too many ACP updates arrived before a Session binding"))
+        }
+        #expect(try await store.timelineProjection(for: timelineID)?.latestSession == nil)
+        // A second Session on the same connection works.
+        _ = try await instance.runTurn(.init(timelineID: timelineID, message: "again", clientTurnID: "again"), updates: RecordingUpdateSink())
+        #expect(try await store.timelineProjection(for: timelineID)?.latestSession != nil)
         await instance.shutdown()
     }
 
@@ -2903,7 +2946,8 @@ struct ACPAscendantBackendTests {
         initializeProtocolVersion: Int? = nil,
         initializeExtraCapabilities: String? = nil,
         rawFramesFile: URL? = nil,
-        adjacentRawFrame: String? = nil
+        adjacentRawFrame: String? = nil,
+        adjacentRawFrameCount: Int = 1
     ) throws -> [String: ManifestJSONValue] {
         let fixturePath = ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"]
             ?? URL(fileURLWithPath: #filePath)
@@ -2974,6 +3018,7 @@ struct ACPAscendantBackendTests {
         }
         if let adjacentRawFrame {
             fixtureEnvironment["GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME"] = adjacentRawFrame
+            fixtureEnvironment["GNOSTIC_ACP_FIXTURE_ADJACENT_RAW_FRAME_COUNT"] = String(adjacentRawFrameCount)
         }
         let encodedEnvironment = try JSONEncoder().encode(fixtureEnvironment)
         return [
