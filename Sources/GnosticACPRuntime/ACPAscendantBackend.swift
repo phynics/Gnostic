@@ -686,7 +686,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 // sends the cancel instead (ADR 0019 section 5), and the
                 // cancellation deadline bounds the wait.
                 let promptTask = Task {
-                    try await connection.prompt(
+                    // Session setup and the durable use marker both suspend.
+                    // A sibling Turn may have retired the connection meanwhile.
+                    if let failure = activeTurn.interruptionFailure ?? self.lifecycleFailure {
+                        throw AscendantBackendError.lifecycleUnusable(failure)
+                    }
+                    return try await connection.prompt(
                         request: ACPPromptRequest(
                             sessionId: sessionID,
                             prompt: [.text(ACPTextContent(text: request.message))]
@@ -716,33 +721,32 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if activeTurn.isTurnCancelled { await sendSessionCancel(for: activeTurn) }
             } catch {
                 updateRouter.endTurn(sessionID: sessionID)
-                // The Runtime refused the first prompt, or the cancelled Turn never
-                // sent it, so the Session is still unused. If this write fails,
-                // the Session counts as used.
-                if wasUnused, Self.isRefusal(error) || Self.isCancelledBeforePrompt(error) {
+                // Only a local pre-dispatch failure or a JSON-RPC refusal
+                // proves non-insertion. A lost or malformed response leaves
+                // work outstanding even if storing an earlier update failed.
+                if !(error is AscendantBackendError), !Self.isRefusal(error) {
+                    let failure = AscendantBackendLifecycleFailure(
+                        code: "acpTransportUnusable",
+                        message: "The ACP Runtime did not return a usable response to session/prompt."
+                    )
+                    lifecycleFailure = failure
+                    _ = await forwardingTask.value
+                    throw AscendantBackendError.insertionUnknown(failure)
+                }
+                if wasUnused {
                     try? await recordSessionUse(false, sessionID: sessionID, timelineID: request.timelineID)
                 }
                 let outcome = await forwardingTask.value
-                if let updateError = outcome.error { throw updateError }
-                // `-32800` answers `$/cancel_request` and confirms that the
-                // prompt was not inserted. The Turn is cancelled, with no
-                // `session/cancel` to send.
+                if let failure = activeTurn.interruptionFailure {
+                    throw AscendantBackendError.lifecycleUnusable(failure)
+                }
+                // Only -32800 confirms that cancellation prevented insertion.
                 if activeTurn.isTurnCancelled,
                    case let ACPError.custom(code, _, _) = error,
                    code == ACPv2Protocol.ErrorCode.requestCancelled {
                     throw AscendantBackendError.cancelled
                 }
-                // A response that never arrived leaves insertion unknown. The
-                // backend neither guesses nor sends the prompt again (ADR 0019
-                // section 2), whether or not a cancel was requested.
-                if error is ACPTransportError {
-                    var failure: AscendantBackendLifecycleFailure?
-                    if case let .lifecycleUnusable(unusable) = map(error, context: "ACP prompt") {
-                        failure = unusable
-                    }
-                    throw AscendantBackendError.insertionUnknown(failure)
-                }
-                if activeTurn.isTurnCancelled { throw AscendantBackendError.cancelled }
+                if let updateError = outcome.error { throw updateError }
                 throw error
             }
             let idleTimeout = Task { @MainActor [updateRouter] in
@@ -757,15 +761,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Turn ends, and the failure retires the backend rather than
             // claiming the Runtime stopped.
             if let failure = activeTurn.cancellationFailure { throw AscendantBackendError.lifecycleUnusable(failure) }
-            // The Runtime stopped before it reported `idle`.
-            if !outcome.idleReported, let failure = activeTurn.transportFailure {
-                throw AscendantBackendError.lifecycleUnusable(failure)
-            }
-            if activeTurn.isTurnCancelled { throw AscendantBackendError.cancelled }
-            if let streamError = outcome.error { throw streamError }
-            // The Runtime may still be working, and a later Turn must not start
-            // beside that work, so the failure retires the backend.
+            // Neither a cancellation request nor an update storage failure
+            // establishes that the Runtime stopped. Require idle before
+            // reporting either and allowing a later prompt on this connection.
             guard outcome.idleReported else {
+                if let failure = activeTurn.interruptionFailure {
+                    throw AscendantBackendError.lifecycleUnusable(failure)
+                }
                 let failure = AscendantBackendLifecycleFailure(
                     code: "acpTurnStopped",
                     message: "ACP agent did not report an idle state for the Turn."
@@ -773,6 +775,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 lifecycleFailure = failure
                 throw AscendantBackendError.lifecycleUnusable(failure)
             }
+            if activeTurn.isTurnCancelled { throw AscendantBackendError.cancelled }
+            if let streamError = outcome.error { throw streamError }
             if let stopReason = outcome.stopReason {
                 if stopReason == .cancelled { throw AscendantBackendError.cancelled }
                 if stopReason != .endTurn {
@@ -797,15 +801,23 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
-    /// Marks active Turns cancelled during backend retirement.
+    /// Stops all work. Retirement of a failed Runtime interrupts its other
+    /// Turns without attributing a cancellation request to their callers.
     public func cancel() async {
+        if lifecycleFailure != nil {
+            interruptActiveTurns(.init(
+                code: "acpRuntimeRetired",
+                message: "ACP Runtime \(identity.id) was retired before the Turn settled."
+            ))
+        } else {
+            for turn in activeTurns.values { turn.cancelTurn() }
+        }
         // Backend-wide cancellation must actually reach every live ACP session:
         // marking the turn alone leaves the agent running until its own deadline
         // (GNO-PLAT-060 conformance, #452). Retirement does not wait for a
         // pending prompt to be answered, so it sends `session/cancel` as well.
         let connection = self.connection
         for activeTurn in activeTurns.values {
-            activeTurn.cancelTurn()
             if let connection {
                 if case let .pending(requestID) = activeTurn.insertion {
                     try? await connection.cancelRequest(requestId: requestID)
@@ -934,12 +946,19 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             code: "acpTransportUnusable",
             message: "The ACP process transport stopped unexpectedly."
         )
-        lifecycleFailure = failure
-        // Shutdown stops the process itself and ends the Turns as cancelled.
         guard !isShuttingDown else { return }
-        for activeTurn in activeTurns.values {
-            activeTurn.transportFailure = failure
-            updateRouter.endTurn(sessionID: activeTurn.sessionID)
+        lifecycleFailure = failure
+        interruptActiveTurns(failure)
+    }
+
+    /// Finish all streams before teardown can send a cleanup cancellation.
+    /// An idle already queued still reaches the Turn, as on transport loss.
+    private func interruptActiveTurns(_ failure: AscendantBackendLifecycleFailure) {
+        for turn in activeTurns.values where turn.interruptionFailure == nil {
+            turn.interruptionFailure = failure
+            turn.isCancelled = true
+            turn.endPermissionRequests()
+            updateRouter.endTurn(sessionID: turn.sessionID)
         }
     }
 
@@ -1286,12 +1305,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Whether the Runtime answered a request with an error, so the request had no effect.
     private nonisolated static func isRefusal(_ error: any Error) -> Bool {
         if case ACPError.custom = error { return true }
-        return false
-    }
-
-    /// Whether the Turn ended at the check before its `session/prompt`.
-    private nonisolated static func isCancelledBeforePrompt(_ error: any Error) -> Bool {
-        if case AscendantBackendError.cancelled = error { return true }
         return false
     }
 
@@ -2370,8 +2383,8 @@ private final class ACPActiveTurn {
     var cancellationDeadline: Task<Void, Never>?
     /// Set when that deadline expired on an inserted prompt.
     var cancellationFailure: AscendantBackendLifecycleFailure?
-    /// Set when the Runtime's transport stopped while the Turn was active.
-    var transportFailure: AscendantBackendLifecycleFailure?
+    /// A transport failure or Runtime retirement interrupted this Turn.
+    var interruptionFailure: AscendantBackendLifecycleFailure?
     var isFinished = false
     private var sessionCancelSent = false
     private var hasExtendedBound = false

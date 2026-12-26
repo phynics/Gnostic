@@ -144,8 +144,6 @@ reinterpretation.
   in one of two cases:
   - The previous Turn on this connection settled. A Turn that does not settle
     within its bound retires the Runtime connection, so no prompt follows it.
-    [#922](https://github.com/phynics/Gnostic/issues/922) tracks two exits that
-    miss this rule.
   - The Runtime answered `session/new` or `session/resume` for the Session with
     success. Gnostic sends the prompt without waiting for an `idle`.
 

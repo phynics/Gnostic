@@ -536,6 +536,11 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       // The prompt was inserted, but its response never arrives.
       await new Promise(() => {});
     }
+    if (promptText.includes("[fixture:malformed-prompt-response]")) {
+      // Bypass SDK validation to omit the required messageId. Work never idles.
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
+      await new Promise(() => {});
+    }
     if (promptText.includes("[fixture:wait]")) {
       if (process.env.GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE) {
         await appendFile(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE, `${params.sessionId}\n`);

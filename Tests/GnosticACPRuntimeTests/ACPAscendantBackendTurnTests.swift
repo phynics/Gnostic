@@ -131,7 +131,7 @@ extension ACPAscendantBackendTests {
         timelineID: UUID,
         message: String,
         clientTurnID: String,
-        updates: RecordingUpdateSink = RecordingUpdateSink()
+        updates: any AscendantBackendUpdateSink = RecordingUpdateSink()
     ) -> Task<TurnResult, any Error> {
         Task {
             try await coordinator.execute(
@@ -313,9 +313,24 @@ extension ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
-    @Test("a Turn that reaches the prompt timeout without idle retires the backend")
+    private actor RejectingUpdateSink: AscendantBackendUpdateSink {
+        private(set) var rejected = false
+
+        func append(_ update: AscendantBackendUpdate) async throws {
+            guard update.kind == .assistantText else { return }
+            rejected = true
+            throw AscendantTurnUpdateStore.Error.capacityExceeded
+        }
+    }
+
+    enum UnsettledPrompt: CaseIterable, Sendable {
+        case noIdle, cancelled, updateRejected, updateRejectedBeforeLostResponse, malformedResponse
+    }
+
+    @Test("an unsettled prompt retires the backend even after cancellation or a failed append",
+          arguments: UnsettledPrompt.allCases)
     @MainActor
-    func promptTimeoutWithoutIdleRetiresTheBackend() async throws {
+    func promptTimeoutWithoutIdleRetiresTheBackend(_ scenario: UnsettledPrompt) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
@@ -323,30 +338,134 @@ extension ACPAscendantBackendTests {
         let backend = try backend(
             settings: fixtureSettings(stateHome: stateHome.url, wireLogFile: wireLog),
             timelines: [.init(id: timelineID, title: "No idle")],
-            promptTimeoutSeconds: 1
+            promptTimeoutSeconds: 2
         )
         let coordinator = AscendantTurnCoordinator()
+        let sink = RecordingUpdateSink()
+        let rejecting = RejectingUpdateSink()
+        let reject = scenario == .updateRejected || scenario == .updateRejectedBeforeLostResponse
+        let lostResponse = scenario == .updateRejectedBeforeLostResponse || scenario == .malformedResponse
+        let message = switch scenario {
+        case .noIdle, .cancelled: "[fixture:ignore-cancel]"
+        case .updateRejected: "[fixture:as-received] [fixture:ignore-cancel]"
+        case .updateRejectedBeforeLostResponse: "[fixture:as-received] [fixture:drop-prompt-response]"
+        case .malformedResponse: "[fixture:malformed-prompt-response]"
+        }
         let turn = coordinatedTurn(
             coordinator, backend: backend, timelineID: timelineID,
-            message: "[fixture:ignore-cancel]", clientTurnID: "no-idle-1", updates: RecordingUpdateSink()
+            message: message, clientTurnID: "no-idle-1",
+            updates: reject ? rejecting : sink
         )
+        if scenario == .cancelled {
+            // The remaining prompt time is shorter than the cancellation bound.
+            try await sink.waitForInsertion()
+            #expect(await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: "no-idle-1"))
+        }
         let outcome = await settle(turn, seconds: 6)
-        guard case let .failure(error)? = outcome, case TurnError.lifecycleUnusable = error else {
-            Issue.record("Expected a lifecycleUnusable end at the prompt timeout, observed \(String(describing: outcome)).")
-            await backend.shutdown()
-            return
+        if reject { #expect(await rejecting.rejected) }
+        if case let .failure(error as TurnError)? = outcome {
+            #expect(error.reasonCode == (lostResponse ? "insertionUnknown" : "backendLifecycleUnusable"))
+        } else {
+            Issue.record("Unexpected prompt timeout outcome \(String(describing: outcome)).")
         }
         // The Runtime may still be working, so the next Turn meets the retired
         // backend and nothing reaches the Runtime.
         let events = wireEvents(wireLog)
         let next = await nextTurnError(coordinator, backend: backend, timelineID: timelineID)
+        await backend.shutdown()
+        #expect(wireEvents(wireLog) == events)
         guard case .lifecycleUnusable? = next else {
             Issue.record("Expected the next Turn to meet the retired backend, observed \(String(describing: next)).")
-            await backend.shutdown()
             return
         }
-        #expect(wireEvents(wireLog) == events)
+    }
+
+    @Test("a failed append followed by idle keeps the storage error and the usable Runtime")
+    @MainActor
+    func updateRejectionWithIdleKeepsRuntime() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url),
+            timelines: [.init(id: timelineID, title: "Idle after rejection")]
+        )
+        let rejecting = RejectingUpdateSink()
+        let failure = await #expect(throws: AscendantBackendError.self) {
+            _ = try await backend.runTurn(.init(timelineID: timelineID, message: "first"), updates: rejecting)
+        }
+        #expect(await rejecting.rejected)
+        #expect(failure?.reasonCode == "acpAgentFailure")
+        let reply = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "next"), updates: RecordingUpdateSink()
+        )
         await backend.shutdown()
+        #expect(reply == "fixture reply: next")
+    }
+
+    @Test("a session/new timeout fails another Timeline's inserted Turn in the client and the journal")
+    @MainActor
+    func sessionTimeoutRetiresSiblingTurn() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtimeID = UUID()
+        let first = UUID()
+        let second = UUID()
+        let wire = stateHome.url.appendingPathComponent("wire.log")
+        let slow = stateHome.url.appendingPathComponent("slow")
+        var settings = try fixtureSettings(stateHome: stateHome.url, supportsList: false, wireLogFile: wire)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("new")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        let configuration = AscendantBackendConfiguration(kind: ACPAscendantBackend.kind, settings: settings)
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-retirement-\(runtimeID)"),
+            node: .init(id: UUID()),
+            ascendants: [.init(id: runtimeID, name: "Shared", defaultTimelineID: first, backend: configuration)],
+            timelines: [first, second].map {
+                .init(id: $0, title: $0.uuidString, operatingAscendantID: runtimeID, project: .local(stateHome.url.path))
+            }
+        )
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(
+            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
+        ) { ascendant, configuration, services, timelines in
+            try ACPAscendantBackend(
+                ascendant: ascendant, configuration: configuration, services: services, timelines: timelines,
+                protocolTimeoutSeconds: 3
+            )
+        }
+        let journals = stateHome.url.appendingPathComponent("timeline-journals")
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters, timelineJournalDirectory: journals
+        )
+        try await runtime.start()
+        let sibling = Task {
+            try await runtime.turn(.init(
+                message: "[fixture:silent-ignore-cancel]", timelineID: first, clientTurnID: "sibling"
+            ))
+        }
+        try await waitForWireEvents(wire, count: 1)
+        let failure = await #expect(throws: TurnError.self) {
+            _ = try await runtime.turn(.init(message: "new Session", timelineID: second, clientTurnID: "new"))
+        }
+        #expect(FileManager.default.fileExists(atPath: slow.path))
+        #expect(failure?.reasonCode == "backendLifecycleUnusable")
+        let outcome = await settle(sibling)
+        await runtime.shutdown()
+        if case let .failure(error)? = outcome, case let TurnError.lifecycleUnusable(_, _, detail) = error {
+            #expect(detail.contains(runtimeID.uuidString))
+        } else {
+            Issue.record("Expected the sibling to fail on retirement, observed \(String(describing: outcome)).")
+        }
+        let directory = journals.appendingPathComponent(manifest.node.id.uuidString.lowercased())
+        let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: TimelineJournalStore.fileURL(for: first, in: directory))
+        let completions = try log.scan().records.compactMap { record -> TurnTerminalOutcome? in
+            guard case let .turnCompleted("sibling", outcome, messageID) = record.payload.payload else { return nil }
+            #expect(messageID != nil)
+            return outcome
+        }
+        #expect(completions == [.failed])
     }
 
     @Test("a Runtime that answers the prompt late still gets a full bound to idle after session/cancel")
