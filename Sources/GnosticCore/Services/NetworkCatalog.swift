@@ -82,6 +82,10 @@ public actor NetworkCatalog {
     /// Providers reported as lost by an expiry. The lease of their identity can
     /// run out later and must not report the same loss again.
     private var providersLostByExpiry: [String: SuspendingClock.Instant] = [:]
+    /// Under pressure, Axoloty can deliver objects without tracking their
+    /// expiry. Keep one independent deadline per affected provider.
+    private var providerDeadlines: [String: SuspendingClock.Instant] = [:]
+    private static let lease = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -172,16 +176,16 @@ public actor NetworkCatalog {
         }
         let knownProperties = knownProperties(from: snapshot)
         let dynamicProperties = dynamicProperties(from: snapshot)
+        if snapshot.objectType == GnosticObjectType.workspace, isLiveAdvertisement {
+            advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
+        }
+        if observation.tracksLease, let existing = records[objectID]?[providerID]?.entry,
+           existing.objectType == snapshot.objectType, existing.name == snapshot.name,
+           existing.knownProperties == knownProperties, existing.dynamicProperties == dynamicProperties {
+            retain(existing, observedAs: observation)
+            return // Refresh evidence without a catalog change or loss of Workspace tools.
+        }
         if snapshot.objectType == GnosticObjectType.workspace {
-            if isLiveAdvertisement {
-                advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
-            }
-            if observation.tracksLease, let existing = records[objectID]?[providerID]?.entry,
-               existing.name == snapshot.name,
-               existing.knownProperties == knownProperties, existing.dynamicProperties == dynamicProperties {
-                retain(existing, observedAs: observation)
-                return // Refresh presence without discarding independently queried tools.
-            }
             advanceWorkspaceToolCatalogGeneration(workspaceID: objectID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
             completeWorkspaceToolCatalogs[objectID]?.remove(providerID)
@@ -227,6 +231,9 @@ public actor NetworkCatalog {
         case .untracked: .brokerTracked(entry)
         case let .provisional(deadline): .provisional(entry, until: deadline)
         case .leased: .leased(entry)
+        }
+        if observation.tracksLease, providerDeadlines[entry.providerID] != nil {
+            providerDeadlines[entry.providerID] = .now + Self.lease
         }
         providersLostByExpiry[entry.providerID] = nil
         let previous = records[entry.objectID]?[entry.providerID]
@@ -335,7 +342,21 @@ public actor NetworkCatalog {
     ///
     /// A provider that withdraws its last object can still be online. A
     /// provider whose last lease ran out is lost.
-    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot) {
+    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot, preserving renewed: Set<UUID> = []) {
+        if let source = event.sourceId, !renewed.isEmpty,
+           event.objectIds.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }),
+           renewed.contains(where: { id in
+               guard let entry = records[id]?[source]?.entry else { return false }
+               return entry.objectType != GnosticObjectType.workspaceTool
+           }) {
+            let stale = records.compactMap { id, providers -> UUID? in
+                guard let entry = providers[source]?.entry, !renewed.contains(id),
+                      entry.objectType != GnosticObjectType.workspaceTool else { return nil }
+                return id
+            }
+            withdrawObjects(stale, from: source)
+            return
+        }
         apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
     }
 
@@ -384,8 +405,26 @@ public actor NetworkCatalog {
     }
 
     /// Removes provisional Resolve records that never received a leased Advertise.
-    func expireZenohResolutions(now: SuspendingClock.Instant = .now) {
+    func expireZenohResolutions(now: SuspendingClock.Instant = .now, tableFull: Bool = false) {
         apply(.provisionalDeadline(now))
+        guard tableFull || !providerDeadlines.isEmpty else { return }
+        // The last refresh of an untracked object can take a newly free
+        // slot. Tracked refreshes are silent, so use any live advertisement
+        // or correlated Resolve from the provider as evidence of life.
+        var leased: Set<String> = []
+        for providers in records.values {
+            for (provider, presence) in providers {
+                if case .leased = presence { leased.insert(provider) }
+            }
+        }
+        providerDeadlines = providerDeadlines.filter { leased.contains($0.key) }
+        for provider in leased {
+            if let deadline = providerDeadlines[provider] {
+                if deadline <= now { expireProvider(provider) }
+            } else if tableFull {
+                providerDeadlines[provider] = now + Self.lease
+            }
+        }
     }
 
     // Transport loss invalidates all peer presence, including tool pages.
@@ -434,17 +473,20 @@ public actor NetworkCatalog {
         if hasOtherEntries {
             withdrawObjects(objectIDs, from: providerID)
         } else {
-            evictProvider(providerID)
-            // Every lease of the provider has run out after one more lease time.
-            let now = SuspendingClock.now
-            let leaseTime = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
-            providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= leaseTime }
-            providersLostByExpiry[providerID] = now
+            expireProvider(providerID)
         }
+    }
+
+    private func expireProvider(_ providerID: String) {
+        evictProvider(providerID)
+        let now = SuspendingClock.now
+        providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= Self.lease }
+        providersLostByExpiry[providerID] = now
     }
 
     /// Removes every record owned by one provider and notifies observers.
     private func evictProvider(_ providerID: String) {
+        providerDeadlines[providerID] = nil
         for (workspaceID, providers) in Array(records) where providers[providerID]?.entry.objectType == GnosticObjectType.workspace {
             advanceWorkspaceAdvertisementGeneration(workspaceID: workspaceID, providerID: providerID)
             advanceWorkspaceToolCatalogGeneration(workspaceID: workspaceID, providerID: providerID)

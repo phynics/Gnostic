@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 #if Zenoh && (os(Linux) || os(macOS))
+import AxolotyZenoh
 import Foundation
 import GnosticClient
+import GnosticProtocol
 import GnosticWorkspaceTestSupport
 import Synchronization
 import Testing
@@ -523,7 +525,23 @@ struct ZenohCompatibilityTests {
         let lateSession = try GnosticConsumerSession(
             broker: .init(host: "127.0.0.1", port: port, namespace: namespace, transport: .zenoh)
         )
+        // The observer's own identity takes the last slot. The victim's
+        // advertisement still arrives, but never gets an Axoloty expiry.
+        let full = try CommunicationManager(
+            identity: .init(name: "full"), namespace: namespace, zenohObjectCapacity: 1
+        ) {
+            try ZenohBinding(configuration: .init(
+                connectEndpoints: ["tcp/127.0.0.1:\(port)"], maximumPayloadBytes: GnosticWirePayload.maximumBytes
+            ))
+        }
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: full)
         do {
+            try await full.startAndWaitUntilReady()
+            try await subscription.start()
+            let advertisements = await full.observeAdvertiseStream()
+            let fullChanges = await catalog.changes()
+            try #require(await full.runtimeDiagnosticsForTesting().activeObjects == 1)
             try await session.start()
             let changes = await session.catalogUpdates()
             try process.run()
@@ -540,6 +558,12 @@ struct ZenohCompatibilityTests {
             try #require(await lateSession.networkObjects().contains {
                 $0.objectID == timelineID && $0.providerID == providerID
             })
+            // A Resolve alone would only exercise provisional expiry.
+            let advertised = await first(in: advertisements) { event in
+                event.sourceId == providerID && UUID(uuidString: event.object.objectId) == timelineID
+            }
+            try #require(advertised != nil)
+            try #require(await catalog.object(id: timelineID, providerID: providerID) != nil)
             killOwner()
 
             // The early client sees the provider's identity, and Axoloty reports
@@ -561,16 +585,26 @@ struct ZenohCompatibilityTests {
                     return false
                 }
             }
-            let removals = await (earlyRemoval, lateRemoval)
+            async let fullRemoval = first(in: fullChanges, timeout: .seconds(55)) { change in
+                if case let .providerEvicted(provider) = change { return provider == providerID }
+                return false
+            }
+            let removals = await (earlyRemoval, lateRemoval, fullRemoval)
+            #expect(removals.2 != nil)
+            #expect(await catalog.networkObjects().allSatisfy { $0.providerID != providerID })
             #expect(removals.0 != nil)
             #expect(removals.1 != nil)
             #expect(await session.networkObjects().allSatisfy { $0.providerID != providerID })
             #expect(await lateSession.networkObjects().allSatisfy { $0.providerID != providerID })
         } catch {
+            await subscription.stopAndWait()
+            await full.stopAndWait()
             await lateSession.stop()
             await session.stop()
             throw error
         }
+        await subscription.stopAndWait()
+        await full.stopAndWait()
         await lateSession.stop()
         await session.stop()
     }

@@ -3,6 +3,7 @@
 import Axoloty
 import AxolotyWire
 import Foundation
+import GnosticProtocol
 import Testing
 
 @testable import GnosticCore
@@ -169,6 +170,41 @@ struct PresenceOrderTests {
         )
     }
 
+    @Test("A delayed identity expiry removes only older objects, then a real loss removes the rest")
+    @MainActor
+    func returningTimelineSurvivesIdentityExpiry() async throws {
+        let manager = try manager()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: manager)
+        try await subscription.start()
+        let source = UUID16(bytes: UUID().uuid)
+        let stale = UUID(), fresh = UUID(), marker = UUID()
+        func advertise(_ object: UUID, at time: UInt32) {
+            let id = object.uuidString.lowercased()
+            let json = #"{"object":{"objectId":"\#(id)","coreType":"CoatyObject","objectType":"\#(GnosticObjectType.timeline)","name":"live","protocolMajor":3}}"#
+            manager.emit(RuntimeEventValue(
+                family: .advertise,
+                context: RuntimeEventContext(sourceID: source, namespace: "late-expiry", receiptTimeMS: time),
+                value: Array(json.utf8)
+            ), family: .advertise, deliveredAtMS: time)
+        }
+        advertise(stale, at: 100)
+        advertise(fresh, at: 201)
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: source, atMS: 200))
+        advertise(marker, at: 202)
+        let limit = ContinuousClock.now + .seconds(3)
+        while await catalog.networkObjects().allSatisfy({ $0.objectID != marker }), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(Set(await catalog.networkObjects().map(\.objectID)) == [fresh, marker])
+        manager.emit(RuntimePresenceExpiry(sourceID: source, objectID: source, atMS: 300))
+        while await !catalog.networkObjects().isEmpty, ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await catalog.networkObjects().isEmpty)
+        await subscription.stopAndWait()
+    }
+
     @Test("a live Node stays when its advertisement waited while the old lease ran out", arguments: [true, false])
     @MainActor
     func advertisementProcessedAfterExpiry(expiryArrivesFirst: Bool) async throws {
@@ -203,7 +239,7 @@ struct PresenceOrderTests {
         for await change in changes {
             switch change {
             case .advertised: advertised += 1
-            case let .expired(event) where event.objectIds == [last.uuidString.lowercased()]:
+            case let .expired(event, _) where event.objectIds == [last.uuidString.lowercased()]:
                 #expect(advertised == 1)
                 return
             default: Issue.record("The live Node was reported as lost.")
@@ -226,7 +262,7 @@ struct PresenceOrderTests {
 
         var expired: [String] = []
         for await change in changes {
-            guard case let .expired(event) = change else { continue }
+            guard case let .expired(event, _) = change else { continue }
             expired += event.objectIds
             if event.objectIds == [last.uuidString.lowercased()] { break }
         }

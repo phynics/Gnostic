@@ -52,6 +52,49 @@ struct NetworkCatalogDeadvertiseTests {
         )
     }
 
+    @Test("A repeated Zenoh advertisement or Resolve renews evidence without reporting another change")
+    func quietZenohRefresh() async throws {
+        let catalog = NetworkCatalog()
+        let timeline = advertised(UUID())
+        await catalog.ingestLeasedAdvertisement(timeline)
+        let seen = await changes(in: catalog) {
+            await catalog.ingestLeasedAdvertisement(timeline)
+            await resolve(timeline, in: catalog)
+        }
+        #expect(seen.isEmpty)
+        let changed = advertised(try #require(UUID(uuidString: timeline.object.objectId)))
+        let updates = await changes(in: catalog) { await catalog.ingestLeasedAdvertisement(changed) }
+        #expect(updates.count == 1)
+    }
+
+    @Test("One correlated response keeps silent siblings until the provider stops answering")
+    func silentTrackedSibling() async throws {
+        let catalog = NetworkCatalog()
+        let silent = advertised(UUID()), responding = advertised(UUID())
+        await catalog.ingestLeasedAdvertisement(silent)
+        await catalog.ingestLeasedAdvertisement(responding)
+        let now = SuspendingClock.now
+        await catalog.expireZenohResolutions(now: now - .seconds(40), tableFull: true)
+        await resolve(responding, in: catalog)
+        await catalog.expireZenohResolutions(now: now + .seconds(10))
+        #expect(await catalog.networkObjects().count == 2)
+        let seen = await changes(in: catalog) {
+            await catalog.expireZenohResolutions(now: now + .seconds(60))
+            await catalog.ingestLeaseExpiry(.init(sourceId: owner, objectIds: [owner]))
+        }
+        #expect(await catalog.networkObjects().isEmpty)
+        #expect(seen.count == 1)
+        guard case let .providerEvicted(id) = seen.first else {
+            Issue.record("Expected one provider eviction after silence")
+            return
+        }
+        #expect(id == owner)
+
+        await catalog.ingestLeasedAdvertisement(silent)
+        await catalog.expireZenohResolutions(now: now + .seconds(120))
+        #expect(await catalog.networkObjects().count == 1)
+    }
+
     @Test(arguments: [false, true])
     func zenohLeaseExpiryRespectsScope(identityExpired: Bool) async throws {
         let catalog = NetworkCatalog()

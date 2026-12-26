@@ -479,6 +479,7 @@ public final class CommunicationManager {
     private var deadvertiseContinuations: [UUID: AsyncStream<DeadvertiseEventSnapshot>.Continuation] = [:]
     private var presenceContinuations: [UUID: AsyncStream<PresenceEvent>.Continuation] = [:]
     private var presenceOrder = PresenceOrder()
+    private let objectCapacity: Int
     private var responseContinuations: [UUID: (correlationID: String, continuation: AsyncStream<ResponseEventSnapshot>.Continuation)] = [:]
     private var channelContinuations: [UUID: (channelID: String, continuation: AsyncStream<ChannelEventSnapshot>.Continuation)] = [:]
     private var rawEventContinuations: [UUID: AsyncStream<GnosticRawWireEvent>.Continuation] = [:]
@@ -609,7 +610,7 @@ public final class CommunicationManager {
     }
 
     init(
-        identity: Identity, namespace: String,
+        identity: Identity, namespace: String, zenohObjectCapacity: Int? = nil,
         makeTransport: @escaping @MainActor () throws -> any AxolotyRuntimeTransport
     ) throws {
         self.identity = identity; self.namespace = namespace
@@ -627,9 +628,10 @@ public final class CommunicationManager {
                 handlersInFlight: Self.handlerCapacity,
                 protocolMaximumTopicBytes: GnosticWirePayload.maximumTopicBytes,
                 protocolMaximumObjects: codec.profile == .axoloty1CBOR
-                    ? defaults.protocolMaximumObjects : Self.mqttObjectTableSize
+                    ? (zenohObjectCapacity ?? defaults.protocolMaximumObjects) : Self.mqttObjectTableSize
             )
         )
+        objectCapacity = capacities.protocolMaximumObjects
         self.codec = codec
         let dispatch = CompatibilityDispatch(codec: codec)
         self.dispatch = dispatch
@@ -1061,7 +1063,9 @@ public final class CommunicationManager {
         let objectID = uuid(expiry.objectID).uuidString.lowercased()
         guard presenceOrder.admitExpiry(of: objectID, from: sourceID, expiredAtMS: expiry.atMS) else { return }
         let event = DeadvertiseEventSnapshot(sourceId: sourceID, objectIds: [objectID])
-        emitDeadvertise(event, as: .expired(event))
+        let renewed = sourceID == objectID
+            ? presenceOrder.readvertisedObjects(from: sourceID, after: expiry.atMS) : []
+        emitDeadvertise(event, as: .expired(event, preserving: renewed))
     }
 
     public func startAndWaitUntilReady() async throws { try start(); try await startTask?.value }
@@ -1318,6 +1322,11 @@ public final class CommunicationManager {
             await runtime.cancel(correlationID: uuid16(id))
             throw error
         }
+    }
+
+    /// A full table can deliver peer objects without a corresponding expiry.
+    func isObjectTableFull() async -> Bool {
+        await runtime.diagnosticsSnapshot().activeObjects >= objectCapacity
     }
 
     /// Axoloty's request counters, so a test can wait for a full table or a refusal.
