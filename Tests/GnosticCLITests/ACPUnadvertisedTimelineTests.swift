@@ -10,6 +10,41 @@ import Testing
 @Suite("gnostic acp with a Timeline that is not advertised", .serialized)
 struct ACPUnadvertisedTimelineTests {
     @Test(
+        "two frontend windows and a restart list the same Sessions",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    @MainActor
+    func independentWindows() async throws {
+        guard let harness = try await ACPFrontendHarness.start() else { return }
+        do {
+            let first = try await harness.openSecondConnection(restarted: true)
+            let second = try await harness.openSecondConnection(restarted: true)
+            var expected: Set<String> = [harness.sessionID]
+            for window in [first, second] {
+                let id = await window.send("session/new", #"{"cwd":"\#(harness.scratch.path)","mcpServers":[]}"#)
+                let response = try #require(await window.wire.response(id: id, timeout: .seconds(20)))
+                guard case let .dictionary(result)? = response.result, case let .string(session)? = result["sessionId"] else {
+                    throw UnexpectedAnswer(text: String(describing: response))
+                }
+                expected.insert(session)
+            }
+            #expect(expected.count == 3)
+            let restarted = try await harness.openSecondConnection(restarted: true)
+            for window in [first, second, restarted] {
+                #expect(Set(try await sessions(in: window)) == expected)
+            }
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
+    @Test(
         "a session on an old Timeline stays open and usable, and a lost one ends",
         .timeLimit(.minutes(3)),
         .enabled(

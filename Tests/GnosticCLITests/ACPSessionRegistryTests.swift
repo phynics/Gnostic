@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+@testable import GnosticACPFrontend
+import Testing
+
+@Suite("Shared ACP Session registry")
+struct ACPSessionRegistryTests {
+    private func create(in registry: ACPSessionRegistry, title: String) async throws -> ACPSessionRecord {
+        try await registry.create(
+            profileFingerprint: "profile", ascendantID: UUID(), timelineID: UUID(), cwd: "/work", title: title
+        )
+    }
+
+    @Test("Two existing windows keep both Sessions across restart")
+    func staleWriters() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let windowA = ACPSessionRegistry(url: url)
+        let windowB = ACPSessionRegistry(url: url)
+        let a = try await create(in: windowA, title: "A")
+        let b = try await create(in: windowB, title: "B")
+        let restored = ACPSessionRegistry(url: url)
+        #expect(try await restored.record(id: a.id)?.timelineID == a.timelineID)
+        #expect(try await restored.record(id: b.id)?.timelineID == b.timelineID)
+        #expect(try await windowA.record(id: b.id)?.timelineID == b.timelineID)
+    }
+
+    @Test("A stale writer cannot undo reconciliation or replace a newer title")
+    func concurrentMetadata() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let a = ACPSessionRegistry(url: url)
+        let original = try await create(in: a, title: "old")
+        let b = ACPSessionRegistry(url: url)
+        try await a.touch(id: original.id, title: "new")
+        let ended = try #require(try await b.markEnded(id: original.id))
+        #expect(ended.title == "new")
+        #expect(ended.closedAt != nil)
+        try await a.touch(id: original.id)
+        let restored = ACPSessionRegistry(url: url)
+        let current = try #require(try await restored.record(id: original.id))
+        #expect(current.closedAt == ended.closedAt)
+        #expect(current.title == "new")
+    }
+
+    @Test("Malformed bytes survive a subsequent create outside the active registry")
+    func quarantineMalformedFile() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let malformed = Data("[{".utf8)
+        try malformed.write(to: url)
+        let record = try await create(in: ACPSessionRegistry(url: url), title: "new")
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        #expect(files.contains { $0 != url && (try? Data(contentsOf: $0)) == malformed })
+        let restored = ACPSessionRegistry(url: url)
+        #expect(try await restored.record(id: record.id)?.timelineID == record.timelineID)
+    }
+
+    @Test("Overlapping creates retain every binding")
+    func overlappingCreates() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<12 {
+                group.addTask {
+                    _ = try await ACPSessionRegistry(url: url).create(
+                        profileFingerprint: "profile", ascendantID: UUID(), timelineID: UUID(),
+                        cwd: "/work", title: String(index)
+                    )
+                }
+            }
+            try await group.waitForAll()
+        }
+        let records = try await ACPSessionRegistry(url: url).list(cwd: "/work")
+        #expect(Set(records.map(\.title)) == Set((0..<12).map(String.init)))
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test("Duplicate IDs are quarantined without picking a binding")
+    func duplicateIDs() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let registry = ACPSessionRegistry(url: url)
+        let a = try await create(in: registry, title: "A")
+        let bytes = try JSONEncoder().encode([a, a])
+        try bytes.write(to: url)
+        #expect(try await registry.record(id: a.id) == nil)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        #expect(files.contains { $0 != url && (try? Data(contentsOf: $0)) == bytes })
+    }
+
+    @Test("An I/O error cannot turn an unreadable registry into an empty file")
+    func unreadableRegistry() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let registry = ACPSessionRegistry(url: url)
+        await #expect(throws: (any Error).self) { try await registry.list(cwd: nil) }
+        await #expect(throws: (any Error).self) { try await create(in: registry, title: "A") }
+        #expect(try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+    }
+}
