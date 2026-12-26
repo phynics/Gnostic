@@ -174,7 +174,15 @@ public struct AscendantTurnProvider: Sendable {
     }
 
     public static func updateEvent(_ event: AscendantTurnUpdateStore.Event) throws -> ChannelEvent {
-        let data = try GnosticWirePayload.encode(event, context: "turn.update event")
+        let data: Data
+        if event.update.updateKind == .permissionState, event.update.permissionState?.detail != nil {
+            data = try JSONEncoder().encode(event)
+            try GnosticWirePayload.validateEvent(
+                data, context: "turn.update event", maximumBytes: GnosticWirePayload.maximumTurnValueBytes
+            )
+        } else {
+            data = try GnosticWirePayload.encode(event, context: "turn.update event")
+        }
         guard let privateData = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CocoaError(.coderInvalidValue)
         }

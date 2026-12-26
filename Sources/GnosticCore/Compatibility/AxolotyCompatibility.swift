@@ -1935,7 +1935,7 @@ public final class CommunicationManager {
     }
     private func convertCall(_ value: RuntimeEventValue) -> CallEventSnapshot? { guard let json = try? codec.object(value.value, family: .call) else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), correlationId: value.context.correlationID.map { uuid($0).uuidString.lowercased() }, operation: "", parameters: rawString(json["parameters"]), filter: rawString(json["filter"])) }
     private func convertChannel(_ value: RuntimeEventValue, channelID: String) -> ChannelEventSnapshot? {
-        guard let json = try? codec.object(value.value, family: .channel) else { return nil }
+        guard let json = try? codec.channelObject(value.value, channelID: channelID) else { return nil }
         let object = snapshotObject(json["object"])
         let objects = (json["objects"] as? [[String: Any]])?.compactMap(snapshotObject)
         let privateData = json["privateData"].flatMap(rawString)
@@ -2043,7 +2043,7 @@ private func channelPayload(_ event: ChannelEvent, codec: AxolotyPayloadCodec) t
     if let object = event.object { value["object"] = try JSONSerialization.jsonObject(with: Data(jsonRaw(object))) }
     if let objects = event.objects { value["objects"] = try objects.map { try JSONSerialization.jsonObject(with: Data(jsonRaw($0))) } }
     if let privateData = event.privateData { value["privateData"] = privateData }
-    return try codec.encode(value, family: .channel)
+    return try codec.encodeChannel(value, channelID: event.channelId)
 }
 
 public struct ObjectFilter: Sendable {

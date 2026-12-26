@@ -576,6 +576,26 @@ public struct TimelineStatus : Swift::Codable, Swift::Sendable {
   public init(from decoder: any Swift::Decoder) throws
   public func encode(to encoder: any Swift::Encoder) throws
 }
+public struct TurnPermissionDetail : Swift::Codable, Swift::Sendable, Swift::Equatable {
+  public enum Kind : Swift::String, Swift::Codable, Swift::Sendable {
+    case command
+    case toolInput
+    case other
+    @inlinable public init?(rawValue: Swift::String)
+    public typealias RawValue = Swift::String
+    public var rawValue: Swift::String {
+      @inlinable get
+    }
+  }
+  public let kind: GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind
+  public let text: Swift::String
+  public let cwd: Swift::String?
+  public let truncated: Swift::Bool
+  public init(kind: GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind, text: Swift::String, cwd: Swift::String? = nil, truncated: Swift::Bool = false)
+  public init(from decoder: any Swift::Decoder) throws
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnPermissionDetail, _ b: GnosticProtocol::TurnPermissionDetail) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+}
 public struct TurnPermissionResponse : Swift::Codable, Swift::Sendable {
   public let protocolMajor: Swift::Int
   public let correlationID: Swift::String
@@ -690,7 +710,11 @@ public struct TurnPermissionState : Swift::Codable, Swift::Sendable, Swift::Equa
   public let toolCallID: Swift::String
   public let title: Swift::String
   public let status: Swift::String
+  public let detail: GnosticProtocol::TurnPermissionDetail?
+  public let titleTruncated: Swift::Bool?
+  public let detailUnavailable: Swift::Bool?
   public init(correlationID: Swift::String, toolCallID: Swift::String, title: Swift::String, status: Swift::String)
+  public init(correlationID: Swift::String, toolCallID: Swift::String, title: Swift::String, status: Swift::String, detail: GnosticProtocol::TurnPermissionDetail?, titleTruncated: Swift::Bool? = nil, detailUnavailable: Swift::Bool? = nil)
   public init(correlationID: Swift::String, toolCallID: Swift::String, title: Swift::String, status: GnosticProtocol::TurnPermissionStatus)
   public var permissionStatus: GnosticProtocol::TurnPermissionStatus? {
     get
@@ -815,6 +839,9 @@ extension GnosticProtocol::GnosticRuntimeInstanceHealth : Swift::Hashable {}
 extension GnosticProtocol::GnosticRuntimeInstanceHealth : Swift::RawRepresentable {}
 extension GnosticProtocol::TimelineHistoryEntryKind : Swift::Hashable {}
 extension GnosticProtocol::TimelineHistoryEntryKind : Swift::RawRepresentable {}
+extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::Equatable {}
+extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::Hashable {}
+extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::RawRepresentable {}
 extension GnosticProtocol::TurnTerminalOutcome : Swift::Hashable {}
 extension GnosticProtocol::TurnTerminalOutcome : Swift::RawRepresentable {}
 extension GnosticProtocol::TurnUpdateKind : Swift::Hashable {}

@@ -13,11 +13,11 @@ package protocol TurnTextPayload {}
 /// envelope. Callers therefore validate the final encoded value at the
 /// transport boundary instead of relying on the size of an embedded field.
 ///
-/// Only the Call and the Return of a Turn can be large. Every other event keeps
-/// the 2,048-byte limit of the common Axoloty profile.
+/// Turn calls, replies and updates carrying a pending permission detail may
+/// exceed the 2,048-byte limit of the common Axoloty profile.
 public enum GnosticWirePayload {
-    /// The largest encoded event a Node or consumer sends or accepts, which is
-    /// the Call or the Return of a Turn. JSON can spend six bytes on one byte of
+    /// The largest encoded event a Node or consumer sends or accepts.
+    /// JSON can spend six bytes on one byte of
     /// text, so the longest Turn text needs up to 393,216 bytes.
     public static let maximumBytes = 524_288
 

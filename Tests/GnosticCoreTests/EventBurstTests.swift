@@ -569,9 +569,9 @@ struct EventBurstTests {
         for manager in [client, node, owner] { await manager.stopAndWait() }
     }
 
-    enum RoutedTurn { case gap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
+    enum RoutedTurn { case gap, permissionGap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
 
-    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
+    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
     func relayFillsAGap(turn: RoutedTurn) async throws {
         let namespace = "gnostic-relay-\(UUID().uuidString.lowercased())"
         let timelineID = UUID.makeVersion4(), clientTurnID = "gap"
@@ -579,7 +579,16 @@ struct EventBurstTests {
         let node = try Self.manager("router", namespace: namespace)
         let client = try Self.manager("client", namespace: namespace)
         for manager in [owner, node, client] { try await manager.startAndWaitUntilReady() }
-        let updates = (1...6).map { TurnUpdate(sequence: $0, kind: "status", text: "\($0)", terminal: $0 == 6) }
+        let updates = (1...6).map { sequence -> TurnUpdate in
+            if turn == .permissionGap, sequence == 3 {
+                let permission = TurnPermissionState(
+                    correlationID: "permission", toolCallID: "read", title: "Run", status: "pending",
+                    detail: .init(kind: .command, text: String(repeating: "a", count: 65_536), cwd: "/tmp")
+                )
+                return TurnUpdate(sequence: sequence, kind: .permissionState, permissionState: permission)
+            }
+            return TurnUpdate(sequence: sequence, kind: "status", text: "\(sequence)", terminal: sequence == 6)
+        }
         let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
             if turn == .refused {
                 return .failure(code: 429, message: GnosticProtocol.failureMessage(
@@ -622,12 +631,15 @@ struct EventBurstTests {
         )
         while await catalog.timelineOwnerID(id: timelineID) == nil { try await Task.sleep(for: .milliseconds(20)) }
         var relayed: [Int] = []
+        var relayedPermission: TurnPermissionState?
         let events = try await client.observeChannelStream(channelId: AscendantTurnProvider.updateChannel)
         let routerID = node.identity.objectId.string
         let reading = Task { @MainActor in
             for await event in events where event.sourceId?.lowercased() == routerID.lowercased() {
                 let data = Data((event.privateData ?? "").utf8)
-                relayed.append(try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data).update.sequence)
+                let update = try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data).update
+                if let permission = update.permissionState { relayedPermission = permission }
+                relayed.append(update.sequence)
             }
         }
         let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
@@ -640,12 +652,13 @@ struct EventBurstTests {
         }
         try await Task.sleep(for: .milliseconds(500))
         let expected: [Int] = switch turn {
-        case .gap, .gapWithSlowReplay, .gapWithFailedReplay: [1, 2, 3, 4, 5, 6]
+        case .gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay: [1, 2, 3, 4, 5, 6]
         // The client learns that updates are missing.
         case .gapWithoutReplay: [1, 2, TurnUpdate.observationLostSequence]
         case .refused: []
         }
         #expect(relayed == expected)
+        if turn == .permissionGap { #expect(relayedPermission == updates[2].permissionState) }
         reading.cancel()
         await router.shutdown()
         await subscription.stopAndWait()

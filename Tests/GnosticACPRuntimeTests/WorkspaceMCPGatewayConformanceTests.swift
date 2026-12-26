@@ -929,11 +929,14 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(await fixture.permission.requests.isEmpty)
 
         fixture.service.workspaceReference = fixture.reference(tools: [Self.searchTool(requiresPermission: true)])
-        let reply = try await fixture.call()
+        let reply = try await fixture.call(arguments: .object(["query": .string("sample")]))
 
         _ = try #require(reply.message, "No reply arrived.")
         #expect(reply.message?.error == nil)
         #expect(await fixture.permission.requests.count == 1)
+        let detail = try #require(await fixture.permission.requests.first?.detail)
+        #expect(detail.kind == .toolInput)
+        #expect(detail.text == #"{"query":"sample"}"#)
         #expect(fixture.service.invocations.first?.permissionApproved == true)
     }
 

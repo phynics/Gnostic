@@ -226,8 +226,25 @@ reinterpretation.
     the v2 answer a client already uses for a request it will not decide, and
     it keeps the Turn alive. ADR 0021 §4 and the T3 row below carry the same
     amendment.
-- **Shape.** Gnostic passes the v2 `title`, `subject`, and option IDs through
-  unchanged.
+- **Original shape rule, superseded for 0.6.0.** Gnostic passes the v2
+  `title`, `subject`, and option IDs through unchanged.
+
+**Shape, amended 2026-12-26
+([D76 on #924](https://github.com/phynics/Gnostic/issues/924#issuecomment-8103466143)).**
+The original rule above overstates what shipped. The client decides once
+for the original request. Gnostic presents a bounded title and a display copy of the action
+with explicit truncation and omission markers. It carries the command,
+working directory and tool call ID when supplied, or the tool input or
+Workspace arguments. The Turn log omits the display copy and replaces the
+title because it can repeat the command. The
+[0.6.0 compatibility page](../../Compatibility/0.6.0.md#permission-requests)
+defines the limits and replay behavior.
+
+The frontend offers `allow_once` and `reject_once`. The Runtime adapter maps
+a decision to the Runtime's corresponding single-use option ID, falling back
+to `allow` or `reject` when necessary. If either choice is missing, it
+answers `cancelled`. Forwarding every option would offer persistent grants
+that Gnostic does not authorize.
 
 ### 5. Cancellation
 

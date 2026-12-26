@@ -186,7 +186,8 @@ public actor AscendantPermissionCoordinator {
                 correlationID: request.correlationID,
                 toolCallID: request.toolCallID,
                 title: request.title,
-                status: status
+                status: status.rawValue,
+                detail: status == .pending ? request.detail : nil
             )
         )
         } catch {

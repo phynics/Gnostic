@@ -179,11 +179,15 @@ final class WorkspaceMCPGateway {
             guard let turn = activeTurn(timelineID) else {
                 return error(request.id, code: -32003, "Workspace tool requires an active, approved Turn.")
             }
+            guard let detail = try? TurnPermissionDetail.json(arguments) else {
+                return error(request.id, code: -32602, "Workspace arguments cannot be displayed.")
+            }
             let permissionRequest = BackendPermissionRequest(
                 timelineID: timelineID,
                 clientTurnID: turn.clientTurnID,
                 toolCallID: "mcp-\(UUID().uuidString.lowercased())",
-                title: "Run Workspace tool \(tool.definition.name)"
+                title: "Run Workspace tool \(tool.definition.name)",
+                detail: detail
             )
             let decision = await permissionService.requestApproval(for: permissionRequest)
             // Keep the decision record for an approval request already made.

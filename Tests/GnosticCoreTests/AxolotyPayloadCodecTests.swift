@@ -49,6 +49,32 @@ struct AxolotyPayloadCodecTests {
         }
     }
 
+    @Test("Only a pending permission gets extra channel capacity", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
+    func permissionChannelBudget(profile: WireProfile) throws {
+        let codec = AxolotyPayloadCodec(profile: profile)
+        let channel = AscendantTurnProvider.updateChannel
+        let command = String(repeating: "\u{1}", count: 65_536)
+        let state = TurnPermissionState(
+            correlationID: "permission", toolCallID: "tool", title: "Run", status: "pending",
+            detail: .init(kind: .command, text: command, cwd: "/here")
+        )
+        let update = TurnUpdate(sequence: 1, kind: .permissionState, permissionState: state)
+        let event = AscendantTurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "test", update: update)
+        _ = try AscendantTurnProvider.updateEvent(event)
+        let envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
+        let payload = try codec.encodeChannel(envelope, channelID: channel)
+        let decoded = try codec.channelObject(payload, channelID: channel)
+        let data = try JSONSerialization.data(withJSONObject: #require(decoded["privateData"]))
+        #expect(try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data) == event)
+        #expect(throws: (any Error).self) { try codec.encodeChannel(envelope, channelID: "other") }
+        #expect(throws: (any Error).self) { try codec.channelObject(payload, channelID: "other") }
+        var padded = envelope
+        padded["unrelated"] = String(repeating: "x", count: 2_048)
+        #expect(throws: (any Error).self) { try codec.encodeChannel(padded, channelID: channel) }
+        let invalid = try codec.encode(padded, family: .channel, maximumBytes: GnosticWirePayload.maximumBytes)
+        #expect(throws: (any Error).self) { try codec.channelObject(invalid, channelID: channel) }
+    }
+
     @Test func rejectsOversizeAndTrailingBytes() throws {
         let oversize = Data("{\"result\":\"\(String(repeating: "a", count: 2_048))\"}".utf8)
         #expect(throws: (any Error).self) { try codec.encode(oversize, family: .returnEvent) }

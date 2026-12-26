@@ -61,6 +61,62 @@ extension ACPAscendantBackendTests {
         private func recordCancellation() { cancellationCount += 1 }
     }
 
+    @Test("A pending permission shows the command live and omits it from durable replay")
+    @MainActor
+    func commandPermissionDetail() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), turn = "command-permission"
+        let log = home.url.appendingPathComponent("turn-events-v1.jsonl")
+        let journals = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        let updates = AscendantTurnUpdateStore()
+        try await updates.enableDurability(at: log)
+        let coordinator = AscendantPermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Command")],
+            permission: coordinator,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let events = await updates.events()
+        let reader = Task { () -> TurnPermissionState? in
+            for await event in events {
+                guard let state = event.update.permissionState, state.permissionStatus == .pending else { continue }
+                _ = await coordinator.respond(
+                    correlationID: state.correlationID, timelineID: timelineID, clientTurnID: turn, approved: true
+                )
+                return state
+            }
+            return nil
+        }
+        defer { reader.cancel() }
+        _ = try await instance.runTurn(
+            .init(timelineID: timelineID, message: "[fixture:permission-command]", clientTurnID: turn),
+            updates: RecordingUpdateSink()
+        )
+        await instance.shutdown()
+        await updates.finish()
+        let state = try #require(await reader.value)
+        #expect(state.toolCallID == "fixture-command-id")
+        #expect(state.title.utf8.count <= 256)
+        #expect(state.titleTruncated == true)
+        #expect(state.detail == TurnPermissionDetail(
+            kind: .command, text: "echo fixture-private-command", cwd: "/fixture/private-directory"
+        ))
+        let journal = try await journals.journal(for: timelineID)
+        for file in [log, await journal.fileURL] {
+            let contents = try String(contentsOf: file, encoding: .utf8)
+            #expect(!contents.contains("fixture-private-command"))
+            #expect(!contents.contains("private-directory"))
+        }
+        let restored = AscendantTurnUpdateStore()
+        try await restored.enableDurability(at: log)
+        let replay = try await restored.replay(timelineID: timelineID, clientTurnID: turn)
+        let pending = try #require(replay.updates.compactMap(\.permissionState).first { $0.permissionStatus == .pending })
+        #expect(pending.detailUnavailable == true)
+        #expect(pending.detail == nil)
+    }
+
     @Test("fixture permission requests are mediated and approved using the advertised allow-once option")
     @MainActor
     func fixturePermissionRequestCanBeApproved() async throws {
@@ -88,6 +144,9 @@ extension ACPAscendantBackendTests {
         #expect(requests.first?.clientTurnID == "approve-once")
         #expect(requests.first?.toolCallID == "fixture-permission-tool")
         #expect(requests.first?.title == "Inspect fixture input")
+        #expect(requests.first?.detail == TurnPermissionDetail(
+            kind: .toolInput, text: #"{"path":"fixture-private-tool-path"}"#
+        ))
         let journal = try await store.journal(for: timelineID)
         let records = try await journal.replay()
         let decisionIndex = records.firstIndex { record in
@@ -97,6 +156,8 @@ extension ACPAscendantBackendTests {
             return false
         }
         #expect(decisionIndex != nil)
+        let persisted = try String(contentsOf: await journal.fileURL, encoding: .utf8)
+        #expect(!persisted.contains("fixture-private-tool-path"))
         await backend.shutdown()
     }
 

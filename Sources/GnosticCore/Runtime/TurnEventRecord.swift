@@ -120,3 +120,23 @@ public struct TurnEventRecord: Codable, Sendable, Equatable {
         event = try container.decode(TurnEventKind.self, forKey: .event)
     }
 }
+
+extension TurnUpdate {
+    /// Both individual records and compacted checkpoints cross this boundary.
+    var forTurnLog: TurnUpdate {
+        guard permissionState != nil || !permissionStates.isEmpty else { return self }
+        func scrub(_ state: TurnPermissionState) -> TurnPermissionState {
+            // Runtime titles can repeat the command or its arguments, even on resolution.
+            return TurnPermissionState(
+                correlationID: state.correlationID, toolCallID: state.toolCallID, title: "Permission request",
+                status: state.status, detail: nil, detailUnavailable: true
+            )
+        }
+        return TurnUpdate(
+            sequence: sequence, kind: kind, text: text, toolState: toolState, toolStates: toolStates,
+            permissionState: permissionState.map(scrub), permissionStates: permissionStates.map(scrub),
+            plan: plan, plans: plans, terminal: terminal, reasonCode: reasonCode, statusCode: statusCode,
+            retryable: retryable, protocolMajor: protocolMajor
+        )
+    }
+}

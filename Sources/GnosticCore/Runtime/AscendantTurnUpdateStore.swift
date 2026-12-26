@@ -345,7 +345,7 @@ public actor AscendantTurnUpdateStore {
                 event: .checkpoint(TurnJournalCheckpoint(
                     messageDigest: entry.messageDigest,
                     nextSequence: entry.nextSequence,
-                    updates: entry.updates,
+                    updates: entry.updates.map(\.forTurnLog),
                     compacted: entry.compacted,
                     terminal: entry.terminal,
                     finished: entry.finished,
@@ -835,7 +835,8 @@ public actor AscendantTurnUpdateStore {
         retryable: Bool? = nil,
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) throws -> TurnUpdate {
-        let limit = min(maxBytes / 2, 1_200)
+        let hasDetail = kind == TurnUpdateKind.permissionState.rawValue && permissionState?.detail != nil
+        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumTurnValueBytes : 1_200)
         // Assistant and thought text longer than one update continues in the next
         // one, so a client assembles all of it. Other text fields are diagnostics.
         if kind == TurnUpdateKind.assistantText.rawValue || kind == TurnUpdateKind.thought.rawValue,
@@ -916,7 +917,7 @@ public actor AscendantTurnUpdateStore {
             protocolMajor: protocolMajor,
             timelineID: timelineID,
             clientTurnID: clientTurnID.rawValue,
-            event: .update(update)
+            event: .update(update.forTurnLog)
         ))
         return update
     }
@@ -1146,11 +1147,13 @@ public actor AscendantTurnUpdateStore {
     private static func bounded(_ update: TurnUpdate, maxBytes: Int) -> TurnUpdate {
         var text = update.text.map { clipped($0, maximumBytes: maxAssistantTextBytes, kind: update.kind) }
         var toolStates = update.toolStates.map(bounded)
-        var permissionStates = update.permissionStates.map(bounded)
+        // A snapshot has no separate allowance for action text. Preserve the
+        // pending correlation when the display copy cannot travel with it.
+        var permissionStates = update.permissionStates.map { bounded($0).withoutActionDetail }
         var plan = update.plan.map(bounded)
         var plans = update.plans.map(bounded)
         let toolState = update.toolState.map(bounded)
-        let permissionState = update.permissionState.map(bounded)
+        var permissionState = update.permissionState.map(bounded)
         let kind = GnosticWirePayload.boundedIdentifier(update.kind)
         func candidate() -> TurnUpdate {
             TurnUpdate(
@@ -1160,6 +1163,9 @@ public actor AscendantTurnUpdateStore {
                 reasonCode: update.reasonCode, statusCode: update.statusCode,
                 retryable: update.retryable
             )
+        }
+        if permissionState?.detail != nil, encodedSize(candidate()) > maxBytes {
+            permissionState = permissionState?.withoutActionDetail
         }
         while encodedSize(candidate()) > maxBytes, let current = text, !current.isEmpty {
             // A single byte halves to nothing, so this loop always ends.
@@ -1236,7 +1242,10 @@ public actor AscendantTurnUpdateStore {
             correlationID: GnosticWirePayload.boundedIdentifier(state.correlationID),
             toolCallID: GnosticWirePayload.boundedIdentifier(state.toolCallID),
             title: GnosticWirePayload.boundedLabel(state.title),
-            status: GnosticWirePayload.boundedIdentifier(state.status)
+            status: GnosticWirePayload.boundedIdentifier(state.status),
+            detail: state.detail,
+            titleTruncated: state.title.utf8.count > GnosticWirePayload.maximumLabelBytes ? true : state.titleTruncated,
+            detailUnavailable: state.detailUnavailable
         )
     }
 
@@ -1282,5 +1291,15 @@ public actor AscendantTurnUpdateStore {
 
     private static func timelineAdmissionPrompt(_ message: String) -> [ACPContentBlock] {
         [.text(ACPTextContent(text: message))]
+    }
+}
+
+private extension TurnPermissionState {
+    var withoutActionDetail: Self {
+        guard detail != nil else { return self }
+        return Self(
+            correlationID: correlationID, toolCallID: toolCallID, title: title, status: status,
+            detail: nil, titleTruncated: titleTruncated, detailUnavailable: true
+        )
     }
 }
