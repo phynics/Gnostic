@@ -29,7 +29,8 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
         state: TimelineJournalSessionState,
         projectKind: Project.Kind?,
         cwd: String,
-        unused: Bool? = nil
+        unused: Bool? = nil,
+        operatorAbandoned: Bool? = nil
     )
     case turnAdmitted(
         clientTurnID: String,
@@ -284,6 +285,33 @@ public actor TimelineJournal {
     private let onFailedRead: @Sendable (_ reason: String) -> Void
     /// Whether a read found a committed record damaged since the journal opened.
     private(set) var hasFailedRead = false
+
+    /// Inspect under the state-folder lock before opening a writer, which
+    /// starts an epoch even when the operator's confirmation is stale.
+    package static func ambiguousSession(
+        fileURL: URL, timelineID: UUID
+    ) throws -> (session: TimelineJournalSessionProjection, sequence: UInt64) {
+        let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
+        var validator = Validator(timelineID: timelineID)
+        var fields = TimelineJournalFields()
+        var sequence: UInt64 = 0
+        let tail = try log.walk { envelope, _ in
+            let record = envelope.payload
+            if let reason = try validator.invalidReason(of: record) {
+                throw TimelineJournalError.quarantined(reason)
+            }
+            fields.add(record)
+            sequence = record.sequence
+            return true
+        }
+        if let tail { throw TimelineJournalError.readFailed(tail.reason) }
+        guard let timeline = fields.projection(of: timelineID),
+              let session = timeline.latestSession, session.state == .ambiguous, !session.isUnused,
+              timeline.runtimeInstanceID == nil || timeline.runtimeInstanceID == session.runtimeInstanceID else {
+            throw TimelineJournalError.invalidPayload("No ambiguous used Session on this Timeline.")
+        }
+        return (session, sequence)
+    }
 
     /// Opens the journal for `timelineID` and starts a new replay epoch.
     ///
@@ -616,7 +644,10 @@ public actor TimelineJournal {
             if title.isEmpty { return "Timeline title is empty" }
         case let .workspaceAttached(_, uri, scope):
             if !isValid(uri: uri, scope: scope) { return "Workspace attachment has an invalid scope or URI" }
-        case let .sessionTransition(sessionID, _, _, _, cwd, _):
+        case let .sessionTransition(sessionID, _, state, _, cwd, unused, operatorAbandoned):
+            if operatorAbandoned == true, state != .lost || unused == true {
+                return "Operator abandonment requires a lost, used Session"
+            }
             if sessionID.isEmpty || cwd.isEmpty { return "Session transition is missing its session ID or cwd" }
         case let .turnAdmitted(clientTurnID, digest, turnSequence, acpVersionTag, prompt):
             guard (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) == clientTurnID,
@@ -700,6 +731,11 @@ public actor TimelineJournalStore {
 
     public init(directoryURL: URL) {
         self.directoryURL = directoryURL
+    }
+
+    /// The same Node namespace for live operation and offline recovery.
+    package static func nodeDirectory(for nodeID: UUID, in root: URL) -> URL {
+        root.appendingPathComponent(nodeID.uuidString.lowercased(), isDirectory: true)
     }
 
     /// Opens or returns the one journal handle for `timelineID`.

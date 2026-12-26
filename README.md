@@ -445,6 +445,11 @@ recover Timeline records. Runtime Session continuity still depends on the
 Runtime and on confirmed resume. See the
 [Timeline and Session contract](Documentation/Compatibility/0.5.0.md#timeline-and-session-behavior).
 
+If a failed resume leaves a used Session ambiguous, the owning Node blocks
+new Turns on that Timeline. An operator can
+[abandon the Session and keep the Timeline](Documentation/Compatibility/0.6.0.md#recover-an-ambiguous-session)
+after stopping the Node and acknowledging the loss of Runtime context.
+
 ## Extend Gnostic
 
 - [Integrate an ACP Runtime](Documentation/Extending/acp-runtime.md)

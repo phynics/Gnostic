@@ -234,7 +234,7 @@ struct TimelineJournalFields: Sendable {
             attachments.removeValue(forKey: workspaceID)
             attachmentOrder.removeAll { $0 == workspaceID }
             updatedAt = record.timestamp
-        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused):
+        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, _):
             if state == .lost { hasLostSession = true }
             if let projectKind {
                 project = projectKind == .local ? .local(cwd) : .scratch

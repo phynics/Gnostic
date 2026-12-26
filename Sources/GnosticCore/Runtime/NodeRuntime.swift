@@ -98,10 +98,9 @@ public final class NodeRuntime {
         port = plan.broker.port
         namespace = plan.broker.namespace
         self.adapters = adapters
-        let nodeJournalDirectory = timelineJournalDirectory?.appendingPathComponent(
-            plan.nodeID.uuidString.lowercased(),
-            isDirectory: true
-        )
+        let nodeJournalDirectory = timelineJournalDirectory.map {
+            TimelineJournalStore.nodeDirectory(for: plan.nodeID, in: $0)
+        }
         let timelineJournals = nodeJournalDirectory.map(TimelineJournalStore.init(directoryURL:))
         self.timelineJournals = timelineJournals
         let coordinator = RuntimeLifecycleCoordinator()

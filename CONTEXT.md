@@ -73,8 +73,9 @@ holds:
 A Session record makes a Timeline stick to its Runtime instance. A session is
 resumed only with its original `cwd`. A Timeline returning to a Runtime
 instance may resume its `resumable` session with its original `cwd`. A record
-becomes `lost` only when the Runtime definitively rejects resume or confirms
-deletion. A transport or process failure that leaves the result unclear marks
+becomes `lost` when the Runtime definitively rejects resume or confirms
+deletion, or when the operator explicitly abandons an ambiguous Session.
+The journal distinguishes operator abandonment from confirmed loss. A transport or process failure that leaves the result unclear marks
 the record `ambiguous`. Gnostic does not issue a new prompt or claim continuity
 from that state. A Session that accepted no prompt has no context, so a new
 one can replace it without a loss. A Project change opens a new Session record on the same

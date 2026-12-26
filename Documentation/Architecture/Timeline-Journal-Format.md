@@ -149,6 +149,13 @@ Session that `session/list` omits is not a proof of loss: the next Turn tries to
 resume the Session. The backend logs a warning if the Session is used and not
 active in the current Runtime process.
 
+On explicit operator abandonment, a `sessionTransition` records `lost`
+and `operatorAbandoned: true` for the ambiguous Session. The optional
+marker distinguishes the operator's action from a Runtime-confirmed
+loss. Older transitions omit the marker. Readers that ignore it still
+retire the Session on `lost`. The original ambiguous transition, Project,
+Workspace attachments and Turn history remain in the journal.
+
 A `projectChanged` event stores the desired `Project` and retires the latest
 Session projection before the old Session is closed. Recovery uses this desired
 placement when no explicit Project is configured. An explicit manifest Project

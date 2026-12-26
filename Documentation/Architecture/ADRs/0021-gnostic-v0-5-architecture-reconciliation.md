@@ -328,15 +328,30 @@ A Session record has one of four states:
 
 - `live`: the Runtime session is active;
 - `resumable`: the Runtime has confirmed that native resume is available;
-- `lost`: the Runtime definitively rejects resume or confirms deletion;
+- `lost` means the Runtime definitively rejected resume or confirmed deletion,
+  or the operator abandoned the Session under D75.
 - `ambiguous`: a transport or process failure prevents Gnostic from confirming
   whether the Runtime session survived.
 
-Gnostic does not turn an ambiguous result into `lost` or `resumable`. It does
+Gnostic never automatically turns an ambiguous result into `lost` or `resumable`. It does
 not issue a new prompt against that Session. A confirmed resume continues the
 existing Session. A definitive rejection allows Gnostic to open a new Session
 record under the same Timeline. It reports the new Session without claiming
 that the Runtime retained its prior model context.
+
+**Amendment, 2026-12-26
+([D75 on #884](https://github.com/phynics/Gnostic/issues/884#issuecomment-8103465751)).**
+Originally only the Runtime could establish loss. The pinned ACP version
+defines no definitive missing-Session error. An ordinary refusal therefore
+leaves a used Session ambiguous and can block a Timeline indefinitely.
+
+An operator on the owning Node can abandon that exact ambiguous Session
+after acknowledging context loss. Exclusive access to the state folder
+excludes running Turns and concurrent Session setup. Record the operator's
+decision durably before creating a replacement. Abandonment ends Gnostic's
+use of the old Session. Whether the old process stopped or performed an
+action can remain unknown. Preserve the Timeline, its Project, Workspace
+grants and prior admissions. Never resubmit the prior prompt.
 
 A Session that accepted no prompt has no model context. If the Runtime
 refuses to resume it, Gnostic opens a new Session. It records no loss, and the

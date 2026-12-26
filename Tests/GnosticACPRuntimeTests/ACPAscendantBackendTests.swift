@@ -157,7 +157,7 @@ struct ACPAscendantBackendTests {
             return false
         })
         #expect(records.contains { record in
-            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _) = record.payload {
+            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _, _) = record.payload {
                 return recordedRuntimeID == runtimeID && state == .live && projectKind != nil && !cwd.isEmpty
             }
             return false
@@ -528,7 +528,7 @@ struct ACPAscendantBackendTests {
         var stored: [[UInt8]] = []
         for record in try await reopened.replay() {
             switch record.payload {
-            case let .sessionTransition(id, _, _, _, _, _): sessionID = sessionID ?? id
+            case let .sessionTransition(id, _, _, _, _, _, _): sessionID = sessionID ?? id
             case let .acpUpdate(_, update): stored.append(Array((update.receivedUpdate.frame ?? "").utf8))
             case let .rawACPUpdate(_, _, update): stored.append(Array((update.frame ?? "").utf8))
             default: break
@@ -1428,7 +1428,7 @@ struct ACPAscendantBackendTests {
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
         #expect(try await store.timelineProjection(for: timelineID)?.latestSession?.runtimeInstanceID == runtimeID)
         let transitions = try await store.journal(for: timelineID).replay().compactMap { record -> TimelineJournalSessionState? in
-            guard case let .sessionTransition(sessionID, _, state, _, _, _) = record.payload,
+            guard case let .sessionTransition(sessionID, _, state, _, _, _, _) = record.payload,
                   sessionID == previous.sessionID else { return nil }
             return state
         }
@@ -1519,7 +1519,12 @@ struct ACPAscendantBackendTests {
         defer { stateHome.cleanup() }
         let timelineID = UUID()
         let runtimeID = UUID()
-        let timeline = NodeManifest.Timeline(id: timelineID, title: "Uncertain resume")
+        // Refuse creation in a stable local Project for the replacement test.
+        // A new scratch Session gets a different, freshly allocated directory.
+        let timeline = NodeManifest.Timeline(
+            id: timelineID, title: "Uncertain resume",
+            project: failureKind == "server-error" ? .local(stateHome.url.path) : .scratch
+        )
         let journalDirectory = stateHome.url.appendingPathComponent("journals")
         let store = TimelineJournalStore(directoryURL: journalDirectory)
         try await store.ensureTimelineCreated(timelineID: timelineID, title: timeline.title, runtimeInstanceID: runtimeID, attachments: [])
@@ -1571,6 +1576,38 @@ struct ACPAscendantBackendTests {
         #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
         #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+
+        // The explicit operator decision survives a failed replacement and a
+        // restart. No old Turn is submitted to the new Session.
+        guard failureKind == "server-error" else { return }
+        let session = try #require(try await recorder.sessionProjection(for: timelineID))
+        let journal = try await store.journal(for: timelineID)
+        try await journal.append(.sessionTransition(
+            sessionID: session.sessionID, runtimeInstanceID: runtimeID, state: .lost,
+            projectKind: session.projectKind, cwd: session.cwd, operatorAbandoned: true
+        ))
+        var refusing = initialSettings
+        refusing["env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD"] = .string(session.cwd)
+        let failed = try backend(settings: refusing, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
+        await #expect(throws: (any Error).self) { _ = try await failed.operatedTimelines() }
+        await failed.shutdown()
+        #expect(try await recorder.sessionProjection(for: timelineID)?.state == .lost)
+
+        let recovered = TimelineJournalRecorder(journals: TimelineJournalStore(directoryURL: journalDirectory))
+        let replacement = try backend(
+            settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recovered]
+        )
+        _ = try await replacement.operatedTimelines()
+        let binding = try #require(replacement.sessionBinding(for: timelineID))
+        #expect(binding.sessionID != previous.sessionID)
+        #expect(binding.cwd == previous.cwd)
+        #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+        _ = try await replacement.runTurn(
+            .init(timelineID: timelineID, message: "fresh", clientTurnID: "fresh"), updates: RecordingUpdateSink()
+        )
+        await replacement.shutdown()
+        #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
+        #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
     }
 
     @Test("plain and secret per-variable values map to the launch environment")
