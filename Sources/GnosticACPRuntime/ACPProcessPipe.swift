@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import Synchronization
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -13,7 +14,16 @@ struct ACPProcessPipe: Sendable {
     private let handle: FileHandle
     private let descriptor: Int32
 
-    init(_ handle: FileHandle) throws {
+    /// Order only the nonblocking system calls. Neither waiting on a full
+    /// pipe nor appending to a journal can hold up the other direction.
+    final class FrameOrder: Sendable {
+        let completedWrites = Mutex<UInt64>(0)
+    }
+
+    private let order: FrameOrder
+
+    init(_ handle: FileHandle, order: FrameOrder = FrameOrder()) throws {
+        self.order = order
         let descriptor = handle.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else {
@@ -23,26 +33,37 @@ struct ACPProcessPipe: Sendable {
         self.descriptor = descriptor
     }
 
-    func readChunk() throws -> Data? {
+    func readChunk() throws -> (data: Data, completedWrites: UInt64)? {
         var buffer = Data(count: 4096)
+        var completedWrites: UInt64 = 0
         let count = try buffer.withUnsafeMutableBytes { bytes in
             try transfer(whenReadyFor: Int16(POLLIN)) {
-                try Self.checkedResult(read(descriptor, bytes.baseAddress, bytes.count))
+                try order.completedWrites.withLock { writes in
+                    completedWrites = writes
+                    return try Self.checkedResult(read(descriptor, bytes.baseAddress, bytes.count))
+                }
             }
         }
         guard count > 0 else { return nil }
         buffer.removeLast(buffer.count - count)
-        return buffer
+        return (buffer, completedWrites)
     }
 
-    func writeAll(_ data: Data) throws {
+    func writeAll(_ data: Data, didWrite: (UInt64) -> Void) throws {
         try data.withUnsafeBytes { bytes in
             var offset = 0
             while offset < bytes.count {
                 let count = try transfer(whenReadyFor: Int16(POLLOUT)) {
                     try BrokenPipeSignal.suppressed {
-                        // Save the write error before signal handling can change errno.
-                        try Self.checkedResult(write(descriptor, bytes.baseAddress?.advanced(by: offset), bytes.count - offset))
+                        try order.completedWrites.withLock { writes in
+                            let remaining = bytes.count - offset
+                            let written = try Self.checkedResult(write(descriptor, bytes.baseAddress?.advanced(by: offset), remaining))
+                            if written == remaining {
+                                writes += 1
+                                didWrite(writes)
+                            }
+                            return written
+                        }
                     }
                 }
                 guard count > 0 else { throw POSIXError(.EIO) }

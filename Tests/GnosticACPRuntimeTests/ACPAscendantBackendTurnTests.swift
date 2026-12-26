@@ -1126,6 +1126,60 @@ extension ACPAscendantBackendTests {
         #expect(completions == [.insertionUnknown])
     }
 
+#if DEBUG
+    @Test("An idle after resume but before the prompt stays outside the new Turn")
+    @MainActor
+    func idleBeforePrompt() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let trigger = stateHome.url.appendingPathComponent("release-idle")
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Idle", runtimeInstanceID: runtimeID, attachments: [])
+        @MainActor func instance() throws -> ACPAscendantBackend {
+            var settings = try fixtureSettings(stateHome: stateHome.url)
+            settings["env.GNOSTIC_ACP_FIXTURE_RESUME_IDLE_TRIGGER"] = .string(trigger.path)
+            return try backend(
+                settings: settings,
+                timelines: [.init(id: timelineID, title: "Idle", project: .local(stateHome.url.path))],
+                ascendantID: runtimeID,
+                optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+            )
+        }
+        let first = try instance()
+        _ = try await first.operatedTimelines()
+        _ = try await first.runTurn(
+            .init(timelineID: timelineID, message: "first", clientTurnID: "first"), updates: RecordingUpdateSink()
+        )
+        await first.shutdown()
+
+        let resumed = try instance()
+        defer { Task { @MainActor in await resumed.shutdown() } }
+        _ = try await resumed.operatedTimelines()
+        let journal = try await store.journal(for: timelineID)
+        resumed.testBeforePrompt = {
+            let count = try await journal.replay().count
+            try Data().write(to: trigger)
+            let bound = ContinuousClock.now + .seconds(5)
+            while try await journal.replay().count == count, ContinuousClock.now < bound {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let records = try await journal.replay()
+            try #require(records.count > count, "The resumed Runtime did not send its old idle")
+            if case let .rawACPUpdate(_, nil, received) = records[count].payload {
+                #expect(received.frame?.contains("cancelled") == true)
+            } else {
+                Issue.record("A pre-prompt update was attributed to the next Turn")
+            }
+        }
+        let text = try await resumed.runTurn(
+            .init(timelineID: timelineID, message: "second", clientTurnID: "second"), updates: RecordingUpdateSink()
+        )
+        #expect(text == "fixture reply: second")
+        await resumed.shutdown()
+    }
+#endif
+
     @Test("an idle update without a stop reason ends the Turn endedUnspecified in the journal")
     @MainActor
     func idleWithoutStopReasonIsEndedUnspecified() async throws {

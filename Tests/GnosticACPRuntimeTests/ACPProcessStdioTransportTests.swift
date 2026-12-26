@@ -23,7 +23,7 @@ struct ACPProcessStdioTransportTests {
             ACPProcessStdioTransport(
                 input: stdout.fileHandleForReading,
                 output: stdin.fileHandleForWriting,
-                onSessionUpdate: { _, _ in },
+                onSessionUpdate: { _, _, _ in },
                 onFailure: onFailure
             )
         }
@@ -105,7 +105,7 @@ struct ACPProcessStdioTransportTests {
         let transport = ACPProcessStdioTransport(
             input: pipes.stdout.fileHandleForReading,
             output: pipes.stdin.fileHandleForWriting,
-            onSessionUpdate: { recorder.record($0, $1) },
+            onSessionUpdate: { id, update, _ in recorder.record(id, update) },
             onFailure: { failures.increment() },
             onDiagnostic: { recorder.diagnose($0) }
         )
@@ -146,7 +146,7 @@ struct ACPProcessStdioTransportTests {
         let transport = ACPProcessStdioTransport(
             input: pipes.stdout.fileHandleForReading,
             output: pipes.stdin.fileHandleForWriting,
-            onSessionUpdate: { recorder.record($0, $1) },
+            onSessionUpdate: { id, update, _ in recorder.record(id, update) },
             onFailure: { failures.increment() },
             onDiagnostic: { recorder.diagnose($0) }
         )
@@ -191,7 +191,7 @@ struct ACPProcessStdioTransportTests {
         let transport = ACPProcessStdioTransport(
             input: pipes.stdout.fileHandleForReading,
             output: pipes.stdin.fileHandleForWriting,
-            onSessionUpdate: { recorder.record($0, $1) },
+            onSessionUpdate: { id, update, _ in recorder.record(id, update) },
             onFailure: { failures.increment() },
             onDiagnostic: { recorder.diagnose($0) }
         )
@@ -229,7 +229,7 @@ struct ACPProcessStdioTransportTests {
         let transport = ACPProcessStdioTransport(
             input: pipes.stdout.fileHandleForReading,
             output: pipes.stdin.fileHandleForWriting,
-            onSessionUpdate: { recorder.record($0, $1) },
+            onSessionUpdate: { id, update, _ in recorder.record(id, update) },
             onFailure: { failures.increment() },
             onDiagnostic: { recorder.diagnose($0) }
         )
@@ -312,6 +312,41 @@ struct ACPProcessStdioTransportTests {
         _ = await (first, second)
         #expect(clock.now - start < .seconds(2))
         #expect(failures.count == 0, "Explicit close must not report a transport failure")
+    }
+
+    @Test("A delayed journal append cannot move a buffered idle past a prompt write")
+    @MainActor
+    func bufferedIdleKeepsReadOrder() async throws {
+        let pipes = RuntimePipes()
+        let received = AsyncStream<UInt64>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let transport = ACPProcessStdioTransport(
+            input: pipes.stdout.fileHandleForReading,
+            output: pipes.stdin.fileHandleForWriting,
+            onSessionUpdate: { _, _, writes in
+                received.continuation.yield(writes)
+                for await _ in release.stream {}
+            },
+            onFailure: { received.continuation.finish() }
+        )
+        let idle = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"state_update","state":"idle"}}}"# + "\n"
+        // Both complete lines are waiting in one pipe read before the reader starts.
+        try pipes.runtimeWrites(idle + idle)
+        try await transport.start()
+        var stamps = received.stream.makeAsyncIterator()
+        #expect(await stamps.next() == 0)
+        try await transport.send(.request(.init(
+            id: .int(1), method: ACPv2Protocol.AgentMethod.sessionPrompt, params: .object(["sessionId": .string("s")])
+        )))
+        let prompt = pipes.stdin.fileHandleForReading.availableData
+        try #require(prompt.last == 0x0A)
+        try pipes.runtimeWrites(idle)
+        try pipes.stdout.fileHandleForWriting.close()
+        release.continuation.finish()
+        #expect(await stamps.next() == 0)
+        #expect(await stamps.next() == 1)
+        await transport.close()
     }
 
     @Test("messages reach the Runtime's stdin in order")

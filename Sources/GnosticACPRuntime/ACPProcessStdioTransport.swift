@@ -14,7 +14,8 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let sendContinuation: AsyncStream<ACPJSONRPCMessage>.Continuation
     private let input: FileHandle
     private let output: FileHandle
-    private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate) async throws -> Void
+    private let onPromptWritten: @Sendable (String, UInt64) -> Void
+    private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
     private let onFailure: @Sendable () -> Void
     private let onDiagnostic: @Sendable (String) -> Void
     private let lock = NSLock()
@@ -26,12 +27,14 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     init(
         input: FileHandle,
         output: FileHandle,
-        onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate) async throws -> Void,
+        onPromptWritten: @escaping @Sendable (String, UInt64) -> Void = { _, _ in },
+        onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
         onFailure: @escaping @Sendable () -> Void,
         onDiagnostic: @escaping @Sendable (String) -> Void = { ServeLogging.warn($0, component: "acp.transport") }
     ) {
         self.input = input
         self.output = output
+        self.onPromptWritten = onPromptWritten
         self.onSessionUpdate = onSessionUpdate
         self.onFailure = onFailure
         self.onDiagnostic = onDiagnostic
@@ -42,8 +45,9 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     func start() async throws {
         try withLock {
             guard !started, !closed else { throw ACPTransportError.transportClosed }
-            let readPipe = try ACPProcessPipe(input)
-            let writePipe = try ACPProcessPipe(output)
+            let order = ACPProcessPipe.FrameOrder()
+            let readPipe = try ACPProcessPipe(input, order: order)
+            let writePipe = try ACPProcessPipe(output, order: order)
             started = true
             BrokenPipeSignal.disable(onWriteEnd: output.fileDescriptor)
             let readerTask = Task.detached(
@@ -74,7 +78,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                             // The journal keeps the text of the line. A frame with a usable
                             // sessionId is journaled even when its update does not decode.
                             if let sessionID = Self.sessionID(in: notification.params) {
-                                try await onSessionUpdate(sessionID, ReceivedACPUpdate(frame: line))
+                                try await onSessionUpdate(sessionID, ReceivedACPUpdate(frame: line), lines.completedWrites)
                             } else {
                                 onDiagnostic("Ignored a session/update without a usable sessionId; it cannot belong to a Timeline.")
                             }
@@ -87,12 +91,18 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             }
             let writerTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stdin")
-            ) { [weak self, sendStream] in
+            ) { [weak self, sendStream, onPromptWritten] in
                 defer { writePipe.close() }
                 do {
                     for await message in sendStream {
                         let data = try JSONEncoder().encode(message)
-                        try writePipe.writeAll(data + Data([0x0A]))
+                        try writePipe.writeAll(data + Data([0x0A])) { sequence in
+                            if case let .request(request) = message,
+                               request.method == ACPv2Protocol.AgentMethod.sessionPrompt,
+                               let id = Self.sessionID(in: request.params) {
+                                onPromptWritten(id, sequence)
+                            }
+                        }
                     }
                 } catch {
                     self?.fail()
@@ -157,6 +167,9 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
 
 private struct ACPLineReader {
     private var unread = Data()
+    // All frames already in the buffer predate any later prompt, even
+    // when the reader suspends to journal the first frame in that batch.
+    private(set) var completedWrites: UInt64 = 0
 
     mutating func readLine(from pipe: ACPProcessPipe) throws -> String? {
         var line = Data()
@@ -171,7 +184,8 @@ private struct ACPLineReader {
                 unread = Data()
                 return line.isEmpty ? nil : Self.text(of: line)
             }
-            unread = chunk
+            unread = chunk.data
+            completedWrites = chunk.completedWrites
         }
     }
 
