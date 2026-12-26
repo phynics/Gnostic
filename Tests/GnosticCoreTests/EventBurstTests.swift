@@ -493,6 +493,86 @@ struct EventBurstTests {
         for node in [client, other, addressed] { await node.stopAndWait() }
     }
 
+    @Test("A routed Turn replies once when replay fills the router’s outbound queue", .enabled(if: brokerIsConfigured))
+    func routedReplyWithFullQueue() async throws {
+        let namespace = "gnostic-full-reply-\(UUID().uuidString.lowercased())"
+        let timelineID = UUID.makeVersion4(), turnID = "saturated"
+        let transports = FloodableTransports()
+        let owner = try Self.manager("owner", namespace: namespace)
+        let node = try Self.manager("router", namespace: namespace, transports: transports)
+        let client = try Self.manager("client", namespace: namespace)
+        for manager in [owner, node, client] { try await manager.startAndWaitUntilReady() }
+        let transport = try #require(transports.current)
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let executions = Mutex(0)
+        let turns = try await owner.registerCallHandler(
+            operation: AscendantTurnProvider.turnOperation, context: owner.identity
+        ) { _ in
+            executions.withLock { $0 += 1 }
+            return try .encoded(TurnResult(clientTurnID: turnID, text: "done", replayed: false), context: "result")
+        }
+        // No live updates. Once the replay request has reached the owner, stall
+        // the router's transport so that the recovered updates cannot drain.
+        let replays = try await owner.registerCallHandler(
+            operation: AscendantTurnProvider.replayOperation, context: owner.identity
+        ) { _ in
+            transport.pauseSends(until: release.stream)
+            let updates = (1...80).map { TurnUpdate(sequence: $0, kind: "status", terminal: $0 == 80) }
+            return try .encoded(TurnReplay(updates: updates, compacted: false, terminal: true), context: "replay")
+        }
+        defer { turns.cancel(); replays.cancel() }
+
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: node)
+        try await subscription.start()
+        await owner.readvertiseDiscoverableObjectAndWait(
+            GnosticTimelineObject(id: timelineID, title: "Saturated", createdAt: .now, updatedAt: .now)
+        )
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await catalog.timelineOwnerID(id: timelineID) == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(await catalog.timelineOwnerID(id: timelineID) != nil)
+        let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
+        let before = await node.runtimeDiagnosticsForTesting().dispatchSaturation
+        let provider = AscendantTurnProvider { request in
+            let result = try await router.turn(request)
+            // Require a refused publication before returning the handler's result.
+            let limit = ContinuousClock.now + .seconds(5)
+            while await node.runtimeDiagnosticsForTesting().dispatchSaturation == before, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let full = await node.runtimeDiagnosticsForTesting().dispatchSaturation
+            #expect(full > before)
+            // Keep the pump stalled across the reply while the channel sender
+            // retries its refused update. A dropped reply times out at the client.
+            Task { @MainActor in
+                defer { release.continuation.finish() }
+                while await node.runtimeDiagnosticsForTesting().dispatchSaturation < full + 3, ContinuousClock.now < limit {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            return result
+        }
+        let registrations = try await provider.register(on: node, context: node.identity)
+        defer { registrations.forEach { $0.cancel() } }
+        let id = node.identity.objectId.string
+        let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: turnID)
+        let payload = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        let response = try await client.call(
+            operation: AscendantTurnProvider.turnOperation, parameters: payload,
+            context: .provider(id), answeredBy: id, timeout: .seconds(15)
+        )
+        let result = try JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8))
+        #expect(result.text == "done")
+        #expect(result.clientTurnID == turnID)
+        #expect(executions.withLock { $0 } == 1)
+        await router.shutdown()
+        await subscription.stopAndWait()
+        for manager in [client, node, owner] { await manager.stopAndWait() }
+    }
+
     enum RoutedTurn { case gap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
 
     @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
@@ -798,7 +878,20 @@ private final class FloodableTransport: AxolotyRuntimeTransport {
         await base.setDiagnostics(diagnostics)
     }
 
-    func perform(_ effect: RuntimeTransportEffect) async throws(AxolotyError) { try await base.perform(effect) }
+    private let paused = Mutex<AsyncStream<Void>?>(nil)
+
+    func pauseSends(until release: AsyncStream<Void>) {
+        paused.withLock { $0 = release }
+    }
+
+    func perform(_ effect: RuntimeTransportEffect) async throws(AxolotyError) {
+        if let gate = paused.withLock({ $0 }) {
+            for await _ in gate {}
+            paused.withLock { $0 = nil }
+        }
+        try await base.perform(effect)
+    }
+
     func stop() async { await base.stop() }
 
     func activateProfileInterest(namespace: String) async throws(AxolotyError) {
