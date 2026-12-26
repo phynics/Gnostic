@@ -157,6 +157,67 @@ struct ACPPromptBusyTests {
     }
 
     @Test(
+        "ending either identical request leaves the running Turn reachable by session cancel or close",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        ),
+        arguments: ["session/cancel", "session/close"], [false, true]
+    )
+    @MainActor
+    func retryCancellation(_ method: String, cancelOriginal: Bool) async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-retry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let prompts = scratch.appendingPathComponent("prompts"), cancelled = scratch.appendingPathComponent("cancelled")
+        guard let harness = try await ACPFrontendHarness.start(environment: [
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompts.path,
+            "GNOSTIC_ACP_FIXTURE_CANCEL_FILE": cancelled.path,
+            "GNOSTIC_ACP_FIXTURE_PROMPT_PROGRESS_INTERVAL_MS": "100",
+        ]) else { return }
+        let wire = harness.wire
+        // Each request announces running once, on its first update. Wait for
+        // the original before sending the retry so the retry registers last.
+        func waitForUpdates(_ fragment: String, count: Int = 1) async {
+            for _ in 0..<20 {
+                let updates = await wire.notificationsAfterBoundary()
+                if updates.filter({ $0.contains(fragment) }).count >= count { return }
+            }
+            Issue.record("Expected \(count) updates containing \(fragment).")
+        }
+        let original = await harness.prompt("[fixture:wait]", clientTurnID: "retry")
+        await waitForUpdates(#""state":"running""#)
+        let retry = await harness.prompt("[fixture:wait]", clientTurnID: "retry")
+        await waitForUpdates(#""state":"running""#, count: 2)
+
+        let (ended, remaining) = cancelOriginal ? (original, retry) : (retry, original)
+        await harness.notify("$/cancel_request", #"{"id":\#(ended)}"#)
+        #expect(await wire.response(id: ended, timeout: .seconds(5))?.error?.code == -32800)
+        // The JSON-RPC reply precedes handler cleanup. Observe further progress
+        // on the surviving request before ending the session.
+        await wire.markBoundary()
+        await waitForUpdates("agent_message_chunk")
+        #expect(promptCount(cancelled) == 0)
+        #expect(await wire.response(id: remaining, timeout: .zero) == nil)
+        #expect(try await !harness.turnEnded("retry"))
+
+        let end = await harness.send(method, #"{"sessionId":"\#(harness.sessionID)"}"#)
+        #expect(await wire.response(id: end, timeout: .seconds(5))?.result != nil)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if try await harness.turnEnded("retry"), promptCount(cancelled) > 0 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(try await harness.turnEnded("retry"), "The Turn is still running at the Node.")
+        #expect(promptCount(cancelled) == 1, "The Runtime must receive one cancellation.")
+        #expect(promptCount(prompts) == 1, "An identical retry must not resubmit the prompt.")
+        // The close error can take a full discovery window to check for a lost Timeline.
+        #expect(await wire.response(id: remaining, timeout: .seconds(20)) != nil)
+        await harness.tearDown()
+    }
+
+    @Test(
         "the Node rejects a prompt that reaches a busy Timeline through a second connection, and the Runtime sees one prompt",
         .timeLimit(.minutes(2)),
         .enabled(
