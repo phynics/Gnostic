@@ -403,9 +403,188 @@ extension ACPAscendantBackendTests {
         #expect(reply == "fixture reply: next")
     }
 
-    @Test("a session/new timeout fails another Timeline's inserted Turn in the client and the journal")
+    /// The fixture sends idle before the prompt response for a normal reply.
+    /// Waiting for both insertion and a suspended append puts idle in the
+    /// forwarding queue without relying on the speed of the consumer.
+    private actor BlockedSink: AscendantBackendUpdateSink {
+        private let release = AsyncStream<Void>.makeStream()
+        private var blocked = false
+        private var inserted = false
+        private(set) var terminal: AscendantBackendUpdate?
+        private var downstream: (any AscendantBackendUpdateSink)?
+
+        func connect(_ sink: any AscendantBackendUpdateSink) { downstream = sink }
+
+        func bindMessage(_ messageID: String) async {
+            await downstream?.bindMessage(messageID)
+            #expect(messageID == "fixture-user-1")
+            inserted = true
+        }
+
+        func append(_ update: AscendantBackendUpdate) async throws {
+            if update.kind == .assistantText && !blocked {
+                blocked = true
+                for await _ in release.stream {}
+            }
+            if update.terminal { terminal = update }
+            try await downstream?.append(update)
+        }
+
+        func waitUntilBlocked() async throws {
+            for _ in 0..<500 where !blocked || !inserted {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(blocked && inserted)
+        }
+
+        func resume() { release.continuation.finish() }
+    }
+
+    @Test("the prompt deadline fences other Timelines only if idle is missing, even during a blocked append",
+          arguments: [false, true])
     @MainActor
-    func sessionTimeoutRetiresSiblingTurn() async throws {
+    func blockedForwarding(idle: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let first = UUID()
+        let second = UUID()
+        let wire = stateHome.url.appendingPathComponent("wire.log")
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, wireLogFile: wire),
+            timelines: [.init(id: first, title: "Blocked"), .init(id: second, title: "Probe")],
+            promptTimeoutSeconds: 1
+        )
+        let coordinator = AscendantTurnCoordinator()
+        let sink = BlockedSink()
+        let turn = coordinatedTurn(
+            coordinator, backend: backend, timelineID: first,
+            message: idle ? "first" : "[fixture:as-received] [fixture:ignore-cancel]",
+            clientTurnID: "blocked", updates: sink
+        )
+        try await sink.waitUntilBlocked()
+        try await Task.sleep(for: .milliseconds(1300))
+        let next = await nextTurnError(coordinator, backend: backend, timelineID: second)
+        #expect(wireEvents(wire).count == (idle ? 2 : 1))
+        await sink.resume()
+        let outcome = await settle(turn)
+        await backend.shutdown()
+        if idle {
+            #expect(next == nil)
+            #expect(try outcome?.get().text == "fixture reply: first")
+        } else {
+            #expect(next?.reasonCode == "backendLifecycleUnusable")
+            guard case .failure(let error as TurnError)? = outcome else {
+                Issue.record("Expected a lifecycle failure, observed \(String(describing: outcome)).")
+                return
+            }
+            #expect(error.reasonCode == "backendLifecycleUnusable")
+        }
+    }
+
+    @Test("the Runtime's idle determines the result even if cancellation races forwarding",
+          arguments: ["normal", "[fixture:idle-without-stop-reason]", "[fixture:max-tokens]"])
+    @MainActor
+    func cancelRacingIdle(_ message: String) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url),
+            timelines: [.init(id: timelineID, title: "Cancel race")],
+            cancellationSettleSeconds: 1
+        )
+        let coordinator = AscendantTurnCoordinator()
+        let sink = BlockedSink()
+        let turn = coordinatedTurn(
+            coordinator, backend: backend, timelineID: timelineID,
+            message: message, clientTurnID: "race", updates: sink
+        )
+        try await sink.waitUntilBlocked()
+        #expect(await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: "race"))
+        if message == "normal" { try await Task.sleep(for: .milliseconds(1300)) }
+        await sink.resume()
+        let outcome = await settle(turn)
+        let terminal = await sink.terminal
+        await backend.shutdown()
+        if message == "[fixture:max-tokens]" {
+            guard case let .failure(error as TurnError)? = outcome else {
+                Issue.record("Expected max_tokens to fail the Turn.")
+                return
+            }
+            #expect(error.reasonCode == "acpTurnStopped")
+            #expect(error.localizedDescription.contains("max_tokens"))
+        } else {
+            #expect(terminal?.kind == .completion)
+            #expect(terminal?.reasonCode == (message == "normal" ? nil : "endedUnspecified"))
+            #expect(try outcome?.get().text == "fixture reply: \(message)")
+        }
+    }
+
+    @Test("end_turn after a cancellation request still completes an inserted Turn")
+    @MainActor
+    func cancelRacingIdleBeforeInsertion() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let wire = stateHome.url.appendingPathComponent("wire.log")
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, wireLogFile: wire),
+            timelines: [.init(id: timelineID, title: "Pending cancellation")]
+        )
+        let coordinator = AscendantTurnCoordinator()
+        let sink = RecordingUpdateSink()
+        let turn = coordinatedTurn(
+            coordinator, backend: backend, timelineID: timelineID,
+            message: "[fixture:hold-before-insertion] [fixture:insert-despite-cancel-request]",
+            clientTurnID: "pending", updates: sink
+        )
+        try await waitForWireEvents(wire, count: 1)
+        #expect(await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: "pending"))
+        let outcome = await settle(turn)
+        try await waitForWireEvents(wire, count: 3)
+        await backend.shutdown()
+        let methods = wireEvents(wire).map { String($0.prefix { $0 != " " }) }
+        #expect(methods == ["prompt", "cancel_request", "session_cancel"])
+        #expect(await sink.updates.last?.kind == .completion)
+        #expect(try outcome?.get().clientTurnID == "pending")
+    }
+
+    /// Wrap the real ACP backend only to suspend forwarding to the Node's sink.
+    @MainActor
+    private final class DelayedForwardingBackend: AscendantBackend {
+        let backend: ACPAscendantBackend
+        let sink: BlockedSink
+        var identity: RuntimeInstanceIdentity { backend.identity }
+        nonisolated var capabilities: AscendantBackendOptionalSurfaces { [] }
+
+        init(_ backend: ACPAscendantBackend, sink: BlockedSink) {
+            self.backend = backend
+            self.sink = sink
+        }
+
+        func runTurn(_ request: AscendantBackendTurnRequest, updates: any AscendantBackendUpdateSink) async throws -> String {
+            guard request.clientTurnID == "sibling" else { return try await backend.runTurn(request, updates: updates) }
+            await sink.connect(updates)
+            return try await backend.runTurn(request, updates: sink)
+        }
+
+        func validateConfiguration() throws { try backend.validateConfiguration() }
+        func operatedTimelines() async throws -> [RuntimeInstanceTimeline] { try await backend.operatedTimelines() }
+        func createTimeline(id: UUID, title: String) async throws -> RuntimeInstanceTimeline {
+            try await backend.createTimeline(id: id, title: title)
+        }
+        func removeTimeline(id: UUID) async { await backend.removeTimeline(id: id) }
+        func renameTimeline(id: UUID, title: String) async throws -> RuntimeInstanceTimeline {
+            try await backend.renameTimeline(id: id, title: title)
+        }
+        func cancel() async { await backend.cancel() }
+        func shutdown() async { await backend.shutdown() }
+    }
+
+    @Test("a session/new timeout fails only a sibling without idle in the client and the journal",
+          arguments: [false, true])
+    @MainActor
+    func sessionTimeoutRetiresSiblingTurn(idle: Bool) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let runtimeID = UUID()
@@ -426,14 +605,17 @@ extension ACPAscendantBackendTests {
                 .init(id: $0, title: $0.uuidString, operatingAscendantID: runtimeID, project: .local(stateHome.url.path))
             }
         )
+        let sink = BlockedSink()
         var adapters = NodeRuntimeAdapters.default
         adapters.ascendants.registerBackend(
             kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
         ) { ascendant, configuration, services, timelines in
-            try ACPAscendantBackend(
+            let backend = try ACPAscendantBackend(
                 ascendant: ascendant, configuration: configuration, services: services, timelines: timelines,
                 protocolTimeoutSeconds: 3
             )
+            if idle { return DelayedForwardingBackend(backend, sink: sink) }
+            return backend
         }
         let journals = stateHome.url.appendingPathComponent("timeline-journals")
         let runtime = try await NodeRuntime(
@@ -442,18 +624,22 @@ extension ACPAscendantBackendTests {
         try await runtime.start()
         let sibling = Task {
             try await runtime.turn(.init(
-                message: "[fixture:silent-ignore-cancel]", timelineID: first, clientTurnID: "sibling"
+                message: idle ? "settled" : "[fixture:silent-ignore-cancel]", timelineID: first, clientTurnID: "sibling"
             ))
         }
         try await waitForWireEvents(wire, count: 1)
+        if idle { try await sink.waitUntilBlocked() }
         let failure = await #expect(throws: TurnError.self) {
             _ = try await runtime.turn(.init(message: "new Session", timelineID: second, clientTurnID: "new"))
         }
         #expect(FileManager.default.fileExists(atPath: slow.path))
         #expect(failure?.reasonCode == "backendLifecycleUnusable")
+        await sink.resume()
         let outcome = await settle(sibling)
         await runtime.shutdown()
-        if case let .failure(error)? = outcome, case let TurnError.lifecycleUnusable(_, _, detail) = error {
+        if idle {
+            #expect((try? outcome?.get().text) == "fixture reply: settled", "Observed \(String(describing: outcome))")
+        } else if case let .failure(error)? = outcome, case let TurnError.lifecycleUnusable(_, _, detail) = error {
             #expect(detail.contains(runtimeID.uuidString))
         } else {
             Issue.record("Expected the sibling to fail on retirement, observed \(String(describing: outcome)).")
@@ -462,10 +648,10 @@ extension ACPAscendantBackendTests {
         let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: TimelineJournalStore.fileURL(for: first, in: directory))
         let completions = try log.scan().records.compactMap { record -> TurnTerminalOutcome? in
             guard case let .turnCompleted("sibling", outcome, messageID) = record.payload.payload else { return nil }
-            #expect(messageID != nil)
+            #expect(messageID == "fixture-user-1")
             return outcome
         }
-        #expect(completions == [.failed])
+        #expect(completions == [idle ? .completed : .failed])
     }
 
     @Test("a Runtime that answers the prompt late still gets a full bound to idle after session/cancel")

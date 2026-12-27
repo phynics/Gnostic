@@ -522,6 +522,14 @@ public actor AscendantTurnUpdateStore {
         boundMessageIDs[key] = messageID
     }
 
+    /// Insertion and a terminal completion together confirm settlement even
+    /// if another Timeline retired the backend while updates were draining.
+    func hasBoundCompletion(timelineID: UUID, clientTurnID: ValidatedClientTurnID) -> Bool {
+        let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
+        guard boundMessageIDs[key] != nil, let last = entries[key]?.updates.last else { return false }
+        return last.terminal && last.updateKind == .completion
+    }
+
     /// Records the terminal outcome of one admitted Turn and appends the
     /// bounded terminal update it replays as. The outcome is the replay record:
     /// a restarted node answers the same identity from it.

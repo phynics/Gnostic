@@ -563,6 +563,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         }
         await new Promise((resolve) => setTimeout(resolve, 3_000));
       }
+      return waitForSessionCancel();
+    }
+
+    function waitForSessionCancel() {
       // ACP v2 acknowledges insertion before the Turn ends. Answer the prompt now and
       // finish the Turn in the background, as a real Runtime does.
       void (async () => {
@@ -709,6 +713,9 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         }
         assert.deepEqual(answer.outcome, permission.outcome);
       }
+      // A cancelled permission alone does not cancel the Turn. A scoped
+      // session/cancel can only follow the successful prompt response.
+      if (prompt.includes("[fixture:wait-after-permission]")) return waitForSessionCancel();
       if (cancelledSessions.has(params.sessionId)) {
         await client.notify(acp.methods.client.session.update, {
           sessionId: params.sessionId,
