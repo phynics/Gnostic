@@ -157,7 +157,9 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
     /// Desired placement, retained even between Project change and Session creation.
     public let project: Project?
     public let latestSession: TimelineJournalSessionProjection?
+    /// Confirmed loss and operator abandonment have different evidence.
     public let hasLostSession: Bool
+    public let hasAbandonedSession: Bool
     /// Whether a new Session replaced one that accepted no prompt, so no context was lost.
     public let hasReplacedUnusedSession: Bool
 
@@ -171,6 +173,7 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
         latestSession: TimelineJournalSessionProjection?,
         project: Project? = nil,
         hasLostSession: Bool = false,
+        hasAbandonedSession: Bool = false,
         hasReplacedUnusedSession: Bool = false
     ) {
         self.timelineID = timelineID
@@ -182,6 +185,7 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
         self.latestSession = latestSession
         self.project = project
         self.hasLostSession = hasLostSession
+        self.hasAbandonedSession = hasAbandonedSession
         self.hasReplacedUnusedSession = hasReplacedUnusedSession
     }
 }

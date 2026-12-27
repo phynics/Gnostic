@@ -362,31 +362,36 @@ public final class NodeRuntime {
         case nil: sessionState = nil
         }
         let sessionRecovery: DiagnosticsTimelineSessionRecovery? = {
-            guard let projection,
-                  sessionState != nil || projection.hasLostSession || projection.hasReplacedUnusedSession else { return nil }
+            guard let projection else { return nil }
+            let contextWasLost = projection.hasLostSession || projection.hasAbandonedSession
+            guard sessionState != nil || contextWasLost || projection.hasReplacedUnusedSession else { return nil }
             let message: String?
             if sessionState == .ambiguous {
                 message = "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline."
             } else if sessionState == .live {
                 message = "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified."
-            } else if projection.hasLostSession {
-                message = "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."
             } else {
                 message = nil
             }
-            // A live or ambiguous Session still follows the earlier loss, and its
-            // own message does not say so. Every other state with a loss already
-            // reports it above.
-            let disclosure = projection.hasLostSession && (sessionState == .live || sessionState == .ambiguous)
-                ? " A prior Runtime Session was lost; its context was not reconstructed."
-                : ""
+            let disclosure: String?
+            if projection.hasAbandonedSession {
+                disclosure = projection.hasLostSession
+                    ? "An operator abandoned a Session with unknown outcome. Another was lost."
+                    : "An operator abandoned a Session. Its execution outcome remains unknown."
+            } else if projection.hasLostSession {
+                disclosure = message == nil
+                    ? "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."
+                    : "A prior Runtime Session was lost; its context was not reconstructed."
+            } else {
+                disclosure = nil
+            }
             let replacement = projection.hasReplacedUnusedSession
                 ? "A Session that accepted no prompt was replaced; it had no context."
                 : nil
-            let sentences = [message.map { $0 + disclosure }, replacement].compactMap { $0 }
+            let sentences = [message, disclosure, replacement].compactMap { $0 }
             return DiagnosticsTimelineSessionRecovery(
                 state: sessionState,
-                contextWasLost: projection.hasLostSession,
+                contextWasLost: contextWasLost,
                 message: sentences.isEmpty ? nil : sentences.joined(separator: " ")
             )
         }()

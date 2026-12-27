@@ -198,6 +198,7 @@ struct TimelineJournalFields: Sendable {
     private var project: Project?
     private var latestSession: TimelineJournalSessionProjection?
     private var hasLostSession = false
+    private var hasAbandonedSession = false
     private var hasReplacedUnusedSession = false
     private var projectChangeRetiredUnusedSession = false
 
@@ -234,8 +235,11 @@ struct TimelineJournalFields: Sendable {
             attachments.removeValue(forKey: workspaceID)
             attachmentOrder.removeAll { $0 == workspaceID }
             updatedAt = record.timestamp
-        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, _):
-            if state == .lost { hasLostSession = true }
+        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, operatorAbandoned):
+            if state == .lost {
+                if operatorAbandoned == true { hasAbandonedSession = true }
+                else { hasLostSession = true }
+            }
             if let projectKind {
                 project = projectKind == .local ? .local(cwd) : .scratch
             }
@@ -273,6 +277,7 @@ struct TimelineJournalFields: Sendable {
             latestSession: latestSession,
             project: project,
             hasLostSession: hasLostSession,
+            hasAbandonedSession: hasAbandonedSession,
             hasReplacedUnusedSession: hasReplacedUnusedSession
         )
     }

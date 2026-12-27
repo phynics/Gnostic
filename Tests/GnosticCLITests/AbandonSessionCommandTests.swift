@@ -16,8 +16,10 @@ struct AbandonSessionCommandTests {
         try await command.run()
     }
 
-    @Test("Only an acknowledged, matching ambiguous Session in a stopped Node can be abandoned")
-    func abandonAmbiguousSession() async throws {
+    @Test("Only an acknowledged, matching ambiguous Session in a stopped Node can be abandoned",
+          arguments: ["old", "opaque\u{0}\"\n"])
+    func abandonAmbiguousSession(_ sessionID: String) async throws {
+        let encodedID = String(decoding: try JSONEncoder().encode(sessionID), as: UTF8.self)
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }
         let node = UUID()
@@ -28,7 +30,7 @@ struct AbandonSessionCommandTests {
         try await store.ensureTimelineCreated(timelineID: timeline, title: "Preserved", runtimeInstanceID: runtime, attachments: [])
         let recorder = TimelineJournalRecorder(journals: store)
         try await recorder.appendSessionTransition(
-            timelineID: timeline, sessionID: "old", runtimeInstanceID: runtime, state: .ambiguous,
+            timelineID: timeline, sessionID: sessionID, runtimeInstanceID: runtime, state: .ambiguous,
             projectKind: .local, cwd: "/work"
         )
         let url = TimelineJournalStore.fileURL(for: timeline, in: directory)
@@ -39,15 +41,16 @@ struct AbandonSessionCommandTests {
         let journal = try await store.journal(for: timeline)
         let cursor = try #require(await journal.currentCursor())
         let sequence = ["--at-sequence", String(cursor.sequence)]
-        let arguments = base + sequence + ["--expected-session", "old", ack]
+        let arguments = base + sequence + ["--expected-session", encodedID, ack]
         await #expect(throws: (any Error).self) { try await run(selection + ["--node", UUID().uuidString]) }
         try await run(base)
         #expect(try Data(contentsOf: url) == before)
         await #expect(throws: (any Error).self) {
-            try await run(base + ["--expected-session", "old", "--at-sequence", "1", ack])
+            try await run(base + ["--expected-session", encodedID, "--at-sequence", "1", ack])
         }
-        await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", "old"]) }
+        await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", encodedID]) }
         await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", "wrong", ack]) }
+        await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", #""wrong""#, ack]) }
         do {
             let lock = try StateFolderLock(folder: home)
             defer { withExtendedLifetime(lock) {} }
@@ -64,7 +67,7 @@ struct AbandonSessionCommandTests {
         let restored = TimelineJournalStore(directoryURL: directory)
         let projection = try #require(try await restored.timelineProjection(for: timeline))
         #expect(projection.latestSession?.state == .lost)
-        #expect(projection.latestSession?.sessionID == "old")
+        #expect(projection.latestSession?.sessionID == sessionID)
         #expect(projection.latestSession?.runtimeInstanceID == runtime)
         #expect(projection.project == .local("/work"))
         #expect(projection.title == "Preserved")
@@ -92,7 +95,7 @@ struct AbandonSessionCommandTests {
         try damaged.write(to: url)
         let arguments = [
             "--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,
-            "--node", node.uuidString, "--timeline", timeline.uuidString, "--expected-session", "old",
+            "--node", node.uuidString, "--timeline", timeline.uuidString, "--expected-session", #""old""#,
             "--at-sequence", String(cursor.sequence), "--acknowledge-context-loss",
         ]
         await #expect(throws: TimelineJournalError.self) { try await run(arguments) }

@@ -27,7 +27,7 @@ struct AbandonSessionCommand: AsyncParsableCommand {
     @Option(name: .customLong("turn-log"), help: "Use the same path as serve, overriding GNOSTIC_STATE_HOME.")
     var turnLogPath: String?
 
-    @Option(help: "The ambiguous Session ID from inspection.")
+    @Option(help: "The JSON string from inspection, including its double quotes.")
     var expectedSession: String?
 
     @Option(help: "The journal sequence from inspection.")
@@ -60,7 +60,10 @@ struct AbandonSessionCommand: AsyncParsableCommand {
         guard let expectedSession, let atSequence, acknowledgeContextLoss else {
             throw ValidationError("Confirmation requires --expected-session, --at-sequence and --acknowledge-context-loss.")
         }
-        guard session.sessionID.utf8.elementsEqual(expectedSession.utf8), sequence == atSequence else {
+        guard let expectedID = try? JSONDecoder().decode(String.self, from: Data(expectedSession.utf8)) else {
+            throw ValidationError("Supply the Session ID as a JSON string, including the double quotes.")
+        }
+        guard session.sessionID.utf8.elementsEqual(expectedID.utf8), sequence == atSequence else {
             throw ValidationError("The Session or journal changed. Inspect again before confirming.")
         }
         let journal = try TimelineJournal(fileURL: url, timelineID: id)
