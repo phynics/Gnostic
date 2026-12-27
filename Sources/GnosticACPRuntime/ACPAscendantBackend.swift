@@ -731,14 +731,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     try? await recordSessionUse(false, sessionID: sessionID, timelineID: request.timelineID)
                 }
                 let outcome = await forwardingTask.value
-                if let failure = activeTurn.interruptionFailure {
-                    throw AscendantBackendError.lifecycleUnusable(failure)
-                }
-                // Only -32800 confirms that cancellation prevented insertion.
+                // A sibling can retire the connection while the marker is
+                // restored or forwarding drains. That cannot undo a refusal
+                // confirming that cancellation prevented insertion.
                 if activeTurn.isTurnCancelled,
                    case let ACPError.custom(code, _, _) = error,
                    code == ACPv2Protocol.ErrorCode.requestCancelled {
                     throw AscendantBackendError.cancelled
+                }
+                if let failure = activeTurn.interruptionFailure {
+                    throw AscendantBackendError.lifecycleUnusable(failure)
                 }
                 if let updateError = outcome.error { throw updateError }
                 throw error
@@ -2260,13 +2262,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     }
 
     private nonisolated static func forward(
-        _ events: AsyncStream<ACPSessionUpdate>,
+        _ events: AsyncStream<ACPUpdateRouter.Delivery>,
         to sink: any AscendantBackendUpdateSink
     ) async -> ForwardOutcome {
         var assistantText = ACPAssistantTextFold()
         var appendError: (any Error)?
         var seenToolCalls: Set<String> = []
-        for await event in events {
+        for await (event, publish) in events {
             if case let .stateUpdate(state) = event, state.isIdle {
                 return ForwardOutcome(
                     text: assistantText.text,
@@ -2276,11 +2278,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 )
             }
             guard appendError == nil else { continue }
-            guard let update = backendUpdate(
-                for: event,
-                assistantText: &assistantText,
-                seenToolCalls: &seenToolCalls
-            ) else { continue }
+            // A cancellation request ends live forwarding. The Runtime can
+            // still complete normally, so fold its reply through the first idle.
+            assistantText.apply(event)
+            guard publish, let update = backendUpdate(for: event, seenToolCalls: &seenToolCalls) else { continue }
             do {
                 try await sink.append(update)
             } catch {
@@ -2292,10 +2293,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     private nonisolated static func backendUpdate(
         for event: ACPSessionUpdate,
-        assistantText: inout ACPAssistantTextFold,
         seenToolCalls: inout Set<String>
     ) -> AscendantBackendUpdate? {
-        assistantText.apply(event)
         switch event {
         case .agentMessageChunk(let chunk):
             guard case let .text(text) = chunk.content else { return nil }
@@ -2491,24 +2490,26 @@ private struct ACPStoredTimelineSession: Codable {
 
 
 private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access to routes and their continuations is serialized by lock.
+    typealias Delivery = (update: ACPSessionUpdate, publish: Bool)
+
     private struct Route {
-        let continuation: AsyncStream<ACPSessionUpdate>.Continuation
+        let continuation: AsyncStream<Delivery>.Continuation
         var cancelled = false
     }
 
     private let lock = NSLock()
     private var routes: [String: Route] = [:]
 
-    func beginTurn(sessionID: String) -> AsyncStream<ACPSessionUpdate> {
-        let (stream, continuation) = AsyncStream<ACPSessionUpdate>.makeStream()
+    func beginTurn(sessionID: String) -> AsyncStream<Delivery> {
+        let (stream, continuation) = AsyncStream<Delivery>.makeStream()
         lock.lock()
         defer { lock.unlock() }
         routes.updateValue(Route(continuation: continuation), forKey: sessionID)?.continuation.finish()
         return stream
     }
 
-    /// Drop only updates received after cancellation. Already queued text
-    /// belongs to the result if the Runtime finished normally.
+    /// Suppress live updates received after cancellation without discarding
+    /// the assistant text needed for the final result.
     func cancelTurn(sessionID: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -2519,12 +2520,15 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
         lock.lock()
         defer { lock.unlock() }
         guard let route = routes[sessionID] else { return }
-        if case let .stateUpdate(state) = update, state.isIdle {
-            route.continuation.yield(update)
+        switch update {
+        case let .stateUpdate(state) where state.isIdle:
+            route.continuation.yield((update, false))
             routes.removeValue(forKey: sessionID)
             route.continuation.finish()
-        } else if !route.cancelled {
-            route.continuation.yield(update)
+        case .agentMessageChunk, .agentMessage:
+            route.continuation.yield((update, !route.cancelled))
+        default:
+            if !route.cancelled { route.continuation.yield((update, true)) }
         }
     }
 

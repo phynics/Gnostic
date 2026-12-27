@@ -422,7 +422,7 @@ extension ACPAscendantBackendTests {
         }
 
         func append(_ update: AscendantBackendUpdate) async throws {
-            if update.kind == .assistantText && !blocked {
+            if !blocked && (update.kind == .assistantText || update.kind == .thought) {
                 blocked = true
                 for await _ in release.stream {}
             }
@@ -430,11 +430,11 @@ extension ACPAscendantBackendTests {
             try await downstream?.append(update)
         }
 
-        func waitUntilBlocked() async throws {
-            for _ in 0..<500 where !blocked || !inserted {
+        func waitUntilBlocked(expectInsertion: Bool = true) async throws {
+            for _ in 0..<500 where !blocked || inserted != expectInsertion {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(blocked && inserted)
+            #expect(blocked && inserted == expectInsertion)
         }
 
         func resume() { release.continuation.finish() }
@@ -533,29 +533,37 @@ extension ACPAscendantBackendTests {
         )
         let coordinator = AscendantTurnCoordinator()
         let sink = RecordingUpdateSink()
+        let message = "[fixture:hold-before-insertion] [fixture:insert-despite-cancel-request]"
         let turn = coordinatedTurn(
             coordinator, backend: backend, timelineID: timelineID,
-            message: "[fixture:hold-before-insertion] [fixture:insert-despite-cancel-request]",
-            clientTurnID: "pending", updates: sink
+            message: message, clientTurnID: "pending", updates: sink
         )
         try await waitForWireEvents(wire, count: 1)
         #expect(await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: "pending"))
         let outcome = await settle(turn)
         try await waitForWireEvents(wire, count: 3)
+        let retry = coordinatedTurn(
+            coordinator, backend: backend, timelineID: timelineID,
+            message: message, clientTurnID: "pending"
+        )
+        let replay = await settle(retry)
         await backend.shutdown()
         let methods = wireEvents(wire).map { String($0.prefix { $0 != " " }) }
         #expect(methods == ["prompt", "cancel_request", "session_cancel"])
         #expect(await sink.updates.last?.kind == .completion)
         #expect(try outcome?.get().clientTurnID == "pending")
+        #expect(try outcome?.get().text == "fixture reply: \(message)")
+        #expect(try replay?.get().text == "fixture reply: \(message)")
+        #expect(await sink.updates.allSatisfy { $0.kind == .completion })
     }
 
     /// Wrap the real ACP backend only to suspend forwarding to the Node's sink.
     @MainActor
-    private final class DelayedForwardingBackend: AscendantBackend {
+    private final class DelayedForwardingBackend: AscendantBackend, AscendantBackendTurnCancellation {
         let backend: ACPAscendantBackend
         let sink: BlockedSink
         var identity: RuntimeInstanceIdentity { backend.identity }
-        nonisolated var capabilities: AscendantBackendOptionalSurfaces { [] }
+        nonisolated var capabilities: AscendantBackendOptionalSurfaces { [.turnCancellation] }
 
         init(_ backend: ACPAscendantBackend, sink: BlockedSink) {
             self.backend = backend
@@ -577,14 +585,21 @@ extension ACPAscendantBackendTests {
         func renameTimeline(id: UUID, title: String) async throws -> RuntimeInstanceTimeline {
             try await backend.renameTimeline(id: id, title: title)
         }
+        func cancelTurn(timelineID: UUID, clientTurnID: String) async {
+            await backend.cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID)
+        }
         func cancel() async { await backend.cancel() }
         func shutdown() async { await backend.shutdown() }
     }
 
-    @Test("a session/new timeout fails only a sibling without idle in the client and the journal",
-          arguments: [false, true])
+    enum SiblingState: CaseIterable, Sendable {
+        case waiting, completed, refused
+    }
+
+    @Test("a session/new timeout preserves confirmed sibling outcomes in the client and journal",
+          arguments: SiblingState.allCases)
     @MainActor
-    func sessionTimeoutRetiresSiblingTurn(idle: Bool) async throws {
+    func sessionTimeoutRetiresSiblingTurn(state: SiblingState) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let runtimeID = UUID()
@@ -614,7 +629,7 @@ extension ACPAscendantBackendTests {
                 ascendant: ascendant, configuration: configuration, services: services, timelines: timelines,
                 protocolTimeoutSeconds: 3
             )
-            if idle { return DelayedForwardingBackend(backend, sink: sink) }
+            if state != .waiting { return DelayedForwardingBackend(backend, sink: sink) }
             return backend
         }
         let journals = stateHome.url.appendingPathComponent("timeline-journals")
@@ -622,13 +637,36 @@ extension ACPAscendantBackendTests {
             plan: manifest.compileLaunchPlan(), adapters: adapters, timelineJournalDirectory: journals
         )
         try await runtime.start()
+        let directory = journals.appendingPathComponent(manifest.node.id.uuidString.lowercased())
+        let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: TimelineJournalStore.fileURL(for: first, in: directory))
+        let message = switch state {
+        case .waiting: "[fixture:silent-ignore-cancel]"
+        case .completed: "settled"
+        case .refused: "[fixture:hold-before-insertion] [fixture:progress-before-insertion]"
+        }
         let sibling = Task {
-            try await runtime.turn(.init(
-                message: idle ? "settled" : "[fixture:silent-ignore-cancel]", timelineID: first, clientTurnID: "sibling"
-            ))
+            try await runtime.turn(.init(message: message, timelineID: first, clientTurnID: "sibling"))
         }
         try await waitForWireEvents(wire, count: 1)
-        if idle { try await sink.waitUntilBlocked() }
+        if state == .completed { try await sink.waitUntilBlocked() }
+        if state == .refused {
+            try await sink.waitUntilBlocked(expectInsertion: false)
+            #expect(await runtime.cancelTurn(.init(timelineID: first, clientTurnID: "sibling")))
+            // The unused marker is restored only after the prompt refusal.
+            // Hold the sink until the sibling has retired the Runtime.
+            func restoredUnusedMarker() throws -> Bool {
+                let uses = try log.scan().records.compactMap { record -> Bool? in
+                    guard case let .sessionTransition(_, _, .live, _, _, unused) = record.payload.payload else { return nil }
+                    return unused == true
+                }
+                return uses.suffix(2).elementsEqual([false, true])
+            }
+            for _ in 0..<500 {
+                if try restoredUnusedMarker() { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(try restoredUnusedMarker())
+        }
         let failure = await #expect(throws: TurnError.self) {
             _ = try await runtime.turn(.init(message: "new Session", timelineID: second, clientTurnID: "new"))
         }
@@ -637,21 +675,30 @@ extension ACPAscendantBackendTests {
         await sink.resume()
         let outcome = await settle(sibling)
         await runtime.shutdown()
-        if idle {
+        if state == .refused {
+            if case let .failure(error)? = outcome {
+                #expect(error as? TurnError == .cancelled(timelineID: first, clientTurnID: "sibling"))
+            } else {
+                Issue.record("Expected confirmed cancellation, observed \(String(describing: outcome))")
+            }
+        } else if state == .completed {
             #expect((try? outcome?.get().text) == "fixture reply: settled", "Observed \(String(describing: outcome))")
         } else if case let .failure(error)? = outcome, case let TurnError.lifecycleUnusable(_, _, detail) = error {
             #expect(detail.contains(runtimeID.uuidString))
         } else {
             Issue.record("Expected the sibling to fail on retirement, observed \(String(describing: outcome)).")
         }
-        let directory = journals.appendingPathComponent(manifest.node.id.uuidString.lowercased())
-        let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: TimelineJournalStore.fileURL(for: first, in: directory))
         let completions = try log.scan().records.compactMap { record -> TurnTerminalOutcome? in
             guard case let .turnCompleted("sibling", outcome, messageID) = record.payload.payload else { return nil }
-            #expect(messageID == "fixture-user-1")
+            #expect(messageID == (state == .refused ? nil : "fixture-user-1"))
             return outcome
         }
-        #expect(completions == [idle ? .completed : .failed])
+        let expected: TurnTerminalOutcome = switch state {
+        case .waiting: .failed
+        case .completed: .completed
+        case .refused: .cancelled
+        }
+        #expect(completions == [expected])
     }
 
     @Test("a Runtime that answers the prompt late still gets a full bound to idle after session/cancel")

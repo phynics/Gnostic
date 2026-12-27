@@ -429,6 +429,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     // answered with a success response, which Gnostic must follow with `session/cancel`.
     // With `[fixture:ignore-cancel-request]` the prompt is never answered, whatever Gnostic sends.
     if (promptText.includes("[fixture:hold-before-insertion]")) {
+      // Let the test suspend update forwarding while the refusal is processed.
+      if (promptText.includes("[fixture:progress-before-insertion]")) {
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "agent_thought_chunk", messageId: "progress", content: { type: "text", text: "waiting" } },
+        });
+      }
       if (promptText.includes("[fixture:ignore-cancel-request]")) await new Promise(() => {});
       const holdDeadline = Date.now() + 20_000;
       while (!signal.aborted && Date.now() < holdDeadline) {
