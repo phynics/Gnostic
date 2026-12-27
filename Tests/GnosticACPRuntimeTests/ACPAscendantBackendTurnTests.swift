@@ -430,6 +430,13 @@ extension ACPAscendantBackendTests {
             try await downstream?.append(update)
         }
 
+        func waitUntilInserted() async throws {
+            for _ in 0..<500 where !inserted {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(inserted)
+        }
+
         func waitUntilBlocked(expectInsertion: Bool = true) async throws {
             for _ in 0..<500 where !blocked || inserted != expectInsertion {
                 try await Task.sleep(for: .milliseconds(10))
@@ -557,21 +564,26 @@ extension ACPAscendantBackendTests {
         #expect(await sink.updates.allSatisfy { $0.kind == .completion })
     }
 
-    /// Wrap the real ACP backend only to suspend forwarding to the Node's sink.
+    /// Control forwarding and the interval between cleanup cancellation and shutdown.
     @MainActor
     private final class DelayedForwardingBackend: AscendantBackend, AscendantBackendTurnCancellation {
         let backend: ACPAscendantBackend
         let sink: BlockedSink
+        let drainBeforeShutdown: Bool
+        private var siblingRunning = false
         var identity: RuntimeInstanceIdentity { backend.identity }
         nonisolated var capabilities: AscendantBackendOptionalSurfaces { [.turnCancellation] }
 
-        init(_ backend: ACPAscendantBackend, sink: BlockedSink) {
+        init(_ backend: ACPAscendantBackend, sink: BlockedSink, drainBeforeShutdown: Bool) {
+            self.drainBeforeShutdown = drainBeforeShutdown
             self.backend = backend
             self.sink = sink
         }
 
         func runTurn(_ request: AscendantBackendTurnRequest, updates: any AscendantBackendUpdateSink) async throws -> String {
             guard request.clientTurnID == "sibling" else { return try await backend.runTurn(request, updates: updates) }
+            siblingRunning = true
+            defer { siblingRunning = false }
             await sink.connect(updates)
             return try await backend.runTurn(request, updates: sink)
         }
@@ -589,17 +601,26 @@ extension ACPAscendantBackendTests {
             await backend.cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID)
         }
         func cancel() async { await backend.cancel() }
-        func shutdown() async { await backend.shutdown() }
+        func shutdown() async {
+            // Let the fixture answer cleanup cancellation before the pipe closes.
+            if drainBeforeShutdown {
+                for _ in 0..<100 where siblingRunning {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(!siblingRunning)
+            }
+            await backend.shutdown()
+        }
     }
 
     enum SiblingState: CaseIterable, Sendable {
-        case waiting, completed, refused
+        case waiting, completed, refused, waitingAtCollision
     }
 
-    @Test("a session/new timeout preserves confirmed sibling outcomes in the client and journal",
+    @Test("a session/new failure preserves confirmed sibling outcomes in the client and journal",
           arguments: SiblingState.allCases)
     @MainActor
-    func sessionTimeoutRetiresSiblingTurn(state: SiblingState) async throws {
+    func sessionFailureRetiresSiblingTurn(state: SiblingState) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let runtimeID = UUID()
@@ -607,10 +628,15 @@ extension ACPAscendantBackendTests {
         let second = UUID()
         let wire = stateHome.url.appendingPathComponent("wire.log")
         let slow = stateHome.url.appendingPathComponent("slow")
-        var settings = try fixtureSettings(stateHome: stateHome.url, supportsList: false, wireLogFile: wire)
-        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("new")
-        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
-        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        let collision = state == .waitingAtCollision
+        var settings = try fixtureSettings(
+            stateHome: stateHome.url, supportsList: false, reuseID: collision, wireLogFile: wire
+        )
+        if !collision {
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("new")
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        }
         let configuration = AscendantBackendConfiguration(kind: ACPAscendantBackend.kind, settings: settings)
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-retirement-\(runtimeID)"),
@@ -629,7 +655,9 @@ extension ACPAscendantBackendTests {
                 ascendant: ascendant, configuration: configuration, services: services, timelines: timelines,
                 protocolTimeoutSeconds: 3
             )
-            if state != .waiting { return DelayedForwardingBackend(backend, sink: sink) }
+            if state != .waiting {
+                return DelayedForwardingBackend(backend, sink: sink, drainBeforeShutdown: collision)
+            }
             return backend
         }
         let journals = stateHome.url.appendingPathComponent("timeline-journals")
@@ -641,6 +669,7 @@ extension ACPAscendantBackendTests {
         let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: TimelineJournalStore.fileURL(for: first, in: directory))
         let message = switch state {
         case .waiting: "[fixture:silent-ignore-cancel]"
+        case .waitingAtCollision: "[fixture:wait]"
         case .completed: "settled"
         case .refused: "[fixture:hold-before-insertion] [fixture:progress-before-insertion]"
         }
@@ -648,6 +677,7 @@ extension ACPAscendantBackendTests {
             try await runtime.turn(.init(message: message, timelineID: first, clientTurnID: "sibling"))
         }
         try await waitForWireEvents(wire, count: 1)
+        if collision { try await sink.waitUntilInserted() }
         if state == .completed { try await sink.waitUntilBlocked() }
         if state == .refused {
             try await sink.waitUntilBlocked(expectInsertion: false)
@@ -670,7 +700,7 @@ extension ACPAscendantBackendTests {
         let failure = await #expect(throws: TurnError.self) {
             _ = try await runtime.turn(.init(message: "new Session", timelineID: second, clientTurnID: "new"))
         }
-        #expect(FileManager.default.fileExists(atPath: slow.path))
+        if !collision { #expect(FileManager.default.fileExists(atPath: slow.path)) }
         #expect(failure?.reasonCode == "backendLifecycleUnusable")
         await sink.resume()
         let outcome = await settle(sibling)
@@ -694,7 +724,7 @@ extension ACPAscendantBackendTests {
             return outcome
         }
         let expected: TurnTerminalOutcome = switch state {
-        case .waiting: .failed
+        case .waiting, .waitingAtCollision: .failed
         case .completed: .completed
         case .refused: .cancelled
         }
