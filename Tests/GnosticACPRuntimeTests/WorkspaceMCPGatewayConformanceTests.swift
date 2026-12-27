@@ -7,6 +7,7 @@ import FoundationNetworking
 @testable import GnosticACPRuntime
 import GnosticACPWire
 @_spi(RuntimeHost) import GnosticCore
+@testable import GnosticCore
 import GnosticProtocol
 import Testing
 #if canImport(Darwin)
@@ -226,6 +227,7 @@ struct WorkspaceMCPGatewayConformanceTests {
         tools: [BackendWorkspaceTool] = [Self.searchTool()],
         decision: AscendantPermissionDecision = .approved,
         connectionTimeout: TimeInterval = 10,
+        coordinator: AscendantPermissionCoordinator? = nil,
         sharing previous: Fixture? = nil
     ) throws -> Fixture {
         let ascendantID = UUID()
@@ -253,7 +255,7 @@ struct WorkspaceMCPGatewayConformanceTests {
             timelineID: timelineID,
             timelineRegistry: registry,
             workspaceService: service,
-            permissionService: permission,
+            permissionService: coordinator ?? permission,
             connectionTimeout: connectionTimeout,
             activeTurn: { _ in ("turn-1", "session-1") }
         )
@@ -920,6 +922,32 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(fixture.service.invocations.count == 1)
     }
 
+    @Test("A Workspace approval displays the actual arguments to a Turn observer")
+    @MainActor
+    func workspacePermissionUpdate() async throws {
+        let updates = AscendantTurnUpdateStore()
+        let coordinator = AscendantPermissionCoordinator(updates: updates, unansweredBound: .seconds(5))
+        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], coordinator: coordinator)
+        defer { await fixture.gateway.stop() }
+        let events = await updates.events()
+        let observer = Task {
+            for await event in events {
+                guard let state = event.update.permissionState, state.permissionStatus == .pending else { continue }
+                #expect(state.detail == TurnPermissionDetail(kind: .toolInput, text: #"{"query":"sample"}"#))
+                return await coordinator.respond(
+                    correlationID: state.correlationID, timelineID: event.timelineID,
+                    clientTurnID: event.clientTurnID, approved: true
+                )
+            }
+            return false
+        }
+        defer { observer.cancel() }
+        let reply = try await fixture.call(arguments: .object(["query": .string("sample")]))
+        try #require(reply.message != nil && reply.message?.error == nil)
+        #expect(await observer.value)
+        #expect(fixture.service.invocations.first?.permissionApproved == true)
+    }
+
     @Test("a permission requirement added after tools/list applies to the next call")
     @MainActor
     func permissionAddedAfterListing() async throws {
@@ -929,11 +957,14 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(await fixture.permission.requests.isEmpty)
 
         fixture.service.workspaceReference = fixture.reference(tools: [Self.searchTool(requiresPermission: true)])
-        let reply = try await fixture.call()
+        let reply = try await fixture.call(arguments: .object(["query": .string("sample")]))
 
         _ = try #require(reply.message, "No reply arrived.")
         #expect(reply.message?.error == nil)
         #expect(await fixture.permission.requests.count == 1)
+        let detail = try #require(await fixture.permission.requests.first?.detail)
+        #expect(detail.kind == .toolInput)
+        #expect(detail.text == #"{"query":"sample"}"#)
         #expect(fixture.service.invocations.first?.permissionApproved == true)
     }
 

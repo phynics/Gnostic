@@ -643,14 +643,21 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
             ],
           })
         : undefined;
+      const commandPermission = prompt.includes("[fixture:permission-command]");
       const permission = await client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
-        title: "Inspect fixture input",
-        subject: {
+        title: commandPermission ? "echo fixture-private-command " + "Run ".repeat(100) : "Inspect fixture input",
+        subject: commandPermission ? {
+          type: "command",
+          command: "echo fixture-private-command",
+          cwd: "/fixture/private-directory",
+          toolCallId: "fixture-command-id",
+        } : {
           type: "tool_call",
           toolCall: {
             toolCallId: "fixture-permission-tool",
-            title: "Inspect fixture input",
+            ...(prompt.includes("[fixture:permission-no-input]") ? {} : { rawInput: { path: "fixture-private-tool-path" } }),
+            title: "Read",
             kind: "read",
             status: "pending",
           },

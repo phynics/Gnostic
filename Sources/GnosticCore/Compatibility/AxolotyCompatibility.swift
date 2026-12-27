@@ -1867,12 +1867,25 @@ public final class CommunicationManager {
     }
 
     private func rawEvent(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String?) -> GnosticRawWireEvent? {
-        guard let kind = GnosticRawWireEventKind(family: family), let payload = try? codec.json(value.value, family: family) else { return nil }
+        guard let kind = GnosticRawWireEventKind(family: family) else { return nil }
         let sourceId = uuid(value.context.sourceID).uuidString.lowercased()
         let correlationId = value.context.correlationID.map { uuid($0).uuidString.lowercased() }
         let channel = value.context.channelIdentifier ?? channelID
         var objectType: String?
         var targetObjectId: UUID?
+        let payload: Data
+        if family == .channel {
+            guard let decoded = try? codec.decodeChannel(value.value, channelID: channel) else { return nil }
+            payload = decoded.json
+            let objects = decoded.envelope["objects"] as? [[String: Any]]
+            if let object = snapshotObject(decoded.envelope["object"]) ?? objects?.lazy.compactMap(snapshotObject).first {
+                objectType = object.objectType
+                targetObjectId = UUID(uuidString: object.objectId)
+            }
+        } else {
+            guard let json = try? codec.json(value.value, family: family) else { return nil }
+            payload = json
+        }
         switch family {
         case .advertise:
             if let object = objectSnapshot(value.value) {
@@ -1881,12 +1894,6 @@ public final class CommunicationManager {
             }
         case .resolve, .retrieve, .returnEvent:
             if let object = convertResponse(value, family: family).flatMap({ $0.object ?? $0.objects?.first }) {
-                objectType = object.objectType
-                targetObjectId = UUID(uuidString: object.objectId)
-            }
-        case .channel:
-            if let channel, let event = convertChannel(value, channelID: channel),
-               let object = event.object ?? event.objects?.first {
                 objectType = object.objectType
                 targetObjectId = UUID(uuidString: object.objectId)
             }
@@ -1935,7 +1942,7 @@ public final class CommunicationManager {
     }
     private func convertCall(_ value: RuntimeEventValue) -> CallEventSnapshot? { guard let json = try? codec.object(value.value, family: .call) else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), correlationId: value.context.correlationID.map { uuid($0).uuidString.lowercased() }, operation: "", parameters: rawString(json["parameters"]), filter: rawString(json["filter"])) }
     private func convertChannel(_ value: RuntimeEventValue, channelID: String) -> ChannelEventSnapshot? {
-        guard let json = try? codec.object(value.value, family: .channel) else { return nil }
+        guard let json = try? codec.channelObject(value.value, channelID: channelID) else { return nil }
         let object = snapshotObject(json["object"])
         let objects = (json["objects"] as? [[String: Any]])?.compactMap(snapshotObject)
         let privateData = json["privateData"].flatMap(rawString)
@@ -2043,7 +2050,7 @@ private func channelPayload(_ event: ChannelEvent, codec: AxolotyPayloadCodec) t
     if let object = event.object { value["object"] = try JSONSerialization.jsonObject(with: Data(jsonRaw(object))) }
     if let objects = event.objects { value["objects"] = try objects.map { try JSONSerialization.jsonObject(with: Data(jsonRaw($0))) } }
     if let privateData = event.privateData { value["privateData"] = privateData }
-    return try codec.encode(value, family: .channel)
+    return try codec.encodeChannel(value, channelID: event.channelId)
 }
 
 public struct ObjectFilter: Sendable {

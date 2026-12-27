@@ -24,11 +24,23 @@ the trait has no Zenoh adapter, uses MQTT as its default, and refuses a Zenoh
 manifest. `GnosticConsumerSession` has no default transport: a client program
 names the one that its Nodes use.
 
-Both transports carry the same payload limits. A Turn request, a replay request
+**Original limits through 0.5.0-rc.1.** Both transports carry the same payload limits. A Turn request, a replay request
 and a Turn result can have up to 524,288 encoded bytes, and a replay page can hold
 65,536 bytes of updates. All other values keep the
 2,048-byte limit. All participants of a namespace must run the same Gnostic
 version, because an older participant refuses the larger frames.
+
+**Amendment for 0.6.0, 2026-12-27**
+([D76](https://github.com/phynics/Gnostic/issues/924#issuecomment-8103466143)
+and [D77](https://github.com/phynics/Gnostic/issues/924#issuecomment-8107441364)).
+On either transport, a pending permission with display detail can use up to
+524,288 encoded bytes including the channel envelope. Without the detail,
+the event must still fit 2,048 bytes. A 65,536-byte command plus its metadata
+and escaping can exceed the ordinary replay page. If it does, that update
+travels alone and the whole encoded reply must fit 524,288 bytes. The next
+page continues after its sequence. All other pages keep the 65,536-byte
+update budget. The exception adds no operation or new storage authority.
+See [permission requests](../../Compatibility/0.6.0.md#permission-requests).
 
 The Gnostic compatibility layer owns profile-specific encoding and decoding
 for discovery, projections, calls, and channels. Only UUID fields defined by

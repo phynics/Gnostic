@@ -25,6 +25,52 @@ struct AxolotyPayloadCodec: Sendable {
         }
     }
 
+    func encodeChannel(_ envelope: [String: Any], channelID: String) throws -> [UInt8] {
+        let large = channelID == AscendantTurnProvider.updateChannel && Self.hasPermissionDetail(envelope)
+        return try encode(
+            envelope, family: .channel,
+            maximumBytes: large ? GnosticWirePayload.maximumBytes : GnosticWirePayload.maximumStandardEventBytes
+        )
+    }
+
+    func channelObject(_ bytes: [UInt8], channelID: String) throws -> [String: Any] {
+        try decodeChannel(bytes, channelID: channelID).envelope
+    }
+
+    /// Keep the wire JSON for diagnostics alongside the validated channel fields.
+    func decodeChannel(_ bytes: [UInt8], channelID: String?) throws -> (json: Data, envelope: [String: Any]) {
+        let limit = channelID == AscendantTurnProvider.updateChannel
+            ? GnosticWirePayload.maximumBytes : GnosticWirePayload.maximumStandardEventBytes
+        let data = try json(bytes, family: .channel, maximumBytes: limit)
+        let envelope = try object(data)
+        guard bytes.count <= GnosticWirePayload.maximumStandardEventBytes || Self.hasPermissionDetail(envelope) else {
+            throw InvalidPayload.malformed
+        }
+        return (data, envelope)
+    }
+
+    /// Only the detail itself gets extra space. Keep unrelated fields and the
+    /// rest of the envelope within the normal event budget on both transports.
+    private static func hasPermissionDetail(_ envelope: [String: Any]) -> Bool {
+        guard var event = envelope["privateData"] as? [String: Any],
+              var update = event["update"] as? [String: Any],
+              update["kind"] as? String == TurnUpdateKind.permissionState.rawValue,
+              var state = update["permissionState"] as? [String: Any],
+              state["status"] as? String == TurnPermissionStatus.pending.rawValue,
+              let detail = state.removeValue(forKey: "detail") as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: detail),
+              let decoded = try? JSONDecoder().decode(TurnPermissionDetail.self, from: data),
+              decoded.text == detail["text"] as? String,
+              decoded.cwd == detail["cwd"] as? String,
+              detail.keys.allSatisfy({ ["kind", "text", "cwd", "truncated"].contains($0) }) else { return false }
+        update["permissionState"] = state
+        event["update"] = update
+        var ordinary = envelope
+        ordinary["privateData"] = event
+        guard let encoded = try? JSONSerialization.data(withJSONObject: ordinary) else { return false }
+        return encoded.count <= GnosticWirePayload.maximumStandardEventBytes
+    }
+
     func encodeReturn(
         result: String, executionInfo: String? = nil,
         maximumBytes: Int = GnosticWirePayload.maximumStandardEventBytes
@@ -82,7 +128,10 @@ struct AxolotyPayloadCodec: Sendable {
     }
 
     func object(_ payload: [UInt8], family: RuntimeEventFamily, maximumBytes: Int? = nil) throws -> [String: Any] {
-        let data = try json(payload, family: family, maximumBytes: maximumBytes)
+        try object(json(payload, family: family, maximumBytes: maximumBytes))
+    }
+
+    private func object(_ data: Data) throws -> [String: Any] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw InvalidPayload.malformed
         }

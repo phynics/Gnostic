@@ -569,17 +569,112 @@ struct EventBurstTests {
         for manager in [client, node, owner] { await manager.stopAndWait() }
     }
 
-    enum RoutedTurn { case gap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
+    /// Retain real permission pages so the relay has to follow a cursor
+    /// before and after the action that is too large for an ordinary page.
+    private func permissionPages(
+        _ store: AscendantTurnUpdateStore, timeline: UUID, turn: String, directory: URL
+    ) async throws -> [TurnUpdate] {
+        let log = directory.appendingPathComponent("turn.jsonl")
+        try await store.enableDurability(at: log)
+        try await store.start(timelineID: timeline, clientTurnID: turn, message: "hi")
+        for index in 1...2 {
+            try await store.append(timelineID: timeline, clientTurnID: turn, kind: "status", text: String(index))
+        }
+        let request = BackendPermissionRequest(
+            timelineID: timeline, clientTurnID: turn, toolCallID: String(repeating: "\u{1}", count: 128),
+            title: String(repeating: "\u{1}", count: 256),
+            detail: .init(kind: .command, text: "private-action" + String(repeating: "x", count: 65_522), cwd: "/private-cwd")
+        )
+        let coordinator = AscendantPermissionCoordinator(updates: store, unansweredBound: .seconds(5))
+        let events = await store.events()
+        let approval = Task { await coordinator.requestApproval(for: request) }
+        defer { approval.cancel() }
+        for await event in events where event.update.permissionState?.permissionStatus == .pending {
+            try #require(await coordinator.respond(
+                correlationID: request.correlationID, timelineID: timeline, clientTurnID: turn, approved: true
+            ))
+            break
+        }
+        try #require(await approval.value.isApproved)
+        for index in 5...6 {
+            try await store.append(
+                timelineID: timeline, clientTurnID: turn, kind: "status", text: String(index), terminal: index == 6
+            )
+        }
+        let before = try await store.replay(timelineID: timeline, clientTurnID: turn)
+        try #require(before.nextSequence == 2)
+        let page = try await store.replay(timelineID: timeline, clientTurnID: turn, afterSequence: 2)
+        try #require(page.nextSequence == 3 && page.updates.count == 1)
+        let size = try JSONEncoder().encode(page).count
+        #expect(size > 65_536 && size <= 524_288)
+        #expect(page.updates.first?.permissionState?.detail == request.detail)
+        #expect(page.updates.first?.permissionState?.titleTruncated == true)
+        let after = try await store.replay(timelineID: timeline, clientTurnID: turn, afterSequence: 3)
+        try #require(after.nextSequence == nil && after.updates.count == 3)
+        let persisted = try String(contentsOf: log, encoding: .utf8)
+        #expect(!persisted.contains("private-action"))
+        #expect(!persisted.contains("private-cwd"))
+        return before.updates + page.updates + after.updates
+    }
 
-    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
+    @Test("Raw channel diagnostics reject oversized events outside the pending permission allowance")
+    func rawPermissionChannelValidation() async throws {
+        let client = try Self.manager("client", namespace: "gnostic-raw-\(UUID())")
+        let source = UUID16(bytes: UUID().uuid)
+        let channel = AscendantTurnProvider.updateChannel
+        func emit(_ bytes: [UInt8], on identifier: String) {
+            let context = RuntimeEventContext(
+                sourceID: source, namespace: client.namespace, channelIdentifier: identifier, receiptTimeMS: 1
+            )
+            client.emit(.init(family: .channel, context: context, value: bytes), family: .channel, deliveredAtMS: 1)
+        }
+        let events = await client.observeRawEventStream()
+        let state = TurnPermissionState(
+            correlationID: "c", toolCallID: "tool", title: "Run", status: "pending",
+            detail: .init(kind: .command, text: String(repeating: "x", count: 4_096))
+        )
+        let update = TurnUpdate(sequence: 1, kind: .permissionState, permissionState: state)
+        let event = AscendantTurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "turn", update: update)
+        var envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
+        emit(try client.codec.encodeChannel(envelope, channelID: channel), on: "other")
+        envelope["unrelated"] = String(repeating: "x", count: 2_048)
+        emit(try client.codec.encode(envelope, family: .channel, maximumBytes: GnosticWirePayload.maximumBytes), on: channel)
+
+        // Synchronous delivery makes the first accepted event a deterministic check of both rejections.
+        let marker = Data(#"{ "privateData": {"end":true} }"#.utf8)
+        let bytes = try client.codec.encode(marker, family: .channel)
+        emit(bytes, on: channel)
+        var iterator = events.makeAsyncIterator()
+        let first = try #require(await iterator.next())
+        let expected = try client.codec.json(bytes, family: .channel)
+        #expect(first.payload == String(decoding: expected, as: UTF8.self))
+    }
+
+    enum RoutedTurn { case gap, permissionGap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
+
+    @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
     func relayFillsAGap(turn: RoutedTurn) async throws {
         let namespace = "gnostic-relay-\(UUID().uuidString.lowercased())"
-        let timelineID = UUID.makeVersion4(), clientTurnID = "gap"
+        let timelineID = UUID.makeVersion4()
+        let clientTurnID = turn == .permissionGap ? String(repeating: "\u{1}", count: 128) : "gap"
         let owner = try Self.manager("owner", namespace: namespace)
         let node = try Self.manager("router", namespace: namespace)
         let client = try Self.manager("client", namespace: namespace)
         for manager in [owner, node, client] { try await manager.startAndWaitUntilReady() }
-        let updates = (1...6).map { TurnUpdate(sequence: $0, kind: "status", text: "\($0)", terminal: $0 == 6) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(namespace)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals"))
+        let store = AscendantTurnUpdateStore(timelineJournals: journals)
+        let updates: [TurnUpdate]
+        if turn == .permissionGap {
+            updates = try await permissionPages(store, timeline: timelineID, turn: clientTurnID, directory: directory)
+            let journal = try await journals.journal(for: timelineID)
+            let persisted = try String(contentsOf: await journal.fileURL, encoding: .utf8)
+            #expect(!persisted.contains("private-action"))
+            #expect(!persisted.contains("private-cwd"))
+        } else {
+            updates = (1...6).map { TurnUpdate(sequence: $0, kind: "status", text: "\($0)", terminal: $0 == 6) }
+        }
         let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
             if turn == .refused {
                 return .failure(code: 429, message: GnosticProtocol.failureMessage(
@@ -600,6 +695,12 @@ struct EventBurstTests {
                 return .failure(code: 503, message: "not now")
             }
             let request = try JSONDecoder().decode(TurnReplayRequest.self, from: Data((call.parameters ?? "").utf8))
+            if turn == .permissionGap {
+                let page = try await store.replay(
+                    timelineID: timelineID, clientTurnID: clientTurnID, afterSequence: request.afterSequence
+                )
+                return try .encoded(page, context: "replay")
+            }
             var rest = updates.filter { $0.sequence > request.afterSequence }
             if turn == .gapWithSlowReplay {
                 // The first reader gets its small page after the end of the Turn
@@ -622,12 +723,28 @@ struct EventBurstTests {
         )
         while await catalog.timelineOwnerID(id: timelineID) == nil { try await Task.sleep(for: .milliseconds(20)) }
         var relayed: [Int] = []
+        var relayedPermission: TurnPermissionState?
         let events = try await client.observeChannelStream(channelId: AscendantTurnProvider.updateChannel)
         let routerID = node.identity.objectId.string
+        let rawEvents = turn == .permissionGap ? await client.observeRawEventStream() : nil
+        var rawPermission: GnosticRawWireEvent?
+        let diagnostics = Task { @MainActor in
+            guard let rawEvents else { return }
+            for await event in rawEvents where event.kind == .channel
+                && event.channelId == AscendantTurnProvider.updateChannel
+                && event.sourceId?.lowercased() == routerID.lowercased()
+                && event.payload.contains("private-action") {
+                rawPermission = event
+                break
+            }
+        }
+        defer { diagnostics.cancel() }
         let reading = Task { @MainActor in
             for await event in events where event.sourceId?.lowercased() == routerID.lowercased() {
                 let data = Data((event.privateData ?? "").utf8)
-                relayed.append(try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data).update.sequence)
+                let update = try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data).update
+                if update.permissionState?.permissionStatus == .pending { relayedPermission = update.permissionState }
+                relayed.append(update.sequence)
             }
         }
         let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
@@ -638,12 +755,23 @@ struct EventBurstTests {
         } else {
             #expect(try await router.turn(request).text == "done")
         }
-        try await Task.sleep(for: .milliseconds(500))
         let expected: [Int] = switch turn {
-        case .gap, .gapWithSlowReplay, .gapWithFailedReplay: [1, 2, 3, 4, 5, 6]
+        case .gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay: [1, 2, 3, 4, 5, 6]
         // The client learns that updates are missing.
         case .gapWithoutReplay: [1, 2, TurnUpdate.observationLostSequence]
         case .refused: []
+        }
+        if turn == .permissionGap {
+            // Named and family-wide channels arrive on independent streams.
+            let deadline = ContinuousClock.now + .seconds(5)
+            while (relayed.count < expected.count || rawPermission == nil), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(relayedPermission == updates[2].permissionState)
+            #expect(rawPermission?.payload.utf8.count == GnosticRawWireEvent.maximumPayloadBytes)
+            #expect(rawPermission?.targetObjectId != nil)
+        } else {
+            try await Task.sleep(for: .milliseconds(500))
         }
         #expect(relayed == expected)
         reading.cancel()

@@ -356,8 +356,15 @@ public struct BackendPermissionRequest: Sendable, Equatable {
     /// What the client is being asked to approve.
     public let title: String
 
+    /// A bounded display copy, separate from the invocation and decision.
+    public let detail: TurnPermissionDetail?
+
     /// Creates a correlated permission request.
-    public init(correlationID: String = UUID().uuidString.lowercased(), timelineID: UUID, clientTurnID: String, toolCallID: String, title: String) {
+    public init(
+        correlationID: String = UUID().uuidString.lowercased(), timelineID: UUID,
+        clientTurnID: String, toolCallID: String, title: String, detail: TurnPermissionDetail? = nil
+    ) {
+        self.detail = detail
         self.correlationID = correlationID
         self.timelineID = timelineID
         self.clientTurnID = clientTurnID

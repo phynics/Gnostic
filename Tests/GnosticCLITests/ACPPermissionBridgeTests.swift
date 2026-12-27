@@ -12,6 +12,38 @@ struct ACPPermissionBridgeTests {
         return .dictionary(["outcome": .dictionary(fields)])
     }
 
+    @Test("The frontend keeps command and tool subjects distinct and marks incomplete requests")
+    func permissionSubjects() throws {
+        func fields(_ detail: TurnPermissionDetail?, unavailable: Bool = false) throws -> [String: GnosticJSONValue] {
+            let state = TurnPermissionState(
+                correlationID: "c", toolCallID: "t", title: "Action", status: "pending",
+                detail: detail, titleTruncated: true, detailUnavailable: unavailable
+            )
+            guard case let .dictionary(result) = ACPPermissionBridge.parameters(sessionID: "s", state: state) else {
+                throw CancellationError()
+            }
+            return result
+        }
+        let command = try fields(.init(kind: .command, text: "echo hello", cwd: "/here"))
+        #expect(command["subject"] == .dictionary([
+            "type": .string("command"), "command": .string("echo hello"), "cwd": .string("/here"), "toolCallId": .string("t"),
+        ]))
+        #expect(command["title"] == .string("Action [title truncated]"))
+        let input = try fields(.init(kind: .toolInput, text: #"{"path":"a"}"#))
+        guard case let .dictionary(subject)? = input["subject"],
+              case let .dictionary(call)? = subject["toolCall"] else {
+            Issue.record("Expected a tool call")
+            return
+        }
+        #expect(call["rawInput"] == .dictionary(["path": .string("a")]))
+        let replay = try fields(nil, unavailable: true)
+        #expect(replay["title"] == .string("Action [title truncated] [action unavailable on replay]"))
+        let oversized = TurnPermissionDetail(kind: .command, text: String(repeating: "x", count: 65_535) + "é", cwd: "/")
+        #expect(oversized.truncated)
+        #expect(oversized.text.utf8.count == 65_535)
+        #expect(try fields(oversized)["title"] == .string("Action [title truncated] [action truncated]"))
+    }
+
     @Test("a cancelled client answer is undecided, not a denial")
     func cancelledIsUndecided() {
         #expect(ACPPermissionBridge.answer(from: response(outcome: "cancelled")) == .undecided)

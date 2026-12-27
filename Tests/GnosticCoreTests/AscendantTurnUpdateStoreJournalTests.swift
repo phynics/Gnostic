@@ -189,6 +189,35 @@ struct AscendantTurnUpdateStoreJournalTests {
         #expect(try await reader.replay(timelineID: timelines[2], clientTurnID: "turn-2").updates.map(\.text) == ["2"])
     }
 
+    @Test("A checkpoint omits permission arguments and titles even when a snapshot contains them")
+    func permissionCheckpoint() async throws {
+        let url = makeURL()
+        let timelineID = UUID()
+        let writer = AscendantTurnUpdateStore(maxEvents: 3, maxJournalBytes: 1)
+        try await writer.enableDurability(at: url)
+        try await writer.start(timelineID: timelineID, clientTurnID: "turn", message: "hello")
+        let permission = TurnPermissionState(
+            correlationID: "c", toolCallID: "t", title: "Run secret-title", status: "pending",
+            detail: .init(kind: .toolInput, text: #"{"path":"secret-input"}"#)
+        )
+        _ = try await writer.append(
+            timelineID: timelineID, clientTurnID: "turn", kind: "permission_state", permissionState: permission
+        )
+        for index in 1...8 {
+            _ = try await writer.append(timelineID: timelineID, clientTurnID: "turn", kind: "assistant_text", text: "chunk-\(index)")
+        }
+        let data = try String(contentsOf: url, encoding: .utf8)
+        #expect(data.contains("checkpoint"))
+        #expect(!data.contains("secret-"))
+        let reader = AscendantTurnUpdateStore()
+        try await reader.enableDurability(at: url)
+        let replay = try await reader.replay(timelineID: timelineID, clientTurnID: "turn")
+        let pending = try #require(replay.updates.flatMap(\.permissionStates).first)
+        #expect(pending.correlationID == "c")
+        #expect(pending.detail == nil)
+        #expect(pending.detailUnavailable == true)
+    }
+
     @Test("compaction keeps the journal within its byte bound and preserves recovery")
     func compactionBoundsJournal() async throws {
         let url = makeURL()

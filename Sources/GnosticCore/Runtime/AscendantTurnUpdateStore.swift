@@ -345,7 +345,7 @@ public actor AscendantTurnUpdateStore {
                 event: .checkpoint(TurnJournalCheckpoint(
                     messageDigest: entry.messageDigest,
                     nextSequence: entry.nextSequence,
-                    updates: entry.updates,
+                    updates: entry.updates.map(\.forTurnLog),
                     compacted: entry.compacted,
                     terminal: entry.terminal,
                     finished: entry.finished,
@@ -835,7 +835,8 @@ public actor AscendantTurnUpdateStore {
         retryable: Bool? = nil,
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) throws -> TurnUpdate {
-        let limit = min(maxBytes / 2, 1_200)
+        let hasDetail = kind == TurnUpdateKind.permissionState.rawValue && permissionState?.detail != nil
+        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumTurnValueBytes : 1_200)
         // Assistant and thought text longer than one update continues in the next
         // one, so a client assembles all of it. Other text fields are diagnostics.
         if kind == TurnUpdateKind.assistantText.rawValue || kind == TurnUpdateKind.thought.rawValue,
@@ -916,7 +917,7 @@ public actor AscendantTurnUpdateStore {
             protocolMajor: protocolMajor,
             timelineID: timelineID,
             clientTurnID: clientTurnID.rawValue,
-            event: .update(update)
+            event: .update(update.forTurnLog)
         ))
         return update
     }
@@ -994,8 +995,11 @@ public actor AscendantTurnUpdateStore {
                 permissionStates: snapshotPermissionStates,
                 plans: snapshotPlans
             ), maxBytes: max(1, maxBytes - entry.bytes))
+            // A tiny retention budget may not even fit an empty snapshot beside the newest update.
+            let snapshotBytes = Self.encodedSize(snapshot)
+            guard snapshotBytes <= maxBytes - entry.bytes else { return }
             entry.updates.insert(snapshot, at: 0)
-            entry.bytes += Self.encodedSize(snapshot)
+            entry.bytes += snapshotBytes
         }
     }
 
@@ -1037,10 +1041,21 @@ public actor AscendantTurnUpdateStore {
         var updates: [TurnUpdate] = []
         var pageBytes = 0
         for update in available {
-            // One more byte for the comma. A page always moves the reader on.
-            pageBytes += Self.encodedSize(update) + 1
-            guard updates.isEmpty || pageBytes <= GnosticWirePayload.maximumReplayPageBytes else { break }
+            let size = Self.encodedSize(update)
+            let limit = GnosticWirePayload.maximumReplayPageBytes
+            if pageBytes + size > limit {
+                guard updates.isEmpty else { break }
+                // D77 allows only a pending action to take a larger page.
+                // Older compacted snapshots may predate this page bound.
+                if update.updateKind == .permissionState, update.permissionState?.detail != nil {
+                    updates.append(update)
+                } else {
+                    updates.append(Self.bounded(update, maxBytes: limit))
+                }
+                break
+            }
             updates.append(update)
+            pageBytes += size + 1 // Include the comma before the next update.
         }
         let nextSequence = updates.last?.sequence != available.last?.sequence ? updates.last?.sequence : nil
         return TurnReplay(
@@ -1146,11 +1161,13 @@ public actor AscendantTurnUpdateStore {
     private static func bounded(_ update: TurnUpdate, maxBytes: Int) -> TurnUpdate {
         var text = update.text.map { clipped($0, maximumBytes: maxAssistantTextBytes, kind: update.kind) }
         var toolStates = update.toolStates.map(bounded)
-        var permissionStates = update.permissionStates.map(bounded)
+        // A snapshot has no separate allowance for action text. Preserve the
+        // pending correlation when the display copy cannot travel with it.
+        var permissionStates = update.permissionStates.map { bounded($0).withoutActionDetail }
         var plan = update.plan.map(bounded)
         var plans = update.plans.map(bounded)
         let toolState = update.toolState.map(bounded)
-        let permissionState = update.permissionState.map(bounded)
+        var permissionState = update.permissionState.map(bounded)
         let kind = GnosticWirePayload.boundedIdentifier(update.kind)
         func candidate() -> TurnUpdate {
             TurnUpdate(
@@ -1161,15 +1178,19 @@ public actor AscendantTurnUpdateStore {
                 retryable: update.retryable
             )
         }
-        while encodedSize(candidate()) > maxBytes, let current = text, !current.isEmpty {
-            // A single byte halves to nothing, so this loop always ends.
-            text = clipped(current, maximumBytes: current.utf8.count / 2, kind: update.kind)
+        if permissionState?.detail != nil, encodedSize(candidate()) > maxBytes {
+            permissionState = permissionState?.withoutActionDetail
         }
+        // A replay page can be smaller than the retained snapshot. Trim
+        // collections before cutting the assistant's answer a second time.
         while encodedSize(candidate()) > maxBytes, !toolStates.isEmpty {
             toolStates.removeFirst()
         }
-        while encodedSize(candidate()) > maxBytes, !permissionStates.isEmpty {
-            permissionStates.removeFirst()
+        // A client still needs the correlation and omission marker to act on
+        // an unanswered request. Discard completed decisions and plans first.
+        while let index = permissionStates.firstIndex(where: { $0.permissionStatus != .pending }),
+              encodedSize(candidate()) > maxBytes {
+            permissionStates.remove(at: index)
         }
         // A plan is never partial: it loses trailing entries and says so. A snapshot
         // drops its oldest plans first, because the latest of each ID is the one
@@ -1180,8 +1201,20 @@ public actor AscendantTurnUpdateStore {
         while encodedSize(candidate()) > maxBytes, let current = plans.last, let shrunk = shrunk(current) {
             plans[plans.count - 1] = shrunk
         }
+        // Even a plan with no entries has an ID. Drop it before a pending
+        // request, and bound the snapshot even if the requests alone overflow.
+        if !plans.isEmpty, encodedSize(candidate()) > maxBytes {
+            plans.removeAll()
+        }
+        while !permissionStates.isEmpty, encodedSize(candidate()) > maxBytes {
+            permissionStates.removeFirst()
+        }
         while encodedSize(candidate()) > maxBytes, let current = plan, let shrunk = shrunk(current) {
             plan = shrunk
+        }
+        while encodedSize(candidate()) > maxBytes, let current = text, !current.isEmpty {
+            // A single byte halves to nothing, so this loop always ends.
+            text = clipped(current, maximumBytes: current.utf8.count / 2, kind: update.kind)
         }
         return candidate()
     }
@@ -1222,9 +1255,19 @@ public actor AscendantTurnUpdateStore {
         return TurnPlan(planID: plan.planID, entries: Array(plan.entries.dropLast()), truncated: true)
     }
 
+    /// Use the same display reference in tool updates and permission requests.
+    /// The two enclosing JSON quotes do not count toward the identifier limit.
+    private static func displayToolID(_ id: String) -> String {
+        let limit = GnosticWirePayload.maximumIdentifierBytes
+        if id.utf8.count <= limit, let encoded = try? JSONEncoder().encode(id), encoded.count <= limit + 2 {
+            return id
+        }
+        return "sha256:" + SHA256.hexDigest(id)
+    }
+
     private static func bounded(_ state: TurnToolState) -> TurnToolState {
         TurnToolState(
-            toolCallID: GnosticWirePayload.boundedIdentifier(state.toolCallID),
+            toolCallID: displayToolID(state.toolCallID),
             title: state.title.map { GnosticWirePayload.boundedLabel($0) },
             status: GnosticWirePayload.boundedIdentifier(state.status),
             content: state.content.map { markedPrefix($0, maximumBytes: 256) }
@@ -1232,11 +1275,15 @@ public actor AscendantTurnUpdateStore {
     }
 
     private static func bounded(_ state: TurnPermissionState) -> TurnPermissionState {
-        TurnPermissionState(
+        let title = GnosticWirePayload.boundedJSONLabel(state.title)
+        return TurnPermissionState(
             correlationID: GnosticWirePayload.boundedIdentifier(state.correlationID),
-            toolCallID: GnosticWirePayload.boundedIdentifier(state.toolCallID),
-            title: GnosticWirePayload.boundedLabel(state.title),
-            status: GnosticWirePayload.boundedIdentifier(state.status)
+            toolCallID: displayToolID(state.toolCallID),
+            title: title,
+            status: GnosticWirePayload.boundedIdentifier(state.status),
+            detail: state.detail,
+            titleTruncated: title.utf8.count < state.title.utf8.count ? true : state.titleTruncated,
+            detailUnavailable: state.detailUnavailable
         )
     }
 
@@ -1282,5 +1329,15 @@ public actor AscendantTurnUpdateStore {
 
     private static func timelineAdmissionPrompt(_ message: String) -> [ACPContentBlock] {
         [.text(ACPTextContent(text: message))]
+    }
+}
+
+private extension TurnPermissionState {
+    var withoutActionDetail: Self {
+        guard detail != nil else { return self }
+        return Self(
+            correlationID: correlationID, toolCallID: toolCallID, title: title, status: status,
+            detail: nil, titleTruncated: titleTruncated, detailUnavailable: true
+        )
     }
 }

@@ -1679,20 +1679,31 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
 
         let sessionID = permissionRequest.sessionId
-        let toolCall: ACPToolCallUpdate? = {
-            guard case let .toolCall(toolCall)? = permissionRequest.subject else { return nil }
-            return toolCall
-        }()
-        let toolCallID = toolCall?.toolCallId ?? "acp-\(request.id)"
-        let title = toolCall?.title ?? toolCall?.name ?? permissionRequest.title
+        let detail: TurnPermissionDetail?
+        let subjectID: String?
+        switch permissionRequest.subject {
+        case let .command(command, cwd, id, _, _):
+            subjectID = id
+            detail = TurnPermissionDetail(kind: .command, text: command, cwd: cwd)
+        case let .toolCall(call):
+            subjectID = call.toolCallId
+            detail = try call.rawInput.map { try .json($0) }
+        case let .other(type, fields):
+            subjectID = nil
+            detail = try .json(ACPRequestPermissionSubject.other(type: type, fields: fields), kind: .other)
+        case nil:
+            subjectID = nil
+            detail = nil
+        }
+        let toolCallID = subjectID ?? "acp-\(request.id)"
+        let title = permissionRequest.title
         guard let timelineID = sessionIDs.first(where: { $0.value == sessionID })?.key,
               let activeTurn = activeTurns[timelineID] else {
             Self.recordPermissionFailure(
                 "request has no active Turn",
                 requestID: String(describing: request.id),
                 sessionID: sessionID,
-                toolCallID: toolCallID,
-                title: title
+                toolCallID: toolCallID
             )
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
@@ -1708,7 +1719,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 timelineID: timelineID,
                 clientTurnID: activeTurn.clientTurnID,
                 toolCallID: toolCallID,
-                title: title,
                 options: permissionRequest.options.map { "\($0.optionId):\($0.kind)" }
             )
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
@@ -1721,7 +1731,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             timelineID: timelineID,
             clientTurnID: activeTurn.clientTurnID,
             toolCallID: toolCallID,
-            title: title
+            title: title,
+            detail: detail
         )
         let decision = await activeTurn.requestPermission {
             await permissionService.requestApproval(for: backendPermissionRequest)
@@ -1759,8 +1770,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 sessionID: sessionID,
                 timelineID: timelineID,
                 clientTurnID: activeTurn.clientTurnID,
-                toolCallID: toolCallID,
-                title: title
+                toolCallID: toolCallID
             )
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
@@ -1803,7 +1813,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         timelineID: UUID? = nil,
         clientTurnID: String? = nil,
         toolCallID: String? = nil,
-        title: String? = nil,
         options: [String] = []
     ) {
         let context = [
@@ -1812,7 +1821,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             timelineID.map { "timelineID=\($0.uuidString)" },
             clientTurnID.map { "clientTurnID=\($0)" },
             toolCallID.map { "toolCallID=\($0)" },
-            title.map { "title=\($0)" },
             options.isEmpty ? nil : "options=[\(options.joined(separator: ","))]",
         ].compactMap { $0 }.joined(separator: " ")
         let message = "ACP permission request failed closed (\(reason)); \(context)\n"

@@ -134,11 +134,41 @@ public struct TurnPermissionState: Codable, Sendable, Equatable {
     public let title: String
     public let status: String
 
+    /// Present only on a pending request.
+    public let detail: TurnPermissionDetail?
+    /// True when the title was shortened. Absent on older updates.
+    public let titleTruncated: Bool?
+    /// True when replay cannot supply the original detail.
+    public let detailUnavailable: Bool?
+
     public init(correlationID: String, toolCallID: String, title: String, status: String) {
+        self.init(correlationID: correlationID, toolCallID: toolCallID, title: title, status: status, detail: nil)
+    }
+
+    public init(
+        correlationID: String, toolCallID: String, title: String, status: String,
+        detail: TurnPermissionDetail?, titleTruncated: Bool? = nil, detailUnavailable: Bool? = nil
+    ) {
+        self.detail = status == TurnPermissionStatus.pending.rawValue ? detail : nil
+        self.titleTruncated = titleTruncated
+        self.detailUnavailable = detailUnavailable
         self.correlationID = correlationID
         self.toolCallID = toolCallID
         self.title = title
         self.status = status
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            correlationID: try fields.decode(String.self, forKey: .correlationID),
+            toolCallID: try fields.decode(String.self, forKey: .toolCallID),
+            title: try fields.decode(String.self, forKey: .title),
+            status: try fields.decode(String.self, forKey: .status),
+            detail: try fields.decodeIfPresent(TurnPermissionDetail.self, forKey: .detail),
+            titleTruncated: try fields.decodeIfPresent(Bool.self, forKey: .titleTruncated),
+            detailUnavailable: try fields.decodeIfPresent(Bool.self, forKey: .detailUnavailable)
+        )
     }
 
     /// Creates a permission state from a declared status.
