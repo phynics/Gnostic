@@ -4,7 +4,7 @@ import Foundation
 
 /// One change of a peer's advertised objects.
 enum PresenceEvent: Sendable {
-    case advertised(AdvertiseEventSnapshot)
+    case advertised(AdvertiseEventSnapshot, deliveredAt: SuspendingClock.Instant)
     /// The peer took its objects back. It may still be online.
     case withdrawn(DeadvertiseEventSnapshot)
     /// The peer stopped renewing the leases of its objects.

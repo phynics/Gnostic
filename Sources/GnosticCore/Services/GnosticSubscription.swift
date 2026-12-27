@@ -132,10 +132,13 @@ public final class GnosticSubscription {
                 acquired.append(try await owner.task(label: "observe-presence") {
                     for await change in changes {
                         switch change {
-                        case let .advertised(event):
+                        case let .advertised(event, deliveredAt):
                             guard objectTypes.contains(event.object.objectType) else { continue }
-                            if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
-                            else { await catalog.ingest(event) }
+                            if usesZenoh {
+                                await catalog.ingestLeasedAdvertisement(event, deliveredAt: deliveredAt)
+                            } else {
+                                await catalog.ingest(event)
+                            }
                         case let .withdrawn(event):
                             await catalog.ingest(event)
                         case let .expired(event, renewed):

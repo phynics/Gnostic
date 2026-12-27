@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
+import AxolotyWire
 import Foundation
 @testable import GnosticCore
 import GnosticProtocol
@@ -109,25 +111,73 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().count == 1)
     }
 
+    @Test("An advertisement buffered through the first free sample still expires")
+    @MainActor
+    func bufferedProviderAcrossCapacitySamples() async throws {
+        let manager = try CommunicationManager(
+            identity: Identity(name: "client"),
+            communicationOptions: CommunicationOptions(namespace: "buffered", mqttClientOptions: MQTTClientOptions()),
+            commonOptions: nil
+        )
+        let catalog = NetworkCatalog()
+        var changes = manager.observePresenceStream().makeAsyncIterator()
+        let untracked = UUID(), tracked = UUID()
+        func advertise(_ id: UUID, at deliveredAt: SuspendingClock.Instant) throws {
+            let payload = try #require(advertised(id).object.payload)
+            let time = CommunicationManager.uptimeMS()
+            manager.emit(RuntimeEventValue(
+                family: .advertise,
+                context: RuntimeEventContext(sourceID: UUID16(bytes: UUID().uuid), namespace: "buffered", receiptTimeMS: time),
+                value: Array(#"{"object":\#(payload)}"#.utf8)
+            ), family: .advertise, deliveredAtMS: time, deliveredAt: deliveredAt)
+        }
+
+        let now = SuspendingClock.now
+        await catalog.expireZenohResolutions(now: now - .seconds(5), tableFull: true)
+        try advertise(untracked, at: now - .seconds(4))
+        await catalog.expireZenohResolutions(now: now - .seconds(3), tableFull: false)
+        try advertise(tracked, at: now - .seconds(2))
+        await catalog.expireZenohResolutions(now: now - .seconds(1), tableFull: false)
+
+        // Neither event reaches the catalog until the table has room again.
+        for _ in 0..<2 {
+            guard case let .advertised(event, deliveredAt) = try #require(await changes.next()) else {
+                Issue.record("Expected an advertisement")
+                return
+            }
+            await catalog.ingestLeasedAdvertisement(event, deliveredAt: deliveredAt)
+        }
+        #expect(Set(await catalog.networkObjects().map(\.objectID)) == [untracked, tracked])
+        // The lease starts at delivery, four seconds before the reader caught up.
+        await catalog.expireZenohResolutions(now: now + .seconds(42))
+        #expect(await catalog.networkObjects().map(\.objectID) == [tracked])
+    }
+
     @Test("A new connection starts without the old table's capacity pressure")
     func saturationEndsWithTransport() async {
         let catalog = NetworkCatalog()
+        let beforeLoss = SuspendingClock.now - .seconds(1)
         await catalog.expireZenohResolutions(tableFull: true)
         await catalog.invalidateRemotePresence()
-        await catalog.ingestLeasedAdvertisement(advertised(UUID()))
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()), deliveredAt: beforeLoss)
+        #expect(await catalog.networkObjects().isEmpty)
+        let returned = UUID()
+        await catalog.ingestLeasedAdvertisement(advertised(returned))
         await catalog.expireZenohResolutions(now: .now + .seconds(46))
-        #expect(await catalog.networkObjects().count == 1)
+        #expect(await catalog.networkObjects().map(\.objectID) == [returned])
     }
 
     @Test("One correlated response keeps silent siblings until the provider stops answering")
     func silentTrackedSibling() async throws {
         let catalog = NetworkCatalog()
         let silent = advertised(UUID()), responding = advertised(UUID())
-        await catalog.ingestLeasedAdvertisement(silent)
-        await catalog.ingestLeasedAdvertisement(responding)
         let now = SuspendingClock.now
+        await catalog.ingestLeasedAdvertisement(silent, deliveredAt: now - .seconds(41))
+        await catalog.ingestLeasedAdvertisement(responding, deliveredAt: now - .seconds(41))
         await catalog.expireZenohResolutions(now: now - .seconds(40), tableFull: true)
         await resolve(responding, in: catalog)
+        // The buffered refresh must not shorten the newer Resolve's deadline.
+        await catalog.ingestLeasedAdvertisement(silent, deliveredAt: now - .seconds(39))
         await catalog.expireZenohResolutions(now: now + .seconds(10))
         #expect(await catalog.networkObjects().count == 2)
         let seen = await changes(in: catalog) {
@@ -142,7 +192,7 @@ struct NetworkCatalogDeadvertiseTests {
         }
         #expect(id == owner)
 
-        await catalog.ingestLeasedAdvertisement(silent)
+        await catalog.ingestLeasedAdvertisement(silent, deliveredAt: now + .seconds(61))
         await catalog.expireZenohResolutions(now: now + .seconds(120))
         #expect(await catalog.networkObjects().count == 1)
     }

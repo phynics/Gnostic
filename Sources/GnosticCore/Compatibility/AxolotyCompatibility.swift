@@ -718,6 +718,8 @@ public final class CommunicationManager {
     struct RelayedEvent: Sendable {
         let value: RuntimeEventValue
         let deliveredAtMS: UInt32
+        /// Catalog leases use a non-wrapping clock, including time spent in either queue.
+        let deliveredAt = SuspendingClock.now
     }
 
     private var relayedEvents: [AsyncStream<RelayedEvent>] = []
@@ -1012,7 +1014,10 @@ public final class CommunicationManager {
             eventTasks.append(Task { @MainActor [weak self] in
                 guard let self else { return }
                 for await event in stream {
-                    self.emit(event.value, family: family, channelID: channelID, deliveredAtMS: event.deliveredAtMS)
+                    self.emit(
+                        event.value, family: family, channelID: channelID,
+                        deliveredAtMS: event.deliveredAtMS, deliveredAt: event.deliveredAt
+                    )
                 }
             })
         }
@@ -1824,7 +1829,10 @@ public final class CommunicationManager {
         return pair.stream
     }
 
-    func emit(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil, deliveredAtMS: UInt32) {
+    func emit(
+        _ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil,
+        deliveredAtMS: UInt32, deliveredAt: SuspendingClock.Instant = .now
+    ) {
         // A channel event reaches both the identifier-scoped pump and the
         // family-wide pump. Project the raw diagnostic once, from the
         // family-wide pump (no identifier), so an event is not duplicated.
@@ -1841,7 +1849,7 @@ public final class CommunicationManager {
                    receivedAtMS: value.context.receiptTimeMS, deliveredAtMS: deliveredAtMS
                ) {
                 advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } }
-                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event)) }
+                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event, deliveredAt: deliveredAt)) }
             }
         case .deadvertise:
             if let event = convertDeadvertise(value) {
