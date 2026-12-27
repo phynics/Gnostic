@@ -101,6 +101,27 @@ struct ACPSessionRegistryTests {
         #expect(files.contains { $0 != url && (try? Data(contentsOf: $0)) == bytes })
     }
 
+    #if os(Linux)
+    @Test("A full stderr cannot turn a successful quarantine into a crash")
+    func warningWriteFailure() async {
+        // Redirect only the exit-test child. /dev/full rejects writes with ENOSPC.
+        await #expect(processExitsWith: .success) {
+            let folder = try TemporaryFolder().url
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appendingPathComponent("acp-sessions-v1.json")
+            try Data("[{".utf8).write(to: url)
+            let full = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/full"))
+            guard dup2(full.fileDescriptor, STDERR_FILENO) == STDERR_FILENO else {
+                throw POSIXError(.EBADF)
+            }
+            let records = try await ACPSessionRegistry(url: url).list(cwd: nil)
+            guard records.isEmpty, !FileManager.default.fileExists(atPath: url.path) else {
+                throw POSIXError(.EIO)
+            }
+        }
+    }
+    #endif
+
     private static func canAcquireLock(for url: URL) -> Bool {
         let lock = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).lock")
         let descriptor = open(lock.path, O_RDWR)

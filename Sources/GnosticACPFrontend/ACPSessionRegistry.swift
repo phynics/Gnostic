@@ -17,7 +17,7 @@ public actor ACPSessionRegistry {
 
     public init(url: URL? = nil) {
         self.init(url: url ?? Self.defaultURL(), publish: Self.replaceFile) { warning in
-            FileHandle.standardError.write(Data(warning.utf8))
+            try? FileHandle.standardError.write(contentsOf: Data(warning.utf8))
         }
     }
 
