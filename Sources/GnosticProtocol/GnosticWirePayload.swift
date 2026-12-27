@@ -35,8 +35,8 @@ public enum GnosticWirePayload {
     /// is for the event envelope and the provider filter.
     package static let maximumTurnValueBytes = maximumBytes - 4_096
 
-    /// The most encoded updates that one replay page holds, in bytes. A result
-    /// of ``maximumTurnResultTextBytes`` then needs a few pages, not hundreds.
+    /// Encoded update bytes per ordinary replay page. A larger pending
+    /// permission with detail travels alone within the Turn reply bound (D77).
     package static let maximumReplayPageBytes = 65_536
 
     /// Shared bound for the text field in a Turn result, in UTF-8 bytes. The

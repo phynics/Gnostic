@@ -42,6 +42,28 @@ struct AscendantTurnUpdateTextBoundTests {
         #expect(Self.assembled(updates) == text)
     }
 
+    @Test("A large compacted tool snapshot still uses the ordinary replay page budget")
+    func ordinarySnapshotPage() async throws {
+        let store = AscendantTurnUpdateStore(maxEvents: 3)
+        let timeline = UUID()
+        let label = String(repeating: "x", count: 256)
+        for index in 1...130 {
+            try await store.append(
+                timelineID: timeline, clientTurnID: "turn", kind: TurnUpdateKind.toolState.rawValue,
+                toolState: TurnToolState(toolCallID: String(index), title: label, status: "done", content: label)
+            )
+        }
+        let first = try await store.replay(timelineID: timeline, clientTurnID: "turn")
+        #expect(first.compacted)
+        let snapshot = try #require(first.updates.first)
+        #expect(snapshot.updateKind == .assistantTextSnapshot)
+        #expect(try JSONEncoder().encode(snapshot).count <= GnosticWirePayload.maximumReplayPageBytes)
+        let cursor = try #require(first.nextSequence)
+        let next = try await store.replay(timelineID: timeline, clientTurnID: "turn", afterSequence: cursor)
+        #expect(next.updates.first?.sequence == cursor + 1)
+        #expect(next.updates.last?.sequence == 130)
+    }
+
     private static func assembled(_ updates: [TurnUpdate]) -> String {
         updates.filter(\.carriesAssistantText).compactMap(\.text).joined()
     }

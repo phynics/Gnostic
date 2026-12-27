@@ -1038,10 +1038,21 @@ public actor AscendantTurnUpdateStore {
         var updates: [TurnUpdate] = []
         var pageBytes = 0
         for update in available {
-            // One more byte for the comma. A page always moves the reader on.
-            pageBytes += Self.encodedSize(update) + 1
-            guard updates.isEmpty || pageBytes <= GnosticWirePayload.maximumReplayPageBytes else { break }
+            let size = Self.encodedSize(update)
+            let limit = GnosticWirePayload.maximumReplayPageBytes
+            if pageBytes + size > limit {
+                guard updates.isEmpty else { break }
+                // D77 allows only a pending action to take a larger page.
+                // Older compacted snapshots may predate this page bound.
+                if update.updateKind == .permissionState, update.permissionState?.detail != nil {
+                    updates.append(update)
+                } else {
+                    updates.append(Self.bounded(update, maxBytes: limit))
+                }
+                break
+            }
             updates.append(update)
+            pageBytes += size + 1 // Include the comma before the next update.
         }
         let nextSequence = updates.last?.sequence != available.last?.sequence ? updates.last?.sequence : nil
         return TurnReplay(
@@ -1238,13 +1249,14 @@ public actor AscendantTurnUpdateStore {
     }
 
     private static func bounded(_ state: TurnPermissionState) -> TurnPermissionState {
-        TurnPermissionState(
+        let title = GnosticWirePayload.boundedJSONLabel(state.title)
+        return TurnPermissionState(
             correlationID: GnosticWirePayload.boundedIdentifier(state.correlationID),
             toolCallID: GnosticWirePayload.boundedIdentifier(state.toolCallID),
-            title: GnosticWirePayload.boundedLabel(state.title),
+            title: title,
             status: GnosticWirePayload.boundedIdentifier(state.status),
             detail: state.detail,
-            titleTruncated: state.title.utf8.count > GnosticWirePayload.maximumLabelBytes ? true : state.titleTruncated,
+            titleTruncated: title.utf8.count < state.title.utf8.count ? true : state.titleTruncated,
             detailUnavailable: state.detailUnavailable
         )
     }

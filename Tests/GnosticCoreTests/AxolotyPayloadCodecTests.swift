@@ -49,6 +49,34 @@ struct AxolotyPayloadCodecTests {
         }
     }
 
+    @Test("A resolved permission cannot carry action detail from the wire")
+    func permissionStatusDecode() throws {
+        let raw = #"{"correlationID":"c","toolCallID":"t","title":"run","status":"approved","detail":{"kind":"command","text":"secret","truncated":false}}"#
+        let state = try JSONDecoder().decode(TurnPermissionState.self, from: Data(raw.utf8))
+        #expect(state.detail == nil)
+        #expect(!String(decoding: try JSONEncoder().encode(state), as: UTF8.self).contains("secret"))
+    }
+
+    @Test("An escaped title leaves room for the pending permission envelope", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
+    func permissionEnvelope(profile: WireProfile) async throws {
+        let store = AscendantTurnUpdateStore()
+        let timeline = UUID(), turn = String(repeating: "x", count: 128)
+        let state = TurnPermissionState(
+            correlationID: UUID().uuidString, toolCallID: String(repeating: "t", count: 128),
+            title: String(repeating: "\u{1}", count: 256), status: "pending",
+            detail: .init(kind: .command, text: String(repeating: "a", count: 65_536))
+        )
+        let update = try await store.append(
+            timelineID: timeline, clientTurnID: turn, kind: "permission_state", permissionState: state
+        )
+        #expect(update.permissionState?.titleTruncated == true)
+        #expect(update.permissionState?.detail == state.detail)
+        let event = AscendantTurnUpdateStore.Event(timelineID: timeline, clientTurnID: turn, update: update)
+        let envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
+        let codec = AxolotyPayloadCodec(profile: profile)
+        _ = try codec.encodeChannel(envelope, channelID: AscendantTurnProvider.updateChannel)
+    }
+
     @Test("Only a pending permission gets extra channel capacity", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
     func permissionChannelBudget(profile: WireProfile) throws {
         let codec = AxolotyPayloadCodec(profile: profile)

@@ -158,6 +158,19 @@ public struct TurnPermissionState: Codable, Sendable, Equatable {
         self.status = status
     }
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            correlationID: try fields.decode(String.self, forKey: .correlationID),
+            toolCallID: try fields.decode(String.self, forKey: .toolCallID),
+            title: try fields.decode(String.self, forKey: .title),
+            status: try fields.decode(String.self, forKey: .status),
+            detail: try fields.decodeIfPresent(TurnPermissionDetail.self, forKey: .detail),
+            titleTruncated: try fields.decodeIfPresent(Bool.self, forKey: .titleTruncated),
+            detailUnavailable: try fields.decodeIfPresent(Bool.self, forKey: .detailUnavailable)
+        )
+    }
+
     /// Creates a permission state from a declared status.
     public init(correlationID: String, toolCallID: String, title: String, status: TurnPermissionStatus) {
         self.init(correlationID: correlationID, toolCallID: toolCallID, title: title, status: status.rawValue)

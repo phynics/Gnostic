@@ -715,13 +715,13 @@ public struct TurnPermissionState : Swift::Codable, Swift::Sendable, Swift::Equa
   public let detailUnavailable: Swift::Bool?
   public init(correlationID: Swift::String, toolCallID: Swift::String, title: Swift::String, status: Swift::String)
   public init(correlationID: Swift::String, toolCallID: Swift::String, title: Swift::String, status: Swift::String, detail: GnosticProtocol::TurnPermissionDetail?, titleTruncated: Swift::Bool? = nil, detailUnavailable: Swift::Bool? = nil)
+  public init(from decoder: any Swift::Decoder) throws
   public init(correlationID: Swift::String, toolCallID: Swift::String, title: Swift::String, status: GnosticProtocol::TurnPermissionStatus)
   public var permissionStatus: GnosticProtocol::TurnPermissionStatus? {
     get
   }
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnPermissionState, _ b: GnosticProtocol::TurnPermissionState) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
-  public init(from decoder: any Swift::Decoder) throws
 }
 public struct TurnUpdate : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let protocolMajor: Swift::Int

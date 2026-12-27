@@ -117,9 +117,9 @@ extension ACPAscendantBackendTests {
         #expect(pending.detail == nil)
     }
 
-    @Test("fixture permission requests are mediated and approved using the advertised allow-once option")
+    @Test("fixture permission requests are mediated and approved using the advertised allow-once option", arguments: [true, false])
     @MainActor
-    func fixturePermissionRequestCanBeApproved() async throws {
+    func fixturePermissionRequestCanBeApproved(hasInput: Bool) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
@@ -132,21 +132,21 @@ extension ACPAscendantBackendTests {
             optionalCapabilities: [TimelineJournalRecorder(journals: store)]
         )
 
+        let prompt = hasInput ? "approve permission" : "[fixture:permission-no-input]"
         let response = try await backend.runTurn(
-            .init(timelineID: timelineID, message: "approve permission", clientTurnID: "approve-once"),
+            .init(timelineID: timelineID, message: prompt, clientTurnID: "approve-once"),
             updates: RecordingUpdateSink()
         )
 
-        #expect(response == "fixture reply: approve permission")
+        #expect(response == "fixture reply: \(prompt)")
         let requests = await permission.requests
         #expect(requests.count == 1)
         #expect(requests.first?.timelineID == timelineID)
         #expect(requests.first?.clientTurnID == "approve-once")
         #expect(requests.first?.toolCallID == "fixture-permission-tool")
         #expect(requests.first?.title == "Inspect fixture input")
-        #expect(requests.first?.detail == TurnPermissionDetail(
-            kind: .toolInput, text: #"{"path":"fixture-private-tool-path"}"#
-        ))
+        let expectedInput = TurnPermissionDetail(kind: .toolInput, text: #"{"path":"fixture-private-tool-path"}"#)
+        #expect(requests.first?.detail == (hasInput ? expectedInput : nil))
         let journal = try await store.journal(for: timelineID)
         let records = try await journal.replay()
         let decisionIndex = records.firstIndex { record in

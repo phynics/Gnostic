@@ -656,8 +656,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           type: "tool_call",
           toolCall: {
             toolCallId: "fixture-permission-tool",
-            rawInput: { path: "fixture-private-tool-path" },
-            title: "Inspect fixture input",
+            ...(prompt.includes("[fixture:permission-no-input]") ? {} : { rawInput: { path: "fixture-private-tool-path" } }),
+            title: "Read",
             kind: "read",
             status: "pending",
           },

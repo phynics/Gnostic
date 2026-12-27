@@ -1679,10 +1679,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
 
         let sessionID = permissionRequest.sessionId
-        let toolCall: ACPToolCallUpdate? = {
-            guard case let .toolCall(toolCall)? = permissionRequest.subject else { return nil }
-            return toolCall
-        }()
         let detail: TurnPermissionDetail?
         let subjectID: String?
         switch permissionRequest.subject {
@@ -1700,7 +1696,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             detail = nil
         }
         let toolCallID = subjectID ?? "acp-\(request.id)"
-        let title = toolCall?.title ?? toolCall?.name ?? permissionRequest.title
+        let title = permissionRequest.title
         guard let timelineID = sessionIDs.first(where: { $0.value == sessionID })?.key,
               let activeTurn = activeTurns[timelineID] else {
             Self.recordPermissionFailure(
