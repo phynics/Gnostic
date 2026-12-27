@@ -92,7 +92,12 @@ public actor NetworkCatalog {
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
     private var workspaceAdvertisementGenerations: [UUID: [String: UInt64]] = [:]
     private var workspaceToolOwners: [UUID: (workspaceID: UUID, providerID: String, toolID: String)] = [:]
-    private var providerEvictionContinuations: [UUID: AsyncStream<String>.Continuation] = [:]
+    private struct EvictionObserver {
+        let providerID: String?
+        let continuation: AsyncStream<String>.Continuation
+    }
+
+    private var providerEvictionContinuations: [UUID: EvictionObserver] = [:]
     private var changeContinuations: [UUID: AsyncStream<NetworkCatalogChange>.Continuation] = [:]
 
     /// Creates an empty catalog.
@@ -134,9 +139,17 @@ public actor NetworkCatalog {
     /// removes that provider's catalog state. It does not end with the catalog;
     /// callers cancel their iteration at shutdown.
     public func providerEvictionStream() -> AsyncStream<String> {
-        let pair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(16))
+        providerEvictionStream(for: nil)
+    }
+
+    // An addressed operation needs only the first loss of its provider.
+    // Filter before buffering so a mass expiry cannot displace that loss.
+    package func providerEvictionStream(for providerID: String?) -> AsyncStream<String> {
+        let pair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(providerID == nil ? 16 : 1))
         let id = UUID()
-        providerEvictionContinuations[id] = pair.continuation
+        providerEvictionContinuations[id] = EvictionObserver(
+            providerID: providerID?.lowercased(), continuation: pair.continuation
+        )
         pair.continuation.onTermination = { [weak self] _ in
             Task { await self?.removeProviderEvictionContinuation(id) }
         }
@@ -519,8 +532,10 @@ public actor NetworkCatalog {
         for objectID in Array(workspaceToolOwners.keys) where workspaceToolOwners[objectID]?.providerID == providerID {
             workspaceToolOwners[objectID] = nil
         }
-        for continuation in providerEvictionContinuations.values {
-            continuation.yield(providerID)
+        let normalized = providerID.lowercased()
+        for observer in providerEvictionContinuations.values
+        where observer.providerID == nil || observer.providerID == normalized {
+            observer.continuation.yield(providerID)
         }
         emitChange(.providerEvicted(providerID))
     }

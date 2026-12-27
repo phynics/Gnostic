@@ -296,6 +296,9 @@ public final class GnosticTurnClient {
             var nodes = TimelineOwnerLookup(communication: manager, catalog: catalog)
             if case let .owner(owner, _) = await nodes.ask(about: timelineID) { watchedProvider = owner } else { watchedProvider = nil }
         }
+        let evictions: AsyncStream<String>? = if let watchedProvider {
+            await catalog.providerEvictionStream(for: watchedProvider)
+        } else { nil }
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let eventTask = Task { @MainActor in
                 for await event in events {
@@ -324,11 +327,9 @@ public final class GnosticTurnClient {
                     retryable: true
                 ))
             }
-            let evictionTask = Task { @MainActor [catalog] in
-                guard let watchedProvider else { return }
-                let evictions = await catalog.providerEvictionStream()
-                for await evicted in evictions
-                where evicted.caseInsensitiveCompare(watchedProvider) == .orderedSame {
+            let evictionTask = Task { @MainActor in
+                guard let evictions else { return }
+                for await _ in evictions {
                     // No update is fabricated: a synthetic sequence could equal
                     // a real one that the owner still holds for replay.
                     continuation.finish(throwing: GnosticTurnClientError.callFailed(
@@ -352,12 +353,11 @@ public final class GnosticTurnClient {
         providerID: String,
         _ operation: @escaping @MainActor @Sendable () async throws -> Value
     ) async throws -> Value {
+        let evictions = await catalog.providerEvictionStream(for: providerID)
         let evicted = ProviderEvictionFlag()
         let call = Task { @MainActor in try await operation() }
-        let eviction = Task { @MainActor [catalog] in
-            let evictions = await catalog.providerEvictionStream()
-            for await evictedID in evictions
-            where evictedID.caseInsensitiveCompare(providerID) == .orderedSame {
+        let eviction = Task { @MainActor in
+            for await _ in evictions {
                 evicted.mark()
                 call.cancel()
                 return

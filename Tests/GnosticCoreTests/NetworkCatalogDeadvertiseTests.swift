@@ -67,6 +67,32 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(updates.count == 1)
     }
 
+    @Test("A batch of expirations cannot displace the provider a Turn is watching")
+    func simultaneousProviderExpiry() async throws {
+        let catalog = NetworkCatalog()
+        var watchers: [(String, AsyncStream<String>)] = []
+        for _ in 0..<18 {
+            let provider = UUID().uuidString.lowercased()
+            await catalog.ingestLeasedAdvertisement(.init(sourceId: provider, object: advertised(UUID()).object))
+            watchers.append((provider, await catalog.providerEvictionStream(for: provider.uppercased())))
+        }
+        let now = SuspendingClock.now
+        await catalog.expireZenohResolutions(now: now, tableFull: true)
+        await catalog.expireZenohResolutions(now: now + .seconds(46))
+        #expect(await catalog.networkObjects().isEmpty)
+
+        // Delay every reader until the entire batch has been emitted.
+        for (provider, stream) in watchers {
+            let reader = Task {
+                for await id in stream where id == provider { return true }
+                return false
+            }
+            defer { reader.cancel() }
+            let delivered = await BoundedWait.run(timeout: .seconds(1)) { await reader.value }
+            #expect(delivered == true, "Missed eviction of \(provider)")
+        }
+    }
+
     @Test("A provider arriving after a full sample still expires when the next sample has room")
     func providerBetweenCapacitySamples() async throws {
         let catalog = NetworkCatalog()
