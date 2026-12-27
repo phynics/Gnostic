@@ -3,6 +3,11 @@
 import Foundation
 @testable import GnosticACPFrontend
 import Testing
+#if os(Linux)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 @Suite("Shared ACP Session registry")
 struct ACPSessionRegistryTests {
@@ -94,6 +99,63 @@ struct ACPSessionRegistryTests {
         #expect(try await registry.record(id: a.id) == nil)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         #expect(files.contains { $0 != url && (try? Data(contentsOf: $0)) == bytes })
+    }
+
+    private static func canAcquireLock(for url: URL) -> Bool {
+        let lock = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).lock")
+        let descriptor = open(lock.path, O_RDWR)
+        guard descriptor >= 0 else { return false }
+        defer { _ = close(descriptor) }
+        return flock(descriptor, LOCK_EX | LOCK_NB) == 0
+    }
+
+    @Test("Quarantine warns after unlock on a read or a failed create", arguments: [false, true])
+    func quarantineWarningAfterUnlock(failCreate: Bool) async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        try Data("[{".utf8).write(to: url)
+        try await confirmation("quarantine warning") { warned in
+            let registry = ACPSessionRegistry(url: url, publish: { _, _ in
+                throw POSIXError(.ENOSPC)
+            }, warn: { _ in
+                warned()
+                #expect(Self.canAcquireLock(for: url))
+            })
+            if failCreate {
+                await #expect(throws: POSIXError(.ENOSPC)) { try await create(in: registry, title: "A") }
+            } else {
+                let records = try await registry.list(cwd: nil)
+                #expect(records.isEmpty)
+            }
+        }
+    }
+
+    @Test("Failed publication preserves the original bytes and releases the lock for another window")
+    func failedPublication() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let window = ACPSessionRegistry(url: url)
+        let original = try await create(in: window, title: "original")
+        let bytes = try Data(contentsOf: url)
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        let failing = ACPSessionRegistry(url: url, publish: { temporary, destination in
+            #expect(destination == url)
+            let staged = try JSONDecoder().decode([ACPSessionRecord].self, from: Data(contentsOf: temporary))
+            #expect(staged.map(\.id) == [original.id])
+            #expect(staged.map(\.title) == ["attempt"])
+            throw POSIXError(.ENOSPC)
+        }, warn: { _ in Issue.record("A valid registry was quarantined") })
+
+        await #expect(throws: POSIXError(.ENOSPC)) {
+            try await failing.touch(id: original.id, title: "attempt")
+        }
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == files)
+        try #require(Self.canAcquireLock(for: url))
+        try await window.touch(id: original.id, title: "retry")
+        #expect(try await failing.record(id: original.id)?.title == "retry")
     }
 
     @Test("An I/O error cannot turn an unreadable registry into an empty file")

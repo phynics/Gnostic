@@ -12,9 +12,23 @@ import Darwin
 /// identity and validate the original client workspace.
 public actor ACPSessionRegistry {
     private let url: URL
+    private let publish: @Sendable (URL, URL) throws -> Void
+    private let warn: @Sendable (String) -> Void
 
     public init(url: URL? = nil) {
-        self.url = url ?? Self.defaultURL()
+        self.init(url: url ?? Self.defaultURL(), publish: Self.replaceFile) { warning in
+            FileHandle.standardError.write(Data(warning.utf8))
+        }
+    }
+
+    init(
+        url: URL,
+        publish: @escaping @Sendable (URL, URL) throws -> Void,
+        warn: @escaping @Sendable (String) -> Void
+    ) {
+        self.url = url
+        self.publish = publish
+        self.warn = warn
     }
 
     func create(
@@ -110,12 +124,27 @@ public actor ACPSessionRegistry {
         let descriptor = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { try? handle.close() }
+        var quarantined = false
+        defer {
+            // Release the lock before a potentially blocking stderr write, even on failure.
+            try? handle.close()
+            if quarantined {
+                warn("Warning: Moved an invalid ACP session registry aside for recovery.\n")
+            }
+        }
         while flock(descriptor, LOCK_EX) != 0 {
             if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
         defer { _ = flock(descriptor, LOCK_UN) }
-        var records = try load()
+        var records: Records
+        if let loaded = try load() {
+            records = loaded
+        } else {
+            let backup = url.appendingPathExtension("corrupt-\(UUID().uuidString)")
+            try FileManager.default.moveItem(at: url, to: backup)
+            quarantined = true
+            records = [:]
+        }
         return try operation(&records)
     }
 
@@ -128,12 +157,17 @@ public actor ACPSessionRegistry {
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         try handle.write(contentsOf: data)
         try handle.close()
-        guard rename(temporary.path, url.path) == 0 else {
+        try publish(temporary, url)
+    }
+
+    private static func replaceFile(_ temporary: URL, _ destination: URL) throws {
+        guard rename(temporary.path, destination.path) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
-    private func load() throws -> Records {
+    /// A missing file is empty. Only malformed data returns nil for quarantine.
+    private func load() throws -> Records? {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -144,20 +178,13 @@ public actor ACPSessionRegistry {
         do {
             for record in try JSONDecoder().decode([ACPSessionRecord].self, from: data) {
                 guard records.updateValue(record, forKey: record.id) == nil else {
-                    return try quarantine()
+                    return nil
                 }
             }
         } catch is DecodingError {
-            return try quarantine()
+            return nil
         }
         return records
-    }
-
-    private func quarantine() throws -> Records {
-        let backup = url.appendingPathExtension("corrupt-\(UUID().uuidString)")
-        try FileManager.default.moveItem(at: url, to: backup)
-        FileHandle.standardError.write(Data("Warning: Moved an invalid ACP session registry aside for recovery.\n".utf8))
-        return [:]
     }
 
     static func defaultURL(
