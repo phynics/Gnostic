@@ -47,6 +47,7 @@ struct AscendantTurnUpdateTextBoundTests {
         let store = AscendantTurnUpdateStore(maxEvents: 3)
         let timeline = UUID()
         let label = String(repeating: "x", count: 256)
+        try await store.append(timelineID: timeline, clientTurnID: "turn", kind: "assistant_text", text: "Keep this answer.")
         for index in 1...130 {
             try await store.append(
                 timelineID: timeline, clientTurnID: "turn", kind: TurnUpdateKind.toolState.rawValue,
@@ -57,11 +58,12 @@ struct AscendantTurnUpdateTextBoundTests {
         #expect(first.compacted)
         let snapshot = try #require(first.updates.first)
         #expect(snapshot.updateKind == .assistantTextSnapshot)
+        #expect(snapshot.text == "Keep this answer.")
         #expect(try JSONEncoder().encode(snapshot).count <= GnosticWirePayload.maximumReplayPageBytes)
         let cursor = try #require(first.nextSequence)
         let next = try await store.replay(timelineID: timeline, clientTurnID: "turn", afterSequence: cursor)
         #expect(next.updates.first?.sequence == cursor + 1)
-        #expect(next.updates.last?.sequence == 130)
+        #expect(next.updates.last?.sequence == 131)
     }
 
     private static func assembled(_ updates: [TurnUpdate]) -> String {

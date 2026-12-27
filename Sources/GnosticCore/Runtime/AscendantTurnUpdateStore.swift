@@ -1178,10 +1178,8 @@ public actor AscendantTurnUpdateStore {
         if permissionState?.detail != nil, encodedSize(candidate()) > maxBytes {
             permissionState = permissionState?.withoutActionDetail
         }
-        while encodedSize(candidate()) > maxBytes, let current = text, !current.isEmpty {
-            // A single byte halves to nothing, so this loop always ends.
-            text = clipped(current, maximumBytes: current.utf8.count / 2, kind: update.kind)
-        }
+        // A replay page can be smaller than the retained snapshot. Trim
+        // collections before cutting the assistant's answer a second time.
         while encodedSize(candidate()) > maxBytes, !toolStates.isEmpty {
             toolStates.removeFirst()
         }
@@ -1199,6 +1197,10 @@ public actor AscendantTurnUpdateStore {
         }
         while encodedSize(candidate()) > maxBytes, let current = plan, let shrunk = shrunk(current) {
             plan = shrunk
+        }
+        while encodedSize(candidate()) > maxBytes, let current = text, !current.isEmpty {
+            // A single byte halves to nothing, so this loop always ends.
+            text = clipped(current, maximumBytes: current.utf8.count / 2, kind: update.kind)
         }
         return candidate()
     }
@@ -1239,9 +1241,19 @@ public actor AscendantTurnUpdateStore {
         return TurnPlan(planID: plan.planID, entries: Array(plan.entries.dropLast()), truncated: true)
     }
 
+    /// Use the same display reference in tool updates and permission requests.
+    /// The two enclosing JSON quotes do not count toward the identifier limit.
+    private static func displayToolID(_ id: String) -> String {
+        let limit = GnosticWirePayload.maximumIdentifierBytes
+        if id.utf8.count <= limit, let encoded = try? JSONEncoder().encode(id), encoded.count <= limit + 2 {
+            return id
+        }
+        return "sha256:" + SHA256.hexDigest(id)
+    }
+
     private static func bounded(_ state: TurnToolState) -> TurnToolState {
         TurnToolState(
-            toolCallID: GnosticWirePayload.boundedIdentifier(state.toolCallID),
+            toolCallID: displayToolID(state.toolCallID),
             title: state.title.map { GnosticWirePayload.boundedLabel($0) },
             status: GnosticWirePayload.boundedIdentifier(state.status),
             content: state.content.map { markedPrefix($0, maximumBytes: 256) }
@@ -1252,7 +1264,7 @@ public actor AscendantTurnUpdateStore {
         let title = GnosticWirePayload.boundedJSONLabel(state.title)
         return TurnPermissionState(
             correlationID: GnosticWirePayload.boundedIdentifier(state.correlationID),
-            toolCallID: GnosticWirePayload.boundedIdentifier(state.toolCallID),
+            toolCallID: displayToolID(state.toolCallID),
             title: title,
             status: GnosticWirePayload.boundedIdentifier(state.status),
             detail: state.detail,

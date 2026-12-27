@@ -581,7 +581,7 @@ struct EventBurstTests {
             try await store.append(timelineID: timeline, clientTurnID: turn, kind: "status", text: String(index))
         }
         let request = BackendPermissionRequest(
-            timelineID: timeline, clientTurnID: turn, toolCallID: String(repeating: "t", count: 128),
+            timelineID: timeline, clientTurnID: turn, toolCallID: String(repeating: "\u{1}", count: 128),
             title: String(repeating: "\u{1}", count: 256),
             detail: .init(kind: .command, text: "private-action" + String(repeating: "x", count: 65_522), cwd: "/private-cwd")
         )
@@ -622,7 +622,8 @@ struct EventBurstTests {
     @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
     func relayFillsAGap(turn: RoutedTurn) async throws {
         let namespace = "gnostic-relay-\(UUID().uuidString.lowercased())"
-        let timelineID = UUID.makeVersion4(), clientTurnID = "gap"
+        let timelineID = UUID.makeVersion4()
+        let clientTurnID = turn == .permissionGap ? String(repeating: "\u{1}", count: 128) : "gap"
         let owner = try Self.manager("owner", namespace: namespace)
         let node = try Self.manager("router", namespace: namespace)
         let client = try Self.manager("client", namespace: namespace)

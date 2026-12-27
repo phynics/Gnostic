@@ -235,7 +235,11 @@ The original rule above overstates what shipped. The client decides once
 for the original request. Gnostic presents a bounded title and a display copy of the action
 with explicit truncation and omission markers. It carries the command,
 working directory and tool call ID when supplied, or the tool input or
-Workspace arguments. The Turn log omits the display copy and replaces the
+Workspace arguments. Under [D78 on #924](https://github.com/phynics/Gnostic/issues/924#issuecomment-8108950805)
+(2026-12-27), a tool ID over 128 JSON-encoded content bytes uses a stable
+digest for display in both tool and permission updates. Clipping can give
+two calls the same displayed prefix. This rule leaves the original Runtime
+identifier and the permission decision UUID unchanged. The Turn log omits the display copy and replaces the
 title because it can repeat the command. The
 [0.6.0 compatibility page](../../Compatibility/0.6.0.md#permission-requests)
 defines the limits and replay behavior.
