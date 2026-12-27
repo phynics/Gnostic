@@ -34,13 +34,19 @@ struct AxolotyPayloadCodec: Sendable {
     }
 
     func channelObject(_ bytes: [UInt8], channelID: String) throws -> [String: Any] {
+        try decodeChannel(bytes, channelID: channelID).envelope
+    }
+
+    /// Keep the wire JSON for diagnostics alongside the validated channel fields.
+    func decodeChannel(_ bytes: [UInt8], channelID: String?) throws -> (json: Data, envelope: [String: Any]) {
         let limit = channelID == AscendantTurnProvider.updateChannel
             ? GnosticWirePayload.maximumBytes : GnosticWirePayload.maximumStandardEventBytes
-        let envelope = try object(bytes, family: .channel, maximumBytes: limit)
+        let data = try json(bytes, family: .channel, maximumBytes: limit)
+        let envelope = try object(data)
         guard bytes.count <= GnosticWirePayload.maximumStandardEventBytes || Self.hasPermissionDetail(envelope) else {
             throw InvalidPayload.malformed
         }
-        return envelope
+        return (data, envelope)
     }
 
     /// Only the detail itself gets extra space. Keep unrelated fields and the
@@ -122,7 +128,10 @@ struct AxolotyPayloadCodec: Sendable {
     }
 
     func object(_ payload: [UInt8], family: RuntimeEventFamily, maximumBytes: Int? = nil) throws -> [String: Any] {
-        let data = try json(payload, family: family, maximumBytes: maximumBytes)
+        try object(json(payload, family: family, maximumBytes: maximumBytes))
+    }
+
+    private func object(_ data: Data) throws -> [String: Any] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw InvalidPayload.malformed
         }

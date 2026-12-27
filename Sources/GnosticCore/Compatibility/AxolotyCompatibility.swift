@@ -1867,12 +1867,25 @@ public final class CommunicationManager {
     }
 
     private func rawEvent(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String?) -> GnosticRawWireEvent? {
-        guard let kind = GnosticRawWireEventKind(family: family), let payload = try? codec.json(value.value, family: family) else { return nil }
+        guard let kind = GnosticRawWireEventKind(family: family) else { return nil }
         let sourceId = uuid(value.context.sourceID).uuidString.lowercased()
         let correlationId = value.context.correlationID.map { uuid($0).uuidString.lowercased() }
         let channel = value.context.channelIdentifier ?? channelID
         var objectType: String?
         var targetObjectId: UUID?
+        let payload: Data
+        if family == .channel {
+            guard let decoded = try? codec.decodeChannel(value.value, channelID: channel) else { return nil }
+            payload = decoded.json
+            let objects = decoded.envelope["objects"] as? [[String: Any]]
+            if let object = snapshotObject(decoded.envelope["object"]) ?? objects?.lazy.compactMap(snapshotObject).first {
+                objectType = object.objectType
+                targetObjectId = UUID(uuidString: object.objectId)
+            }
+        } else {
+            guard let json = try? codec.json(value.value, family: family) else { return nil }
+            payload = json
+        }
         switch family {
         case .advertise:
             if let object = objectSnapshot(value.value) {
@@ -1881,12 +1894,6 @@ public final class CommunicationManager {
             }
         case .resolve, .retrieve, .returnEvent:
             if let object = convertResponse(value, family: family).flatMap({ $0.object ?? $0.objects?.first }) {
-                objectType = object.objectType
-                targetObjectId = UUID(uuidString: object.objectId)
-            }
-        case .channel:
-            if let channel, let event = convertChannel(value, channelID: channel),
-               let object = event.object ?? event.objects?.first {
                 objectType = object.objectType
                 targetObjectId = UUID(uuidString: object.objectId)
             }

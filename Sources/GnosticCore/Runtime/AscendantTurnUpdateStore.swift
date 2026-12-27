@@ -995,8 +995,11 @@ public actor AscendantTurnUpdateStore {
                 permissionStates: snapshotPermissionStates,
                 plans: snapshotPlans
             ), maxBytes: max(1, maxBytes - entry.bytes))
+            // A tiny retention budget may not even fit an empty snapshot beside the newest update.
+            let snapshotBytes = Self.encodedSize(snapshot)
+            guard snapshotBytes <= maxBytes - entry.bytes else { return }
             entry.updates.insert(snapshot, at: 0)
-            entry.bytes += Self.encodedSize(snapshot)
+            entry.bytes += snapshotBytes
         }
     }
 
@@ -1183,8 +1186,11 @@ public actor AscendantTurnUpdateStore {
         while encodedSize(candidate()) > maxBytes, !toolStates.isEmpty {
             toolStates.removeFirst()
         }
-        while encodedSize(candidate()) > maxBytes, !permissionStates.isEmpty {
-            permissionStates.removeFirst()
+        // A client still needs the correlation and omission marker to act on
+        // an unanswered request. Discard completed decisions and plans first.
+        while let index = permissionStates.firstIndex(where: { $0.permissionStatus != .pending }),
+              encodedSize(candidate()) > maxBytes {
+            permissionStates.remove(at: index)
         }
         // A plan is never partial: it loses trailing entries and says so. A snapshot
         // drops its oldest plans first, because the latest of each ID is the one
@@ -1194,6 +1200,14 @@ public actor AscendantTurnUpdateStore {
         }
         while encodedSize(candidate()) > maxBytes, let current = plans.last, let shrunk = shrunk(current) {
             plans[plans.count - 1] = shrunk
+        }
+        // Even a plan with no entries has an ID. Drop it before a pending
+        // request, and bound the snapshot even if the requests alone overflow.
+        if !plans.isEmpty, encodedSize(candidate()) > maxBytes {
+            plans.removeAll()
+        }
+        while !permissionStates.isEmpty, encodedSize(candidate()) > maxBytes {
+            permissionStates.removeFirst()
         }
         while encodedSize(candidate()) > maxBytes, let current = plan, let shrunk = shrunk(current) {
             plan = shrunk

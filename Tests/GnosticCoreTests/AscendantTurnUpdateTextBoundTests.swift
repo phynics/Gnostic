@@ -66,6 +66,73 @@ struct AscendantTurnUpdateTextBoundTests {
         #expect(next.updates.last?.sequence == 131)
     }
 
+    @Test("Replay keeps an unanswered permission ahead of plans and completed decisions", arguments: [true, false])
+    func pendingPermissionSnapshot(withPlans: Bool) async throws {
+        let store = AscendantTurnUpdateStore(maxEvents: 3)
+        let timeline = UUID(), correlation = UUID().uuidString
+        try await store.append(timelineID: timeline, clientTurnID: "turn", kind: "assistant_text", text: "Keep this answer.")
+        try await store.append(
+            timelineID: timeline, clientTurnID: "turn", kind: "permission_state",
+            permissionState: TurnPermissionState(
+                correlationID: correlation, toolCallID: "pending", title: "Run", status: "pending",
+                detail: .init(kind: .command, text: "private-action")
+            )
+        )
+        let step = TurnPlanEntry(content: String(repeating: "x", count: 120), priority: "medium", status: "pending")
+        let title = String(repeating: "a", count: 256)
+        for index in 1...(withPlans ? 80 : 200) {
+            if withPlans {
+                try await store.append(
+                    timelineID: timeline, clientTurnID: "turn", kind: "plan",
+                    plan: TurnPlan(planID: String(index), entries: Array(repeating: step, count: 6))
+                )
+            } else {
+                try await store.append(
+                    timelineID: timeline, clientTurnID: "turn", kind: "permission_state",
+                    permissionState: .init(correlationID: UUID().uuidString, toolCallID: String(index), title: title, status: .denied)
+                )
+            }
+        }
+        let page = try await store.replay(timelineID: timeline, clientTurnID: "turn")
+        #expect(page.compacted)
+        let snapshot = try #require(page.updates.first)
+        #expect(snapshot.text == "Keep this answer.")
+        #expect(try JSONEncoder().encode(snapshot).count <= GnosticWirePayload.maximumReplayPageBytes)
+        let pending = try #require(snapshot.permissionStates.first { $0.correlationID == correlation })
+        #expect(pending.permissionStatus == .pending)
+        #expect(pending.detail == nil)
+        #expect(pending.detailUnavailable == true)
+    }
+
+    @Test("A snapshot can drop even the last plan, then a permission that cannot fit", arguments: [512, 256])
+    func pendingPermissionSnapshotSmallBudget(maxBytes: Int) async throws {
+        let store = AscendantTurnUpdateStore(maxEvents: 2, maxBytes: maxBytes)
+        let timeline = UUID(), correlation = UUID().uuidString
+        try await store.append(
+            timelineID: timeline, clientTurnID: "turn", kind: "permission_state",
+            permissionState: .init(
+                correlationID: correlation, toolCallID: "tool", title: "Run", status: "pending",
+                detail: .init(kind: .command, text: "private-action")
+            )
+        )
+        try await store.append(
+            timelineID: timeline, clientTurnID: "turn", kind: "plan",
+            plan: TurnPlan(planID: String(repeating: "p", count: 96), entries: [])
+        )
+        try await store.append(timelineID: timeline, clientTurnID: "turn", kind: "status", text: "latest")
+        let page = try await store.replay(timelineID: timeline, clientTurnID: "turn")
+        let bytes = try page.updates.reduce(0) { $0 + (try JSONEncoder().encode($1).count) }
+        #expect(bytes <= maxBytes)
+        #expect(page.updates.last?.sequence == 3)
+        let states = page.updates.flatMap(\.permissionStates)
+        if maxBytes == 512 {
+            #expect(states.map(\.correlationID) == [correlation])
+            #expect(states.first?.detailUnavailable == true)
+        } else {
+            #expect(states.isEmpty)
+        }
+    }
+
     private static func assembled(_ updates: [TurnUpdate]) -> String {
         updates.filter(\.carriesAssistantText).compactMap(\.text).joined()
     }

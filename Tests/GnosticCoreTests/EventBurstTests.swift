@@ -617,6 +617,39 @@ struct EventBurstTests {
         return before.updates + page.updates + after.updates
     }
 
+    @Test("Raw channel diagnostics reject oversized events outside the pending permission allowance")
+    func rawPermissionChannelValidation() async throws {
+        let client = try Self.manager("client", namespace: "gnostic-raw-\(UUID())")
+        let source = UUID16(bytes: UUID().uuid)
+        let channel = AscendantTurnProvider.updateChannel
+        func emit(_ bytes: [UInt8], on identifier: String) {
+            let context = RuntimeEventContext(
+                sourceID: source, namespace: client.namespace, channelIdentifier: identifier, receiptTimeMS: 1
+            )
+            client.emit(.init(family: .channel, context: context, value: bytes), family: .channel, deliveredAtMS: 1)
+        }
+        let events = await client.observeRawEventStream()
+        let state = TurnPermissionState(
+            correlationID: "c", toolCallID: "tool", title: "Run", status: "pending",
+            detail: .init(kind: .command, text: String(repeating: "x", count: 4_096))
+        )
+        let update = TurnUpdate(sequence: 1, kind: .permissionState, permissionState: state)
+        let event = AscendantTurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "turn", update: update)
+        var envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
+        emit(try client.codec.encodeChannel(envelope, channelID: channel), on: "other")
+        envelope["unrelated"] = String(repeating: "x", count: 2_048)
+        emit(try client.codec.encode(envelope, family: .channel, maximumBytes: GnosticWirePayload.maximumBytes), on: channel)
+
+        // Synchronous delivery makes the first accepted event a deterministic check of both rejections.
+        let marker = Data(#"{ "privateData": {"end":true} }"#.utf8)
+        let bytes = try client.codec.encode(marker, family: .channel)
+        emit(bytes, on: channel)
+        var iterator = events.makeAsyncIterator()
+        let first = try #require(await iterator.next())
+        let expected = try client.codec.json(bytes, family: .channel)
+        #expect(first.payload == String(decoding: expected, as: UTF8.self))
+    }
+
     enum RoutedTurn { case gap, permissionGap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
 
     @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
@@ -693,6 +726,19 @@ struct EventBurstTests {
         var relayedPermission: TurnPermissionState?
         let events = try await client.observeChannelStream(channelId: AscendantTurnProvider.updateChannel)
         let routerID = node.identity.objectId.string
+        let rawEvents = turn == .permissionGap ? await client.observeRawEventStream() : nil
+        var rawPermission: GnosticRawWireEvent?
+        let diagnostics = Task { @MainActor in
+            guard let rawEvents else { return }
+            for await event in rawEvents where event.kind == .channel
+                && event.channelId == AscendantTurnProvider.updateChannel
+                && event.sourceId?.lowercased() == routerID.lowercased()
+                && event.payload.contains("private-action") {
+                rawPermission = event
+                break
+            }
+        }
+        defer { diagnostics.cancel() }
         let reading = Task { @MainActor in
             for await event in events where event.sourceId?.lowercased() == routerID.lowercased() {
                 let data = Data((event.privateData ?? "").utf8)
@@ -709,15 +755,25 @@ struct EventBurstTests {
         } else {
             #expect(try await router.turn(request).text == "done")
         }
-        try await Task.sleep(for: .milliseconds(500))
         let expected: [Int] = switch turn {
         case .gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay: [1, 2, 3, 4, 5, 6]
         // The client learns that updates are missing.
         case .gapWithoutReplay: [1, 2, TurnUpdate.observationLostSequence]
         case .refused: []
         }
+        if turn == .permissionGap {
+            // Named and family-wide channels arrive on independent streams.
+            let deadline = ContinuousClock.now + .seconds(5)
+            while (relayed.count < expected.count || rawPermission == nil), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(relayedPermission == updates[2].permissionState)
+            #expect(rawPermission?.payload.utf8.count == GnosticRawWireEvent.maximumPayloadBytes)
+            #expect(rawPermission?.targetObjectId != nil)
+        } else {
+            try await Task.sleep(for: .milliseconds(500))
+        }
         #expect(relayed == expected)
-        if turn == .permissionGap { #expect(relayedPermission == updates[2].permissionState) }
         reading.cancel()
         await router.shutdown()
         await subscription.stopAndWait()
