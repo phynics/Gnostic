@@ -21,20 +21,28 @@ struct ACPUnadvertisedTimelineTests {
     func independentWindows() async throws {
         guard let harness = try await ACPFrontendHarness.start() else { return }
         do {
-            let first = try await harness.openSecondConnection(restarted: true)
+            // Axoloty 1.8 allows four Zenoh sessions per process. The Node,
+            // both writers and the fresh reader each need one.
             let second = try await harness.openSecondConnection(restarted: true)
-            var expected: Set<String> = [harness.sessionID]
-            for window in [first, second] {
-                let id = await window.send("session/new", #"{"cwd":"\#(harness.scratch.path)","mcpServers":[]}"#)
-                let response = try #require(await window.wire.response(id: id, timeout: .seconds(20)))
+            let params = #"{"cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            func createdSession(on wire: ACPWireCapture, requestID: Int) async throws -> String {
+                let response = try #require(await wire.response(id: requestID, timeout: .seconds(20)))
                 guard case let .dictionary(result)? = response.result, case let .string(session)? = result["sessionId"] else {
                     throw UnexpectedAnswer(text: String(describing: response))
                 }
-                expected.insert(session)
+                return session
             }
+            let firstID = await harness.send("session/new", params)
+            let firstSession = try await createdSession(on: harness.wire, requestID: firstID)
+            let secondID = await second.send("session/new", params)
+            let secondSession = try await createdSession(on: second.wire, requestID: secondID)
+            let expected: Set<String> = [harness.sessionID, firstSession, secondSession]
             #expect(expected.count == 3)
             let restarted = try await harness.openSecondConnection(restarted: true)
-            for window in [first, second, restarted] {
+            let list = await harness.send("session/list", "{}")
+            let response = await harness.wire.response(id: list, timeout: .seconds(30))
+            #expect(Set(try Self.sessions(in: response)) == expected)
+            for window in [second, restarted] {
                 #expect(Set(try await sessions(in: window)) == expected)
             }
         } catch {
