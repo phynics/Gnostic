@@ -20,7 +20,7 @@ final class ACPFrontendHarness {
     let sessionID: String
     private var runtime: NodeRuntime
     private let makeRuntime: @MainActor () async throws -> NodeRuntime
-    private let client: RemoteTurnClient
+    let client: RemoteTurnClient
     private let session: JSONRPCSession
     private let registry: ACPSessionRegistry
     private let namespace: String

@@ -67,6 +67,32 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(updates.count == 1)
     }
 
+    @Test("A provider arriving after a full sample still expires when the next sample has room")
+    func providerBetweenCapacitySamples() async throws {
+        let catalog = NetworkCatalog()
+        await catalog.expireZenohResolutions(tableFull: true)
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()))
+        await catalog.expireZenohResolutions(tableFull: false)
+        #expect(await catalog.networkObjects().count == 1)
+        await catalog.expireZenohResolutions(now: .now + .seconds(46))
+        #expect(await catalog.networkObjects().isEmpty)
+
+        // Once the table has room again, new tracked objects can be quiet.
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()))
+        await catalog.expireZenohResolutions(now: .now + .seconds(100))
+        #expect(await catalog.networkObjects().count == 1)
+    }
+
+    @Test("A new connection starts without the old table's capacity pressure")
+    func saturationEndsWithTransport() async {
+        let catalog = NetworkCatalog()
+        await catalog.expireZenohResolutions(tableFull: true)
+        await catalog.invalidateRemotePresence()
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()))
+        await catalog.expireZenohResolutions(now: .now + .seconds(46))
+        #expect(await catalog.networkObjects().count == 1)
+    }
+
     @Test("One correlated response keeps silent siblings until the provider stops answering")
     func silentTrackedSibling() async throws {
         let catalog = NetworkCatalog()

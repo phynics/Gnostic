@@ -85,6 +85,7 @@ public actor NetworkCatalog {
     /// Under pressure, Axoloty can deliver objects without tracking their
     /// expiry. Keep one independent deadline per affected provider.
     private var providerDeadlines: [String: SuspendingClock.Instant] = [:]
+    private var lastZenohSampleWasFull = false
     private static let lease = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
@@ -97,8 +98,8 @@ public actor NetworkCatalog {
     /// Creates an empty catalog.
     public init() {}
 
-    /// Observes every advertisement, deadvertisement, and provider eviction
-    /// ingested by this catalog.
+    /// Observes catalog advertisements, deadvertisements and provider evictions.
+    /// An unchanged Zenoh refresh renews presence without emitting a change.
     ///
     /// The stream is latest-biased and bounded at 64 pending changes; slow
     /// observers drop the oldest pending change instead of stalling ingest.
@@ -232,7 +233,9 @@ public actor NetworkCatalog {
         case let .provisional(deadline): .provisional(entry, until: deadline)
         case .leased: .leased(entry)
         }
-        if observation.tracksLease, providerDeadlines[entry.providerID] != nil {
+        // A provider can arrive while the table is full and disappear
+        // before the next sample sees that a slot has opened.
+        if observation.tracksLease, lastZenohSampleWasFull || providerDeadlines[entry.providerID] != nil {
             providerDeadlines[entry.providerID] = .now + Self.lease
         }
         providersLostByExpiry[entry.providerID] = nil
@@ -406,6 +409,7 @@ public actor NetworkCatalog {
 
     /// Removes provisional Resolve records that never received a leased Advertise.
     func expireZenohResolutions(now: SuspendingClock.Instant = .now, tableFull: Bool = false) {
+        lastZenohSampleWasFull = tableFull
         apply(.provisionalDeadline(now))
         guard tableFull || !providerDeadlines.isEmpty else { return }
         // The last refresh of an untracked object can take a newly free
@@ -443,6 +447,8 @@ public actor NetworkCatalog {
         case let .provisionalDeadline(now):
             expireProvisionalRecords(at: now)
         case .transportLost:
+            lastZenohSampleWasFull = false
+            providerDeadlines.removeAll()
             let providers = Set(records.values.flatMap { $0.keys })
                 .union(workspaceToolOwners.values.map(\.providerID))
             for provider in providers { evictProvider(provider) }
