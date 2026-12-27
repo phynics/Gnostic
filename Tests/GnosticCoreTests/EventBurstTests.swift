@@ -21,28 +21,26 @@ struct EventBurstTests {
         let namespace = "gnostic-burst-\(UUID().uuidString.lowercased())"
         let receiver = try Self.manager("receiver", namespace: namespace)
         let caller = try Self.manager("caller", namespace: namespace)
-        try await receiver.startAndWaitUntilReady()
-        try await caller.startAndWaitUntilReady()
-        let registration = try await receiver.registerCallHandler(operation: DiagnosticsProvider.nodeOperation) { _ in
-            .success(result: #"{"answer":"alive"}"#)
-        }
-        defer { registration.cancel() }
-        _ = try await caller.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(5))
+        try await Self.withReadyPeers(receiver, caller) {
+            let registration = try await receiver.registerCallHandler(operation: DiagnosticsProvider.nodeOperation) { _ in
+                .success(result: #"{"answer":"alive"}"#)
+            }
+            defer { registration.cancel() }
+            _ = try await caller.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(5))
 
-        // The receiver reads its events on the main actor, which this holds
-        // until every event has gone out.
-        let sent = DispatchSemaphore(value: 0)
-        let burst = Task.detached {
-            defer { sent.signal() }
-            return try await Self.sendEvents(200, namespace: namespace)
-        }
-        Self.blockMainActor(until: sent)
-        #expect(try await burst.value == 200)
+            // The receiver reads its events on the main actor, which this holds
+            // until every event has gone out.
+            let sent = DispatchSemaphore(value: 0)
+            let burst = Task.detached {
+                defer { sent.signal() }
+                return try await Self.sendEvents(200, namespace: namespace)
+            }
+            Self.blockMainActor(until: sent)
+            #expect(try await burst.value == 200)
 
-        let response = try await caller.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(5))
-        #expect(response.result == #"{"answer":"alive"}"#)
-        await caller.stopAndWait()
-        await receiver.stopAndWait()
+            let response = try await caller.call(operation: DiagnosticsProvider.nodeOperation, timeout: .seconds(5))
+            #expect(response.result == #"{"answer":"alive"}"#)
+        }
     }
 
     enum RuntimeFault: CaseIterable {
@@ -155,24 +153,22 @@ struct EventBurstTests {
         let namespace = "gnostic-changed-\(UUID().uuidString.lowercased())"
         let owner = try Self.manager("owner", namespace: namespace)
         let peer = try Self.manager("peer", namespace: namespace)
-        try await owner.startAndWaitUntilReady()
-        try await peer.startAndWaitUntilReady()
-        let events = try await peer.observeAdvertiseStream(withObjectType: "gnostic.test")
-        var names: [String] = []
-        let reading = Task { @MainActor in for await event in events { names.append(event.object.name) } }
-        let id = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "").objectId
-        for name in ["first", "second", "second", "third"] {
-            await owner.readvertiseDiscoverableObjectAndWait(
-                CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: id, name: name)
-            )
+        try await Self.withReadyPeers(owner, peer) {
+            let events = try await peer.observeAdvertiseStream(withObjectType: "gnostic.test")
+            var names: [String] = []
+            let reading = Task { @MainActor in for await event in events { names.append(event.object.name) } }
+            defer { reading.cancel() }
+            let id = CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: .init(), name: "").objectId
+            for name in ["first", "second", "second", "third"] {
+                await owner.readvertiseDiscoverableObjectAndWait(
+                    CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: id, name: name)
+                )
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while names.last != "third", ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            // The peer gets nothing for an advertisement that changes nothing.
+            #expect(names == ["first", "second", "third"], "Received advertisements in order: \(names)")
         }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while names.last != "third", ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        // The peer gets nothing for an advertisement that changes nothing.
-        #expect(names == ["first", "second", "third"])
-        reading.cancel()
-        await owner.stopAndWait()
-        await peer.stopAndWait()
     }
 
     @Test("the last change of every object reaches a peer when many objects change at once", .enabled(if: brokerIsConfigured))
@@ -493,6 +489,86 @@ struct EventBurstTests {
         for node in [client, other, addressed] { await node.stopAndWait() }
     }
 
+    @Test("A routed Turn replies once when replay fills the router’s outbound queue", .enabled(if: brokerIsConfigured))
+    func routedReplyWithFullQueue() async throws {
+        let namespace = "gnostic-full-reply-\(UUID().uuidString.lowercased())"
+        let timelineID = UUID.makeVersion4(), turnID = "saturated"
+        let transports = FloodableTransports()
+        let owner = try Self.manager("owner", namespace: namespace)
+        let node = try Self.manager("router", namespace: namespace, transports: transports)
+        let client = try Self.manager("client", namespace: namespace)
+        for manager in [owner, node, client] { try await manager.startAndWaitUntilReady() }
+        let transport = try #require(transports.current)
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let executions = Mutex(0)
+        let turns = try await owner.registerCallHandler(
+            operation: AscendantTurnProvider.turnOperation, context: owner.identity
+        ) { _ in
+            executions.withLock { $0 += 1 }
+            return try .encoded(TurnResult(clientTurnID: turnID, text: "done", replayed: false), context: "result")
+        }
+        // No live updates. Once the replay request has reached the owner, stall
+        // the router's transport so that the recovered updates cannot drain.
+        let replays = try await owner.registerCallHandler(
+            operation: AscendantTurnProvider.replayOperation, context: owner.identity
+        ) { _ in
+            transport.pauseSends(until: release.stream)
+            let updates = (1...80).map { TurnUpdate(sequence: $0, kind: "status", terminal: $0 == 80) }
+            return try .encoded(TurnReplay(updates: updates, compacted: false, terminal: true), context: "replay")
+        }
+        defer { turns.cancel(); replays.cancel() }
+
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: node)
+        try await subscription.start()
+        await owner.readvertiseDiscoverableObjectAndWait(
+            GnosticTimelineObject(id: timelineID, title: "Saturated", createdAt: .now, updatedAt: .now)
+        )
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await catalog.timelineOwnerID(id: timelineID) == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(await catalog.timelineOwnerID(id: timelineID) != nil)
+        let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
+        let before = await node.runtimeDiagnosticsForTesting().dispatchSaturation
+        let provider = AscendantTurnProvider { request in
+            let result = try await router.turn(request)
+            // Require a refused publication before returning the handler's result.
+            let limit = ContinuousClock.now + .seconds(5)
+            while await node.runtimeDiagnosticsForTesting().dispatchSaturation == before, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let full = await node.runtimeDiagnosticsForTesting().dispatchSaturation
+            #expect(full > before)
+            // Keep the pump stalled across the reply while the channel sender
+            // retries its refused update. A dropped reply times out at the client.
+            Task { @MainActor in
+                defer { release.continuation.finish() }
+                while await node.runtimeDiagnosticsForTesting().dispatchSaturation < full + 3, ContinuousClock.now < limit {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            return result
+        }
+        let registrations = try await provider.register(on: node, context: node.identity)
+        defer { registrations.forEach { $0.cancel() } }
+        let id = node.identity.objectId.string
+        let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: turnID)
+        let payload = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        let response = try await client.call(
+            operation: AscendantTurnProvider.turnOperation, parameters: payload,
+            context: .provider(id), answeredBy: id, timeout: .seconds(15)
+        )
+        let result = try JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8))
+        #expect(result.text == "done")
+        #expect(result.clientTurnID == turnID)
+        #expect(executions.withLock { $0 } == 1)
+        await router.shutdown()
+        await subscription.stopAndWait()
+        for manager in [client, node, owner] { await manager.stopAndWait() }
+    }
+
     enum RoutedTurn { case gap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
 
     @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
@@ -654,6 +730,49 @@ struct EventBurstTests {
         for manager in [node] + owners { await manager.stopAndWait() }
     }
 
+    private static func withReadyPeers(
+        _ first: CommunicationManager, _ second: CommunicationManager,
+        run: () async throws -> Void
+    ) async throws {
+        do {
+            try await first.startAndWaitUntilReady()
+            try await second.startAndWaitUntilReady()
+            if first.usesZenoh {
+                try await waitForRoute(from: first, to: second)
+                try await waitForRoute(from: second, to: first)
+            }
+            try await run()
+        } catch {
+            await second.stopAndWait()
+            await first.stopAndWait()
+            throw error
+        }
+        await second.stopAndWait()
+        await first.stopAndWait()
+    }
+
+    // Local startup can finish before zenohd has propagated the peer's
+    // subscription. Repeat only this probe, never the operation under test.
+    private static func waitForRoute(from sender: CommunicationManager, to peer: CommunicationManager) async throws {
+        let channel = AscendantTurnProvider.updateChannel
+        let events = try await peer.observeChannelStream(channelId: channel)
+        let probe = CoatyObject(coreType: .coatyObject, objectType: "gnostic.probe", objectId: .init(), name: "ready")
+        var arrived = false
+        let reader = Task { @MainActor in
+            for await event in events where event.object?.objectId == probe.objectId.string {
+                arrived = true
+                break
+            }
+        }
+        defer { reader.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !arrived, ContinuousClock.now < deadline {
+            sender.publishChannel(try .with(object: probe, channelId: channel))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(arrived, "Zenoh peer did not receive the readiness probe")
+    }
+
     private static func blockMainActor(until semaphore: DispatchSemaphore) {
         _ = semaphore.wait(timeout: .now() + 20)
         // The last events are still on their way to the receiver.
@@ -798,7 +917,20 @@ private final class FloodableTransport: AxolotyRuntimeTransport {
         await base.setDiagnostics(diagnostics)
     }
 
-    func perform(_ effect: RuntimeTransportEffect) async throws(AxolotyError) { try await base.perform(effect) }
+    private let paused = Mutex<AsyncStream<Void>?>(nil)
+
+    func pauseSends(until release: AsyncStream<Void>) {
+        paused.withLock { $0 = release }
+    }
+
+    func perform(_ effect: RuntimeTransportEffect) async throws(AxolotyError) {
+        if let gate = paused.withLock({ $0 }) {
+            for await _ in gate {}
+            paused.withLock { $0 = nil }
+        }
+        try await base.perform(effect)
+    }
+
     func stop() async { await base.stop() }
 
     func activateProfileInterest(namespace: String) async throws(AxolotyError) {
