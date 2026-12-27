@@ -45,7 +45,7 @@ struct ACPPromptBusyTests {
         #expect(FileManager.default.fileExists(atPath: promptStarted.path), "The first prompt never reached the Runtime.")
         await wire.markBoundary()
 
-        let rejectedID = await harness.prompt("second distinct prompt")
+        let rejectedID = await harness.prompt("second distinct prompt", clientTurnID: "second")
         let rejected = await wire.response(id: rejectedID, timeout: .seconds(8))
         if let error = rejected?.error {
             #expect(error.code == -32001)
@@ -71,13 +71,25 @@ struct ACPPromptBusyTests {
         #expect(promptCount(promptRequests) == 1, "The rejected prompt reached the Runtime.")
 
         await harness.send("session/cancel", #"{"sessionId":"\#(harness.sessionID)"}"#)
-        _ = await wire.response(id: activeID, timeout: .seconds(20))
+        let cancelled = await wire.response(id: activeID, timeout: .seconds(20))
+        #expect(cancelled?.result != nil, "The cancelled prompt must answer.")
 
-        // The Timeline is idle again, so the same prompt is now admitted and runs.
-        let retriedID = await harness.prompt("second distinct prompt")
-        let retried = await wire.response(id: retriedID, timeout: .seconds(20))
-        _ = try #require(retried, "No reply arrived.")
-        #expect(retried?.error == nil, "The retried prompt failed: \(String(describing: retried?.error)).")
+        // The frontend can answer before the Node releases the Timeline.
+        // Retry only an explicit refusal, keeping the same Turn identity.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while true {
+            let retriedID = await harness.prompt("second distinct prompt", clientTurnID: "second")
+            let retried = await wire.response(id: retriedID, timeout: ContinuousClock.now.duration(to: deadline))
+            if let error = retried?.error, error.code == -32001,
+               error.data == .dictionary(["code": .string("timelineBusy"), "retryable": .boolean(true)]),
+               error.message == "Timeline is busy" {
+                try await Task.sleep(for: .milliseconds(100))
+                if ContinuousClock.now < deadline { continue }
+            }
+            #expect(retried?.result != nil, "Expected admission after cancellation, got \(String(describing: retried)).")
+            break
+        }
+        #expect(promptCount(promptRequests) == 2, "The Runtime must receive each prompt exactly once.")
         await harness.tearDown()
     }
 
