@@ -1842,10 +1842,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // on another Timeline must not wait for it.
             if sessionSetups[id] != nil || activeTurns[id] != nil || !timelineRegistry.contains(id: id) { continue }
             let project = projects[id] ?? .scratch
-            // Keep the same scratch Project blocked until recovery. Resolving
-            // it would allocate a new cwd and replace the ambiguous Session.
-            if sessionStates[id] == .ambiguous, project.kind == .scratch, sessionProjectKinds[id] != .local {
-                continue
+            // Only an explicit Project change can replace an ambiguous Session
+            // here. Resolving a missing scratch directory would invent a new cwd.
+            let ambiguous = sessionStates[id] == .ambiguous
+            if ambiguous {
+                guard explicitProjectIDs.contains(id) else { continue }
+                if project.kind == .scratch, sessionProjectKinds[id] != .local { continue }
             }
             let resolved: ResolvedProject
             do {
@@ -1865,7 +1867,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // No suspension point lies between the checks above and the setup, so no
             // Turn can start in between and lose its Session.
             try await withSessionSetup(of: id) { [self] in
-                if sessionIDs[id] != nil {
+                if ambiguous {
+                    // Retire the old binding durably before best-effort close.
+                    // A failed replacement must never make it resumable.
+                    try await replaceProject(of: id, with: project)
+                } else if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
                 }
                 _ = try await createSession(for: id, project: resolved, using: connection)

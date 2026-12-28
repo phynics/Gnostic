@@ -1512,7 +1512,9 @@ struct ACPAscendantBackendTests {
         #expect(!FileManager.default.fileExists(atPath: prompts.path))
     }
 
-    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: ["transport", "server-error", "invalid-params", "missing-scratch"])
+    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: [
+        "transport", "server-error", "invalid-params", "missing-scratch", "changed-project"
+    ])
     @MainActor
     func uncertainResumeBlocksCreationAndPromptAfterRestart(_ failureKind: String) async throws {
         let stateHome = try makeTemporaryStateHome()
@@ -1523,7 +1525,7 @@ struct ACPAscendantBackendTests {
         // A new scratch Session gets a different, freshly allocated directory.
         let timeline = NodeManifest.Timeline(
             id: timelineID, title: "Uncertain resume",
-            project: failureKind == "server-error" ? .local(stateHome.url.path) : .scratch
+            project: ["server-error", "changed-project"].contains(failureKind) ? .local(stateHome.url.path) : .scratch
         )
         let journalDirectory = stateHome.url.appendingPathComponent("journals")
         let store = TimelineJournalStore(directoryURL: journalDirectory)
@@ -1563,6 +1565,34 @@ struct ACPAscendantBackendTests {
         await uncertainBackend.shutdown()
         #expect(try await recorder.sessionProjection(for: timelineID)?.state == .ambiguous)
         #expect(try String(contentsOf: ambiguousAtDispatch, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "ambiguous")
+
+        if failureKind == "changed-project" {
+            let next = stateHome.url.appendingPathComponent("next")
+            try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+            let changed = NodeManifest.Timeline(id: timelineID, title: timeline.title, project: .local(next.path))
+            var settings = initialSettings
+            settings["env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR"] = .string("1")
+            settings["env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD"] = .string(next.path)
+            let failed = try backend(settings: settings, timelines: [changed], ascendantID: runtimeID, optionalCapabilities: [recorder])
+            await #expect(throws: (any Error).self) { _ = try await failed.operatedTimelines() }
+            await failed.shutdown()
+            let projection = try #require(try await store.timelineProjection(for: timelineID))
+            #expect(projection.project == .local(next.path))
+            #expect(projection.latestSession == nil)
+
+            // Rolling back the manifest cannot revive the retired binding.
+            initialSettings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumeRequests.path)
+            let restored = TimelineJournalRecorder(journals: TimelineJournalStore(directoryURL: journalDirectory))
+            let rollback = try backend(settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [restored])
+            _ = try await rollback.operatedTimelines()
+            _ = try await rollback.runTurn(
+                .init(timelineID: timelineID, message: "new", clientTurnID: "new"), updates: RecordingUpdateSink()
+            )
+            await rollback.shutdown()
+            #expect(rollback.sessionBinding(for: timelineID)?.sessionID != previous.sessionID)
+            #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+            return
+        }
 
         var restartSettings = initialSettings
         if failureKind == "missing-scratch" {
