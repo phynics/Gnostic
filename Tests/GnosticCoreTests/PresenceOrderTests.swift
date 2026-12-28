@@ -134,6 +134,21 @@ struct PresenceOrderTests {
         #expect(Int32(bitPattern: relayed &- event.deliveredAtMS) >= 0)
     }
 
+    @Test("Catalog evidence uses the start of the receipt tick, including across wrap")
+    func wrappingReceiptTime() {
+        let now = SuspendingClock.now
+        let afterWrap = (UInt64(UInt32.max) + 1) * 1_000_000 + 750_000
+        for receipt in [UInt32.max, 0] {
+            let context = RuntimeEventContext(sourceID: UUID16(bytes: UUID().uuid), namespace: "relay", receiptTimeMS: receipt)
+            let event = CommunicationManager.RelayedEvent(
+                value: RuntimeEventValue(family: .advertise, context: context, value: []),
+                now: now, uptimeNanoseconds: afterWrap
+            )
+            #expect(event.deliveredAtMS == 0)
+            #expect(event.receivedAt == now - .microseconds(receipt == 0 ? 750 : 1_750))
+        }
+    }
+
     @Test("a Node whose advertisement was late is lost only after its second expiry")
     func secondExpiry() {
         let late = Change.advertise("a", at: 99_000, deliveredAt: 100_200)

@@ -49,7 +49,7 @@ struct NetworkCatalogDeadvertiseTests {
                 eventType: "RSV", sourceId: advertisement.sourceId, correlationId: nil, payload: "{}",
                 object: advertisement.object, objects: nil
             ),
-            startedAt: [:],
+            startedAt: await catalog.workspaceAdvertisementSnapshot(),
             trackZenohPresence: true
         )
     }
@@ -122,35 +122,82 @@ struct NetworkCatalogDeadvertiseTests {
         let catalog = NetworkCatalog()
         var changes = manager.observePresenceStream().makeAsyncIterator()
         let untracked = UUID(), tracked = UUID()
-        func advertise(_ id: UUID, at deliveredAt: SuspendingClock.Instant) throws {
+        let (events, input) = AsyncStream<RuntimeEventValue>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        func enqueue(_ id: UUID, at time: UInt32) throws {
             let payload = try #require(advertised(id).object.payload)
-            let time = CommunicationManager.uptimeMS()
-            manager.emit(RuntimeEventValue(
+            input.yield(RuntimeEventValue(
                 family: .advertise,
                 context: RuntimeEventContext(sourceID: UUID16(bytes: UUID().uuid), namespace: "buffered", receiptTimeMS: time),
                 value: Array(#"{"object":\#(payload)}"#.utf8)
-            ), family: .advertise, deliveredAtMS: time, deliveredAt: deliveredAt)
+            ))
         }
 
         let now = SuspendingClock.now
+        let tick = CommunicationManager.uptimeMS()
         await catalog.expireZenohResolutions(now: now - .seconds(5), tableFull: true)
-        try advertise(untracked, at: now - .seconds(4))
-        await catalog.expireZenohResolutions(now: now - .seconds(3), tableFull: false)
-        try advertise(tracked, at: now - .seconds(2))
-        await catalog.expireZenohResolutions(now: now - .seconds(1), tableFull: false)
+        try enqueue(untracked, at: tick &- 4_000)
+        await catalog.expireZenohResolutions(now: now - .seconds(3))
+        try enqueue(tracked, at: tick &- 2_000)
+        await catalog.expireZenohResolutions(now: now - .seconds(1))
+        input.finish()
 
-        // Neither event reaches the catalog until the table has room again.
+        // Both events are still waiting in the runtime stream at transport loss
+        // on a second catalog. Neither belongs to its next connection.
+        let disconnected = NetworkCatalog()
+        await disconnected.invalidateRemotePresence()
+        let relay = CommunicationManager.relay(events)
+        await relay.task.value
+        for await event in relay.events {
+            manager.emit(event.value, family: .advertise, deliveredAtMS: event.deliveredAtMS, receivedAt: event.receivedAt)
+        }
         for _ in 0..<2 {
-            guard case let .advertised(event, deliveredAt) = try #require(await changes.next()) else {
+            guard case let .advertised(event, receivedAt) = try #require(await changes.next()) else {
                 Issue.record("Expected an advertisement")
                 return
             }
-            await catalog.ingestLeasedAdvertisement(event, deliveredAt: deliveredAt)
+            await catalog.ingestLeasedAdvertisement(event, receivedAt: receivedAt)
+            await disconnected.ingestLeasedAdvertisement(event, receivedAt: receivedAt)
         }
+        #expect(await disconnected.networkObjects().isEmpty)
         #expect(Set(await catalog.networkObjects().map(\.objectID)) == [untracked, tracked])
-        // The lease starts at delivery, four seconds before the reader caught up.
+        // The lease starts at receipt, four seconds before the relay caught up.
         await catalog.expireZenohResolutions(now: now + .seconds(42))
         #expect(await catalog.networkObjects().map(\.objectID) == [tracked])
+    }
+
+    @Test("A fresh Resolve precedes the first buffered advertisement from a provider", arguments: [true, false], [true, false])
+    func resolutionBeforeBufferedAdvertisement(sameObject: Bool, fullBeforeResolve: Bool) async {
+        let catalog = NetworkCatalog()
+        let now = SuspendingClock.now
+        let timeline = advertised(UUID())
+        if fullBeforeResolve {
+            await catalog.expireZenohResolutions(now: now - .seconds(41), tableFull: true)
+            await catalog.expireZenohResolutions(now: now - .seconds(39))
+        }
+        await resolve(sameObject ? timeline : advertised(UUID()), in: catalog)
+        if !fullBeforeResolve { await catalog.expireZenohResolutions(tableFull: true) }
+        await catalog.expireZenohResolutions(now: now + .seconds(1))
+        await catalog.ingestLeasedAdvertisement(timeline, receivedAt: now - .seconds(40))
+        await catalog.expireZenohResolutions(now: now + .seconds(6))
+        #expect(await catalog.networkObjects().count == (sameObject ? 1 : 2))
+        await catalog.expireZenohResolutions(now: now + .seconds(46))
+        #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("A Resolve from discovery started before transport loss cannot restore a provider")
+    func discoveryAcrossTransportLoss() async {
+        let catalog = NetworkCatalog()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let timeline = advertised(UUID())
+        let response = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}",
+            object: timeline.object, objects: nil
+        )
+        await catalog.invalidateRemotePresence()
+        await catalog.ingestResolutionResponse(response, startedAt: start, trackZenohPresence: true)
+        #expect(await catalog.networkObjects().isEmpty)
+        await resolve(timeline, in: catalog)
+        #expect(await catalog.networkObjects().count == 1)
     }
 
     @Test("A new connection starts without the old table's capacity pressure")
@@ -159,7 +206,7 @@ struct NetworkCatalogDeadvertiseTests {
         let beforeLoss = SuspendingClock.now - .seconds(1)
         await catalog.expireZenohResolutions(tableFull: true)
         await catalog.invalidateRemotePresence()
-        await catalog.ingestLeasedAdvertisement(advertised(UUID()), deliveredAt: beforeLoss)
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()), receivedAt: beforeLoss)
         #expect(await catalog.networkObjects().isEmpty)
         let returned = UUID()
         await catalog.ingestLeasedAdvertisement(advertised(returned))
@@ -172,12 +219,12 @@ struct NetworkCatalogDeadvertiseTests {
         let catalog = NetworkCatalog()
         let silent = advertised(UUID()), responding = advertised(UUID())
         let now = SuspendingClock.now
-        await catalog.ingestLeasedAdvertisement(silent, deliveredAt: now - .seconds(41))
-        await catalog.ingestLeasedAdvertisement(responding, deliveredAt: now - .seconds(41))
+        await catalog.ingestLeasedAdvertisement(silent, receivedAt: now - .seconds(41))
+        await catalog.ingestLeasedAdvertisement(responding, receivedAt: now - .seconds(41))
         await catalog.expireZenohResolutions(now: now - .seconds(40), tableFull: true)
         await resolve(responding, in: catalog)
         // The buffered refresh must not shorten the newer Resolve's deadline.
-        await catalog.ingestLeasedAdvertisement(silent, deliveredAt: now - .seconds(39))
+        await catalog.ingestLeasedAdvertisement(silent, receivedAt: now - .seconds(39))
         await catalog.expireZenohResolutions(now: now + .seconds(10))
         #expect(await catalog.networkObjects().count == 2)
         let seen = await changes(in: catalog) {
@@ -192,7 +239,7 @@ struct NetworkCatalogDeadvertiseTests {
         }
         #expect(id == owner)
 
-        await catalog.ingestLeasedAdvertisement(silent, deliveredAt: now + .seconds(61))
+        await catalog.ingestLeasedAdvertisement(silent, receivedAt: now + .seconds(61))
         await catalog.expireZenohResolutions(now: now + .seconds(120))
         #expect(await catalog.networkObjects().count == 1)
     }

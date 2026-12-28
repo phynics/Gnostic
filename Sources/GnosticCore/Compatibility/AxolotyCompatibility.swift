@@ -717,9 +717,23 @@ public final class CommunicationManager {
     /// An event with the time at which Axoloty delivered it.
     struct RelayedEvent: Sendable {
         let value: RuntimeEventValue
+        /// PresenceOrder compares delivery with Axoloty's own expiry events.
         let deliveredAtMS: UInt32
-        /// Catalog leases use a non-wrapping clock, including time spent in either queue.
-        let deliveredAt = SuspendingClock.now
+        /// Catalog evidence predates both the runtime and relay queues.
+        let receivedAt: SuspendingClock.Instant
+
+        init(
+            value: RuntimeEventValue, now: SuspendingClock.Instant = .now,
+            uptimeNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        ) {
+            self.value = value
+            deliveredAtMS = CommunicationManager.uptimeMS(uptimeNanoseconds)
+            // Axoloty truncates uptime to wrapping milliseconds. Map the start
+            // of its receipt tick, so even a same-tick dequeue cannot move
+            // pre-loss evidence past a disconnect or a free-table sample.
+            let ticks = deliveredAtMS &- value.context.receiptTimeMS
+            receivedAt = now - .milliseconds(ticks) - .nanoseconds(uptimeNanoseconds % 1_000_000)
+        }
     }
 
     private var relayedEvents: [AsyncStream<RelayedEvent>] = []
@@ -981,7 +995,7 @@ public final class CommunicationManager {
         let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let task = Task.detached {
             for await value in stream {
-                relay.continuation.yield(RelayedEvent(value: value, deliveredAtMS: uptimeMS()))
+                relay.continuation.yield(RelayedEvent(value: value))
             }
             relay.continuation.finish()
         }
@@ -1016,7 +1030,7 @@ public final class CommunicationManager {
                 for await event in stream {
                     self.emit(
                         event.value, family: family, channelID: channelID,
-                        deliveredAtMS: event.deliveredAtMS, deliveredAt: event.deliveredAt
+                        deliveredAtMS: event.deliveredAtMS, receivedAt: event.receivedAt
                     )
                 }
             })
@@ -1056,8 +1070,8 @@ public final class CommunicationManager {
     private static let expirySettleMS: Int32 = 500
 
     /// The clock of Axoloty's receipt and expiry times. It wraps at 32 bits.
-    nonisolated static func uptimeMS() -> UInt32 {
-        UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    nonisolated static func uptimeMS(_ nanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds) -> UInt32 {
+        UInt32(truncatingIfNeeded: nanoseconds / 1_000_000)
     }
 
     /// Reports an expired lease, unless the peer advertised the object again
@@ -1831,7 +1845,7 @@ public final class CommunicationManager {
 
     func emit(
         _ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil,
-        deliveredAtMS: UInt32, deliveredAt: SuspendingClock.Instant = .now
+        deliveredAtMS: UInt32, receivedAt: SuspendingClock.Instant = .now
     ) {
         // A channel event reaches both the identifier-scoped pump and the
         // family-wide pump. Project the raw diagnostic once, from the
@@ -1849,7 +1863,7 @@ public final class CommunicationManager {
                    receivedAtMS: value.context.receiptTimeMS, deliveredAtMS: deliveredAtMS
                ) {
                 advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } }
-                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event, deliveredAt: deliveredAt)) }
+                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event, receivedAt: receivedAt)) }
             }
         case .deadvertise:
             if let event = convertDeadvertise(value) {
