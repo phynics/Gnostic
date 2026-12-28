@@ -347,7 +347,7 @@ extension ACPAscendantBackendTests {
         )
         let turn = Task {
             try await backend.runTurn(
-                .init(timelineID: timelineID, message: "[fixture:permission-two] go", clientTurnID: "two"),
+                .init(timelineID: timelineID, message: "[fixture:permission-two] [fixture:wait-after-permission]", clientTurnID: "two"),
                 updates: RecordingUpdateSink()
             )
         }
@@ -553,7 +553,7 @@ extension ACPAscendantBackendTests {
         )
         let turn = Task {
             try await backend.runTurn(
-                .init(timelineID: timelineID, message: "cancel permission request"),
+                .init(timelineID: timelineID, message: "[fixture:wait-after-permission]"),
                 updates: RecordingUpdateSink()
             )
         }
@@ -596,7 +596,7 @@ extension ACPAscendantBackendTests {
         )
         let turn = Task {
             try await backend.runTurn(
-                .init(timelineID: timelineID, message: "wait for permission", clientTurnID: "permission-turn"),
+                .init(timelineID: timelineID, message: "[fixture:wait-after-permission]", clientTurnID: "permission-turn"),
                 updates: RecordingUpdateSink()
             )
         }

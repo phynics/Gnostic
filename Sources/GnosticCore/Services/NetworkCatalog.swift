@@ -20,13 +20,29 @@ public actor NetworkCatalog {
         case untracked
         /// This clock stops while the machine sleeps, as Axoloty's lease clock
         /// does. A sleep must not make live peers look lost.
-        case provisional(until: SuspendingClock.Instant)
-        case leased
+        case provisional(receivedAt: SuspendingClock.Instant)
+        case leased(receivedAt: SuspendingClock.Instant)
 
         var tracksLease: Bool {
             switch self {
             case .untracked: false
             case .provisional, .leased: true
+            }
+        }
+    }
+
+    /// A full sample covers both existing records and advertisements still
+    /// queued for delivery. Only the first free sample ends that interval.
+    private enum ZenohTablePressure {
+        case none
+        case full
+        case ended(at: SuspendingClock.Instant)
+
+        func affects(_ receivedAt: SuspendingClock.Instant) -> Bool {
+            switch self {
+            case .none: false
+            case .full: true
+            case let .ended(at): receivedAt <= at
             }
         }
     }
@@ -82,19 +98,34 @@ public actor NetworkCatalog {
     /// Providers reported as lost by an expiry. The lease of their identity can
     /// run out later and must not report the same loss again.
     private var providersLostByExpiry: [String: SuspendingClock.Instant] = [:]
+    /// A Resolve or tracked advertisement can overtake the first untracked
+    /// advertisement. Remember the newest evidence even before arming expiry.
+    private struct ProviderEvidence {
+        var deadline: SuspendingClock.Instant
+        var armed: Bool
+    }
+    private var providerEvidence: [String: ProviderEvidence] = [:]
+    private var zenohTablePressure = ZenohTablePressure.none
+    private var lastTransportLoss: SuspendingClock.Instant?
+    private static let lease = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
     private var workspaceAdvertisementGenerations: [UUID: [String: UInt64]] = [:]
     private var workspaceToolOwners: [UUID: (workspaceID: UUID, providerID: String, toolID: String)] = [:]
-    private var providerEvictionContinuations: [UUID: AsyncStream<String>.Continuation] = [:]
+    private struct EvictionObserver {
+        let providerID: String?
+        let continuation: AsyncStream<String>.Continuation
+    }
+
+    private var providerEvictionContinuations: [UUID: EvictionObserver] = [:]
     private var changeContinuations: [UUID: AsyncStream<NetworkCatalogChange>.Continuation] = [:]
 
     /// Creates an empty catalog.
     public init() {}
 
-    /// Observes every advertisement, deadvertisement, and provider eviction
-    /// ingested by this catalog.
+    /// Observes catalog advertisements, deadvertisements and provider evictions.
+    /// An unchanged Zenoh refresh renews presence without emitting a change.
     ///
     /// The stream is latest-biased and bounded at 64 pending changes; slow
     /// observers drop the oldest pending change instead of stalling ingest.
@@ -129,9 +160,17 @@ public actor NetworkCatalog {
     /// removes that provider's catalog state. It does not end with the catalog;
     /// callers cancel their iteration at shutdown.
     public func providerEvictionStream() -> AsyncStream<String> {
-        let pair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(16))
+        providerEvictionStream(for: nil)
+    }
+
+    // An addressed operation needs only the first loss of its provider.
+    // Filter before buffering so a mass expiry cannot displace that loss.
+    package func providerEvictionStream(for providerID: String?) -> AsyncStream<String> {
+        let pair = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(providerID == nil ? 16 : 1))
         let id = UUID()
-        providerEvictionContinuations[id] = pair.continuation
+        providerEvictionContinuations[id] = EvictionObserver(
+            providerID: providerID?.lowercased(), continuation: pair.continuation
+        )
         pair.continuation.onTermination = { [weak self] _ in
             Task { await self?.removeProviderEvictionContinuation(id) }
         }
@@ -149,8 +188,9 @@ public actor NetworkCatalog {
         ingestAdvertisement(event, isLiveAdvertisement: true)
     }
 
-    func ingestLeasedAdvertisement(_ event: AdvertiseEventSnapshot) {
-        ingestAdvertisement(event, isLiveAdvertisement: true, observation: .leased)
+    func ingestLeasedAdvertisement(_ event: AdvertiseEventSnapshot, receivedAt: SuspendingClock.Instant = .now) {
+        if let lastTransportLoss, receivedAt < lastTransportLoss { return }
+        ingestAdvertisement(event, isLiveAdvertisement: true, observation: .leased(receivedAt: receivedAt))
     }
 
     private func ingestAdvertisement(
@@ -172,16 +212,16 @@ public actor NetworkCatalog {
         }
         let knownProperties = knownProperties(from: snapshot)
         let dynamicProperties = dynamicProperties(from: snapshot)
+        if snapshot.objectType == GnosticObjectType.workspace, isLiveAdvertisement {
+            advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
+        }
+        if observation.tracksLease, let existing = records[objectID]?[providerID]?.entry,
+           existing.objectType == snapshot.objectType, existing.name == snapshot.name,
+           existing.knownProperties == knownProperties, existing.dynamicProperties == dynamicProperties {
+            retain(existing, observedAs: observation)
+            return // Refresh evidence without a catalog change or loss of Workspace tools.
+        }
         if snapshot.objectType == GnosticObjectType.workspace {
-            if isLiveAdvertisement {
-                advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
-            }
-            if observation.tracksLease, let existing = records[objectID]?[providerID]?.entry,
-               existing.name == snapshot.name,
-               existing.knownProperties == knownProperties, existing.dynamicProperties == dynamicProperties {
-                retain(existing, observedAs: observation)
-                return // Refresh presence without discarding independently queried tools.
-            }
             advanceWorkspaceToolCatalogGeneration(workspaceID: objectID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
             completeWorkspaceToolCatalogs[objectID]?.remove(providerID)
@@ -223,14 +263,28 @@ public actor NetworkCatalog {
     }
 
     private func retain(_ entry: NetworkCatalogEntry, observedAs observation: PresenceObservation) {
-        let next: Presence = switch observation {
-        case .untracked: .brokerTracked(entry)
-        case let .provisional(deadline): .provisional(entry, until: deadline)
-        case .leased: .leased(entry)
+        let next: Presence
+        switch observation {
+        case .untracked:
+            next = .brokerTracked(entry)
+        case let .provisional(receivedAt):
+            next = .provisional(entry, until: receivedAt + Self.lease)
+            recordEvidence(from: entry.providerID, at: receivedAt)
+        case let .leased(receivedAt):
+            next = .leased(entry)
+            recordEvidence(from: entry.providerID, at: receivedAt)
         }
         providersLostByExpiry[entry.providerID] = nil
         let previous = records[entry.objectID]?[entry.providerID]
         records[entry.objectID, default: [:]][entry.providerID] = previous?.observing(next) ?? next
+    }
+
+    private func recordEvidence(from provider: String, at instant: SuspendingClock.Instant) {
+        let deadline = instant + Self.lease
+        var evidence = providerEvidence[provider] ?? ProviderEvidence(deadline: deadline, armed: false)
+        evidence.deadline = max(evidence.deadline, deadline)
+        evidence.armed = evidence.armed || zenohTablePressure.affects(instant)
+        providerEvidence[provider] = evidence
     }
 
     /// Ingests a resolved object returned by an active discover request.
@@ -250,17 +304,24 @@ public actor NetworkCatalog {
     /// Resolve sweep. Axoloty Resolve payloads have no revision field, so a
     /// later-observed live advertisement takes precedence over an older
     /// in-flight snapshot from that sweep.
-    func workspaceAdvertisementSnapshot() -> [UUID: [String: UInt64]] {
-        workspaceAdvertisementGenerations
+    struct DiscoverySnapshot: Sendable {
+        fileprivate let transportLoss: SuspendingClock.Instant?
+        fileprivate let workspaces: [UUID: [String: UInt64]]
+    }
+
+    func workspaceAdvertisementSnapshot() -> DiscoverySnapshot {
+        DiscoverySnapshot(transportLoss: lastTransportLoss, workspaces: workspaceAdvertisementGenerations)
     }
 
     /// Ingests Resolve snapshots unless a live Workspace advertisement from
     /// that provider arrived after the correlated sweep started.
     func ingestResolutionResponse(
         _ event: ResponseEventSnapshot,
-        startedAt snapshot: [UUID: [String: UInt64]],
+        startedAt snapshot: DiscoverySnapshot,
         trackZenohPresence: Bool = false
     ) {
+        // An explicit Discover can outlive the subscription's refresh task.
+        guard snapshot.transportLoss == lastTransportLoss else { return }
         let providerID = event.sourceId ?? Self.anonymousProviderID
         let providerKey = providerID.lowercased()
         let snapshots = event.objects ?? event.object.map { [$0] } ?? []
@@ -268,13 +329,11 @@ public actor NetworkCatalog {
             let object = Self.hydrateResponseObject(rawSnapshot, from: event.payload)
             if object.objectType == GnosticObjectType.workspace,
                let workspaceID = UUID(uuidString: object.objectId) {
-                let startedGeneration = snapshot[workspaceID]?[providerKey] ?? 0
+                let startedGeneration = snapshot.workspaces[workspaceID]?[providerKey] ?? 0
                 let currentGeneration = workspaceAdvertisementGenerations[workspaceID]?[providerKey] ?? 0
                 guard startedGeneration == currentGeneration else { continue }
             }
-            let observation: PresenceObservation = trackZenohPresence
-                ? .provisional(until: SuspendingClock.now + .milliseconds(Int64(CommunicationManager.zenohLeaseMS)))
-                : .untracked
+            let observation: PresenceObservation = trackZenohPresence ? .provisional(receivedAt: .now) : .untracked
             ingestAdvertisement(
                 AdvertiseEventSnapshot(sourceId: providerID, object: object),
                 isLiveAdvertisement: false,
@@ -335,7 +394,21 @@ public actor NetworkCatalog {
     ///
     /// A provider that withdraws its last object can still be online. A
     /// provider whose last lease ran out is lost.
-    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot) {
+    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot, preserving renewed: Set<UUID> = []) {
+        if let source = event.sourceId, !renewed.isEmpty,
+           event.objectIds.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }),
+           renewed.contains(where: { id in
+               guard let entry = records[id]?[source]?.entry else { return false }
+               return entry.objectType != GnosticObjectType.workspaceTool
+           }) {
+            let stale = records.compactMap { id, providers -> UUID? in
+                guard let entry = providers[source]?.entry, !renewed.contains(id),
+                      entry.objectType != GnosticObjectType.workspaceTool else { return nil }
+                return id
+            }
+            withdrawObjects(stale, from: source)
+            return
+        }
         apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
     }
 
@@ -384,8 +457,40 @@ public actor NetworkCatalog {
     }
 
     /// Removes provisional Resolve records that never received a leased Advertise.
-    func expireZenohResolutions(now: SuspendingClock.Instant = .now) {
+    func expireZenohResolutions(now: SuspendingClock.Instant = .now, tableFull: Bool = false) {
+        if tableFull {
+            zenohTablePressure = .full
+        } else if case .full = zenohTablePressure {
+            zenohTablePressure = .ended(at: now)
+        }
         apply(.provisionalDeadline(now))
+        guard tableFull || !providerEvidence.isEmpty else { return }
+        // The last refresh of an untracked object can take a newly free
+        // slot. Tracked refreshes are silent, so use any live advertisement
+        // or correlated Resolve from the provider as evidence of life.
+        var leased: Set<String> = []
+        var provisional: Set<String> = []
+        for providers in records.values {
+            for (provider, presence) in providers {
+                switch presence {
+                case .leased: leased.insert(provider)
+                case .provisional: provisional.insert(provider)
+                case .brokerTracked: break
+                }
+            }
+        }
+        // Keep at most one observation per live Zenoh provider. Provisional
+        // records alone still expire on their own deadlines.
+        providerEvidence = providerEvidence.filter { provider, evidence in
+            (evidence.armed || evidence.deadline > now) && (leased.contains(provider) || provisional.contains(provider))
+        }
+        for provider in leased {
+            if let evidence = providerEvidence[provider], evidence.armed {
+                if evidence.deadline <= now { expireProvider(provider) }
+            } else if tableFull {
+                providerEvidence[provider] = ProviderEvidence(deadline: now + Self.lease, armed: true)
+            }
+        }
     }
 
     // Transport loss invalidates all peer presence, including tool pages.
@@ -404,6 +509,9 @@ public actor NetworkCatalog {
         case let .provisionalDeadline(now):
             expireProvisionalRecords(at: now)
         case .transportLost:
+            zenohTablePressure = .none
+            lastTransportLoss = .now
+            providerEvidence.removeAll()
             let providers = Set(records.values.flatMap { $0.keys })
                 .union(workspaceToolOwners.values.map(\.providerID))
             for provider in providers { evictProvider(provider) }
@@ -434,17 +542,20 @@ public actor NetworkCatalog {
         if hasOtherEntries {
             withdrawObjects(objectIDs, from: providerID)
         } else {
-            evictProvider(providerID)
-            // Every lease of the provider has run out after one more lease time.
-            let now = SuspendingClock.now
-            let leaseTime = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
-            providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= leaseTime }
-            providersLostByExpiry[providerID] = now
+            expireProvider(providerID)
         }
+    }
+
+    private func expireProvider(_ providerID: String) {
+        evictProvider(providerID)
+        let now = SuspendingClock.now
+        providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= Self.lease }
+        providersLostByExpiry[providerID] = now
     }
 
     /// Removes every record owned by one provider and notifies observers.
     private func evictProvider(_ providerID: String) {
+        providerEvidence[providerID] = nil
         for (workspaceID, providers) in Array(records) where providers[providerID]?.entry.objectType == GnosticObjectType.workspace {
             advanceWorkspaceAdvertisementGeneration(workspaceID: workspaceID, providerID: providerID)
             advanceWorkspaceToolCatalogGeneration(workspaceID: workspaceID, providerID: providerID)
@@ -471,8 +582,10 @@ public actor NetworkCatalog {
         for objectID in Array(workspaceToolOwners.keys) where workspaceToolOwners[objectID]?.providerID == providerID {
             workspaceToolOwners[objectID] = nil
         }
-        for continuation in providerEvictionContinuations.values {
-            continuation.yield(providerID)
+        let normalized = providerID.lowercased()
+        for observer in providerEvictionContinuations.values
+        where observer.providerID == nil || observer.providerID == normalized {
+            observer.continuation.yield(providerID)
         }
         emitChange(.providerEvicted(providerID))
     }

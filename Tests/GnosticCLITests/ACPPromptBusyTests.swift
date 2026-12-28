@@ -45,7 +45,7 @@ struct ACPPromptBusyTests {
         #expect(FileManager.default.fileExists(atPath: promptStarted.path), "The first prompt never reached the Runtime.")
         await wire.markBoundary()
 
-        let rejectedID = await harness.prompt("second distinct prompt")
+        let rejectedID = await harness.prompt("second distinct prompt", clientTurnID: "second")
         let rejected = await wire.response(id: rejectedID, timeout: .seconds(8))
         if let error = rejected?.error {
             #expect(error.code == -32001)
@@ -71,13 +71,25 @@ struct ACPPromptBusyTests {
         #expect(promptCount(promptRequests) == 1, "The rejected prompt reached the Runtime.")
 
         await harness.send("session/cancel", #"{"sessionId":"\#(harness.sessionID)"}"#)
-        _ = await wire.response(id: activeID, timeout: .seconds(20))
+        let cancelled = await wire.response(id: activeID, timeout: .seconds(20))
+        #expect(cancelled?.result != nil, "The cancelled prompt must answer.")
 
-        // The Timeline is idle again, so the same prompt is now admitted and runs.
-        let retriedID = await harness.prompt("second distinct prompt")
-        let retried = await wire.response(id: retriedID, timeout: .seconds(20))
-        _ = try #require(retried, "No reply arrived.")
-        #expect(retried?.error == nil, "The retried prompt failed: \(String(describing: retried?.error)).")
+        // The frontend can answer before the Node releases the Timeline.
+        // Retry only an explicit refusal, keeping the same Turn identity.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while true {
+            let retriedID = await harness.prompt("second distinct prompt", clientTurnID: "second")
+            let retried = await wire.response(id: retriedID, timeout: ContinuousClock.now.duration(to: deadline))
+            if let error = retried?.error, error.code == -32001,
+               error.data == .dictionary(["code": .string("timelineBusy"), "retryable": .boolean(true)]),
+               error.message == "Timeline is busy" {
+                try await Task.sleep(for: .milliseconds(100))
+                if ContinuousClock.now < deadline { continue }
+            }
+            #expect(retried?.result != nil, "Expected admission after cancellation, got \(String(describing: retried)).")
+            break
+        }
+        #expect(promptCount(promptRequests) == 2, "The Runtime must receive each prompt exactly once.")
         await harness.tearDown()
     }
 
@@ -153,6 +165,67 @@ struct ACPPromptBusyTests {
             #expect(await harness.wire.response(id: promptID, timeout: .seconds(10)) != nil, "The prompt must end.")
         }
         #expect(promptCount(prompts) == 0, "The Runtime got a prompt that was cancelled before.")
+        await harness.tearDown()
+    }
+
+    @Test(
+        "ending either identical request leaves the running Turn reachable by session cancel or close",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        ),
+        arguments: ["session/cancel", "session/close"], [false, true]
+    )
+    @MainActor
+    func retryCancellation(_ method: String, cancelOriginal: Bool) async throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-acp-retry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let prompts = scratch.appendingPathComponent("prompts"), cancelled = scratch.appendingPathComponent("cancelled")
+        guard let harness = try await ACPFrontendHarness.start(environment: [
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompts.path,
+            "GNOSTIC_ACP_FIXTURE_CANCEL_FILE": cancelled.path,
+            "GNOSTIC_ACP_FIXTURE_PROMPT_PROGRESS_INTERVAL_MS": "100",
+        ]) else { return }
+        let wire = harness.wire
+        // Each request announces running once, on its first update. Wait for
+        // the original before sending the retry so the retry registers last.
+        func waitForUpdates(_ fragment: String, count: Int = 1) async {
+            for _ in 0..<20 {
+                let updates = await wire.notificationsAfterBoundary()
+                if updates.filter({ $0.contains(fragment) }).count >= count { return }
+            }
+            Issue.record("Expected \(count) updates containing \(fragment).")
+        }
+        let original = await harness.prompt("[fixture:wait]", clientTurnID: "retry")
+        await waitForUpdates(#""state":"running""#)
+        let retry = await harness.prompt("[fixture:wait]", clientTurnID: "retry")
+        await waitForUpdates(#""state":"running""#, count: 2)
+
+        let (ended, remaining) = cancelOriginal ? (original, retry) : (retry, original)
+        await harness.notify("$/cancel_request", #"{"id":\#(ended)}"#)
+        #expect(await wire.response(id: ended, timeout: .seconds(5))?.error?.code == -32800)
+        // The JSON-RPC reply precedes handler cleanup. Observe further progress
+        // on the surviving request before ending the session.
+        await wire.markBoundary()
+        await waitForUpdates("agent_message_chunk")
+        #expect(promptCount(cancelled) == 0)
+        #expect(await wire.response(id: remaining, timeout: .zero) == nil)
+        #expect(try await !harness.turnEnded("retry"))
+
+        let end = await harness.send(method, #"{"sessionId":"\#(harness.sessionID)"}"#)
+        #expect(await wire.response(id: end, timeout: .seconds(5))?.result != nil)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if try await harness.turnEnded("retry"), promptCount(cancelled) > 0 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(try await harness.turnEnded("retry"), "The Turn is still running at the Node.")
+        #expect(promptCount(cancelled) == 1, "The Runtime must receive one cancellation.")
+        #expect(promptCount(prompts) == 1, "An identical retry must not resubmit the prompt.")
+        // The close error can take a full discovery window to check for a lost Timeline.
+        #expect(await wire.response(id: remaining, timeout: .seconds(20)) != nil)
         await harness.tearDown()
     }
 

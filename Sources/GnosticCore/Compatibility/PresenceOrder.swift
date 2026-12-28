@@ -1,12 +1,14 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Foundation
+
 /// One change of a peer's advertised objects.
 enum PresenceEvent: Sendable {
-    case advertised(AdvertiseEventSnapshot)
+    case advertised(AdvertiseEventSnapshot, receivedAt: SuspendingClock.Instant)
     /// The peer took its objects back. It may still be online.
     case withdrawn(DeadvertiseEventSnapshot)
     /// The peer stopped renewing the leases of its objects.
-    case expired(DeadvertiseEventSnapshot)
+    case expired(DeadvertiseEventSnapshot, preserving: Set<UUID>)
 }
 
 /// Puts the advertisements, withdrawals and expiries of an object back in order.
@@ -25,12 +27,8 @@ enum PresenceEvent: Sendable {
 /// of a late advertisement is gone after all, a second expiry follows when its
 /// lease ends.
 ///
-/// Three limits remain. Axoloty does not track an object while its table is full,
-/// so no second expiry follows then (#917). The noted delivery time is a little
-/// later than the real one. An old advertisement that Axoloty handles just before
-/// the expiry can therefore look newer than the expiry.
-/// The catalog removes a peer with all its objects when its identity expires, also
-/// an object that the peer advertised after the expiry (#933).
+/// A delivery timestamp can be slightly late. Prefer a fresh advertisement
+/// on a tie. A later expiry or the catalog's full-table check corrects it.
 struct PresenceOrder {
     private struct Key: Hashable {
         let sourceID: String?
@@ -115,6 +113,18 @@ struct PresenceOrder {
     /// and Axoloty reports that only once.
     mutating func admitExpiry(of objectID: String, from sourceID: String?, expiredAtMS: UInt32) -> Bool {
         admit(Change(kind: .expiry, atMS: expiredAtMS, deliveredAtMS: expiredAtMS), objectID, sourceID)
+    }
+
+    /// When an identity expires, the catalog must keep any of that
+    /// provider's objects already advertised on the other side of the expiry.
+    func readvertisedObjects(from sourceID: String, after expiryMS: UInt32) -> Set<UUID> {
+        let source = sourceID.lowercased()
+        let expiry = Change(kind: .expiry, atMS: expiryMS, deliveredAtMS: expiryMS)
+        return Set(newest.compactMap { key, change -> UUID? in
+            guard key.sourceID == source, change.kind == .advertisement,
+                  expiry.isOutdated(by: change) else { return nil }
+            return UUID(uuidString: key.objectID)
+        })
     }
 
     private mutating func admit(_ change: Change, _ objectID: String, _ sourceID: String?) -> Bool {
