@@ -10,6 +10,49 @@ import Testing
 @Suite("gnostic acp with a Timeline that is not advertised", .serialized)
 struct ACPUnadvertisedTimelineTests {
     @Test(
+        "two frontend windows and a restart list the same Sessions",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    @MainActor
+    func independentWindows() async throws {
+        guard let harness = try await ACPFrontendHarness.start() else { return }
+        do {
+            // Axoloty 1.8 allows four Zenoh sessions per process. The Node,
+            // both writers and the fresh reader each need one.
+            let second = try await harness.openSecondConnection(restarted: true)
+            let params = #"{"cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            func createdSession(on wire: ACPWireCapture, requestID: Int) async throws -> String {
+                let response = try #require(await wire.response(id: requestID, timeout: .seconds(20)))
+                guard case let .dictionary(result)? = response.result, case let .string(session)? = result["sessionId"] else {
+                    throw UnexpectedAnswer(text: String(describing: response))
+                }
+                return session
+            }
+            let firstID = await harness.send("session/new", params)
+            let firstSession = try await createdSession(on: harness.wire, requestID: firstID)
+            let secondID = await second.send("session/new", params)
+            let secondSession = try await createdSession(on: second.wire, requestID: secondID)
+            let expected: Set<String> = [harness.sessionID, firstSession, secondSession]
+            #expect(expected.count == 3)
+            let restarted = try await harness.openSecondConnection(restarted: true)
+            let list = await harness.send("session/list", "{}")
+            let response = await harness.wire.response(id: list, timeout: .seconds(30))
+            #expect(Set(try Self.sessions(in: response)) == expected)
+            for window in [second, restarted] {
+                #expect(Set(try await sessions(in: window)) == expected)
+            }
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
+    @Test(
         "a session on an old Timeline stays open and usable, and a lost one ends",
         .timeLimit(.minutes(3)),
         .enabled(

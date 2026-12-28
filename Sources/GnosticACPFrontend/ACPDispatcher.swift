@@ -184,7 +184,7 @@ final class ACPDispatcher: Sendable {
             )
             runtime = selected
         }
-        let records = await registry.list(cwd: cwd)
+        let records = try await registry.list(cwd: cwd)
         var sessions: [GnosticJSONValue] = []
         var unresolved: [ACPSessionRecord] = []
         // A provider that does not answer delays the list once, not for each session.
@@ -888,7 +888,7 @@ final class ACPDispatcher: Sendable {
     }
 
     private func knownSession(id: String, cwd: String?) async throws -> ACPSessionRecord {
-        guard let record = await registry.record(id: id) else {
+        guard let record = try await registry.record(id: id) else {
             throw JSONRPCMethodError.invalidParams("unknown ACP session")
         }
         if let cwd, cwd != record.cwd {

@@ -189,7 +189,7 @@ final class ACPFrontendHarness {
     ///
     /// - Returns: Whether the Timeline is hidden now.
     func hideSessionTimeline() async throws -> Bool {
-        let timelineID = try #require(await registry.record(id: sessionID)).timelineID
+        let timelineID = try #require(try await registry.record(id: sessionID)).timelineID
         for number in 0..<64 { _ = try await client.createTimeline(title: "Newer \(number)", runtimeID: runtimeID) }
         for _ in 0..<50 {
             if await !client.listNetworkObjects().contains(where: { $0.objectID == timelineID }) { return true }
@@ -209,7 +209,7 @@ final class ACPFrontendHarness {
 
     /// Records a session on a Timeline that the Node does not have.
     func addLostSession() async throws -> String {
-        let known = try #require(await registry.record(id: sessionID))
+        let known = try #require(try await registry.record(id: sessionID))
         return try await registry.create(
             profileFingerprint: known.profileFingerprint, ascendantID: known.ascendantID, timelineID: UUID(),
             cwd: known.cwd, title: "Lost", nodeID: known.nodeID
@@ -219,7 +219,7 @@ final class ACPFrontendHarness {
     /// Adds a provider that names the harness's Node but answers no call, as
     /// the connection of a Node that was killed does until its lease ends.
     func addSilentProvider() async throws {
-        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        let nodeID = try #require(try await registry.record(id: sessionID)?.nodeID)
         let provider = try TestBroker.makeManager(name: "silent-provider", namespace: namespace)
         silentProviders.append(provider)
         silentCalls.append(try await provider.registerCallHandler(
@@ -243,7 +243,7 @@ final class ACPFrontendHarness {
     /// Replaces the Node by a new process of the same Node, which has another
     /// provider identity, and waits until the client sees the change.
     func restartNode() async throws {
-        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        let nodeID = try #require(try await registry.record(id: sessionID)?.nodeID)
         await runtime.shutdown()
         runtime = try await makeRuntime()
         try await runtime.start()
@@ -259,7 +259,7 @@ final class ACPFrontendHarness {
     /// Whether the Node has a Timeline that no process knows, after `silent`
     /// did not answer an earlier call.
     func presenceOfUnknownTimeline(silent: Set<String>) async throws -> TimelinePresence {
-        let nodeID = try #require(await registry.record(id: sessionID)?.nodeID)
+        let nodeID = try #require(try await registry.record(id: sessionID)?.nodeID)
         var silent = silent
         return await client.timelinePresence(of: UUID(), ownedBy: nodeID, in: nil, silentProviders: &silent)
     }
@@ -269,7 +269,7 @@ final class ACPFrontendHarness {
     /// Whether the session record in the file is ended, as a new process reads it.
     func isEnded(_ sessionID: String) async throws -> Bool {
         let stored = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
-        return try #require(await stored.record(id: sessionID)).closedAt != nil
+        return try #require(try await stored.record(id: sessionID)).closedAt != nil
     }
 
     /// - Parameter restarted: Whether the connection reads the sessions from
