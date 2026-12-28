@@ -14,7 +14,8 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let sendContinuation: AsyncStream<ACPJSONRPCMessage>.Continuation
     private let input: FileHandle
     private let output: FileHandle
-    private let onPromptWritten: @Sendable (String, UInt64) -> Void
+    private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
+    private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
     private let onFailure: @Sendable () -> Void
     private let onDiagnostic: @Sendable (String) -> Void
@@ -27,7 +28,8 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     init(
         input: FileHandle,
         output: FileHandle,
-        onPromptWritten: @escaping @Sendable (String, UInt64) -> Void = { _, _ in },
+        onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
+        onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
         onFailure: @escaping @Sendable () -> Void,
         onDiagnostic: @escaping @Sendable (String) -> Void = { ServeLogging.warn($0, component: "acp.transport") }
@@ -35,6 +37,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         self.input = input
         self.output = output
         self.onPromptWritten = onPromptWritten
+        self.onResponse = onResponse
         self.onSessionUpdate = onSessionUpdate
         self.onFailure = onFailure
         self.onDiagnostic = onDiagnostic
@@ -52,7 +55,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             BrokenPipeSignal.disable(onWriteEnd: output.fileDescriptor)
             let readerTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stdout")
-            ) { [weak self, messageContinuation, onSessionUpdate, onDiagnostic] in
+            ) { [weak self, messageContinuation, onResponse, onSessionUpdate, onDiagnostic] in
                 defer {
                     readPipe.close()
                     messageContinuation.finish()
@@ -73,7 +76,10 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                         // A byte order mark stays in the frame text, but the decoder does not need it.
                         let decodable = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(bytes.dropFirst(3)) : bytes
                         guard let message = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: decodable) else { continue }
-                        if case .notification(let notification) = message,
+                        if case let .response(response) = message {
+                            // A later frame must not overtake its response while the caller resumes.
+                            onResponse(response, lines.completedWrites)
+                        } else if case .notification(let notification) = message,
                            notification.method == ACPv2Protocol.ClientMethod.sessionUpdate {
                             // The journal keeps the text of the line. A frame with a usable
                             // sessionId is journaled even when its update does not decode.
@@ -100,7 +106,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                             if case let .request(request) = message,
                                request.method == ACPv2Protocol.AgentMethod.sessionPrompt,
                                let id = Self.sessionID(in: request.params) {
-                                onPromptWritten(id, sequence)
+                                onPromptWritten(id, request.id, sequence)
                             }
                         }
                     }

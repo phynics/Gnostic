@@ -914,6 +914,22 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       update: idleUpdate,
     });
     if (userAfterIdle) await sendUserMessage();
+    if (prompt.includes("[fixture:adjacent-prompt-response]")) {
+      const notification = (update) => ({
+        jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update },
+      });
+      // A conflicting idle is still pending. The chunk after the reply is unsolicited.
+      const frames = [
+        notification({ sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" }),
+        { jsonrpc: "2.0", id: requestId, result: { messageId: userMessageId } },
+        notification({
+          sessionUpdate: "agent_message_chunk", messageId: "unsolicited-chunk",
+          content: { type: "text", text: "outside the Turn" },
+        }),
+      ];
+      process.stdout.write(frames.map(frame => JSON.stringify(frame) + "\n").join(""));
+      await new Promise(() => {});
+    }
     return { messageId: userMessageId };
   });
 

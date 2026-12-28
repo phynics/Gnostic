@@ -1195,6 +1195,57 @@ extension ACPAscendantBackendTests {
     }
 
 #if DEBUG
+    @Test("Only the first idle is terminal and the response ends pending journal attribution in read order")
+    @MainActor
+    func adjacentPromptResponseEndsAttribution() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Adjacent", runtimeInstanceID: runtimeID, attachments: [])
+        let journal = try await store.journal(for: timelineID)
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Adjacent", project: .local(home.url.path))],
+            ascendantID: runtimeID, optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        defer { Task { @MainActor in await instance.shutdown() } }
+        // Let the stdout reader journal the next frame before the Turn task continues.
+        instance.testAfterPromptResponse = {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline {
+                let seen = try await journal.replay().contains { record in
+                    switch record.payload {
+                    case let .rawACPUpdate(_, _, received): received.frame?.contains("unsolicited-chunk") == true
+                    case let .acpUpdate(_, update): update.receivedUpdate.frame?.contains("unsolicited-chunk") == true
+                    default: false
+                    }
+                }
+                if seen { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("The frame after the prompt response never reached the journal")
+        }
+        let message = "[fixture:adjacent-prompt-response]"
+        let result = try await instance.runTurn(
+            .init(timelineID: timelineID, message: message, clientTurnID: "adjacent"), updates: RecordingUpdateSink()
+        )
+        #expect(result == "fixture reply: \(message)")
+        let records = try await journal.replay()
+        let updates = records.compactMap { record -> TurnSessionUpdate? in
+            guard case let .acpUpdate(_, update) = record.payload, update.clientTurnID == "adjacent" else { return nil }
+            return update
+        }
+        #expect(updates.filter { $0.terminal }.count == 1)
+        #expect(updates.contains { !$0.terminal && $0.terminalOutcome == nil && $0.receivedUpdate.frame?.contains("cancelled") == true })
+        #expect(records.contains { record in
+            guard case let .rawACPUpdate(_, nil, received) = record.payload else { return false }
+            return received.frame?.contains("unsolicited-chunk") == true
+        })
+        #expect(!updates.contains { $0.receivedUpdate.frame?.contains("unsolicited-chunk") == true })
+        await instance.shutdown()
+    }
+
     @Test("An idle after resume but before the prompt stays outside the new Turn")
     @MainActor
     func idleBeforePrompt() async throws {

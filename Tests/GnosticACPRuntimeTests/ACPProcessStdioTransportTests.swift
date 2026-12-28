@@ -314,6 +314,34 @@ struct ACPProcessStdioTransportTests {
         #expect(failures.count == 0, "Explicit close must not report a transport failure")
     }
 
+    @Test("An idle read while a prompt write is blocked precedes the prompt")
+    @MainActor
+    func partialPromptWriteDoesNotStartTurn() async throws {
+        let pipes = RuntimePipes()
+        let received = AsyncStream<UInt64>.makeStream()
+        let completed = Counter()
+        let transport = ACPProcessStdioTransport(
+            input: pipes.stdout.fileHandleForReading,
+            output: pipes.stdin.fileHandleForWriting,
+            onPromptWritten: { _, _, _ in completed.increment() },
+            onSessionUpdate: { _, _, writes in received.continuation.yield(writes) },
+            onFailure: { received.continuation.finish() }
+        )
+        try await transport.start()
+        let params = ACPValue.object(["sessionId": .string("s"), "prompt": .string(String(repeating: "x", count: 1_048_576))])
+        try await transport.send(.request(.init(id: .int(1), method: ACPv2Protocol.AgentMethod.sessionPrompt, params: params)))
+        // Wait for the first bytes but leave stdin full until the idle is processed.
+        var readable = pollfd(fd: pipes.stdin.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&readable, 1, 5000)
+        #expect(ready == 1 && readable.revents & Int16(POLLIN) != 0)
+        try pipes.runtimeWrites(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"state_update","state":"idle"}}}"# + "\n")
+        try pipes.stdout.fileHandleForWriting.close()
+        var stamps = received.stream.makeAsyncIterator()
+        #expect(await stamps.next() == 0)
+        #expect(completed.count == 0)
+        await transport.close()
+    }
+
     @Test("A delayed journal append cannot move a buffered idle past a prompt write")
     @MainActor
     func bufferedIdleKeepsReadOrder() async throws {
