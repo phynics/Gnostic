@@ -46,6 +46,7 @@ public final class RemoteTurnClient: Sendable {
     private var turns: GnosticTurnClient?
     private var timelines: GnosticTimelineClient?
     private var providerEvictionTask: Task<Void, Never>?
+    private var evictionGeneration: UInt64 = 0
     private var offlineProviders: Set<String> = []
     private var inFlightCalls: [String: [UUID: @MainActor () -> Void]] = [:]
     private var cancellations: [UUID: Task<Void, Never>] = [:]
@@ -149,8 +150,20 @@ public final class RemoteTurnClient: Sendable {
 
     private func providerEvicted(_ providerID: String) {
         let normalized = providerID.lowercased()
+        evictionGeneration &+= 1
         offlineProviders.insert(normalized)
         inFlightCalls[normalized]?.values.forEach { $0() }
+    }
+
+    // The bounded change stream can drop a return advertisement. Reconcile
+    // new calls with the catalog, unless a newer eviction raced the read.
+    private func currentCatalog() async -> [NetworkCatalogEntry] {
+        let generation = evictionGeneration
+        let entries = await session.networkObjects()
+        if generation == evictionGeneration, !offlineProviders.isEmpty {
+            offlineProviders.subtract(entries.lazy.map { $0.providerID.lowercased() })
+        }
+        return entries
     }
 
     private func ensureProviderOnline(_ providerID: String?) throws {
@@ -305,12 +318,12 @@ public final class RemoteTurnClient: Sendable {
     /// The catalog may already have replaced a provider before the separate
     /// eviction monitor has observed the change. Refresh only on a cache miss.
     func promptRuntime(id: UUID, nodeID: UUID) async throws -> DiscoveredRuntimeInstance? {
-        let entries = await session.networkObjects()
+        let entries = await currentCatalog()
         if let current = Self.promptCandidate(
             from: Self.discoveredRuntimes(from: entries), id: id, nodeID: nodeID, evicted: offlineProviders
         ) { return current }
         try await session.discover()
-        let refreshed = await session.networkObjects()
+        let refreshed = await currentCatalog()
         return Self.promptCandidate(
             from: Self.discoveredRuntimes(from: refreshed), id: id, nodeID: nodeID, evicted: offlineProviders
         )
@@ -501,6 +514,9 @@ public final class RemoteTurnClient: Sendable {
         _ providerID: String?,
         _ operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
+        if let providerID, offlineProviders.contains(providerID.lowercased()) {
+            _ = await currentCatalog()
+        }
         try ensureProviderOnline(providerID)
         let task = Task { @MainActor in try await operation() }
         var wasEvicted = false

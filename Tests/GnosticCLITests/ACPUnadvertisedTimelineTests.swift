@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticACPFrontend
+@testable import GnosticACPFrontend
 import GnosticProtocol
 import Testing
 
@@ -168,6 +168,38 @@ struct ACPUnadvertisedTimelineTests {
             try await harness.restartNode()
             let list = await harness.send("session/list", "{}")
             #expect(try Self.sessions(in: await harness.wire.response(id: list, timeout: .seconds(30))) == [harness.sessionID])
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
+    @Test(
+        "A missed return notification does not keep a provider offline for the next operation",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    @MainActor
+    func missedProviderReturn() async throws {
+        guard let harness = try await ACPFrontendHarness.start() else { return }
+        do {
+            let client = harness.client
+            let selected = try await client.selectRuntime()
+            let node = try #require(selected.nodeID)
+            // Model an eviction delivered by the bounded changes stream
+            // whose subsequent return event was dropped. The catalog is current.
+            client.apply(.providerEvicted(selected.providerID))
+            let current = try await client.promptRuntime(id: selected.runtimeID, nodeID: node)
+            #expect(current?.providerID == selected.providerID)
+
+            client.apply(.providerEvicted(selected.providerID))
+            let admitted = try await client.tracked(selected.providerID) { true }
+            #expect(admitted)
+            #expect(!client.evictedProviderIDs.contains(selected.providerID.lowercased()))
         } catch {
             await harness.tearDown()
             throw error

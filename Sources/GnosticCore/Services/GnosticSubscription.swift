@@ -132,14 +132,17 @@ public final class GnosticSubscription {
                 acquired.append(try await owner.task(label: "observe-presence") {
                     for await change in changes {
                         switch change {
-                        case let .advertised(event):
+                        case let .advertised(event, receivedAt):
                             guard objectTypes.contains(event.object.objectType) else { continue }
-                            if usesZenoh { await catalog.ingestLeasedAdvertisement(event) }
-                            else { await catalog.ingest(event) }
+                            if usesZenoh {
+                                await catalog.ingestLeasedAdvertisement(event, receivedAt: receivedAt)
+                            } else {
+                                await catalog.ingest(event)
+                            }
                         case let .withdrawn(event):
                             await catalog.ingest(event)
-                        case let .expired(event):
-                            await catalog.ingestLeaseExpiry(event)
+                        case let .expired(event, renewed):
+                            await catalog.ingestLeaseExpiry(event, preserving: renewed)
                         }
                     }
                 })
@@ -206,7 +209,9 @@ public final class GnosticSubscription {
                 await self?.discover(using: manager, timeout: .seconds(3))
                 // Check often: a lost peer must not wait for the next Discover.
                 for _ in 0 ..< 7 {
-                    await catalog.expireZenohResolutions()
+                    let full = await manager.isObjectTableFull()
+                    guard !Task.isCancelled else { return }
+                    await catalog.expireZenohResolutions(tableFull: full)
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 }
             }

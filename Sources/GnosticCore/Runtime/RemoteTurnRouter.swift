@@ -336,7 +336,7 @@ final class RemoteTurnRouter {
         clientTurnID: String?,
         _ operation: @escaping @MainActor @Sendable () async throws -> Value
     ) async throws -> Value {
-        let evictions = await catalog.providerEvictionStream()
+        let evictions = await catalog.providerEvictionStream(for: owner)
         guard await isCurrentOwner(owner, of: timelineID) else {
             throw TurnError.terminal(
                 timelineID: timelineID, clientTurnID: clientTurnID ?? "",
@@ -347,8 +347,7 @@ final class RemoteTurnRouter {
         let evicted = RemoteEvictionFlag()
         let call = Task { @MainActor in try await operation() }
         let eviction = Task { @MainActor in
-            for await evictedID in evictions
-            where evictedID.caseInsensitiveCompare(owner) == .orderedSame {
+            for await _ in evictions {
                 evicted.mark()
                 call.cancel()
                 return

@@ -479,6 +479,7 @@ public final class CommunicationManager {
     private var deadvertiseContinuations: [UUID: AsyncStream<DeadvertiseEventSnapshot>.Continuation] = [:]
     private var presenceContinuations: [UUID: AsyncStream<PresenceEvent>.Continuation] = [:]
     private var presenceOrder = PresenceOrder()
+    private let objectCapacity: Int
     private var responseContinuations: [UUID: (correlationID: String, continuation: AsyncStream<ResponseEventSnapshot>.Continuation)] = [:]
     private var channelContinuations: [UUID: (channelID: String, continuation: AsyncStream<ChannelEventSnapshot>.Continuation)] = [:]
     private var rawEventContinuations: [UUID: AsyncStream<GnosticRawWireEvent>.Continuation] = [:]
@@ -609,7 +610,7 @@ public final class CommunicationManager {
     }
 
     init(
-        identity: Identity, namespace: String,
+        identity: Identity, namespace: String, zenohObjectCapacity: Int? = nil,
         makeTransport: @escaping @MainActor () throws -> any AxolotyRuntimeTransport
     ) throws {
         self.identity = identity; self.namespace = namespace
@@ -627,9 +628,10 @@ public final class CommunicationManager {
                 handlersInFlight: Self.handlerCapacity,
                 protocolMaximumTopicBytes: GnosticWirePayload.maximumTopicBytes,
                 protocolMaximumObjects: codec.profile == .axoloty1CBOR
-                    ? defaults.protocolMaximumObjects : Self.mqttObjectTableSize
+                    ? (zenohObjectCapacity ?? defaults.protocolMaximumObjects) : Self.mqttObjectTableSize
             )
         )
+        objectCapacity = capacities.protocolMaximumObjects
         self.codec = codec
         let dispatch = CompatibilityDispatch(codec: codec)
         self.dispatch = dispatch
@@ -715,7 +717,23 @@ public final class CommunicationManager {
     /// An event with the time at which Axoloty delivered it.
     struct RelayedEvent: Sendable {
         let value: RuntimeEventValue
+        /// PresenceOrder compares delivery with Axoloty's own expiry events.
         let deliveredAtMS: UInt32
+        /// Catalog evidence predates both the runtime and relay queues.
+        let receivedAt: SuspendingClock.Instant
+
+        init(
+            value: RuntimeEventValue, now: SuspendingClock.Instant = .now,
+            uptimeNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        ) {
+            self.value = value
+            deliveredAtMS = CommunicationManager.uptimeMS(uptimeNanoseconds)
+            // Axoloty truncates uptime to wrapping milliseconds. Map the start
+            // of its receipt tick, so even a same-tick dequeue cannot move
+            // pre-loss evidence past a disconnect or a free-table sample.
+            let ticks = deliveredAtMS &- value.context.receiptTimeMS
+            receivedAt = now - .milliseconds(ticks) - .nanoseconds(uptimeNanoseconds % 1_000_000)
+        }
     }
 
     private var relayedEvents: [AsyncStream<RelayedEvent>] = []
@@ -977,7 +995,7 @@ public final class CommunicationManager {
         let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let task = Task.detached {
             for await value in stream {
-                relay.continuation.yield(RelayedEvent(value: value, deliveredAtMS: uptimeMS()))
+                relay.continuation.yield(RelayedEvent(value: value))
             }
             relay.continuation.finish()
         }
@@ -1010,7 +1028,10 @@ public final class CommunicationManager {
             eventTasks.append(Task { @MainActor [weak self] in
                 guard let self else { return }
                 for await event in stream {
-                    self.emit(event.value, family: family, channelID: channelID, deliveredAtMS: event.deliveredAtMS)
+                    self.emit(
+                        event.value, family: family, channelID: channelID,
+                        deliveredAtMS: event.deliveredAtMS, receivedAt: event.receivedAt
+                    )
                 }
             })
         }
@@ -1049,8 +1070,8 @@ public final class CommunicationManager {
     private static let expirySettleMS: Int32 = 500
 
     /// The clock of Axoloty's receipt and expiry times. It wraps at 32 bits.
-    nonisolated static func uptimeMS() -> UInt32 {
-        UInt32(truncatingIfNeeded: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    nonisolated static func uptimeMS(_ nanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds) -> UInt32 {
+        UInt32(truncatingIfNeeded: nanoseconds / 1_000_000)
     }
 
     /// Reports an expired lease, unless the peer advertised the object again
@@ -1061,7 +1082,9 @@ public final class CommunicationManager {
         let objectID = uuid(expiry.objectID).uuidString.lowercased()
         guard presenceOrder.admitExpiry(of: objectID, from: sourceID, expiredAtMS: expiry.atMS) else { return }
         let event = DeadvertiseEventSnapshot(sourceId: sourceID, objectIds: [objectID])
-        emitDeadvertise(event, as: .expired(event))
+        let renewed = sourceID == objectID
+            ? presenceOrder.readvertisedObjects(from: sourceID, after: expiry.atMS) : []
+        emitDeadvertise(event, as: .expired(event, preserving: renewed))
     }
 
     public func startAndWaitUntilReady() async throws { try start(); try await startTask?.value }
@@ -1318,6 +1341,11 @@ public final class CommunicationManager {
             await runtime.cancel(correlationID: uuid16(id))
             throw error
         }
+    }
+
+    /// A full table can deliver peer objects without a corresponding expiry.
+    func isObjectTableFull() async -> Bool {
+        await runtime.diagnosticsSnapshot().activeObjects >= objectCapacity
     }
 
     /// Axoloty's request counters, so a test can wait for a full table or a refusal.
@@ -1815,7 +1843,10 @@ public final class CommunicationManager {
         return pair.stream
     }
 
-    func emit(_ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil, deliveredAtMS: UInt32) {
+    func emit(
+        _ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil,
+        deliveredAtMS: UInt32, receivedAt: SuspendingClock.Instant = .now
+    ) {
         // A channel event reaches both the identifier-scoped pump and the
         // family-wide pump. Project the raw diagnostic once, from the
         // family-wide pump (no identifier), so an event is not duplicated.
@@ -1832,7 +1863,7 @@ public final class CommunicationManager {
                    receivedAtMS: value.context.receiptTimeMS, deliveredAtMS: deliveredAtMS
                ) {
                 advertiseContinuations.values.forEach { if $0.objectType == nil || $0.objectType == event.object.objectType { _ = $0.continuation.yield(event) } }
-                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event)) }
+                presenceContinuations.values.forEach { _ = $0.yield(.advertised(event, receivedAt: receivedAt)) }
             }
         case .deadvertise:
             if let event = convertDeadvertise(value) {
