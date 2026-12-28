@@ -1185,15 +1185,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Returns the Session to prompt. Runs inside the Timeline's Session setup.
     private func requireSession(for timelineID: UUID, connection: ACPProtocolLayer) async throws -> String {
-        let project = projects[timelineID] ?? .scratch
-        let desired = try resolvedProject(for: timelineID, project: project)
-
         if sessionStates[timelineID] == .ambiguous {
             throw AscendantBackendError.terminal(.init(
                 code: "acpSessionRecoveryAmbiguous",
                 message: "The ACP Runtime could not confirm whether the previous Session survived. This Timeline is blocked to avoid losing or duplicating Runtime context."
             ))
         }
+        let project = projects[timelineID] ?? .scratch
+        let desired = try resolvedProject(for: timelineID, project: project)
+
         if let sessionID = sessionIDs[timelineID],
            sessionCwds[timelineID] == desired.cwd {
             if sessionProjectKinds[timelineID] != desired.kind || sessionStartedAt[timelineID] == nil {
@@ -1842,6 +1842,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // on another Timeline must not wait for it.
             if sessionSetups[id] != nil || activeTurns[id] != nil || !timelineRegistry.contains(id: id) { continue }
             let project = projects[id] ?? .scratch
+            // Keep the same scratch Project blocked until recovery. Resolving
+            // it would allocate a new cwd and replace the ambiguous Session.
+            if sessionStates[id] == .ambiguous, project.kind == .scratch, sessionProjectKinds[id] != .local {
+                continue
+            }
             let resolved: ResolvedProject
             do {
                 resolved = try resolvedProject(for: id, project: project)

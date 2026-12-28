@@ -1512,7 +1512,7 @@ struct ACPAscendantBackendTests {
         #expect(!FileManager.default.fileExists(atPath: prompts.path))
     }
 
-    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: ["transport", "server-error", "invalid-params"])
+    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: ["transport", "server-error", "invalid-params", "missing-scratch"])
     @MainActor
     func uncertainResumeBlocksCreationAndPromptAfterRestart(_ failureKind: String) async throws {
         let stateHome = try makeTemporaryStateHome()
@@ -1533,7 +1533,9 @@ struct ACPAscendantBackendTests {
         let prompts = stateHome.url.appendingPathComponent("prompts.txt")
         let ambiguousAtDispatch = stateHome.url.appendingPathComponent("ambiguous-at-dispatch.txt")
         let recorder = TimelineJournalRecorder(journals: store)
+        let scratch = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
         var initialSettings = try fixtureSettings(stateHome: stateHome.url)
+        initialSettings["scratchRoot"] = .string(scratch.path)
         initialSettings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
         initialSettings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(prompts.path)
         let firstBackend = try backend(settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
@@ -1541,7 +1543,7 @@ struct ACPAscendantBackendTests {
         let previous = try #require(firstBackend.sessionBinding(for: timelineID))
         await firstBackend.shutdown()
 
-        var exitingSettings = try fixtureSettings(stateHome: stateHome.url)
+        var exitingSettings = initialSettings
         if failureKind == "transport" {
             exitingSettings["env.GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME"] = .string("1")
         } else if failureKind == "invalid-params" {
@@ -1552,8 +1554,6 @@ struct ACPAscendantBackendTests {
         exitingSettings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumeRequests.path)
         exitingSettings["env.GNOSTIC_ACP_FIXTURE_ASSERT_AMBIGUOUS_JOURNAL_FILE"] = .string(ambiguousAtDispatch.path)
         exitingSettings["env.GNOSTIC_ACP_FIXTURE_TIMELINE_JOURNAL_FILE"] = .string(TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory).path)
-        exitingSettings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
-        exitingSettings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(prompts.path)
         let uncertainBackend = try backend(settings: exitingSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
         _ = try await uncertainBackend.operatedTimelines()
         do {
@@ -1564,7 +1564,12 @@ struct ACPAscendantBackendTests {
         #expect(try await recorder.sessionProjection(for: timelineID)?.state == .ambiguous)
         #expect(try String(contentsOf: ambiguousAtDispatch, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "ambiguous")
 
-        let restartedBackend = try backend(settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
+        var restartSettings = initialSettings
+        if failureKind == "missing-scratch" {
+            try FileManager.default.moveItem(atPath: previous.cwd, toPath: stateHome.url.appendingPathComponent("moved").path)
+            restartSettings["env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR"] = .string("1")
+        }
+        let restartedBackend = try backend(settings: restartSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
         _ = try await restartedBackend.operatedTimelines()
         do {
             _ = try await restartedBackend.runTurn(.init(timelineID: timelineID, message: "must remain blocked", clientTurnID: "blocked"), updates: RecordingUpdateSink())
@@ -1572,6 +1577,10 @@ struct ACPAscendantBackendTests {
         } catch { }
         await restartedBackend.shutdown()
 
+        if failureKind == "missing-scratch" {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        }
+        #expect(try await recorder.sessionProjection(for: timelineID)?.state == .ambiguous)
         #expect(restartedBackend.sessionBinding(for: timelineID)?.sessionID == previous.sessionID)
         #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
