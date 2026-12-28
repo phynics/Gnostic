@@ -109,8 +109,15 @@ public final class TurnService {
                 AscendantBackendTurnRequest(timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID),
                 updates: sink
             )
-            guard backendProvider.isCurrentSession(session), backendProvider.isRunning,
-                  backendProvider.lifecycleGeneration == generation else {
+            // A retired backend's return value alone cannot settle a Turn.
+            // Keep a bound completion that the Turn's sink already accepted.
+            if !backendProvider.isCurrentSession(session) {
+                guard let clientTurnID = sink.clientTurnID,
+                      await updates.hasBoundCompletion(timelineID: request.timelineID, clientTurnID: clientTurnID) else {
+                    throw CancellationError()
+                }
+            }
+            guard backendProvider.isRunning, backendProvider.lifecycleGeneration == generation else {
                 throw CancellationError()
             }
             return result

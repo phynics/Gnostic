@@ -429,6 +429,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     // answered with a success response, which Gnostic must follow with `session/cancel`.
     // With `[fixture:ignore-cancel-request]` the prompt is never answered, whatever Gnostic sends.
     if (promptText.includes("[fixture:hold-before-insertion]")) {
+      // Let the test suspend update forwarding while the refusal is processed.
+      if (promptText.includes("[fixture:progress-before-insertion]")) {
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "agent_thought_chunk", messageId: "progress", content: { type: "text", text: "waiting" } },
+        });
+      }
       if (promptText.includes("[fixture:ignore-cancel-request]")) await new Promise(() => {});
       const holdDeadline = Date.now() + 20_000;
       while (!signal.aborted && Date.now() < holdDeadline) {
@@ -536,6 +543,11 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       // The prompt was inserted, but its response never arrives.
       await new Promise(() => {});
     }
+    if (promptText.includes("[fixture:malformed-prompt-response]")) {
+      // Bypass SDK validation to omit the required messageId. Work never idles.
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
+      await new Promise(() => {});
+    }
     if (promptText.includes("[fixture:wait]")) {
       if (process.env.GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE) {
         await appendFile(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_STARTED_FILE, `${params.sessionId}\n`);
@@ -558,6 +570,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         }
         await new Promise((resolve) => setTimeout(resolve, 3_000));
       }
+      return waitForSessionCancel();
+    }
+
+    function waitForSessionCancel() {
       // ACP v2 acknowledges insertion before the Turn ends. Answer the prompt now and
       // finish the Turn in the background, as a real Runtime does.
       void (async () => {
@@ -723,6 +739,9 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         }
         assert.deepEqual(answer.outcome, permission.outcome);
       }
+      // A cancelled permission alone does not cancel the Turn. A scoped
+      // session/cancel can only follow the successful prompt response.
+      if (prompt.includes("[fixture:wait-after-permission]")) return waitForSessionCancel();
       if (cancelledSessions.has(params.sessionId)) {
         await client.notify(acp.methods.client.session.update, {
           sessionId: params.sessionId,
