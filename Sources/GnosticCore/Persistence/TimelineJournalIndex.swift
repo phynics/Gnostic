@@ -244,7 +244,9 @@ struct TimelineJournalFields: Sendable {
                 project = projectKind == .local ? .local(cwd) : .scratch
             }
             let startedAt: Date
-            if let previousSession = latestSession, previousSession.sessionID == sessionID {
+            // A replacement may reuse the opaque ID of a retired Session.
+            if let previousSession = latestSession, previousSession.sessionID == sessionID,
+               previousSession.state != .lost {
                 startedAt = previousSession.startedAt
             } else {
                 if latestSession?.isUnused == true || projectChangeRetiredUnusedSession { hasReplacedUnusedSession = true }

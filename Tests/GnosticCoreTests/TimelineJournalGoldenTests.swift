@@ -177,6 +177,24 @@ struct TimelineJournalGoldenTests {
         #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
     }
 
+    @Test("A replacement that reuses the abandoned ID starts a new Session")
+    func reusedIDAfterAbandonment() async throws {
+        let url = try install(try golden())
+        let journal = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        let previous = try #require(await journal.timelineProjection()?.latestSession)
+        try await journal.append(.sessionTransition(
+            sessionID: previous.sessionID, runtimeInstanceID: previous.runtimeInstanceID,
+            state: .lost, projectKind: previous.projectKind, cwd: previous.cwd, operatorAbandoned: true
+        ))
+        let start = try await journal.append(.sessionTransition(
+            sessionID: previous.sessionID, runtimeInstanceID: previous.runtimeInstanceID,
+            state: .live, projectKind: previous.projectKind, cwd: previous.cwd, unused: true
+        ))
+        let reopened = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        let replacement = try #require(await reopened.timelineProjection()?.latestSession)
+        #expect(replacement.startedAt == start.timestamp)
+    }
+
     @Test("the unused marker of a Session survives a reopen until a later transition omits it")
     func unusedSessionMarkerIsDurable() async throws {
         let url = try install(try golden())

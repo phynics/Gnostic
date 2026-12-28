@@ -73,6 +73,34 @@ struct AbandonSessionCommandTests {
         #expect(projection.title == "Preserved")
     }
 
+    @Test("An opaque Session ID larger than an argument can be confirmed from a file")
+    func oversizedSessionConfirmation() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let node = UUID(), timeline = UUID(), runtime = UUID()
+        let directory = TimelineJournalStore.nodeDirectory(for: node, in: home.appendingPathComponent("timeline-journals"))
+        let store = TimelineJournalStore(directoryURL: directory)
+        try await store.ensureTimelineCreated(timelineID: timeline, title: "Large", runtimeInstanceID: runtime, attachments: [])
+        let id = String(repeating: "x", count: 160 * 1024)
+        let journal = try await store.journal(for: timeline)
+        let transition = try await journal.append(.sessionTransition(
+            sessionID: id, runtimeInstanceID: runtime, state: .ambiguous, projectKind: .local, cwd: "/work"
+        ))
+        let file = home.appendingPathComponent("id.json")
+        let args = ["--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,
+                    "--node", node.uuidString, "--timeline", timeline.uuidString,
+                    "--expected-session-file", file.path, "--at-sequence", String(transition.sequence),
+                    "--acknowledge-context-loss"]
+        let json = try JSONEncoder().encode(id)
+        try (json + Data(" extra".utf8)).write(to: file)
+        await #expect(throws: (any Error).self) { try await run(args) }
+        try (json + Data([10])).write(to: file)
+        await #expect(throws: (any Error).self) { try await run(args + ["--expected-session", #""other""#]) }
+        try await run(args)
+        let restored = TimelineJournalStore(directoryURL: directory)
+        #expect(try await restored.timelineProjection(for: timeline)?.hasAbandonedSession == true)
+    }
+
     @Test("An incomplete journal is preserved for the Node to recover")
     func damagedJournalRefusesAbandonment() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
