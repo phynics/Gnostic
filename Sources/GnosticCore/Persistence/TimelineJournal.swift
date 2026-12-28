@@ -294,27 +294,27 @@ public actor TimelineJournal {
     /// starts an epoch even when the operator's confirmation is stale.
     package static func ambiguousSession(
         fileURL: URL, timelineID: UUID
-    ) throws -> (session: TimelineJournalSessionProjection, sequence: UInt64) {
+    ) throws -> (session: TimelineJournalSessionProjection, cursor: TimelineReplayCursor) {
         let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
         var validator = Validator(timelineID: timelineID)
         var fields = TimelineJournalFields()
-        var sequence: UInt64 = 0
+        var cursor: TimelineReplayCursor?
         let tail = try log.walk { envelope, _ in
             let record = envelope.payload
             if let reason = try validator.invalidReason(of: record) {
                 throw TimelineJournalError.quarantined(reason)
             }
             fields.add(record)
-            sequence = record.sequence
+            cursor = TimelineReplayCursor(replayEpoch: record.replayEpoch, sequence: record.sequence)
             return true
         }
         if let tail { throw TimelineJournalError.readFailed(tail.reason) }
-        guard let timeline = fields.projection(of: timelineID),
+        guard let cursor, let timeline = fields.projection(of: timelineID),
               let session = timeline.latestSession, session.state == .ambiguous, !session.isUnused,
               timeline.runtimeInstanceID == nil || timeline.runtimeInstanceID == session.runtimeInstanceID else {
             throw TimelineJournalError.invalidPayload("No ambiguous used Session on this Timeline.")
         }
-        return (session, sequence)
+        return (session, cursor)
     }
 
     /// Opens the journal for `timelineID` and starts a new replay epoch.

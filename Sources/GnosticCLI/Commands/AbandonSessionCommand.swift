@@ -12,7 +12,7 @@ struct AbandonSessionCommand: AsyncParsableCommand {
         abstract: "Inspect or abandon an ambiguous Session on a stopped Node.",
         discussion: """
         Stop the owning Node and inspect with --node and --timeline first. To abandon the Session, \
-        supply its exact ID, journal sequence and --acknowledge-context-loss. \
+        supply its exact ID, journal epoch, sequence and --acknowledge-context-loss. \
         The replacement starts without the previous Runtime context. \
         An old operation may still have executed. No prompt is retried.
         """
@@ -32,6 +32,9 @@ struct AbandonSessionCommand: AsyncParsableCommand {
 
     @Option(help: "A regular file containing the exact JSON string from inspection, instead of --expected-session.")
     var expectedSessionFile: String?
+
+    @Option(help: "The replay epoch UUID from inspection.")
+    var atEpoch: String?
 
     @Option(help: "The journal sequence from inspection.")
     var atSequence: UInt64?
@@ -53,17 +56,18 @@ struct AbandonSessionCommand: AsyncParsableCommand {
         }
         let lock = try StateFolderLock(folder: home)
         defer { withExtendedLifetime(lock) {} }
-        let (session, sequence) = try TimelineJournal.ambiguousSession(fileURL: url, timelineID: id)
-        if expectedSession == nil, expectedSessionFile == nil, atSequence == nil, !acknowledgeContextLoss {
+        let (session, cursor) = try TimelineJournal.ambiguousSession(fileURL: url, timelineID: id)
+        if expectedSession == nil, expectedSessionFile == nil, atEpoch == nil, atSequence == nil, !acknowledgeContextLoss {
             let quotedID = String(decoding: try JSONEncoder().encode(session.sessionID), as: UTF8.self)
-            print("Ambiguous Session ID \(quotedID) at journal sequence \(sequence).")
+            print("Ambiguous Session ID \(quotedID) at epoch \(cursor.replayEpoch.uuidString), sequence \(cursor.sequence).")
             print("Abandonment loses Runtime context. It cannot confirm that previous work stopped.")
             return
         }
-        guard let atSequence, acknowledgeContextLoss else {
-            throw ValidationError("Confirmation requires --at-sequence and --acknowledge-context-loss.")
+        guard let atEpoch, let epoch = UUID(uuidString: atEpoch), let atSequence, acknowledgeContextLoss else {
+            throw ValidationError("Confirmation requires --at-epoch, --at-sequence and --acknowledge-context-loss.")
         }
-        guard sequence == atSequence, try matchesExpectedSession(session.sessionID) else {
+        guard cursor == TimelineReplayCursor(replayEpoch: epoch, sequence: atSequence),
+              try matchesExpectedSession(session.sessionID) else {
             throw ValidationError("The Session or journal changed. Inspect again before confirming.")
         }
         let journal = try TimelineJournal(fileURL: url, timelineID: id)

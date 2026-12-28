@@ -40,17 +40,17 @@ struct AbandonSessionCommandTests {
         let ack = "--acknowledge-context-loss"
         let journal = try await store.journal(for: timeline)
         let cursor = try #require(await journal.currentCursor())
-        let sequence = ["--at-sequence", String(cursor.sequence)]
-        let arguments = base + sequence + ["--expected-session", encodedID, ack]
+        let position = ["--at-epoch", cursor.replayEpoch.uuidString, "--at-sequence", String(cursor.sequence)]
+        let arguments = base + position + ["--expected-session", encodedID, ack]
         await #expect(throws: (any Error).self) { try await run(selection + ["--node", UUID().uuidString]) }
         try await run(base)
         #expect(try Data(contentsOf: url) == before)
         await #expect(throws: (any Error).self) {
-            try await run(base + ["--expected-session", encodedID, "--at-sequence", "1", ack])
+            try await run(base + ["--expected-session", encodedID, "--at-epoch", cursor.replayEpoch.uuidString, "--at-sequence", "1", ack])
         }
-        await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", encodedID]) }
-        await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", "wrong", ack]) }
-        await #expect(throws: (any Error).self) { try await run(base + sequence + ["--expected-session", #""wrong""#, ack]) }
+        await #expect(throws: (any Error).self) { try await run(base + position + ["--expected-session", encodedID]) }
+        await #expect(throws: (any Error).self) { try await run(base + position + ["--expected-session", "wrong", ack]) }
+        await #expect(throws: (any Error).self) { try await run(base + position + ["--expected-session", #""wrong""#, ack]) }
         do {
             let lock = try StateFolderLock(folder: home)
             defer { withExtendedLifetime(lock) {} }
@@ -89,7 +89,8 @@ struct AbandonSessionCommandTests {
         let file = home.appendingPathComponent("id.json")
         let args = ["--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,
                     "--node", node.uuidString, "--timeline", timeline.uuidString,
-                    "--expected-session-file", file.path, "--at-sequence", String(transition.sequence),
+                    "--expected-session-file", file.path, "--at-epoch", transition.replayEpoch.uuidString,
+                    "--at-sequence", String(transition.sequence),
                     "--acknowledge-context-loss"]
         let json = try JSONEncoder().encode(id)
         try (json + Data(" extra".utf8)).write(to: file)
@@ -99,6 +100,43 @@ struct AbandonSessionCommandTests {
         try await run(args)
         let restored = TimelineJournalStore(directoryURL: directory)
         #expect(try await restored.timelineProjection(for: timeline)?.hasAbandonedSession == true)
+    }
+
+    @Test("Restoring a backup invalidates confirmation even if the Session ID and sequence recur")
+    func restoredJournalRefusesStaleConfirmation() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let node = UUID(), timeline = UUID(), runtime = UUID()
+        let directory = TimelineJournalStore.nodeDirectory(for: node, in: home.appendingPathComponent("timeline-journals"))
+        let store = TimelineJournalStore(directoryURL: directory)
+        try await store.ensureTimelineCreated(timelineID: timeline, title: "Restore", runtimeInstanceID: runtime, attachments: [])
+        let url = TimelineJournalStore.fileURL(for: timeline, in: directory)
+        let backup = try Data(contentsOf: url)
+        func reopen() async throws -> TimelineJournalRecord {
+            let journal = try TimelineJournal(fileURL: url, timelineID: timeline)
+            return try await journal.append(.sessionTransition(
+                sessionID: "reused", runtimeInstanceID: runtime, state: .ambiguous, projectKind: .local, cwd: "/work"
+            ))
+        }
+        let inspected = try await reopen()
+        let base = ["--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,
+                    "--node", node.uuidString, "--timeline", timeline.uuidString]
+        try await run(base)
+        try backup.write(to: url, options: .atomic)
+        let restored = try await reopen()
+        try #require(restored.sequence == inspected.sequence)
+        try #require(restored.replayEpoch != inspected.replayEpoch)
+        let before = try Data(contentsOf: url)
+        let confirmation = base + ["--at-sequence", String(inspected.sequence),
+                                   "--expected-session", #""reused""#, "--acknowledge-context-loss"]
+        await #expect(throws: (any Error).self) { try await run(confirmation) }
+        await #expect(throws: (any Error).self) {
+            try await run(confirmation + ["--at-epoch", inspected.replayEpoch.uuidString])
+        }
+        #expect(try Data(contentsOf: url) == before)
+        try await run(confirmation + ["--at-epoch", restored.replayEpoch.uuidString])
+        let fresh = TimelineJournalStore(directoryURL: directory)
+        #expect(try await fresh.timelineProjection(for: timeline)?.hasAbandonedSession == true)
     }
 
     @Test("An incomplete journal is preserved for the Node to recover")
@@ -124,7 +162,7 @@ struct AbandonSessionCommandTests {
         let arguments = [
             "--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,
             "--node", node.uuidString, "--timeline", timeline.uuidString, "--expected-session", #""old""#,
-            "--at-sequence", String(cursor.sequence), "--acknowledge-context-loss",
+            "--at-epoch", cursor.replayEpoch.uuidString, "--at-sequence", String(cursor.sequence), "--acknowledge-context-loss",
         ]
         await #expect(throws: TimelineJournalError.self) { try await run(arguments) }
         #expect(try Data(contentsOf: url) == damaged)
