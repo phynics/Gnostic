@@ -75,14 +75,15 @@ It does not cover:
 
 ## Platform limit
 
-The baseline is the Linux output of the pinned container (Swift 6.4). The text
-names Foundation types by their Linux module, for example
-`FoundationEssentials::UUID`; on macOS the same type prints as
-`Foundation::UUID`. So `make api-check` runs on Linux only, in the container,
-in the `verify` workflow job. The macOS jobs do not run it. They still run
-`StableSurfaceFitnessTests` against the committed text. A toolchain upgrade in
-the container image can change the printed text; regenerate the baseline in the
-same pull request and read the diff.
+The pinned Linux container (Swift 6.4) generates the baseline. The same
+UUID type prints as `FoundationEssentials::UUID` on Linux and
+`Foundation::UUID` on macOS. The `verify` workflow runs `make api-check`
+in the Linux container. On macOS, you can run `make macos-product-proof`
+manually. Its Swift suite includes `StableSurfaceFitnessTests`, which
+check the committed text.
+
+A toolchain upgrade can change the printed text. Regenerate the baseline
+in the same pull request and read the diff.
 
 ## Tools compared
 

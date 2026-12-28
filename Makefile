@@ -135,8 +135,8 @@ container-smoke: image
 soak: require-package image
 	@GNOSTIC_BUILD_REVISION="$$(git rev-parse HEAD)" SWIFT_FLAGS="$(SWIFT_LOCKED_ARGS) $(SWIFT_WARNING_ARGS)" $(CONTAINER_RUN_ENV) EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV) -e SOAK_TRANSPORT -e SOAK_DURATION_SECONDS -e SOAK_TURNS -e SOAK_TURN_INTERVAL_MS -e SOAK_PROMPT_BYTES -e SOAK_SAMPLE_INTERVAL_SECONDS -e SOAK_MAX_RSS_KB -e SOAK_MAX_THREADS -e SOAK_TURN_TIMEOUT_SECONDS -e SOAK_BROKER_HOST -e SOAK_BROKER_PORT -e SOAK_NAMESPACE -e SOAK_ARTIFACT_ROOT" ./.devcontainer/run.sh /workspace/Scripts/soak.sh
 
-# Runs on macOS only (CI job `macos-product`): release build, full Swift test
-# suite against a local broker, and the filesystem Workspace release proof.
+# Run manually on macOS to build the release, test against a local broker,
+# and exercise the filesystem Workspace with the release binary.
 macos-product-proof: require-package
 	@bash Scripts/macos-product-proof.sh
 
