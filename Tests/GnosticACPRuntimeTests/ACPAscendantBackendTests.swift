@@ -157,7 +157,7 @@ struct ACPAscendantBackendTests {
             return false
         })
         #expect(records.contains { record in
-            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _) = record.payload {
+            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _, _) = record.payload {
                 return recordedRuntimeID == runtimeID && state == .live && projectKind != nil && !cwd.isEmpty
             }
             return false
@@ -528,7 +528,7 @@ struct ACPAscendantBackendTests {
         var stored: [[UInt8]] = []
         for record in try await reopened.replay() {
             switch record.payload {
-            case let .sessionTransition(id, _, _, _, _, _): sessionID = sessionID ?? id
+            case let .sessionTransition(id, _, _, _, _, _, _): sessionID = sessionID ?? id
             case let .acpUpdate(_, update): stored.append(Array((update.receivedUpdate.frame ?? "").utf8))
             case let .rawACPUpdate(_, _, update): stored.append(Array((update.frame ?? "").utf8))
             default: break
@@ -1428,7 +1428,7 @@ struct ACPAscendantBackendTests {
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
         #expect(try await store.timelineProjection(for: timelineID)?.latestSession?.runtimeInstanceID == runtimeID)
         let transitions = try await store.journal(for: timelineID).replay().compactMap { record -> TimelineJournalSessionState? in
-            guard case let .sessionTransition(sessionID, _, state, _, _, _) = record.payload,
+            guard case let .sessionTransition(sessionID, _, state, _, _, _, _) = record.payload,
                   sessionID == previous.sessionID else { return nil }
             return state
         }
@@ -1512,14 +1512,21 @@ struct ACPAscendantBackendTests {
         #expect(!FileManager.default.fileExists(atPath: prompts.path))
     }
 
-    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: ["transport", "server-error", "invalid-params"])
+    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: [
+        "transport", "server-error", "invalid-params", "missing-scratch", "changed-project"
+    ])
     @MainActor
     func uncertainResumeBlocksCreationAndPromptAfterRestart(_ failureKind: String) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
         let runtimeID = UUID()
-        let timeline = NodeManifest.Timeline(id: timelineID, title: "Uncertain resume")
+        // Refuse creation in a stable local Project for the replacement test.
+        // A new scratch Session gets a different, freshly allocated directory.
+        let timeline = NodeManifest.Timeline(
+            id: timelineID, title: "Uncertain resume",
+            project: ["server-error", "changed-project"].contains(failureKind) ? .local(stateHome.url.path) : .scratch
+        )
         let journalDirectory = stateHome.url.appendingPathComponent("journals")
         let store = TimelineJournalStore(directoryURL: journalDirectory)
         try await store.ensureTimelineCreated(timelineID: timelineID, title: timeline.title, runtimeInstanceID: runtimeID, attachments: [])
@@ -1528,7 +1535,9 @@ struct ACPAscendantBackendTests {
         let prompts = stateHome.url.appendingPathComponent("prompts.txt")
         let ambiguousAtDispatch = stateHome.url.appendingPathComponent("ambiguous-at-dispatch.txt")
         let recorder = TimelineJournalRecorder(journals: store)
+        let scratch = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
         var initialSettings = try fixtureSettings(stateHome: stateHome.url)
+        initialSettings["scratchRoot"] = .string(scratch.path)
         initialSettings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
         initialSettings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(prompts.path)
         let firstBackend = try backend(settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
@@ -1536,7 +1545,7 @@ struct ACPAscendantBackendTests {
         let previous = try #require(firstBackend.sessionBinding(for: timelineID))
         await firstBackend.shutdown()
 
-        var exitingSettings = try fixtureSettings(stateHome: stateHome.url)
+        var exitingSettings = initialSettings
         if failureKind == "transport" {
             exitingSettings["env.GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME"] = .string("1")
         } else if failureKind == "invalid-params" {
@@ -1547,8 +1556,6 @@ struct ACPAscendantBackendTests {
         exitingSettings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumeRequests.path)
         exitingSettings["env.GNOSTIC_ACP_FIXTURE_ASSERT_AMBIGUOUS_JOURNAL_FILE"] = .string(ambiguousAtDispatch.path)
         exitingSettings["env.GNOSTIC_ACP_FIXTURE_TIMELINE_JOURNAL_FILE"] = .string(TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory).path)
-        exitingSettings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
-        exitingSettings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(prompts.path)
         let uncertainBackend = try backend(settings: exitingSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
         _ = try await uncertainBackend.operatedTimelines()
         do {
@@ -1559,7 +1566,40 @@ struct ACPAscendantBackendTests {
         #expect(try await recorder.sessionProjection(for: timelineID)?.state == .ambiguous)
         #expect(try String(contentsOf: ambiguousAtDispatch, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "ambiguous")
 
-        let restartedBackend = try backend(settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
+        if failureKind == "changed-project" {
+            let next = stateHome.url.appendingPathComponent("next")
+            try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+            let changed = NodeManifest.Timeline(id: timelineID, title: timeline.title, project: .local(next.path))
+            var settings = initialSettings
+            settings["env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR"] = .string("1")
+            settings["env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD"] = .string(next.path)
+            let failed = try backend(settings: settings, timelines: [changed], ascendantID: runtimeID, optionalCapabilities: [recorder])
+            await #expect(throws: (any Error).self) { _ = try await failed.operatedTimelines() }
+            await failed.shutdown()
+            let projection = try #require(try await store.timelineProjection(for: timelineID))
+            #expect(projection.project == .local(next.path))
+            #expect(projection.latestSession == nil)
+
+            // Rolling back the manifest cannot revive the retired binding.
+            initialSettings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumeRequests.path)
+            let restored = TimelineJournalRecorder(journals: TimelineJournalStore(directoryURL: journalDirectory))
+            let rollback = try backend(settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [restored])
+            _ = try await rollback.operatedTimelines()
+            _ = try await rollback.runTurn(
+                .init(timelineID: timelineID, message: "new", clientTurnID: "new"), updates: RecordingUpdateSink()
+            )
+            await rollback.shutdown()
+            #expect(rollback.sessionBinding(for: timelineID)?.sessionID != previous.sessionID)
+            #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+            return
+        }
+
+        var restartSettings = initialSettings
+        if failureKind == "missing-scratch" {
+            try FileManager.default.moveItem(atPath: previous.cwd, toPath: stateHome.url.appendingPathComponent("moved").path)
+            restartSettings["env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR"] = .string("1")
+        }
+        let restartedBackend = try backend(settings: restartSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
         _ = try await restartedBackend.operatedTimelines()
         do {
             _ = try await restartedBackend.runTurn(.init(timelineID: timelineID, message: "must remain blocked", clientTurnID: "blocked"), updates: RecordingUpdateSink())
@@ -1567,10 +1607,46 @@ struct ACPAscendantBackendTests {
         } catch { }
         await restartedBackend.shutdown()
 
+        if failureKind == "missing-scratch" {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        }
+        #expect(try await recorder.sessionProjection(for: timelineID)?.state == .ambiguous)
         #expect(restartedBackend.sessionBinding(for: timelineID)?.sessionID == previous.sessionID)
         #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
         #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+
+        // The explicit operator decision survives a failed replacement and a
+        // restart. No old Turn is submitted to the new Session.
+        guard failureKind == "server-error" else { return }
+        let session = try #require(try await recorder.sessionProjection(for: timelineID))
+        let journal = try await store.journal(for: timelineID)
+        try await journal.append(.sessionTransition(
+            sessionID: session.sessionID, runtimeInstanceID: runtimeID, state: .lost,
+            projectKind: session.projectKind, cwd: session.cwd, operatorAbandoned: true
+        ))
+        var refusing = initialSettings
+        refusing["env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD"] = .string(session.cwd)
+        let failed = try backend(settings: refusing, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recorder])
+        await #expect(throws: (any Error).self) { _ = try await failed.operatedTimelines() }
+        await failed.shutdown()
+        #expect(try await recorder.sessionProjection(for: timelineID)?.state == .lost)
+
+        let recovered = TimelineJournalRecorder(journals: TimelineJournalStore(directoryURL: journalDirectory))
+        let replacement = try backend(
+            settings: initialSettings, timelines: [timeline], ascendantID: runtimeID, optionalCapabilities: [recovered]
+        )
+        _ = try await replacement.operatedTimelines()
+        let binding = try #require(replacement.sessionBinding(for: timelineID))
+        #expect(binding.sessionID != previous.sessionID)
+        #expect(binding.cwd == previous.cwd)
+        #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+        _ = try await replacement.runTurn(
+            .init(timelineID: timelineID, message: "fresh", clientTurnID: "fresh"), updates: RecordingUpdateSink()
+        )
+        await replacement.shutdown()
+        #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
+        #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
     }
 
     @Test("plain and secret per-variable values map to the launch environment")

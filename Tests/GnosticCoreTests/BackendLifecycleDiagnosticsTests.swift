@@ -179,15 +179,23 @@ extension BackendLifecycleTests {
         }
     }
 
+    enum ContextLoss: Sendable {
+        case none, confirmed, abandoned, both
+    }
+
     @Test("diagnostics disclose a prior context loss once, whatever Session state follows it", arguments: [
-        (TimelineJournalSessionState.live, true, "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified. A prior Runtime Session was lost; its context was not reconstructed."),
-        (.ambiguous, true, "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline. A prior Runtime Session was lost; its context was not reconstructed."),
-        (.resumable, true, "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."),
-        (.resumable, false, ""),
+        (TimelineJournalSessionState.live, ContextLoss.confirmed, "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified. A prior Runtime Session was lost; its context was not reconstructed."),
+        (.ambiguous, .confirmed, "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline. A prior Runtime Session was lost; its context was not reconstructed."),
+        (.resumable, .confirmed, "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."),
+        (.resumable, .none, ""),
+        (.ambiguous, .both, "The Runtime Session outcome is ambiguous. Gnostic blocks prompts and Session creation for this Timeline. An operator abandoned a Session with unknown outcome. Another was lost."),
+        (.lost, .abandoned, "An operator abandoned a Session. Its execution outcome remains unknown."),
+        (.resumable, .abandoned, "An operator abandoned a Session. Its execution outcome remains unknown."),
+        (.live, .abandoned, "The journal records the Session as last confirmed live. Its current Runtime connection has not been verified. An operator abandoned a Session. Its execution outcome remains unknown."),
     ], [false, true])
     @MainActor
     func diagnosticsDiscloseContextLossOnce(
-        _ expectation: (state: TimelineJournalSessionState, contextWasLost: Bool, message: String), replacedUnusedSession: Bool
+        _ expectation: (state: TimelineJournalSessionState, loss: ContextLoss, message: String), replacedUnusedSession: Bool
     ) async throws {
         let state = expectation.state
         // The whole message must fit the bounded label of the wire format.
@@ -208,16 +216,6 @@ extension BackendLifecycleTests {
             runtimeInstanceID: ascendantID,
             attachments: []
         )
-        if expectation.contextWasLost {
-            try await journalRecorder.appendSessionTransition(
-                timelineID: timelineID,
-                sessionID: "lost-runtime-session",
-                runtimeInstanceID: ascendantID,
-                state: .lost,
-                projectKind: nil,
-                cwd: "/original/project"
-            )
-        }
         if replacedUnusedSession {
             try await journalRecorder.appendSessionTransition(
                 timelineID: timelineID,
@@ -229,14 +227,33 @@ extension BackendLifecycleTests {
                 unused: true
             )
         }
-        try await journalRecorder.appendSessionTransition(
-            timelineID: timelineID,
-            sessionID: "previous-runtime-session",
-            runtimeInstanceID: ascendantID,
-            state: state,
-            projectKind: nil,
-            cwd: "/original/project"
-        )
+        if expectation.loss == .abandoned || expectation.loss == .both {
+            let journal = try await journals.journal(for: timelineID)
+            try await journal.append(.sessionTransition(
+                sessionID: "abandoned", runtimeInstanceID: ascendantID, state: .lost,
+                projectKind: .local, cwd: "/original/project", operatorAbandoned: true
+            ))
+        }
+        if expectation.loss == .confirmed || expectation.loss == .both {
+            try await journalRecorder.appendSessionTransition(
+                timelineID: timelineID,
+                sessionID: "lost-runtime-session",
+                runtimeInstanceID: ascendantID,
+                state: .lost,
+                projectKind: nil,
+                cwd: "/original/project"
+            )
+        }
+        if state != .lost {
+            try await journalRecorder.appendSessionTransition(
+                timelineID: timelineID,
+                sessionID: "previous-runtime-session",
+                runtimeInstanceID: ascendantID,
+                state: state,
+                projectKind: nil,
+                cwd: "/original/project"
+            )
+        }
 
         let probe = LifecycleBackendProbe()
         var adapters = NodeRuntimeAdapters.default
@@ -258,7 +275,7 @@ extension BackendLifecycleTests {
         defer { Task { @MainActor in await runtime.shutdown() } }
 
         let timeline = try await runtime.diagnosticsTimelineSnapshot(timelineID)
-        #expect(timeline.sessionRecovery?.contextWasLost == expectation.contextWasLost)
+        #expect(timeline.sessionRecovery?.contextWasLost == (expectation.loss != .none))
         #expect(timeline.sessionRecovery?.message == (expectedMessage.isEmpty ? nil : expectedMessage))
     }
 

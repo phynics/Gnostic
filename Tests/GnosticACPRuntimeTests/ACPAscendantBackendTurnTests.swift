@@ -686,7 +686,7 @@ extension ACPAscendantBackendTests {
             // Hold the sink until the sibling has retired the Runtime.
             func restoredUnusedMarker() throws -> Bool {
                 let uses = try log.scan().records.compactMap { record -> Bool? in
-                    guard case let .sessionTransition(_, _, .live, _, _, unused) = record.payload.payload else { return nil }
+                    guard case let .sessionTransition(_, _, .live, _, _, unused, _) = record.payload.payload else { return nil }
                     return unused == true
                 }
                 return uses.suffix(2).elementsEqual([false, true])
