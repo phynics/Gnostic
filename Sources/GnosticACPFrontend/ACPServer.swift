@@ -33,6 +33,7 @@ public struct ACPServer: Sendable {
         nodeID: UUID?,
         registry: ACPSessionRegistry,
         omitClientMCPServers: Bool,
+        useClientCWD: Bool = false,
         output: @escaping JSONRPCSession.Output = { data in
         FileHandle.standardOutput.write(data)
         }
@@ -47,6 +48,7 @@ public struct ACPServer: Sendable {
             requestedProviderID: providerID,
             requestedNodeID: nodeID,
             omitClientMCPServers: omitClientMCPServers,
+            useClientCWD: useClientCWD,
             publish: { method, params in
                 let request = JSONRPCRequest(id: nil, method: method, params: params)
                 guard let data = try? JSONEncoder().encode(request) else { return }

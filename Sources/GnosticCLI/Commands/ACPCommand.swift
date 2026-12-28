@@ -35,6 +35,9 @@ struct ACPCommand: AsyncParsableCommand {
     @Flag(name: .customLong("omit-client-mcp-servers"), help: "Allow ACP sessions to start without their client-supplied MCP servers.")
     var omitClientMCPServers = false
 
+    @Flag(name: .customLong("use-client-cwd"), help: "Request the client's cwd as a local Project for new Sessions. The Runtime's Node must allow the folder.")
+    var useClientCWD = false
+
     /// The same manifest selection `serve --config` uses.
     @OptionGroup var configOptions: ConfigPathOptions
 
@@ -47,6 +50,9 @@ struct ACPCommand: AsyncParsableCommand {
                 throw ValidationError("unknown acp operation: \(operation)")
             }
             guard json else { throw ValidationError("profiles requires --json") }
+            guard !useClientCWD else {
+                throw ValidationError("--use-client-cwd applies only to new ACP Sessions")
+            }
             guard !omitClientMCPServers else {
                 throw ValidationError("--omit-client-mcp-servers applies to an ACP session, not profiles")
             }
@@ -80,7 +86,8 @@ struct ACPCommand: AsyncParsableCommand {
             providerID: provider,
             nodeID: nodeID,
             registry: ACPSessionRegistry(),
-            omitClientMCPServers: omitClientMCPServers
+            omitClientMCPServers: omitClientMCPServers,
+            useClientCWD: useClientCWD
         ).run()
     }
 

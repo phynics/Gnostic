@@ -290,11 +290,12 @@ public final class RemoteTurnClient: Sendable {
     public func createTimeline(
         title: String,
         runtimeID: UUID,
+        project: Project? = nil,
         providerID: String? = nil
     ) async throws -> TimelineStatus {
         let timelines = try connectedTimelines()
         return try await tracked(providerID) {
-            try await timelines.create(title: title, runtimeInstanceID: runtimeID, providerID: providerID)
+            try await timelines.create(title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID)
         }
     }
 
@@ -585,6 +586,11 @@ public final class RemoteTurnClient: Sendable {
             case let .timelineUnavailable(id): RemoteTurnClientError.timelineUnavailable(id)
             case let .timelineAmbiguous(id): RemoteTurnClientError.timelineAmbiguous(id)
             case .providerMismatch: RemoteTurnClientError.providerMismatch
+            case .callFailed("projectInvalid", _, _, _): ProjectSelectionError.invalid
+            case .callFailed("projectNotAllowed", _, _, _): ProjectSelectionError.notAllowed
+            case .callFailed("projectUnavailable", _, _, _): ProjectSelectionError.unavailable
+            case .callFailed("capabilityUnavailable", _, _, _):
+                JSONRPCMethodError.invalidState("The Runtime does not support this Timeline operation.")
             case .callFailed: error
             }
         default:
