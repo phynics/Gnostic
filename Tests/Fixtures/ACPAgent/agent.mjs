@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk/experimental/v2";
 
@@ -174,7 +174,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     }
     return { sessions: listedSessions };
   })
-  .onRequest(acp.methods.agent.session.resume, async ({ params }) => {
+  .onRequest(acp.methods.agent.session.resume, async ({ params, client }) => {
     if (process.env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE, `${JSON.stringify(params)}\n`);
     }
@@ -208,6 +208,19 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       await connectForTools(params.sessionId, params.mcpServers);
     }
     activeSessions.add(params.sessionId);
+    const trigger = process.env.GNOSTIC_ACP_FIXTURE_RESUME_IDLE_TRIGGER;
+    if (trigger) {
+      // The test releases this Session update once the observer is listening.
+      const timer = setInterval(async () => {
+        if (!existsSync(trigger)) return;
+        clearInterval(timer);
+        await client.notify(acp.methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" },
+        });
+      }, 10);
+      timer.unref();
+    }
     return {};
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
@@ -502,7 +515,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         },
       }) + "\n");
     }
-    await client.notify(acp.methods.client.session.update, {
+    const sendUserMessage = () => client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
       update: {
         sessionUpdate: "user_message",
@@ -510,6 +523,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         content: [{ type: "text", text: promptText }],
       },
     });
+    const userAfterIdle = promptText.includes("[fixture:user-after-idle]");
+    if (!userAfterIdle) await sendUserMessage();
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
       update: { sessionUpdate: "state_update", state: "running" },
@@ -898,6 +913,23 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       sessionId: params.sessionId,
       update: idleUpdate,
     });
+    if (userAfterIdle) await sendUserMessage();
+    if (prompt.includes("[fixture:adjacent-prompt-response]")) {
+      const notification = (update) => ({
+        jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update },
+      });
+      // A conflicting idle is still pending. The chunk after the reply is unsolicited.
+      const frames = [
+        notification({ sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" }),
+        { jsonrpc: "2.0", id: requestId, result: { messageId: userMessageId } },
+        notification({
+          sessionUpdate: "agent_message_chunk", messageId: "unsolicited-chunk",
+          content: { type: "text", text: "outside the Turn" },
+        }),
+      ];
+      process.stdout.write(frames.map(frame => JSON.stringify(frame) + "\n").join(""));
+      await new Promise(() => {});
+    }
     return { messageId: userMessageId };
   });
 

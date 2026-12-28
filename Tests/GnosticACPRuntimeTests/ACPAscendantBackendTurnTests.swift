@@ -1126,6 +1126,179 @@ extension ACPAscendantBackendTests {
         #expect(completions == [.insertionUnknown])
     }
 
+    @Test("A buffered idle delivered after insertion keeps its pre-prompt journal attribution")
+    @MainActor
+    func delayedIdleRetainsReadOrder() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Buffered", runtimeInstanceID: runtimeID, attachments: [])
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Buffered", project: .local(home.url.path))],
+            ascendantID: runtimeID, optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        defer { Task { @MainActor in await instance.shutdown() } }
+        let sink = BlockedSink()
+        let turn = Task {
+            try await instance.runTurn(
+                .init(timelineID: timelineID, message: "[fixture:ignore-cancel]", clientTurnID: "buffered"), updates: sink
+            )
+        }
+        try await sink.waitUntilInserted()
+        let id = try #require(instance.sessionBinding(for: timelineID)?.sessionID)
+        func idle(_ reason: String) -> ReceivedACPUpdate {
+            ReceivedACPUpdate(frame: #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(id)","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"\#(reason)"}}}"#)
+        }
+        // Replay the transport callback with read stamps on either side of the write.
+        try await instance.receiveSessionUpdate(sessionID: id, update: idle("cancelled"), through: 0)
+        try await instance.receiveSessionUpdate(sessionID: id, update: idle("end_turn"), through: .max)
+        #expect(try await settle(turn)?.get() == "")
+        let records = try await store.journal(for: timelineID).replay()
+        #expect(records.contains { record in
+            guard case let .rawACPUpdate(_, nil, received) = record.payload else { return false }
+            return received.frame?.contains("cancelled") == true
+        })
+        #expect(records.contains { record in
+            guard case let .acpUpdate(_, update) = record.payload else { return false }
+            return update.clientTurnID == "buffered" && update.terminal
+        })
+        await instance.shutdown()
+    }
+
+    @Test("A user message after idle still belongs to the Turn pending insertion")
+    @MainActor
+    func userMessageAfterIdleBeforeInsertion() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Pending", runtimeInstanceID: runtimeID, attachments: [])
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Pending", project: .local(home.url.path))],
+            ascendantID: runtimeID, optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        let message = "[fixture:user-after-idle]"
+        let result = try await instance.runTurn(
+            .init(timelineID: timelineID, message: message, clientTurnID: "pending"), updates: RecordingUpdateSink()
+        )
+        await instance.shutdown()
+        #expect(result == "fixture reply: \(message)")
+        let updates = try await store.journal(for: timelineID).replay().compactMap { record -> TurnSessionUpdate? in
+            guard case let .acpUpdate(_, update) = record.payload, update.clientTurnID == "pending" else { return nil }
+            return update
+        }
+        let idle = try #require(updates.firstIndex(where: { $0.terminal }))
+        #expect(updates.dropFirst(idle + 1).contains { $0.receivedUpdate.frame?.contains("user_message") == true })
+    }
+
+#if DEBUG
+    @Test("Only the first idle is terminal and the response ends pending journal attribution in read order")
+    @MainActor
+    func adjacentPromptResponseEndsAttribution() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Adjacent", runtimeInstanceID: runtimeID, attachments: [])
+        let journal = try await store.journal(for: timelineID)
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Adjacent", project: .local(home.url.path))],
+            ascendantID: runtimeID, optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        defer { Task { @MainActor in await instance.shutdown() } }
+        // Let the stdout reader journal the next frame before the Turn task continues.
+        instance.testAfterPromptResponse = {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline {
+                let seen = try await journal.replay().contains { record in
+                    switch record.payload {
+                    case let .rawACPUpdate(_, _, received): received.frame?.contains("unsolicited-chunk") == true
+                    case let .acpUpdate(_, update): update.receivedUpdate.frame?.contains("unsolicited-chunk") == true
+                    default: false
+                    }
+                }
+                if seen { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("The frame after the prompt response never reached the journal")
+        }
+        let message = "[fixture:adjacent-prompt-response]"
+        let result = try await instance.runTurn(
+            .init(timelineID: timelineID, message: message, clientTurnID: "adjacent"), updates: RecordingUpdateSink()
+        )
+        #expect(result == "fixture reply: \(message)")
+        let records = try await journal.replay()
+        let updates = records.compactMap { record -> TurnSessionUpdate? in
+            guard case let .acpUpdate(_, update) = record.payload, update.clientTurnID == "adjacent" else { return nil }
+            return update
+        }
+        #expect(updates.filter { $0.terminal }.count == 1)
+        #expect(updates.contains { !$0.terminal && $0.terminalOutcome == nil && $0.receivedUpdate.frame?.contains("cancelled") == true })
+        #expect(records.contains { record in
+            guard case let .rawACPUpdate(_, nil, received) = record.payload else { return false }
+            return received.frame?.contains("unsolicited-chunk") == true
+        })
+        #expect(!updates.contains { $0.receivedUpdate.frame?.contains("unsolicited-chunk") == true })
+        await instance.shutdown()
+    }
+
+    @Test("An idle after resume but before the prompt stays outside the new Turn")
+    @MainActor
+    func idleBeforePrompt() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let trigger = stateHome.url.appendingPathComponent("release-idle")
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Idle", runtimeInstanceID: runtimeID, attachments: [])
+        @MainActor func instance() throws -> ACPAscendantBackend {
+            var settings = try fixtureSettings(stateHome: stateHome.url)
+            settings["env.GNOSTIC_ACP_FIXTURE_RESUME_IDLE_TRIGGER"] = .string(trigger.path)
+            return try backend(
+                settings: settings,
+                timelines: [.init(id: timelineID, title: "Idle", project: .local(stateHome.url.path))],
+                ascendantID: runtimeID,
+                optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+            )
+        }
+        let first = try instance()
+        _ = try await first.operatedTimelines()
+        _ = try await first.runTurn(
+            .init(timelineID: timelineID, message: "first", clientTurnID: "first"), updates: RecordingUpdateSink()
+        )
+        await first.shutdown()
+
+        let resumed = try instance()
+        defer { Task { @MainActor in await resumed.shutdown() } }
+        _ = try await resumed.operatedTimelines()
+        let journal = try await store.journal(for: timelineID)
+        resumed.testBeforePrompt = {
+            let count = try await journal.replay().count
+            try Data().write(to: trigger)
+            let bound = ContinuousClock.now + .seconds(5)
+            while try await journal.replay().count == count, ContinuousClock.now < bound {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let records = try await journal.replay()
+            try #require(records.count > count, "The resumed Runtime did not send its old idle")
+            if case let .rawACPUpdate(_, nil, received) = records[count].payload {
+                #expect(received.frame?.contains("cancelled") == true)
+            } else {
+                Issue.record("A pre-prompt update was attributed to the next Turn")
+            }
+        }
+        let text = try await resumed.runTurn(
+            .init(timelineID: timelineID, message: "second", clientTurnID: "second"), updates: RecordingUpdateSink()
+        )
+        #expect(text == "fixture reply: second")
+        await resumed.shutdown()
+    }
+#endif
+
     @Test("an idle update without a stop reason ends the Turn endedUnspecified in the journal")
     @MainActor
     func idleWithoutStopReasonIsEndedUnspecified() async throws {

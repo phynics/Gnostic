@@ -116,6 +116,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var processGroupID: pid_t?
     private var processTeardown: RuntimeProcessTeardown?
 #if DEBUG
+    var testBeforePrompt: (@MainActor () async throws -> Void)?
+    var testAfterPromptResponse: (@MainActor () async throws -> Void)?
     var testLeaderIsRunning: Bool { processTeardown?.isLeaderRunning ?? false }
     var testProcessGroupID: pid_t? { processGroupID }
 #endif
@@ -669,12 +671,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
             // One limit covers the answer to the prompt and the wait for `idle`.
             let deadline = ContinuousClock.now + .seconds(promptTimeoutSeconds)
-            let eventStream = updateRouter.beginTurn(sessionID: sessionID)
+            let eventStream = updateRouter.beginTurn(sessionID: sessionID, turn: activeTurn)
             let forwardingTask = Task {
                 await Self.forward(eventStream, to: updates)
             }
             let response: ACPPromptResponse
             do {
+#if DEBUG
+                try await testBeforePrompt?()
+#endif
                 // A Turn cancelled before dispatch never sends `session/prompt`
                 // (ADR 0019 section 5).
                 if Task.isCancelled || activeTurn.isTurnCancelled { throw AscendantBackendError.cancelled }
@@ -747,6 +752,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if let updateError = outcome.error { throw updateError }
                 throw error
             }
+#if DEBUG
+            try await testAfterPromptResponse?()
+#endif
             activeTurn.insertion = .inserted
             // The router closes the stream on the first idle. If the deadline
             // closes it instead, fence new prompts immediately, even while the
@@ -1093,12 +1101,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let processTransport = ACPProcessStdioTransport(
                 input: output.fileHandleForReading,
                 output: input.fileHandleForWriting,
-                onSessionUpdate: { [weak self, updateRouter] sessionID, update in
-                    guard let self else { return }
-                    if try await self.recordRawSessionUpdate(sessionID: sessionID, update: update),
-                       let typed = update.update {
-                        updateRouter.enqueue(sessionID: sessionID, typed)
-                    }
+                onPromptWritten: { [updateRouter] id, requestID, sequence in
+                    updateRouter.promptWritten(sessionID: id, requestID: requestID, sequence: sequence)
+                },
+                onResponse: { [updateRouter] response, writes in
+                    updateRouter.received(response, through: writes)
+                },
+                onSessionUpdate: { [weak self] sessionID, update, writes in
+                    try await self?.receiveSessionUpdate(sessionID: sessionID, update: update, through: writes)
                 },
                 onFailure: { [weak self] in
                     Task { @MainActor [weak self] in self?.transportDidFail() }
@@ -1433,10 +1443,24 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         )
     }
 
+    /// Capture the original destination before the actor hop and journal
+    /// append. A later Turn cannot inherit this frame.
+    nonisolated func receiveSessionUpdate(
+        sessionID: String, update: ReceivedACPUpdate, through writes: UInt64
+    ) async throws {
+        let turn = updateRouter.turn(sessionID: sessionID, through: writes)
+        if try await recordRawSessionUpdate(sessionID: sessionID, update: update, turn: turn),
+           let turn, let typed = update.update {
+            updateRouter.enqueue(sessionID: sessionID, turn: turn, typed)
+        }
+    }
+
     /// Journals an update of a known Session, or keeps it until the Session that is being created is known.
     ///
     /// - Returns: Whether the update can go on to the Turn of its Session now.
-    private func recordRawSessionUpdate(sessionID: String, update: ReceivedACPUpdate) async throws -> Bool {
+    private func recordRawSessionUpdate(
+        sessionID: String, update: ReceivedACPUpdate, turn: ACPActiveTurn?
+    ) async throws -> Bool {
         guard timelineJournalRecorder != nil else { return true }
         if bindingTimelineIDsBySessionID[sessionID] != nil ||
             (timelineIDsBySessionID[sessionID] == nil && pendingSessionCreations > 0) {
@@ -1459,7 +1483,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             pendingSessionUpdates[sessionID, default: []].append(update)
             return false
         }
-        return try await recordBoundSessionUpdate(sessionID: sessionID, update: update)
+        return try await recordBoundSessionUpdate(sessionID: sessionID, update: update, turn: turn)
     }
 
     /// Forgets the updates that no Session creation claimed.
@@ -1471,7 +1495,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     }
 
     /// - Returns: `false` when the backend does not know the Session.
-    private func recordBoundSessionUpdate(sessionID: String, update: ReceivedACPUpdate) async throws -> Bool {
+    private func recordBoundSessionUpdate(
+        sessionID: String, update: ReceivedACPUpdate, turn: ACPActiveTurn?
+    ) async throws -> Bool {
         guard let timelineJournalRecorder else { return true }
         guard let timelineID = timelineIDsBySessionID[sessionID] else {
             // The Runtime can have Sessions that Gnostic did not create, for example for a subagent.
@@ -1479,9 +1505,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             warnUnknownSession(sessionID)
             return false
         }
-        if let activeTurn = activeTurns[timelineID], activeTurn.sessionID == sessionID {
+        if let activeTurn = turn, activeTurns[timelineID] === activeTurn {
             let terminalOutcome: TurnTerminalOutcome?
-            if case let .stateUpdate(state)? = update.update, state.isIdle {
+            if case let .stateUpdate(state)? = update.update, state.isIdle, !activeTurn.journaledIdle {
                 terminalOutcome = .from(stopReason: state.idleStopReason)
             } else {
                 terminalOutcome = nil
@@ -1497,6 +1523,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     terminalOutcome: terminalOutcome
                 )
             )
+            if terminalOutcome != nil { activeTurn.journaledIdle = true }
         } else {
             try await timelineJournalRecorder.appendRawACPUpdate(
                 timelineID: timelineID,
@@ -1614,10 +1641,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // before allowing new updates to bypass the binding queue.
         while let queued = pendingSessionUpdates.removeValue(forKey: response.sessionId) {
             for update in queued {
-                if try await recordBoundSessionUpdate(sessionID: response.sessionId, update: update),
-                   let typed = update.update {
-                    updateRouter.enqueue(sessionID: response.sessionId, typed)
-                }
+                _ = try await recordBoundSessionUpdate(sessionID: response.sessionId, update: update, turn: nil)
             }
         }
         return response.sessionId
@@ -2058,11 +2082,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let redactor = ACPStderrRedactor(secrets: secrets)
         while !Task.isCancelled {
             do {
-                guard let data = try pipe.readChunk() else {
+                guard let chunk = try pipe.readChunk() else {
                     output.writeStderr(redactor.consume(Data(), finishing: true))
                     return
                 }
-                output.writeStderr(redactor.consume(data))
+                output.writeStderr(redactor.consume(chunk.data))
             } catch {
                 // An interrupted read is not EOF. The retained suffix can
                 // include bytes of a secret whose remainder was never read.
@@ -2386,6 +2410,8 @@ private final class ACPActiveTurn {
     let clientTurnID: String
     let sessionID: String
     private var timelineUpdateSequence = 0
+    // Pending frames can include another idle after the one that ended live forwarding.
+    var journaledIdle = false
     var isCancelled = false
     var isTurnCancelled = false
     /// Where the Turn's `session/prompt` stands. It decides how a cancel is sent.
@@ -2517,19 +2543,51 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
     typealias Delivery = (update: ACPSessionUpdate, publish: Bool)
 
     private struct Route {
+        let turn: ACPActiveTurn
+        var promptWrite: (key: String, sequence: UInt64)?
         let continuation: AsyncStream<Delivery>.Continuation
+        enum State { case pending, answered, idleBeforeResponse }
+        var state = State.pending
         var cancelled = false
     }
 
     private let lock = NSLock()
     private var routes: [String: Route] = [:]
 
-    func beginTurn(sessionID: String) -> AsyncStream<Delivery> {
+    func beginTurn(sessionID: String, turn: ACPActiveTurn) -> AsyncStream<Delivery> {
         let (stream, continuation) = AsyncStream<Delivery>.makeStream()
         lock.lock()
         defer { lock.unlock() }
-        routes.updateValue(Route(continuation: continuation), forKey: sessionID)?.continuation.finish()
+        routes.updateValue(Route(turn: turn, continuation: continuation), forKey: sessionID)?.continuation.finish()
         return stream
+    }
+
+    func promptWritten(sessionID: String, requestID: ACPRequestId, sequence: UInt64) {
+        guard let key = requestID.stringValue else { return }
+        lock.withLock { routes[sessionID]?.promptWrite = (key, sequence) }
+    }
+
+    func turn(sessionID: String, through writes: UInt64) -> ACPActiveTurn? {
+        lock.withLock {
+            guard let route = routes[sessionID], let sent = route.promptWrite, sent.sequence <= writes else { return nil }
+            return route.turn
+        }
+    }
+
+    /// Match the protocol layer's request key in stdout order. Only the Turn task
+    /// validates insertion and binds the message ID. This closes the attribution
+    /// window even when that task has not yet resumed.
+    func received(_ response: ACPJSONRPCResponse, through writes: UInt64) {
+        guard let key = response.id.stringValue else { return }
+        lock.withLock {
+            guard let (sessionID, route) = routes.first(where: { $0.value.promptWrite?.key == key }),
+                  let sent = route.promptWrite, sent.sequence <= writes, route.state != .answered else { return }
+            if response.error != nil || route.state == .idleBeforeResponse {
+                routes.removeValue(forKey: sessionID)?.continuation.finish()
+            } else {
+                routes[sessionID]?.state = .answered
+            }
+        }
     }
 
     /// Suppress live updates received after cancellation without discarding
@@ -2540,14 +2598,20 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
         routes[sessionID]?.cancelled = true
     }
 
-    func enqueue(sessionID: String, _ update: ACPSessionUpdate) {
+    func enqueue(sessionID: String, turn: ACPActiveTurn, _ update: ACPSessionUpdate) {
         lock.lock()
         defer { lock.unlock() }
-        guard let route = routes[sessionID] else { return }
+        guard let route = routes[sessionID], route.turn === turn, route.state != .idleBeforeResponse else { return }
         switch update {
         case let .stateUpdate(state) where state.isIdle:
             route.continuation.yield((update, false))
-            routes.removeValue(forKey: sessionID)
+            // Stop forwarding immediately. Further updates still belong
+            // to the pending Turn until the prompt response (ADR 0019 §2).
+            if route.state == .pending {
+                routes[sessionID]?.state = .idleBeforeResponse
+            } else {
+                routes.removeValue(forKey: sessionID)
+            }
             route.continuation.finish()
         case .agentMessageChunk, .agentMessage:
             route.continuation.yield((update, !route.cancelled))
@@ -2563,6 +2627,6 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
         defer { lock.unlock() }
         guard let route = routes.removeValue(forKey: sessionID) else { return false }
         route.continuation.finish()
-        return true
+        return route.state != .idleBeforeResponse
     }
 }
