@@ -515,7 +515,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         },
       }) + "\n");
     }
-    await client.notify(acp.methods.client.session.update, {
+    const sendUserMessage = () => client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
       update: {
         sessionUpdate: "user_message",
@@ -523,6 +523,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         content: [{ type: "text", text: promptText }],
       },
     });
+    const userAfterIdle = promptText.includes("[fixture:user-after-idle]");
+    if (!userAfterIdle) await sendUserMessage();
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId,
       update: { sessionUpdate: "state_update", state: "running" },
@@ -911,6 +913,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       sessionId: params.sessionId,
       update: idleUpdate,
     });
+    if (userAfterIdle) await sendUserMessage();
     return { messageId: userMessageId };
   });
 

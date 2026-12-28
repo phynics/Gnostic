@@ -752,6 +752,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 throw error
             }
             activeTurn.insertion = .inserted
+            updateRouter.promptInserted(sessionID: sessionID)
             // The router closes the stream on the first idle. If the deadline
             // closes it instead, fence new prompts immediately, even while the
             // sink is still binding the message or appending an earlier update.
@@ -1100,15 +1101,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 onPromptWritten: { [updateRouter] id, sequence in
                     updateRouter.promptWritten(sessionID: id, sequence: sequence)
                 },
-                onSessionUpdate: { [weak self, updateRouter] sessionID, update, writes in
-                    guard let self else { return }
-                    // Capture the original destination before the actor hop and
-                    // journal append. A later Turn cannot inherit this frame.
-                    let turn = updateRouter.turn(sessionID: sessionID, through: writes)
-                    if try await self.recordRawSessionUpdate(sessionID: sessionID, update: update, turn: turn),
-                       let turn, let typed = update.update {
-                        updateRouter.enqueue(sessionID: sessionID, turn: turn, typed)
-                    }
+                onSessionUpdate: { [weak self] sessionID, update, writes in
+                    try await self?.receiveSessionUpdate(sessionID: sessionID, update: update, through: writes)
                 },
                 onFailure: { [weak self] in
                     Task { @MainActor [weak self] in self?.transportDidFail() }
@@ -1441,6 +1435,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             "Ignored a session/update that names an unknown Session. Later ones for that Session are ignored without a warning.",
             component: "acp.backend"
         )
+    }
+
+    /// Capture the original destination before the actor hop and journal
+    /// append. A later Turn cannot inherit this frame.
+    nonisolated func receiveSessionUpdate(
+        sessionID: String, update: ReceivedACPUpdate, through writes: UInt64
+    ) async throws {
+        let turn = updateRouter.turn(sessionID: sessionID, through: writes)
+        if try await recordRawSessionUpdate(sessionID: sessionID, update: update, turn: turn),
+           let turn, let typed = update.update {
+            updateRouter.enqueue(sessionID: sessionID, turn: turn, typed)
+        }
     }
 
     /// Journals an update of a known Session, or keeps it until the Session that is being created is known.
@@ -2520,6 +2526,8 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
         let turn: ACPActiveTurn
         var promptWrite: UInt64?
         let continuation: AsyncStream<Delivery>.Continuation
+        enum State { case pending, inserted, idleBeforeInsertion }
+        var state = State.pending
         var cancelled = false
     }
 
@@ -2545,6 +2553,17 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
         }
     }
 
+    /// Journal attribution ends once both insertion and idle are known.
+    func promptInserted(sessionID: String) {
+        lock.withLock {
+            if routes[sessionID]?.state == .idleBeforeInsertion {
+                routes.removeValue(forKey: sessionID)
+            } else {
+                routes[sessionID]?.state = .inserted
+            }
+        }
+    }
+
     /// Suppress live updates received after cancellation without discarding
     /// the assistant text needed for the final result.
     func cancelTurn(sessionID: String) {
@@ -2556,11 +2575,17 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
     func enqueue(sessionID: String, turn: ACPActiveTurn, _ update: ACPSessionUpdate) {
         lock.lock()
         defer { lock.unlock() }
-        guard let route = routes[sessionID], route.turn === turn else { return }
+        guard let route = routes[sessionID], route.turn === turn, route.state != .idleBeforeInsertion else { return }
         switch update {
         case let .stateUpdate(state) where state.isIdle:
             route.continuation.yield((update, false))
-            routes.removeValue(forKey: sessionID)
+            // Stop forwarding immediately. Further updates still belong
+            // to the pending Turn until the prompt response (ADR 0019 §2).
+            if route.state == .pending {
+                routes[sessionID]?.state = .idleBeforeInsertion
+            } else {
+                routes.removeValue(forKey: sessionID)
+            }
             route.continuation.finish()
         case .agentMessageChunk, .agentMessage:
             route.continuation.yield((update, !route.cancelled))
@@ -2576,6 +2601,6 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
         defer { lock.unlock() }
         guard let route = routes.removeValue(forKey: sessionID) else { return false }
         route.continuation.finish()
-        return true
+        return route.state != .idleBeforeInsertion
     }
 }

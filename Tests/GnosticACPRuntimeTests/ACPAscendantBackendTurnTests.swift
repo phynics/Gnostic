@@ -1126,6 +1126,74 @@ extension ACPAscendantBackendTests {
         #expect(completions == [.insertionUnknown])
     }
 
+    @Test("A buffered idle delivered after insertion keeps its pre-prompt journal attribution")
+    @MainActor
+    func delayedIdleRetainsReadOrder() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Buffered", runtimeInstanceID: runtimeID, attachments: [])
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Buffered", project: .local(home.url.path))],
+            ascendantID: runtimeID, optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        defer { Task { @MainActor in await instance.shutdown() } }
+        let sink = BlockedSink()
+        let turn = Task {
+            try await instance.runTurn(
+                .init(timelineID: timelineID, message: "[fixture:ignore-cancel]", clientTurnID: "buffered"), updates: sink
+            )
+        }
+        try await sink.waitUntilInserted()
+        let id = try #require(instance.sessionBinding(for: timelineID)?.sessionID)
+        func idle(_ reason: String) -> ReceivedACPUpdate {
+            ReceivedACPUpdate(frame: #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(id)","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"\#(reason)"}}}"#)
+        }
+        // Replay the transport callback with read stamps on either side of the write.
+        try await instance.receiveSessionUpdate(sessionID: id, update: idle("cancelled"), through: 0)
+        try await instance.receiveSessionUpdate(sessionID: id, update: idle("end_turn"), through: .max)
+        #expect(try await settle(turn)?.get() == "")
+        let records = try await store.journal(for: timelineID).replay()
+        #expect(records.contains { record in
+            guard case let .rawACPUpdate(_, nil, received) = record.payload else { return false }
+            return received.frame?.contains("cancelled") == true
+        })
+        #expect(records.contains { record in
+            guard case let .acpUpdate(_, update) = record.payload else { return false }
+            return update.clientTurnID == "buffered" && update.terminal
+        })
+        await instance.shutdown()
+    }
+
+    @Test("A user message after idle still belongs to the Turn pending insertion")
+    @MainActor
+    func userMessageAfterIdleBeforeInsertion() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let store = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Pending", runtimeInstanceID: runtimeID, attachments: [])
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url),
+            timelines: [.init(id: timelineID, title: "Pending", project: .local(home.url.path))],
+            ascendantID: runtimeID, optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+        )
+        let message = "[fixture:user-after-idle]"
+        let result = try await instance.runTurn(
+            .init(timelineID: timelineID, message: message, clientTurnID: "pending"), updates: RecordingUpdateSink()
+        )
+        await instance.shutdown()
+        #expect(result == "fixture reply: \(message)")
+        let updates = try await store.journal(for: timelineID).replay().compactMap { record -> TurnSessionUpdate? in
+            guard case let .acpUpdate(_, update) = record.payload, update.clientTurnID == "pending" else { return nil }
+            return update
+        }
+        let idle = try #require(updates.firstIndex(where: { $0.terminal }))
+        #expect(updates.dropFirst(idle + 1).contains { $0.receivedUpdate.frame?.contains("user_message") == true })
+    }
+
 #if DEBUG
     @Test("An idle after resume but before the prompt stays outside the new Turn")
     @MainActor
