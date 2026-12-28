@@ -201,6 +201,12 @@ final class ACPFrontendHarness {
     /// How many objects the Node shows to a client that asks for all of them.
     func visibleObjectCount() async -> Int { await client.listNetworkObjects().count }
 
+    /// Read the Node's outcome even after the frontend has closed the session.
+    func turnEnded(_ clientTurnID: String) async throws -> Bool {
+        let timelineID = try #require(await registry.record(id: sessionID)).timelineID
+        return try await client.replay(timelineID: timelineID, clientTurnID: clientTurnID).terminal
+    }
+
     /// Records a session on a Timeline that the Node does not have.
     func addLostSession() async throws -> String {
         let known = try #require(await registry.record(id: sessionID))

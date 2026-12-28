@@ -22,7 +22,6 @@ final class ACPDispatcher: Sendable {
     }
 
     private struct ActivePrompt {
-        let token: UUID
         let timelineID: UUID
         let clientTurnID: String
         let providerID: String
@@ -48,7 +47,8 @@ final class ACPDispatcher: Sendable {
     private let requestPermission: @Sendable (GnosticJSONValue) async throws -> GnosticJSONValue
     private var runtime: RuntimeInstance?
     private var requestedPermissionIDs: Set<String> = []
-    private var activePrompts: [String: ActivePrompt] = [:]
+    /// Identical requests share a Turn, but each has its own local wait.
+    private var activePrompts: [String: [UUID: ActivePrompt]] = [:]
     /// The Turn that holds each session's single foreground slot, from the
     /// moment its prompt is accepted until that prompt and its identical retries end.
     private var promptReservations: [String: (turnID: String, prompts: Int)] = [:]
@@ -237,13 +237,7 @@ final class ACPDispatcher: Sendable {
     private func closeSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPCloseParameters = try decode(params)
         _ = try await requireSession(id: input.sessionID, cwd: nil)
-        activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
-        if let prompt = activePrompts.removeValue(forKey: input.sessionID) {
-            forwardCancellation(of: prompt)
-            await prompt.close()
-        } else {
-            cancelPromptInPreparation(input.sessionID)
-        }
+        await endPrompts(in: input.sessionID, closing: true)
         _ = try await registry.close(id: input.sessionID)
         return .dictionary([:])
     }
@@ -251,21 +245,26 @@ final class ACPDispatcher: Sendable {
     private func cancelSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPCloseParameters = try decode(params)
         _ = try await requireSession(id: input.sessionID, cwd: nil)
-        guard let prompt = activePrompts[input.sessionID] else {
-            cancelPromptInPreparation(input.sessionID)
-            return .dictionary([:])
-        }
-        cancelledSessions.insert(input.sessionID)
-        activePermissionRequests.removeValue(forKey: input.sessionID)?.task.cancel()
-        forwardCancellation(of: prompt)
-        await prompt.cancel()
+        await endPrompts(in: input.sessionID, closing: false)
         return .dictionary([:])
     }
 
-    /// A prompt that is not yet at the Node has no Turn to cancel. The mark keeps
-    /// it from starting one, and the end of the prompt removes the mark.
-    private func cancelPromptInPreparation(_ sessionID: String) {
-        if promptReservations[sessionID] != nil { cancelledSessions.insert(sessionID) }
+    private func endPrompts(in sessionID: String, closing: Bool) async {
+        activePermissionRequests.removeValue(forKey: sessionID)?.task.cancel()
+        let prompts = activePrompts.removeValue(forKey: sessionID) ?? [:]
+        if !closing || prompts.isEmpty, promptReservations[sessionID] != nil {
+            cancelledSessions.insert(sessionID)
+        }
+        // The reservation fixes the Timeline and Turn ID. Forward once per
+        // serving process before awaiting any of the individual local waits.
+        var providers: Set<String> = []
+        for prompt in prompts.values where providers.insert(prompt.providerID).inserted {
+            forwardCancellation(of: prompt)
+        }
+        for prompt in prompts.values {
+            if closing { await prompt.close() }
+            else { await prompt.cancel() }
+        }
     }
 
     /// Asks the Node to cancel the Turn. Ending the local wait does not stop it.
@@ -513,8 +512,7 @@ final class ACPDispatcher: Sendable {
             collector.cancel()
             completionWatcher.cancel()
         }
-        activePrompts[record.id] = ActivePrompt(
-            token: promptToken,
+        activePrompts[record.id, default: [:]][promptToken] = ActivePrompt(
             timelineID: record.timelineID,
             clientTurnID: turnID,
             providerID: providerID,
@@ -528,10 +526,9 @@ final class ACPDispatcher: Sendable {
             }
         )
         defer {
-            turnTask.cancel()
-            collector.cancel()
-            completionWatcher.cancel()
-            if activePrompts[record.id]?.token == promptToken {
+            stopTasks()
+            activePrompts[record.id]?[promptToken] = nil
+            if activePrompts[record.id]?.isEmpty == true {
                 activePrompts.removeValue(forKey: record.id)
             }
         }

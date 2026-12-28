@@ -562,8 +562,20 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       // finish the Turn in the background, as a real Runtime does.
       void (async () => {
         const deadline = Date.now() + 20_000;
+        const progressInterval = Number(process.env.GNOSTIC_ACP_FIXTURE_PROMPT_PROGRESS_INTERVAL_MS ?? 0);
         while (!cancelledSessions.has(params.sessionId) && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          // A retry that joined after insertion can observe the running Turn too.
+          if (progressInterval > 0) {
+            await client.notify(acp.methods.client.session.update, {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "wait-progress",
+                content: { type: "text", text: "working " },
+              },
+            });
+          }
+          await new Promise((resolve) => setTimeout(resolve, progressInterval || 10));
         }
         // With `[fixture:idle-late]` the idle follows `session/cancel` by 3 s.
         if (cancelledSessions.has(params.sessionId) && promptText.includes("[fixture:idle-late]")) {
