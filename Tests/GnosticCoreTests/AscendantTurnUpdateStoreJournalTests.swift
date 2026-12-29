@@ -591,6 +591,36 @@ struct AscendantTurnUpdateStoreJournalTests {
         #expect(text == (size > 800 ? String(repeating: "a", count: 800) + TurnUpdate.truncationMarker : answer))
     }
 
+    @Test("a protocol 3 checkpoint keeps its stored keys and replays after restart")
+    func storedCheckpointCompatibility() async throws {
+        // A literal catches a coordinated encoder and decoder rename that a round trip misses.
+        let stored = Data("""
+        {
+          "protocolMajor": 3, "timelineID": "11111111-1111-4111-8111-111111111111", "clientTurnID": "turn-1",
+          "event": {"checkpoint": {"_0": {
+            "nextSequence": 2, "compacted": false, "terminal": true, "finished": true,
+            "updates": [{"protocolMajor": 3, "sequence": 1, "kind": "assistant_text", "text": "done",
+                         "toolStates": [], "permissionStates": [], "terminal": true}],
+            "outcome": {"succeeded": true, "text": "done", "truncated": false}
+          }}}
+        }
+        """.utf8)
+        let decoder = JSONDecoder()
+        let record = try decoder.decode(TurnEventRecord.self, from: stored)
+        let rewritten = try JSONEncoder().encode(record)
+        let expected = try decoder.decode(GnosticJSONValue.self, from: stored)
+        #expect(try decoder.decode(GnosticJSONValue.self, from: rewritten) == expected)
+
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try AppendOnlyEventLog<TurnEventRecord>(fileURL: url).append(record)
+        let reader = AscendantTurnUpdateStore()
+        try await reader.enableDurability(at: url)
+        let replay = try await reader.replay(timelineID: record.timelineID, clientTurnID: "turn-1")
+        #expect(replay.terminal)
+        #expect(replay.updates.map(\.text) == ["done"])
+    }
+
     @Test("turn event records round trip through JSON")
     func recordRoundTrip() throws {
         let timelineID = UUID()
