@@ -139,6 +139,40 @@ struct TimelineActivityTests {
         }
     }
 
+    @Test("a Runtime can withdraw a permission while its Turn is still settling")
+    func withdrawnPermission() async throws {
+        let updates = AscendantTurnUpdateStore()
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let id = UUID()
+        let request = BackendPermissionRequest(timelineID: id, clientTurnID: "asking", toolCallID: "t", title: "Write")
+        _ = try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "asking"), ascendantID: UUID()) {
+            let approval = Task { await permissions.requestApproval(for: request) }
+            defer { approval.cancel() }
+            try await Self.waitForPending(1, on: permissions)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            await Self.withdraw(approval, for: request, on: permissions)
+            #expect(!Task.isCancelled)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(!(await approval.value).isApproved)
+            try await Self.waitForPending(0, on: permissions)
+            return "done"
+        }
+    }
+
+    // Keep the actor occupied across cancellation and the list predicate.
+    // The asynchronous removal cannot run until both checks have finished.
+    private static func withdraw(
+        _ task: Task<AscendantPermissionDecision, Never>,
+        for request: BackendPermissionRequest,
+        on permissions: isolated AscendantPermissionCoordinator
+    ) {
+        task.cancel()
+        #expect(permissions.pendingCount == 1)
+        let answerable = permissions.hasAnswerableRequest(timelineID: request.timelineID, clientTurnID: request.clientTurnID)
+        #expect(!answerable)
+    }
+
     @Test("listing after cancel stops offering a permission before the Turn settles")
     @MainActor
     func cancellationWithdrawsWaitingActivity() async throws {
