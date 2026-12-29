@@ -74,7 +74,10 @@ struct RuntimeProcessTeardownTests {
         let deadGroup = try SpawnedChild.spawn(script: "exit 0", ownGroup: true)
         deadGroup.waitUntilReaped()
         let child = try SpawnedChild.spawn(script: "exec sleep 60", ownGroup: true)
-        defer { child.cleanup() }
+        defer {
+            child.cleanup()
+            #expect(!child.isAlive(), "Fixture cleanup left the sleeper alive or unreaped")
+        }
         let leader = ForeignLeaderProcess(pid: child.pid)
         let teardown = RuntimeProcessTeardown(process: leader, processGroupID: deadGroup.pid)
 
@@ -224,9 +227,29 @@ private struct SpawnedChild {
     }
 
     func cleanup() {
-        _ = kill(-pid, SIGKILL)
-        _ = kill(pid, SIGKILL)
+        // Teardown may already have reaped this child. Check ownership
+        // before signaling it, then reap it even if SIGKILL takes time.
+        let deadline = ContinuousClock.now + .seconds(2)
+        var sentKill = false
         var status: Int32 = 0
-        _ = waitpid(pid, &status, WNOHANG)
+        repeat {
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return }
+            if result == -1 {
+                if errno == ECHILD { return }
+                if errno == EINTR { continue }
+                Issue.record("waitpid failed for test child \(pid) with errno \(errno)")
+                return
+            }
+            if !sentKill {
+                guard kill(pid, SIGKILL) == 0 || errno == ESRCH else {
+                    Issue.record("Could not stop test child \(pid), errno \(errno)")
+                    return
+                }
+                sentKill = true
+            }
+            usleep(1_000)
+        } while ContinuousClock.now < deadline
+        Issue.record("Timed out reaping test child \(pid)")
     }
 }
