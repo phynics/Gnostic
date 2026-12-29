@@ -40,7 +40,8 @@ final class ACPFrontendHarness {
         environment extra: [String: String] = [:],
         promptTimeout: Duration? = nil,
         omitClientMCPServers: Bool = false,
-        allowClientProject: Bool = false
+        allowClientProject: Bool = false,
+        beforeReply: @Sendable @escaping (JSONRPCRequest, ACPWireCapture) async throws -> Void = { _, _ in }
     ) async throws -> ACPFrontendHarness? {
         let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
         let scratch = FileManager.default.temporaryDirectory
@@ -107,7 +108,11 @@ final class ACPFrontendHarness {
             requestPermission: { _ in throw CancellationError() }
         )
         let session = JSONRPCSession(
-            handler: { request in try await dispatcher.handle(request) },
+            orderedHandler: { request in
+                let result = try await dispatcher.handle(request)
+                try await beforeReply(request, wire)
+                return result
+            },
             output: { data in wire.record(frame: data) },
             initialize: { try await dispatcher.initialize() }
         )
@@ -294,7 +299,7 @@ final class ACPFrontendHarness {
             requestPermission: { _ in throw CancellationError() }
         )
         let secondSession = JSONRPCSession(
-            handler: { request in try await dispatcher.handle(request) },
+            orderedHandler: { request in try await dispatcher.handle(request) },
             output: { data in secondWire.record(frame: data) },
             initialize: { try await dispatcher.initialize() }
         )

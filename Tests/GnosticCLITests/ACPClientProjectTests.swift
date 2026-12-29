@@ -207,7 +207,7 @@ struct ACPClientProjectTests {
                 requestPermission: { _ in throw CancellationError() }
             )
             let connection = JSONRPCSession(
-                handler: { request in try await dispatcher.handle(request) },
+                orderedHandler: { request in try await dispatcher.handle(request) },
                 output: { data in wire.record(frame: data) },
                 initialize: { try await dispatcher.initialize() }
             )

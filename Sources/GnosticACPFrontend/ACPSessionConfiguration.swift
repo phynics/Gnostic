@@ -3,6 +3,7 @@
 import Foundation
 import GnosticCore
 import GnosticProtocol
+import Synchronization
 
 struct ACPConfigParameters: Decodable {
     let sessionId: String
@@ -25,11 +26,22 @@ struct ACPConfigParameters: Decodable {
 /// Session. Compare revisions only within one Session generation.
 @MainActor
 final class ACPConfigObservation {
-    private struct Binding {
+    /// One output order per Session generation. Both the MainActor notice
+    /// path and the JSON-RPC writer select and emit under the same lock.
+    private final class Binding: Sendable {
         let sessionID: String
         let providerID: String
         let runtimeID: UUID
-        let observation: SessionConfigObservation
+        let current: Mutex<SessionConfigObservation?>
+
+        init(_ record: ACPSessionRecord, providerID: String, observation: SessionConfigObservation) {
+            sessionID = record.id
+            self.providerID = providerID
+            runtimeID = record.ascendantID
+            current = Mutex(observation)
+        }
+
+        var observation: SessionConfigObservation? { current.withLock { $0 } }
     }
 
     private let client: RemoteTurnClient
@@ -80,7 +92,10 @@ final class ACPConfigObservation {
               binding.providerID == providerID.lowercased(), binding.runtimeID == record.ascendantID else {
             throw JSONRPCMethodError.invalidState("Resume this Session before changing its options.")
         }
-        return binding.observation.generation
+        guard let generation = binding.observation?.generation else {
+            throw JSONRPCMethodError.invalidState("Resume the replaced Session before changing its options.")
+        }
+        return generation
     }
 
     /// Only open and explicit resume can select another generation. In
@@ -90,7 +105,8 @@ final class ACPConfigObservation {
     ) async throws -> [GnosticJSONValue]? {
         var current = observation
         if let notice = opening[record.timelineID]?.latest, notice.generation == current.generation,
-           notice.revision > current.revision {
+           notice.revision >= current.revision {
+            // Even the same revision carries extra metadata in its notice.
             current = try await client.sessionConfig(notice.target, providerID: providerID, notice: notice)
         }
         if let newer = opening[record.timelineID]?.latest, newer.generation == current.generation,
@@ -106,16 +122,48 @@ final class ACPConfigObservation {
     ) -> [GnosticJSONValue]? {
         let provider = providerID.lowercased()
         if let existing = bindings[record.timelineID], existing.providerID == provider,
-           existing.observation.generation == observation.generation,
-           existing.observation.revision >= observation.revision { return existing.observation.options }
-        bindings[record.timelineID] = Binding(
-            sessionID: record.id, providerID: provider, runtimeID: record.ascendantID, observation: observation
-        )
+           existing.sessionID == record.id, existing.observation?.generation == observation.generation {
+            return existing.current.withLock { current in
+                if let previous = current, previous.revision > observation.revision
+                    || (previous.revision == observation.revision && observation.meta == nil) {
+                    return previous.options
+                }
+                current = observation
+                return observation.options
+            }
+        }
+        remove(record.timelineID)
+        bindings[record.timelineID] = Binding(record, providerID: provider, observation: observation)
         return observation.options
     }
 
     func remove(_ timelineID: UUID) {
-        bindings[timelineID] = nil
+        bindings.removeValue(forKey: timelineID)?.current.withLock { $0 = nil }
+    }
+
+    func reply(
+        for record: ACPSessionRecord, fields: [String: GnosticJSONValue], opening: Bool
+    ) throws -> JSONRPCSession.Reply {
+        guard let binding = bindings[record.timelineID], binding.sessionID == record.id else {
+            throw JSONRPCMethodError.invalidState("Resume this Session before reading its options.")
+        }
+        let buffered = opening ? self.opening[record.timelineID]?.latest : nil
+        return .ordered { [publish] send in
+            try binding.current.withLock { current in
+                guard let current else {
+                    throw JSONRPCMethodError.invalidState("The Session changed. Resume to refresh its options.")
+                }
+                var result = fields
+                result["configOptions"] = current.options.map(GnosticJSONValue.array)
+                send(.dictionary(result))
+                // The response carries choices but has no place for an update's
+                // metadata. Relay the buffered notice after the editor has its ID.
+                if buffered?.generation == current.generation, buffered?.revision == current.revision,
+                   let options = current.options {
+                    Self.notify(binding.sessionID, options, current.meta, publish)
+                }
+            }
+        }
     }
 
     private func receive(_ notice: SessionConfigNotice, from source: String) async {
@@ -126,19 +174,28 @@ final class ACPConfigObservation {
             return
         }
         guard let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
-              binding.providerID == source.lowercased(), binding.observation.generation == notice.generation,
-              notice.revision > binding.observation.revision,
+              binding.providerID == source.lowercased(), let previous = binding.observation,
+              previous.generation == notice.generation, notice.revision > previous.revision,
               let observation = try? await client.sessionConfig(target, providerID: source, notice: notice),
               let options = observation.options, let record = try? await registry.record(id: binding.sessionID),
               record.closedAt == nil, record.timelineID == target.timelineID, record.ascendantID == target.runtimeID,
-              let current = bindings[target.timelineID], current.providerID == binding.providerID,
-              current.sessionID == binding.sessionID, current.observation.generation == notice.generation,
-              notice.revision > current.observation.revision else { return }
-        bind(record, providerID: source, observation: observation)
+              bindings[target.timelineID] === binding else { return }
+        binding.current.withLock { current in
+            guard let previous = current, observation.generation == previous.generation,
+                  observation.revision > previous.revision else { return }
+            current = observation
+            Self.notify(record.id, options, observation.meta, publish)
+        }
+    }
+
+    nonisolated private static func notify(
+        _ sessionID: String, _ options: [GnosticJSONValue], _ meta: [String: GnosticJSONValue]?,
+        _ publish: @Sendable (String, GnosticJSONValue) -> Void
+    ) {
         var update: [String: GnosticJSONValue] = [
             "sessionUpdate": .string("config_option_update"), "configOptions": .array(options),
         ]
-        update["_meta"] = observation.meta.map(GnosticJSONValue.dictionary)
-        publish("session/update", .dictionary(["sessionId": .string(record.id), "update": .dictionary(update)]))
+        update["_meta"] = meta.map(GnosticJSONValue.dictionary)
+        publish("session/update", .dictionary(["sessionId": .string(sessionID), "update": .dictionary(update)]))
     }
 }

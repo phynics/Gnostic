@@ -25,7 +25,15 @@ public actor JSONRPCSession {
     /// The `session/cancel` notifications that still run. The session waits for
     /// them, because the end of their prompt would hide its Turn from them.
     private var cancelNotifications: [UUID: Task<Void, Never>] = [:]
-    private let handler: RequestHandler
+    /// An ordered reply makes its final selection and writes it in one
+    /// synchronous step. A live update cannot slip between those operations.
+    enum Reply: Sendable {
+        case value(GnosticJSONValue)
+        case ordered(@Sendable ((GnosticJSONValue) -> Void) throws -> Void)
+    }
+
+    typealias OrderedHandler = @Sendable (JSONRPCRequest) async throws -> Reply
+    private let handler: OrderedHandler
     private let initializeHandler: InitializeHandler
     private let responseHandler: ResponseHandler?
     private let output: Output
@@ -46,7 +54,20 @@ public actor JSONRPCSession {
         notification: @escaping Output = { _ in },
         response: ResponseHandler? = nil
     ) {
-        self.handler = handler
+        self.init(
+            orderedHandler: { request in .value(try await handler(request)) },
+            output: output, initialize: initialize, notification: notification, response: response
+        )
+    }
+
+    init(
+        orderedHandler: @escaping OrderedHandler,
+        output: @escaping Output,
+        initialize: @escaping InitializeHandler,
+        notification: @escaping Output = { _ in },
+        response: ResponseHandler? = nil
+    ) {
+        self.handler = orderedHandler
         initializeHandler = initialize
         self.output = output
         self.notification = notification
@@ -228,7 +249,7 @@ public actor JSONRPCSession {
             do {
                 let result = try await handler(request)
                 guard !Task.isCancelled else { return }
-                await self?.complete(id: id, response: JSONRPCResponse(id: id, result: result))
+                try await self?.complete(id: id, reply: result)
             } catch is CancellationError {
                 await self?.complete(id: id, response: nil)
             } catch let error as JSONRPCMethodError {
@@ -255,6 +276,17 @@ public actor JSONRPCSession {
             }
         }
         requests[id] = task
+    }
+
+    private func complete(id: JSONRPCIdentifier, reply: Reply) throws {
+        guard requests[id] != nil, !Task.isCancelled else { return }
+        switch reply {
+        case let .value(result):
+            emit(JSONRPCResponse(id: id, result: result))
+        case let .ordered(write):
+            try write { emit(JSONRPCResponse(id: id, result: $0)) }
+        }
+        requests[id] = nil
     }
 
     private func complete(id: JSONRPCIdentifier, response: JSONRPCResponse?) {

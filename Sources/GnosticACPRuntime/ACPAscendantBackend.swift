@@ -1234,8 +1234,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 guard timelineRegistry.contains(id: timelineID) else { throw SessionConfigError.unavailable }
                 guard pendingConfigSetups[timelineID] == nil else { throw SessionConfigError.outcomeUnknown }
                 if let change {
+                    // Check before selecting the current options. A notification
+                    // can arrive while we await the journal's status.
+                    if try await timelineJournalRecorder?.isQuarantined(timelineID) == true {
+                        throw SessionConfigError.unavailable
+                    }
                     guard activeTurns[timelineID] == nil else { throw SessionConfigError.busy }
-                    guard activeSessionIDs.contains(timelineID), let sessionID = sessionIDs[timelineID],
+                    guard !isShuttingDown, lifecycleFailure == nil,
+                          activeSessionIDs.contains(timelineID), let sessionID = sessionIDs[timelineID],
                           let configuration = sessionConfigurations[timelineID] else { throw SessionConfigError.unavailable }
                     let request = try configuration.request(sessionID: sessionID, change: change)
                     do {
@@ -1320,7 +1326,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             sessionStates[timelineID] = .live
             pendingConfigSetups[timelineID] = nil
         }
-        acceptConfiguration(options, for: timelineID, at: position)
+        // Resume may report the options only through a notification. An
+        // omitted field carries no new choices, while an explicit [] does.
+        if options != nil || sessionConfigurations[timelineID] == nil {
+            acceptConfiguration(options, for: timelineID, at: position)
+        }
     }
 
     private func markConfigSetup(_ pending: TimelineJournalSessionSetup?, for timelineID: UUID) async throws {
@@ -1777,6 +1787,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             bindingTimelineIDsBySessionID.removeValue(forKey: response.sessionId)
             pendingSessionUpdates.removeValue(forKey: response.sessionId)
         }
+        // Bind the Session before journaling any of its updates. If the
+        // Runtime already reported options, record the reply's choices just
+        // after that last earlier frame, before any later configuration.
+        let lastEarlierConfig = pendingSessionUpdates[response.sessionId]?.last {
+            ($0.configPosition ?? .max) < configPosition
+        }?.configPosition
         do {
             guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
                 throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
@@ -1789,7 +1805,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 projectKind: project.kind,
                 cwd: project.cwd,
                 unused: true,
-                effectiveOptions: effectiveOptions(response.configOptions)
+                effectiveOptions: lastEarlierConfig == nil ? effectiveOptions(response.configOptions) : nil
             )
             pendingConfigSetups[timelineID] = nil
         } catch {
@@ -1827,15 +1843,23 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             throw error
         }
         sessionConfigurations.removeValue(forKey: timelineID)
-        acceptConfiguration(response.configOptions, for: timelineID, at: configPosition)
+        if lastEarlierConfig == nil {
+            acceptConfiguration(response.configOptions, for: timelineID, at: configPosition)
+        }
         // The transport can read adjacent response/update frames while this
         // actor awaits the durable transition. Drain those updates in order
         // before allowing new updates to bypass the binding queue.
         while let queued = pendingSessionUpdates.removeValue(forKey: response.sessionId) {
             for entry in queued {
+                // Preserve the raw frame without publishing superseded choices.
+                let superseded = response.configOptions != nil && (entry.configPosition ?? .max) < configPosition
                 _ = try await recordBoundSessionUpdate(
-                    sessionID: response.sessionId, update: entry.update, turn: nil, configPosition: entry.configPosition
+                    sessionID: response.sessionId, update: entry.update, turn: nil,
+                    configPosition: superseded ? nil : entry.configPosition
                 )
+                if let lastEarlierConfig, entry.configPosition == lastEarlierConfig, let options = response.configOptions {
+                    try await confirmConfiguration(options, for: timelineID, at: configPosition)
+                }
             }
         }
         return response.sessionId

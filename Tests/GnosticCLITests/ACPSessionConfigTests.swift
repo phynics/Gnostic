@@ -2,6 +2,7 @@
 
 import Foundation
 @testable import GnosticACPFrontend
+import GnosticCore
 import GnosticProtocol
 import Testing
 
@@ -222,6 +223,84 @@ struct ACPSessionConfigTests {
             let created = try #require(await harness.wire.response(id: retry, timeout: .seconds(20)))
             #expect(created.error == nil)
             #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 3)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func noticeBetweenSelectionAndWireReply() async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("reply-gap-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: trigger) }
+        let harness = try #require(await ACPFrontendHarness.start(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+        ], beforeReply: { request, wire in
+            guard request.method == "session/resume" else { return }
+            // The handler has already selected the old options. Hold the reply
+            // until the editor actually receives the newer Runtime notice.
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(10)
+            repeat {
+                let notices = await wire.notificationsAfterBoundary()
+                if notices.contains(where: { $0.contains("config_option_update") && $0.contains("high") }) { return }
+            } while ContinuousClock.now < deadline
+            Issue.record("The editor did not receive the intervening update")
+        }))
+        do {
+            await harness.wire.markBoundary()
+            let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            let id = await harness.send("session/resume", params)
+            let reply = try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
+            try checkOptions(reply.result, model: "deep", effort: "high")
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func bufferedConfigNoticeKeepsMetadata() async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("opening-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: trigger) }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+        ]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let provider = try await harness.client.selectRuntime(id: record.ascendantID).providerID
+            let wire = ACPWireCapture()
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) {
+                wire.record(notification: $0, params: $1)
+            }
+            try await observer.start()
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            try observer.beginOpening(target, providerID: provider)
+            defer { observer.endOpening(record.timelineID) }
+            let initial = try await harness.client.sessionConfig(target, providerID: provider)
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(10)
+            var options = initial.options
+            repeat {
+                try await Task.sleep(for: .milliseconds(30))
+                options = try await observer.opened(record, providerID: provider, observation: initial)
+            } while options == initial.options && ContinuousClock.now < deadline
+            try #require(options != initial.options)
+            let result = try observer.reply(for: record, fields: [:], opening: true)
+            let connection = JSONRPCSession(
+                orderedHandler: { _ in result },
+                output: { wire.record(frame: $0) },
+                initialize: { .dictionary([:]) }
+            )
+            await connection.receive(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"#.utf8 + [10]))
+            await connection.receive(Data(#"{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{}}"#.utf8 + [10]))
+            let reply = try #require(await wire.response(id: 2, timeout: .seconds(2)))
+            try checkOptions(reply.result, model: "deep", effort: "high")
+            let notices = await wire.notificationsAfterBoundary().filter { $0.contains("config_option_update") }
+            try #require(notices.count == 1)
+            let params = try JSONDecoder().decode(GnosticJSONValue.self, from: Data(notices[0].dropFirst("session/update ".count).utf8))
+            #expect(fields(fields(fields(params)["update"])["_meta"])["origin"] == .string("idle"))
+            await connection.finish()
         }
     }
 

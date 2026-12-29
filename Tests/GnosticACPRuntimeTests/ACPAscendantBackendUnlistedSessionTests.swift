@@ -404,6 +404,120 @@ extension ACPAscendantBackendTests {
         ])
     }
 
+    private func currentValue(_ id: String, in observation: SessionConfigObservation) -> GnosticJSONValue? {
+        for case let .dictionary(fields) in observation.options ?? [] where fields["configId"] == .string(id) {
+            return fields["currentValue"]
+        }
+        return nil
+    }
+
+    @Test("a Session open reply supersedes an earlier raw option update live and on replay")
+    @MainActor
+    func configRecoveryBeforeNewReply() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Opening")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_BEFORE_NEW"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let live = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        await instance.shutdown()
+        let model = currentValue("model-choice", in: live)
+        #expect(model == .string("compact"))
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: timeline.id)
+        let projection = try #require(await reopened.timelineProjection()?.latestSession)
+        #expect(projection.effectiveOptions?["model-choice"] == model)
+        let records = try await reopened.replay()
+        let updates = records.compactMap { record -> ReceivedACPUpdate? in
+            guard case let .rawACPUpdate(id, nil, update) = record.payload, id == projection.sessionID else { return nil }
+            return update
+        }
+        #expect(updates.count == 1)
+        let raw = try #require(updates.first)
+        #expect(raw.frame?.contains("before-new") == true)
+        guard case let .configOptionUpdate(config)? = raw.update else {
+            Issue.record("Missing the original configuration update")
+            return
+        }
+        #expect(TimelineJournalSessionProjection.values(in: config.configOptions)?["model-choice"] == .string("deep"))
+    }
+
+    @Test("an update before an empty resume reply restores options without replaying an uncertain change")
+    @MainActor
+    func configRecoveryUpdateOnlyResume() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Refresh")
+        let journaled = JournaledBackend(directory: home.url)
+        let wire = home.url.appendingPathComponent("wire")
+        let resumes = home.url.appendingPathComponent("resumes")
+        var settings = try fixtureSettings(stateHome: home.url, wireLogFile: wire)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE"] = .string("once")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumes.path)
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        do {
+            _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+            Issue.record("A malformed response confirmed a change")
+        } catch SessionConfigError.outcomeUnknown {}
+        let refreshed = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        #expect(refreshed.generation == original.generation)
+        #expect(currentValue("model-choice", in: refreshed) == .string("deep"))
+        #expect(wireEvents(wire) == ["set_config_option"])
+        let next = SessionConfigChange(configId: "effort-choice", value: .string("high"), generation: refreshed.generation)
+        do {
+            let updated = try await instance.sessionConfig(timelineID: timeline.id, change: next)
+            #expect(currentValue("effort-choice", in: updated) == .string("high"))
+        } catch {
+            Issue.record("The recovered choices could not be used: \(error)")
+        }
+        await instance.shutdown()
+        #expect(wireEvents(wire) == ["set_config_option", "set_config_option"])
+        #expect(wireEvents(resumes).count == 1)
+    }
+
+    @Test("a known quarantine prevents a setter and a later write failure leaves its outcome unknown", arguments: [true, false])
+    @MainActor
+    func configRecoverySetterQuarantine(_ quarantinedBeforeSend: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Read only")
+        let journaled = JournaledBackend(directory: home.url)
+        let wire = home.url.appendingPathComponent("wire")
+        var settings = try fixtureSettings(stateHome: home.url, wireLogFile: wire)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_REPLY_ONLY"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let file = await journal.fileURL
+        try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("saved"))
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        if quarantinedBeforeSend {
+            do {
+                try await journal.append(.timelineRenamed(title: "Force quarantine"))
+                Issue.record("The journal accepted a write to a directory")
+            } catch TimelineJournalError.writeFailed {}
+        }
+        do {
+            _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+            Issue.record("The change succeeded without a writable journal")
+        } catch SessionConfigError.unavailable {
+            #expect(quarantinedBeforeSend)
+        } catch SessionConfigError.outcomeUnknown {
+            #expect(!quarantinedBeforeSend)
+        }
+        await instance.shutdown()
+        #expect(wireEvents(wire) == (quarantinedBeforeSend ? [] : ["set_config_option"]))
+    }
+
     @Test("a failed journal append cannot publish a live configuration")
     @MainActor
     func configRecoveryAppendFailure() async throws {

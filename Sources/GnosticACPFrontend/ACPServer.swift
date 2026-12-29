@@ -59,7 +59,7 @@ public struct ACPServer: Sendable {
             }
         )
         session = JSONRPCSession(
-            handler: { request in try await dispatcher.handle(request) },
+            orderedHandler: { request in try await dispatcher.handle(request) },
             output: output,
             initialize: { try await dispatcher.initialize() },
             notification: output,

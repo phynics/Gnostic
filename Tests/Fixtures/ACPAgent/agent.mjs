@@ -183,6 +183,14 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});
     }
+    if (configurable && process.env.GNOSTIC_ACP_FIXTURE_CONFIG_BEFORE_NEW === "1") {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId, update: {
+          sessionUpdate: "config_option_update", _meta: { origin: "before-new" },
+          ...sessionConfig({ ...session, model: "deep" }),
+        },
+      });
+    }
     return { sessionId, ...sessionConfig(session) };
   })
   .onRequest(acp.methods.agent.session.list, async ({ params }) => {
@@ -266,6 +274,12 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         });
       }, 10);
       timer.unref();
+    }
+    if (configurable && process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY === "1") {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
+      });
+      return {};
     }
     return sessionConfig(session);
   })
@@ -1025,6 +1039,7 @@ const stream = acp.ndJsonStream(
   Readable.toWeb(process.stdin),
 );
 if (configurable) {
+  let malformedOnce = process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "once";
   app.onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client, requestId }) => {
     recordWire("set_config_option");
     const session = sessions.get(params.sessionId);
@@ -1045,7 +1060,8 @@ if (configurable) {
       throw acp.RequestError.invalidParams({ details: "unavailable choice" }, credential ?? "Fixture rejected choice");
     }
     await saveSessions();
-    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
+    if (malformedOnce || process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
+      malformedOnce = false;
       // Apply the change but omit the required response field to simulate an uncertain result.
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});
