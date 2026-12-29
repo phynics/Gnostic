@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Foundation
+@testable import GnosticCore
+import GnosticProtocol
+import Testing
+
+@Suite("Owning Node Timeline activity", .timeLimit(.minutes(1)))
+struct TimelineActivityTests {
+    @Test("listing uses only the recovered index, including an interruption at the last epoch")
+    func recovery() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let completed = UUID(), interrupted = UUID(), untouched = UUID()
+        do {
+            let journals = TimelineJournalStore(directoryURL: directory)
+            let updates = AscendantTurnUpdateStore(timelineJournals: journals)
+            for id in [completed, interrupted, untouched] {
+                try await journals.ensureTimelineCreated(
+                    timelineID: id, title: "History", runtimeInstanceID: UUID(), attachments: []
+                )
+            }
+            let turn = try await updates.validatedClientTurnID("before-restart")
+            for id in [completed, interrupted] {
+                _ = try await updates.admit(timelineID: id, clientTurnID: turn, message: "go")
+            }
+            try await updates.recordOutcome(timelineID: completed, clientTurnID: turn, outcome: .succeeded(text: "done"))
+        }
+
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let updates = AscendantTurnUpdateStore(timelineJournals: journals)
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates)
+        func activity(_ id: UUID) async -> TimelineActivity? {
+            await turns.activity(for: id, permissions: permissions, journals: journals)
+        }
+        let file = TimelineJournalStore.fileURL(for: completed, in: directory)
+        let before = try Data(contentsOf: file)
+        #expect(await activity(completed) == nil)
+        #expect(try Data(contentsOf: file) == before)
+        let missing = UUID()
+        #expect(await activity(missing) == nil)
+        #expect(!FileManager.default.fileExists(atPath: TimelineJournalStore.fileURL(for: missing, in: directory).path))
+
+        _ = try await journals.timelineProjections()
+        let recovered = try Data(contentsOf: file)
+        #expect(await activity(completed) == .idle)
+        #expect(await activity(untouched) == .idle)
+        #expect(await activity(interrupted) == nil)
+        #expect(try Data(contentsOf: file) == recovered)
+        #expect(await turns.activity(for: completed, permissions: permissions, journals: nil) == nil)
+    }
+
+    enum Resolution: CaseIterable { case answer, expire, cancel, failedWrite }
+
+    @Test("answerability follows the current Turn, even when recording its decision fails", arguments: Resolution.allCases)
+    func permissionLifecycle(_ resolution: Resolution) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let id = UUID(), runtime = UUID()
+        try await journals.ensureTimelineCreated(timelineID: id, title: "Test", runtimeInstanceID: runtime, attachments: [])
+        let updates = AscendantTurnUpdateStore(timelineJournals: journals)
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(
+            updates: updates, unansweredBound: resolution == .expire ? .seconds(1) : .seconds(10)
+        )
+        @Sendable func activity() async -> TimelineActivity? {
+            await turns.activity(for: id, permissions: permissions, journals: journals)
+        }
+        let request = BackendPermissionRequest(timelineID: id, clientTurnID: "first", toolCallID: "t", title: "Write")
+        let turn = Task {
+            try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), ascendantID: runtime) {
+                #expect(await activity() == .running)
+                let decision = Task { await permissions.requestApproval(for: request) }
+                try await Self.waitForPending(1, on: permissions)
+                #expect(await activity() == .waiting)
+                switch resolution {
+                case .answer, .failedWrite:
+                    if resolution == .failedWrite {
+                        let file = TimelineJournalStore.fileURL(for: id, in: directory)
+                        try FileManager.default.removeItem(at: file)
+                        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+                    }
+                    let accepted = await permissions.respond(
+                        correlationID: request.correlationID, timelineID: id, clientTurnID: "first", approved: true
+                    )
+                    #expect(accepted == (resolution == .answer))
+                case .cancel: decision.cancel()
+                case .expire: break
+                }
+                let result = await decision.value
+                #expect(result.isApproved == (resolution == .answer))
+                try await Self.waitForPending(0, on: permissions)
+                #expect(await activity() == .running)
+                return "done"
+            }
+        }
+        if resolution == .failedWrite {
+            await #expect(throws: TimelineJournalError.self) { _ = try await turn.value }
+            #expect(await activity() == nil)
+        } else {
+            _ = try await turn.value
+            #expect(await activity() == .idle)
+        }
+    }
+
+    @Test("a permission left by an earlier Turn cannot make its successor wait")
+    func successor() async throws {
+        let updates = AscendantTurnUpdateStore()
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
+        let id = UUID(), runtime = UUID()
+        let request = BackendPermissionRequest(timelineID: id, clientTurnID: "previous", toolCallID: "x", title: "Write")
+        _ = try await turns.execute(.init(message: "first", timelineID: id, clientTurnID: "previous"), ascendantID: runtime) {
+            "done"
+        }
+        let stale = Task { await permissions.requestApproval(for: request) }
+        defer { stale.cancel() }
+        try await Self.waitForPending(1, on: permissions)
+        _ = try await turns.execute(.init(message: "next", timelineID: id, clientTurnID: "next"), ascendantID: runtime) {
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            return "done"
+        }
+    }
+
+    private static func waitForPending(_ count: Int, on permissions: AscendantPermissionCoordinator) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await permissions.pendingCount != count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await permissions.pendingCount == count)
+    }
+}

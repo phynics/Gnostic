@@ -152,7 +152,7 @@ public struct TimelineManagementProvider: Sendable {
     public typealias ProjectRootsExecutor = @Sendable (UUID) async throws -> [String]
 
     private let create: CreateExecutor
-    private let list: ListExecutor
+    private let list: @Sendable (TimelineListRequest) async throws -> [TimelineStatus]
     private let update: UpdateExecutor
     private let projectRoots: ProjectRootsExecutor
 
@@ -164,8 +164,17 @@ public struct TimelineManagementProvider: Sendable {
             throw AscendantBackendError.capabilityUnavailable(.projectSelection)
         }
     ) {
+        self.init(create: create, listCandidates: { _ in try await list() }, update: update, projectRoots: projectRoots)
+    }
+
+    init(
+        create: @escaping CreateExecutor,
+        listCandidates: @escaping @Sendable (TimelineListRequest) async throws -> [TimelineStatus],
+        update: @escaping UpdateExecutor,
+        projectRoots: @escaping ProjectRootsExecutor
+    ) {
         self.create = create
-        self.list = list
+        self.list = listCandidates
         self.update = update
         self.projectRoots = projectRoots
     }
@@ -197,7 +206,7 @@ public struct TimelineManagementProvider: Sendable {
                 return .failure(code: 400, reasonCode: "invalidTimelineListPayload", message: "Invalid timeline.list payload")
             }
             return try await run {
-                let statuses = try await list()
+                let statuses = try await list(request)
                 try statuses.forEach { try GnosticProtocol.validate($0.protocolMajor) }
                 let page = GnosticCallHandling.boundedPage(
                     statuses,

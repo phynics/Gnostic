@@ -393,6 +393,15 @@ public actor TimelineJournal {
     /// The current write status, including a diagnostic when quarantined.
     public func status() -> TimelineJournalAvailability { availability }
 
+    /// An epoch can close an interrupted Turn in the history index without
+    /// supplying evidence that the Runtime finished it.
+    fileprivate var confirmsIdle: Bool {
+        guard case .writable = availability, !hasFailedRead, index.fields.creation != nil else { return false }
+        guard let last = index.turns.last else { return true }
+        guard let end = last.end, end.mark.kind == .completed else { return false }
+        return end.outcome != .insertionUnknown && end.outcome != .unavailable
+    }
+
     /// The last committed position, or `nil` when a corrupt journal has no
     /// valid prefix.
     public func currentCursor() -> TimelineReplayCursor? {
@@ -749,6 +758,11 @@ public actor TimelineJournalStore {
         let journal = try TimelineJournal(fileURL: url, timelineID: timelineID)
         journals[timelineID] = journal
         return journal
+    }
+
+    /// Listing must never create a journal or start a replay epoch.
+    func confirmsIdle(for timelineID: UUID) async -> Bool {
+        await journals[timelineID]?.confirmsIdle == true
     }
 
     /// Writes the initial Timeline state only when its journal has no genesis

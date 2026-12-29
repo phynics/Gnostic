@@ -18,12 +18,14 @@ struct TimelineHistoryConsumerTests {
     private final class Node {
         let scratch: URL
         let namespace = "timeline-history-\(UUID().uuidString.lowercased())"
-        let timelineID = UUID()
+        let timelineIDs: [UUID]
+        var timelineID: UUID { timelineIDs[timelineIDs.count - 1] }
         private let runtimeID = UUID()
         private let nodeID = UUID()
         private var runtime: NodeRuntime?
 
-        init() throws {
+        init(extraTimelines: Int = 0) throws {
+            timelineIDs = (0...extraTimelines).map { _ in UUID() }.sorted { $0.uuidString < $1.uuidString }
             scratch = FileManager.default.temporaryDirectory
                 .appendingPathComponent("gnostic-timeline-history-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -45,9 +47,9 @@ struct TimelineHistoryConsumerTests {
                         "env": .string(String(decoding: try JSONEncoder().encode(environment), as: UTF8.self)),
                     ])
                 )],
-                timelines: [.init(
-                    id: timelineID, title: "History", operatingAscendantID: runtimeID, project: .local(scratch.path)
-                )]
+                timelines: timelineIDs.map {
+                    .init(id: $0, title: "History", operatingAscendantID: runtimeID, project: .local(scratch.path))
+                }
             )
             var adapters = NodeRuntimeAdapters.default
             adapters.ascendants.registerBackend(
@@ -91,8 +93,8 @@ struct TimelineHistoryConsumerTests {
         }
     }
 
-    private static func withNode(_ body: (Node) async throws -> Void) async throws {
-        let node = try Node()
+    private static func withNode(extraTimelines: Int = 0, _ body: (Node) async throws -> Void) async throws {
+        let node = try Node(extraTimelines: extraTimelines)
         do {
             try await node.start()
             try await body(node)
@@ -178,6 +180,57 @@ struct TimelineHistoryConsumerTests {
     }
 
     @Test(
+        "a late client finds a waiting Turn beyond the first list page",
+        .timeLimit(.minutes(2)),
+        .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil)
+    )
+    func listsPendingPermission() async throws {
+        try await Self.withNode(extraTimelines: GnosticWirePayload.maximumListItems) { node in
+            try await node.withSession { starter in
+                let turns = try starter.turnClient(timeout: .seconds(10))
+                let id = node.timelineID
+                let provider = try #require(await starter.networkObjects().first { $0.objectID == id }?.providerID)
+                let updates = try await turns.updates(for: "asking", timelineID: id, providerID: provider)
+                let running = Task { @MainActor in
+                    try await turns.run(
+                        message: "[fixture:permission] [fixture:wait-after-permission]",
+                        timelineID: id, clientTurnID: "asking"
+                    )
+                }
+                for try await update in updates {
+                    guard let permission = update.permissionState, permission.permissionStatus == .pending else { continue }
+                    try await node.withSession { joiner in
+                        let timelines = try joiner.timelineClient(timeout: .seconds(5))
+                        let rows = try await timelines.list(providerID: provider)
+                        #expect(rows.map(\.timelineID) == node.timelineIDs)
+                        #expect(rows.last?.activity == .waiting)
+                        #expect(rows.dropLast().allSatisfy { $0.activity == .idle })
+                        #expect(try await timelines.status(timelineID: id).activity == nil)
+                        try turns.respond(to: .init(
+                            correlationID: permission.correlationID, timelineID: id, clientTurnID: "asking", approved: true
+                        ), providerID: provider)
+                        // A one-way answer is only confirmed by the resolution.
+                        let deadline = ContinuousClock.now + .seconds(10)
+                        var selected = false
+                        repeat {
+                            let replay = try await turns.replay(timelineID: id, clientTurnID: "asking")
+                            selected = replay.updates.contains { $0.permissionState?.permissionStatus == .selected }
+                            if !selected { try await Task.sleep(for: .milliseconds(50)) }
+                        } while !selected && ContinuousClock.now < deadline
+                        try #require(selected)
+                        #expect(try await timelines.list(providerID: provider).last?.activity == .running)
+                        #expect(try await turns.cancel(timelineID: id, clientTurnID: "asking"))
+                        _ = await running.result
+                        #expect(try await timelines.list(providerID: provider).last?.activity == .idle)
+                    }
+                    return
+                }
+                Issue.record("The fixture ended without requesting permission.")
+            }
+        }
+    }
+
+    @Test(
         "a consumer that joins during a Turn reads its prompt, cancels it by ID, and reads an end that survives a restart",
         .timeLimit(.minutes(2)),
         .enabled(
@@ -203,6 +256,7 @@ struct TimelineHistoryConsumerTests {
                     let entry = try #require(page.entries.last)
                     #expect(entry.text == "[fixture:wait] cancel me")
                     #expect(entry.turnIsRunning)
+                    #expect(try await timelines.list().first?.activity == .running)
 
                     let turns = try joiner.turnClient(timeout: .seconds(10))
                     #expect(try await turns.cancel(timelineID: node.timelineID, clientTurnID: entry.clientTurnID))
@@ -219,7 +273,10 @@ struct TimelineHistoryConsumerTests {
 
             await node.stop()
             try await node.start()
-            let after = try await node.withSession { try await Self.history($0, node.timelineID) }
+            let after = try await node.withSession { session in
+                #expect(try await session.timelineClient().list().first?.activity == .idle)
+                return try await Self.history(session, node.timelineID)
+            }
             #expect(after == before, "The restart changed a cancelled Turn's history.")
         }
     }

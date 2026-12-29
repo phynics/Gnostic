@@ -21,6 +21,16 @@ public struct TimelineStatusRequest: Codable, Sendable {
     }
 }
 
+/// A momentary observation of the foreground Turn by the Timeline's owning Node.
+public enum TimelineActivity: String, Codable, Sendable, Equatable {
+    /// No Turn is active and the journal confirms quiescence.
+    case idle
+    /// A Turn is active without an answerable permission request.
+    case running
+    /// At least one permission request for the active Turn is answerable.
+    case waiting
+}
+
 /// The wire result describing a timeline's attachment state.
 public struct TimelineStatus: Codable, Sendable {
     public let protocolMajor: Int
@@ -35,6 +45,9 @@ public struct TimelineStatus: Codable, Sendable {
     /// chose one. A local path is canonical, so it can differ from the requested
     /// path. It is `nil` in every other answer.
     public let project: Project?
+    /// Only a list row reports activity. A missing, unrecognized or uncertain
+    /// observation is `nil`. Rows and pages can reflect different instants.
+    public package(set) var activity: TimelineActivity?
 
     public init(
         timelineID: UUID,
@@ -58,7 +71,7 @@ public struct TimelineStatus: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case protocolMajor, timelineID, title, attachedWorkspaceIDs, isArchived, isPrivate, runtimeInstanceID, project
+        case protocolMajor, timelineID, title, attachedWorkspaceIDs, isArchived, isPrivate, runtimeInstanceID, project, activity
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,5 +84,6 @@ public struct TimelineStatus: Codable, Sendable {
         isPrivate = try container.decode(Bool.self, forKey: .isPrivate)
         runtimeInstanceID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
         project = try container.decodeIfPresent(Project.self, forKey: .project)
+        activity = try? container.decode(TimelineActivity.self, forKey: .activity)
     }
 }

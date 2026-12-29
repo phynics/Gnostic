@@ -52,6 +52,13 @@ public actor AscendantPermissionCoordinator {
 
     public var pendingCount: Int { pending.count }
 
+    /// A decision removes the request before any journal or update write.
+    func hasAnswerableRequest(timelineID: UUID, clientTurnID: String) -> Bool {
+        acceptingResponses && pending.values.contains {
+            $0.request.timelineID == timelineID && $0.request.clientTurnID == clientTurnID
+        }
+    }
+
     /// Puts one permission request to the client and awaits its decision.
     ///
     /// - Parameter request: The correlated request to mediate.

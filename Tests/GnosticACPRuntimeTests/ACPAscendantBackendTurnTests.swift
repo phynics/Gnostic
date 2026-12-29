@@ -704,6 +704,7 @@ extension ACPAscendantBackendTests {
         #expect(failure?.reasonCode == "backendLifecycleUnusable")
         await sink.resume()
         let outcome = await settle(sibling)
+        #expect(try await runtime.listTimelines().allSatisfy { $0.activity == .idle })
         await runtime.shutdown()
         if state == .refused {
             if case let .failure(error)? = outcome {
