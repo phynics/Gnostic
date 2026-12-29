@@ -99,7 +99,7 @@ final class ACPConfigObservation {
             guard phase != .cancelled else {
                 throw JSONRPCMethodError.invalidState("The Session was closed while reading its options.")
             }
-            if let latest, latest.generation == current.generation, latest.revision > current.revision {
+            if let latest, latest.generation != current.generation || latest.revision > current.revision {
                 throw JSONRPCMethodError.invalidState("The Session options changed while reading them. Resume to refresh.")
             }
         }
@@ -220,7 +220,7 @@ final class ACPConfigObservation {
         }
     }
 
-    private func receive(_ notice: SessionConfigNotice, from source: String) async {
+    func receive(_ notice: SessionConfigNotice, from source: String) async {
         let target = notice.target
         if let pending = opening[target.timelineID], pending.phase == .reading, pending.providerID == source.lowercased(),
            pending.runtimeID == target.runtimeID {

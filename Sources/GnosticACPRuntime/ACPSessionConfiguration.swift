@@ -112,6 +112,14 @@ struct ACPSessionConfiguration {
         options = .success(values.map(GnosticJSONValue.init(acp:)))
     }
 
+    /// A matching resume reply confirms the already checked update.
+    /// Keep the reply's later position and the update's metadata.
+    mutating func preserveMetadata(from update: Self) {
+        guard update.generation == generation, case let .success(previous) = update.options,
+              case let .success(current) = options, previous == current else { return }
+        meta = update.meta
+    }
+
     func request(sessionID: String, change: SessionConfigChange) throws -> ACPSetConfigRequest {
         guard generation == change.generation else { throw SessionConfigError.unavailable }
         guard let options = try options.get(), !options.isEmpty else { throw SessionConfigError.unsupported }

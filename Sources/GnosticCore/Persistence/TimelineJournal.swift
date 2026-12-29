@@ -92,7 +92,9 @@ public enum TimelineJournalSessionState: String, Codable, Sendable, Equatable {
 
 /// How the Session projection should treat choices in this single record.
 package enum SessionOptionDisposition: String, Codable, Sendable {
+    case newSession
     case verified
+    case superseded
     case pendingResume
     case unavailable
 }

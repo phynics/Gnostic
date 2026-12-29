@@ -142,6 +142,13 @@ While the hold remains, startup, configuration requests and Turns cannot
 repeat the open or resume. The Node rejects prompts on that binding.
 The existing ambiguous-state rule applies to a used Session's native resume.
 
+A successful `session/new` records `sessionOptions: newSession` on the
+binding transition. That record starts a fresh Session even when the
+Runtime reuses an opaque ID. It commits the reply's effective choices
+with the binding. A raw option update received before the reply carries
+`sessionOptions: superseded` if the reply supplied choices. Replay retains
+the frame without applying it, even if the log ends at that frame.
+
 A Session transition can store `effectiveOptions`, a map from Runtime option
 IDs to their current string or boolean values. Both the source options and
 the map must fit 65,536 encoded bytes. The Node omits the map when the choices

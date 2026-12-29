@@ -279,7 +279,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     if (configurable && earlyChoice) {
       await client.notify(acp.methods.client.session.update, {
         sessionId: params.sessionId, update: {
-          sessionUpdate: "config_option_update", ...sessionConfig({ ...session, model: "deep" }),
+          sessionUpdate: "config_option_update", _meta: { origin: "early" },
+          ...sessionConfig(earlyChoice === "match" ? session : { ...session, model: "deep" }),
         },
       });
       if (earlyChoice === "refuse") throw new Error("Fixture refused refresh");

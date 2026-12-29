@@ -136,6 +136,46 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("an editor must refresh a configured unused Session before prompting its replacement")
+    @MainActor
+    func configRecoveryBeforeToolReplacement() async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1"]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: initial.generation)
+            let selected = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+            try #require(selected.options != initial.options)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            do {
+                try await fixture.turn()
+                Issue.record("Prompt reached an unobserved replacement Session")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionRefreshRequired")
+            }
+            #expect(try fixture.offers().isEmpty)
+            let replacement = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(replacement.generation != initial.generation)
+            #expect(replacement.options == initial.options)
+            try await fixture.turn()
+            #expect(try fixture.offers().map(\.tools) == [[fixture.toolName]])
+        }
+    }
+
+    @Test("a resume confirming the same options preserves the early update metadata")
+    @MainActor
+    func configRecoveryMatchingResume() async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME": "match",
+        ]) { fixture in
+            try await fixture.turn()
+            var notice: SessionConfigObservation?
+            fixture.backend.sessionConfigUpdated = { _, update in notice = update }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            try await fixture.turn()
+            #expect(notice?.meta?["origin"] == .string("early"))
+        }
+    }
+
     @Test("a tool refresh cannot leave editors with superseded choices", arguments: ["confirm", "refuse"])
     @MainActor
     func configRecoveryToolRefresh(_ response: String) async throws {

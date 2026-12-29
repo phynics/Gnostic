@@ -79,6 +79,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // The single stdout reader awaits each update before reading the next frame.
     private var waitingConfigUpdate: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var sessionConfigurations: [UUID: ACPSessionConfiguration] = [:]
+    // Only an editor that has read choices needs a chance to configure a
+    // replacement before the first prompt. Native Turns keep lazy refresh.
+    private var observedUnusedOptions: Set<UUID> = []
     // A resume may report options before its reply. Keep only the latest
     // checked snapshot until the Runtime confirms this particular resume.
     private final class ResumeOptions {
@@ -593,6 +596,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // A replacement can reuse a retired opaque ID. Until it is bound,
     // its updates must go through the opening queue like any other new ID.
     private func removeSessionBinding(for timelineID: UUID) {
+        observedUnusedOptions.remove(timelineID)
         guard let id = sessionIDs.removeValue(forKey: timelineID),
               timelineIDsBySessionID[id] == timelineID else { return }
         timelineIDsBySessionID.removeValue(forKey: id)
@@ -1049,6 +1053,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         lifecycleFailure = nil
         activeSessionIDs.removeAll()
         sessionConfigurations.removeAll()
+        observedUnusedOptions.removeAll()
     }
 
     private var workingDirectory: String {
@@ -1298,12 +1303,21 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                           let cwd = sessionCwds[timelineID] else { throw SessionConfigError.unavailable }
                     let request = ACPResumeSessionRequest(sessionId: id, cwd: cwd, mcpServers: try mcpServers(for: timelineID))
                     try await resumeSession(request, for: timelineID, using: connection, configuring: true)
+                } else if !existingOnly, runtimeNeedsCloseToReplaceServers, unusedSessionTimelineIDs.contains(timelineID),
+                          activeTurns[timelineID] == nil {
+                    // Only the explicit configuration read may replace the
+                    // Session whose choices an editor already saw.
+                    _ = try await requireSession(for: timelineID, connection: connection, configuring: true)
                 }
                 guard !isShuttingDown, lifecycleFailure == nil, activeSessionIDs.contains(timelineID),
                       timelineRegistry.contains(id: timelineID), let configuration = sessionConfigurations[timelineID] else {
                     throw SessionConfigError.unavailable
                 }
-                return try configuration.observation()
+                let observation = try configuration.observation()
+                if unusedSessionTimelineIDs.contains(timelineID), observation.options?.isEmpty == false {
+                    observedUnusedOptions.insert(timelineID)
+                }
+                return observation
             }
         } catch let error as SessionConfigError {
             throw error
@@ -1338,7 +1352,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard let id = sessionIDs[timelineID], let cwd = sessionCwds[timelineID] else { throw SessionConfigError.unavailable }
         let resume = resumingOptions[timelineID]
         let early = options == nil ? resume?.snapshot : nil
-        let confirmed = early ?? configuration(options, for: timelineID, at: position)
+        // After restart the first update establishes the generation for
+        // this resume. Its confirming reply belongs to that same generation.
+        var confirmed = early ?? configuration(
+            options, for: timelineID, at: position, generation: resume?.snapshot?.generation
+        )
+        if let update = resume?.snapshot, options != nil {
+            confirmed.preserveMetadata(from: update)
+        }
         let supplied = options != nil || early != nil
         if sessionStates[timelineID] == .ambiguous || pendingConfigSetups[timelineID] != nil || supplied {
             let values = early != nil ? resume?.values :
@@ -1446,7 +1467,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 try persistSessionMap()
             }
             if activeSessionIDs.contains(timelineID) {
-                return try await refreshTools(for: timelineID, sessionID: sessionID, project: desired, connection: connection)
+                return try await refreshTools(
+                    for: timelineID, sessionID: sessionID, project: desired, connection: connection, configuring: configuring
+                )
             }
             if unusedSessionTimelineIDs.contains(timelineID) {
                 return try await reopenUnusedSession(
@@ -1571,7 +1594,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ///
     /// - Returns: The active Session to prompt.
     private func refreshTools(
-        for timelineID: UUID, sessionID: String, project: ResolvedProject, connection: ACPProtocolLayer
+        for timelineID: UUID, sessionID: String, project: ResolvedProject, connection: ACPProtocolLayer, configuring: Bool
     ) async throws -> String {
         guard sessionCapabilities?.supportsResume == true,
               let gateway = workspaceGateways[timelineID], await gateway.offerChangedTools() else { return sessionID }
@@ -1579,13 +1602,19 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             if runtimeNeedsCloseToReplaceServers {
                 if unusedSessionTimelineIDs.contains(timelineID) {
-                    // Codex cannot resume a Session that accepted no prompt. A new
-                    // one loses nothing. Without a scratch root, a failure here does
-                    // not discard the folder that the old Session still uses.
+                    // Codex cannot resume a Session that accepted no prompt.
+                    // It can still hold choices made by the editor.
+                    if !configuring && observedUnusedOptions.contains(timelineID) {
+                        throw AscendantBackendError.terminal(.init(
+                            code: "acpSessionRefreshRequired",
+                            message: "Workspace tools changed. Resume the Session and check its options before prompting."
+                        ))
+                    }
                     let replacement = try await createSession(
-                        for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection
+                        for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd),
+                        using: connection, configuring: configuring
                     )
-                    _ = try? await connection.closeSession(request: close)
+                    if replacement != sessionID { _ = try? await connection.closeSession(request: close) }
                     return replacement
                 }
                 // Codex also cannot resume a Session that saw only commands which
@@ -1748,9 +1777,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 recorder = recorder?.withSessionOptions(.pendingResume)
                 resume.snapshot = checked
                 resume.values = checked.needsRefresh ? nil : TimelineJournalSessionProjection.values(in: config.configOptions)
+            } else if configPosition == nil {
+                recorder = recorder?.withSessionOptions(.superseded)
             } else {
                 if !checked.needsRefresh { recorder = recorder?.withSessionOptions(.verified) }
-                if configPosition != nil { snapshot = checked }
+                snapshot = checked
             }
         }
         if let timelineJournalRecorder = recorder, let activeTurn = turn, activeTurns[timelineID] === activeTurn {
@@ -1822,8 +1853,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         using connection: ACPProtocolLayer,
         configuring: Bool = false
     ) async throws -> String {
+        // An unused Session may be replaced with the same opaque ID.
+        // Buffer its early frames until the new binding is committed.
+        let replacing = sessionIDs[timelineID]
+        if let replacing { bindingTimelineIDsBySessionID[replacing] = timelineID }
         pendingSessionCreations += 1
         defer {
+            if let replacing {
+                bindingTimelineIDsBySessionID.removeValue(forKey: replacing)
+                pendingSessionUpdates.removeValue(forKey: replacing)
+            }
             pendingSessionCreations -= 1
             if pendingSessionCreations == 0 { dropUnclaimedSessionUpdates() }
         }
@@ -1859,18 +1898,17 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             bindingTimelineIDsBySessionID.removeValue(forKey: response.sessionId)
             pendingSessionUpdates.removeValue(forKey: response.sessionId)
         }
-        // Bind the Session before journaling any of its updates. If the
-        // Runtime already reported options, record the reply's choices just
-        // after that last earlier frame, before any later configuration.
+        // Bind the reply and its options atomically. Superseded frames
+        // are still retained, even though they cannot change the projection.
         let opening = configuration(response.configOptions, for: timelineID, at: configPosition, generation: UUID())
-        let lastEarlierConfig = pendingSessionUpdates[response.sessionId]?.last {
+        let updateOnly = response.configOptions == nil && pendingSessionUpdates[response.sessionId]?.contains {
             ($0.configPosition ?? .max) < configPosition
-        }?.configPosition
+        } == true
         do {
             guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
                 throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
             }
-            try await timelineJournalRecorder?.appendSessionTransition(
+            try await timelineJournalRecorder?.withSessionOptions(.newSession).appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: response.sessionId,
                 runtimeInstanceID: identity.id,
@@ -1878,7 +1916,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 projectKind: project.kind,
                 cwd: project.cwd,
                 unused: true,
-                effectiveOptions: lastEarlierConfig == nil && !opening.needsRefresh
+                effectiveOptions: !opening.needsRefresh
                     ? response.configOptions.flatMap(TimelineJournalSessionProjection.values(in:)) : nil
             )
             pendingConfigSetups[timelineID] = nil
@@ -1892,6 +1930,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if project.isManagedScratch { try? projectResolver.discard(project) }
             throw error
         }
+        removeSessionBinding(for: timelineID)
         sessionIDs[timelineID] = response.sessionId
         sessionStates[timelineID] = .live
         timelineIDsBySessionID[response.sessionId] = timelineID
@@ -1917,7 +1956,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             throw error
         }
         sessionConfigurations.removeValue(forKey: timelineID)
-        if lastEarlierConfig == nil {
+        if !updateOnly {
             acceptConfiguration(opening, for: timelineID)
         }
         // The transport can read adjacent response/update frames while this
@@ -1931,9 +1970,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     sessionID: response.sessionId, update: entry.update, turn: nil,
                     configPosition: superseded ? nil : entry.configPosition
                 )
-                if let lastEarlierConfig, entry.configPosition == lastEarlierConfig, let options = response.configOptions {
-                    try await confirmConfiguration(options, for: timelineID, at: configPosition)
-                }
             }
         }
         return response.sessionId

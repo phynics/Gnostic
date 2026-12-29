@@ -382,7 +382,9 @@ extension ACPAscendantBackendTests {
                 default: nil
                 }
             }
-            #expect(order == ["transition", "update", "transition"])
+            // The binding itself commits the reply. A second transition
+            // after the superseded raw frame would leave a crash window.
+            #expect(order == ["transition", "update"])
         }
         await #expect(throws: SessionConfigError.self) { try await instance.sessionConfig(timelineID: timeline.id, change: change) }
         await instance.shutdown()
@@ -422,11 +424,64 @@ extension ACPAscendantBackendTests {
         ])
     }
 
+    @Test("a matching resume reply preserves the early update metadata after restart")
+    @MainActor
+    func configRecoveryMatchingResumeAfterRestart() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Restarted choices")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME"] = .string("match")
+        let first = try await start(journaled, settings: settings, timelines: [timeline])
+        let original = try await first.sessionConfig(timelineID: timeline.id, change: nil)
+        await first.shutdown()
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline])
+        let resumed = try await restarted.sessionConfig(timelineID: timeline.id, change: nil)
+        await restarted.shutdown()
+        #expect(resumed.generation != original.generation)
+        #expect(resumed.meta?["origin"] == .string("early"))
+    }
+
     private func currentValue(_ id: String, in observation: SessionConfigObservation) -> GnosticJSONValue? {
         for case let .dictionary(fields) in observation.options ?? [] where fields["configId"] == .string(id) {
             return fields["currentValue"]
         }
         return nil
+    }
+
+    @Test("a replacement reusing a refused Session ID does not inherit its choices on replay")
+    @MainActor
+    func configRecoveryReusedIDAfterRefusal() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Replacement")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_REUSE_ID"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        let original = try await start(journaled, settings: settings, timelines: [timeline])
+        let first = try await original.sessionConfig(timelineID: timeline.id, change: nil)
+        await original.shutdown()
+        let prior = try #require(try await journaled.projection(timeline.id).latestSession)
+        try #require(prior.effectiveOptions != nil)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = nil
+        settings["env.GNOSTIC_ACP_FIXTURE_REJECT_RESUME"] = .string("1")
+        let replacement = try await start(journaled, settings: settings, timelines: [timeline])
+        let live = try await replacement.sessionConfig(timelineID: timeline.id, change: nil)
+        await replacement.shutdown()
+        #expect(live.generation != first.generation)
+        #expect(live.options == nil)
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: timeline.id)
+        let projection = try #require(await reopened.timelineProjection())
+        let current = try #require(projection.latestSession)
+        #expect(current.sessionID == prior.sessionID)
+        #expect(current.startedAt > prior.startedAt)
+        #expect(current.effectiveOptions == nil)
+        #expect(projection.hasReplacedUnusedSession)
+        #expect(!projection.hasLostSession)
     }
 
     @Test("a Session open reply supersedes an earlier raw option update live and on replay")
@@ -449,6 +504,16 @@ extension ACPAscendantBackendTests {
         let projection = try #require(await reopened.timelineProjection()?.latestSession)
         #expect(projection.effectiveOptions?["model-choice"] == model)
         let records = try await reopened.replay()
+        // Recover a crash immediately after the earlier frame reached disk.
+        let index = try #require(records.firstIndex { record in
+            if case .rawACPUpdate = record.payload { return true }
+            return false
+        })
+        let lines = try String(contentsOf: await journal.fileURL, encoding: .utf8).split(separator: "\n")
+        let prefix = home.url.appendingPathComponent("interrupted.jsonl")
+        try (lines.prefix(index + 1).joined(separator: "\n") + "\n").write(to: prefix, atomically: true, encoding: .utf8)
+        let interrupted = try TimelineJournal(fileURL: prefix, timelineID: timeline.id)
+        #expect(await interrupted.timelineProjection()?.latestSession?.effectiveOptions?["model-choice"] == model)
         let updates = records.compactMap { record -> ReceivedACPUpdate? in
             guard case let .rawACPUpdate(id, nil, update) = record.payload, id == projection.sessionID else { return nil }
             return update

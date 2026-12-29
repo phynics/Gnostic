@@ -496,6 +496,28 @@ struct ACPSessionConfigTests {
     }
 
     @Test(.timeLimit(.minutes(2)))
+    func supersededOpeningCannotBindOldPages() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, _ in }
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            try observer.beginOpening(target, providerID: "owner")
+            defer { observer.endOpening(record.timelineID) }
+            let old = SessionConfigObservation(generation: UUID(), revision: 42, options: [.string("old")])
+            let notice = try JSONDecoder().decode(SessionConfigNotice.self, from: Data("""
+            {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
+             "protocolMajor":3,"generation":"\(UUID())","snapshot":"\(UUID())","revision":1}
+            """.utf8))
+            await observer.receive(notice, from: "owner")
+            do {
+                _ = try await observer.opened(record, providerID: "owner", observation: old, resuming: true)
+                Issue.record("A notice from the replacement did not invalidate the old Session pages")
+            } catch JSONRPCMethodError.invalidState {}
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
     func equalRevisionSetterRelaysMetadataOnce() async throws {
         try await withHarness(environment: [:]) { harness in
             let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))

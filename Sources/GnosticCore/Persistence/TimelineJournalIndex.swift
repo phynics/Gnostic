@@ -251,8 +251,8 @@ struct TimelineJournalFields: Sendable {
             }
             let startedAt: Date
             // A replacement may reuse the opaque ID of a retired Session.
-            if let previousSession = latestSession, previousSession.sessionID == sessionID,
-               previousSession.state != .lost {
+            if record.sessionOptions != .newSession, let previousSession = latestSession,
+               previousSession.sessionID == sessionID, previousSession.state != .lost {
                 startedAt = previousSession.startedAt
                 effective = record.sessionOptions == .unavailable ? nil : (options ?? previousSession.effectiveOptions)
             } else {
@@ -270,12 +270,14 @@ struct TimelineJournalFields: Sendable {
             )
             latestSession?.effectiveOptions = effective
         case let .rawACPUpdate(id, _, update) where latestSession?.sessionID == id && latestSession?.state != .lost:
-            if case let .configOptionUpdate(config)? = update.update, record.sessionOptions != .pendingResume {
+            if case let .configOptionUpdate(config)? = update.update,
+               record.sessionOptions != .pendingResume, record.sessionOptions != .superseded {
                 latestSession?.effectiveOptions = record.sessionOptions == .verified
                     ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
             }
         case let .acpUpdate(id, update) where latestSession?.sessionID == id && latestSession?.state != .lost:
-            if case let .configOptionUpdate(config)? = update.update, record.sessionOptions != .pendingResume {
+            if case let .configOptionUpdate(config)? = update.update,
+               record.sessionOptions != .pendingResume, record.sessionOptions != .superseded {
                 latestSession?.effectiveOptions = record.sessionOptions == .verified
                     ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
             }
