@@ -1032,6 +1032,7 @@ public enum ConfigCommandLogic {
             "mqtt.port = \(manifest.broker.port)",
             "mqtt.namespace = \(manifest.broker.namespace)",
         ]
+        if let label = manifest.node.label { lines.append("node.label = \(label)") }
         if let username = manifest.broker.username { lines.append("broker.username = \(username)") }
         if manifest.broker.password != nil { lines.append("broker.password = <redacted>") }
         for ascendant in manifest.ascendants {

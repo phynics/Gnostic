@@ -159,6 +159,9 @@ public struct DiagnosticsObserverDrain: Codable, Sendable, Equatable {
 public struct NodeDiagnostics: Codable, Sendable, Equatable {
     public let protocolMajor: Int
     public let nodeID: UUID?
+    /// Optional, non-unique display text chosen by the operator. Show the Node
+    /// UUID when absent. Never use this value for routing or trust decisions.
+    public let label: String?
     public let runtimeInstances: [DiagnosticsRuntimeInstanceSummary]
     public let timelines: [DiagnosticsTimelineSummary]
     public let workspaces: [DiagnosticsWorkspaceSummary]
@@ -174,8 +177,27 @@ public struct NodeDiagnostics: Codable, Sendable, Equatable {
         observer: DiagnosticsObserverDrain,
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) {
+        self.init(
+            nodeID: nodeID, label: nil, runtimeInstances: runtimeInstances, timelines: timelines,
+            workspaces: workspaces, turns: turns, observer: observer, protocolMajor: protocolMajor
+        )
+    }
+
+    /// Creates a snapshot with an optional display label. Blank labels, control
+    /// characters and labels over 64 bytes of escaped JSON content are omitted.
+    public init(
+        nodeID: UUID?,
+        label: String?,
+        runtimeInstances: [DiagnosticsRuntimeInstanceSummary],
+        timelines: [DiagnosticsTimelineSummary],
+        workspaces: [DiagnosticsWorkspaceSummary],
+        turns: DiagnosticsTurnCounters,
+        observer: DiagnosticsObserverDrain,
+        protocolMajor: Int = GnosticProtocol.currentMajor
+    ) {
         self.protocolMajor = protocolMajor
         self.nodeID = nodeID
+        self.label = label.flatMap { Self.isValidLabel($0) ? $0 : nil }
         self.runtimeInstances = runtimeInstances
         self.timelines = timelines
         self.workspaces = workspaces
@@ -183,14 +205,27 @@ public struct NodeDiagnostics: Codable, Sendable, Equatable {
         self.observer = observer
     }
 
+    package static func isValidLabel(_ value: String) -> Bool {
+        let limit = 64
+        guard value.utf8.count <= limit,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              value.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil,
+              let encoded = try? JSONEncoder().encode(value) else { return false }
+        return encoded.count - 2 <= limit // Exclude the surrounding quotes.
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case protocolMajor, nodeID, runtimeInstances, timelines, workspaces, turns, observer
+        case protocolMajor, nodeID, label, runtimeInstances, timelines, workspaces, turns, observer
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         nodeID = try container.decodeIfPresent(UUID.self, forKey: .nodeID)
+        label = try container.decodeIfPresent(String.self, forKey: .label)
+        if let label, !Self.isValidLabel(label) {
+            throw DecodingError.dataCorruptedError(forKey: .label, in: container, debugDescription: "Invalid Node label.")
+        }
         runtimeInstances = try container.decode([DiagnosticsRuntimeInstanceSummary].self, forKey: .runtimeInstances)
         timelines = try container.decode([DiagnosticsTimelineSummary].self, forKey: .timelines)
         workspaces = try container.decode([DiagnosticsWorkspaceSummary].self, forKey: .workspaces)

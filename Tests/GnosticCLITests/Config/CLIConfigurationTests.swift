@@ -15,6 +15,46 @@ struct CLIConfigurationTests {
         )
     }
 
+    @Test("Node labels are optional and bounded by escaped JSON content")
+    func nodeLabelConfiguration() throws {
+        let folder = try TemporaryFolder()
+        let store = self.store(folder: folder)
+        let initial = try store.initializeManifest()
+        #expect(initial.node.label == nil)
+        let label = String(repeating: "\"", count: 32)
+        #expect(try JSONEncoder().encode(label).count == 66)
+        try store.mutateManifest { $0.node.label = label }
+        let plan = try store.loadManifest().compileLaunchPlan()
+        #expect(plan.node.label == label)
+        #expect(plan.nodeID == initial.node.id)
+        var output = ""
+        try ConfigCommandLogic.show(store: store) { output = $0 }
+        #expect(output.contains("node.label = \(label)"))
+        try store.mutateManifest { $0.node.label = nil }
+        #expect(try store.loadManifest() == initial)
+        let saved = try Data(contentsOf: store.path())
+        let json = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        let node = try #require(json["node"] as? [String: Any])
+        #expect(node["label"] == nil)
+    }
+
+    @Test("Invalid Node labels fail validation at node.label", arguments: [
+        "", "  \u{00a0}", "studio\nA", "desk\u{1b}A", "a\u{7f}b", "a\u{2028}b",
+        String(repeating: "\"", count: 32) + "x", String(repeating: "é", count: 33),
+    ])
+    func rejectsInvalidNodeLabel(_ label: String) throws {
+        let folder = try TemporaryFolder()
+        let store = self.store(folder: folder)
+        var manifest = try store.initializeManifest()
+        manifest.node.label = label
+        #expect(throws: NodeManifestError.invalidNodeLabel) { try manifest.compileLaunchPlan() }
+        try JSONEncoder().encode(manifest).write(to: store.path())
+        let report = ConfigConsoleLogic.validationReport(store: store)
+        #expect(!report.valid)
+        #expect(report.issues.first?.path == "node.label")
+        #expect(report.issues.first?.reasonCode == "invalidNodeLabel")
+    }
+
     @Test("an empty store reports defaults")
     func emptyStoreReportsDefaults() throws {
         let folder = try TemporaryFolder()

@@ -80,7 +80,21 @@ public struct DiagnosticsProvider: Sendable {
                     let snapshot = try await runtimeInstance(target)
                     return try page(snapshot, pagination: pagination, scope: target.uuidString, codec: codec)
                 }
-                return try page(await node(), pagination: pagination, scope: "node", codec: codec)
+                let snapshot = try await node()
+                if case .legacy = pagination, snapshot.label != nil {
+                    do {
+                        return try checkedResult(snapshot, codec: codec)
+                    } catch where error is GnosticWirePayload.Error || error is ResultTooLarge {
+                        // Keep complete pre-label snapshots readable at the legacy limit.
+                        let original = NodeDiagnostics(
+                            nodeID: snapshot.nodeID, runtimeInstances: snapshot.runtimeInstances,
+                            timelines: snapshot.timelines, workspaces: snapshot.workspaces,
+                            turns: snapshot.turns, observer: snapshot.observer, protocolMajor: snapshot.protocolMajor
+                        )
+                        return try checkedResult(original, codec: codec)
+                    }
+                }
+                return try page(snapshot, pagination: pagination, scope: "node", codec: codec)
             }
         default:
             guard let request = GnosticCallHandling.decode(DiagnosticsTargetRequest.self, from: parameters) else {

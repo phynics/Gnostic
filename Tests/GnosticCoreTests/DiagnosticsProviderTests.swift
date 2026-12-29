@@ -13,9 +13,10 @@ struct DiagnosticsProviderTests {
     private let timelineID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000003")!
     private let workspaceID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000004")!
 
-    private func nodeSnapshot() -> NodeDiagnostics {
+    private func nodeSnapshot(label: String? = nil) -> NodeDiagnostics {
         NodeDiagnostics(
             nodeID: nodeID,
+            label: label,
             runtimeInstances: [
                 DiagnosticsRuntimeInstanceSummary(
                     id: ascendantID,
@@ -47,6 +48,92 @@ struct DiagnosticsProviderTests {
         timeline: @escaping DiagnosticsProvider.TimelineExecutor = { _ in fatalError("unused") }
     ) -> DiagnosticsProvider {
         DiagnosticsProvider(node: node, runtimeInstance: runtimeInstance, timeline: timeline)
+    }
+
+    // The field set used by 0.5.0-rc.1. Keep this independent of NodeDiagnostics.
+    private struct PreviousNode: Codable, Sendable, Equatable {
+        let protocolMajor: Int
+        let nodeID: UUID?
+        let runtimeInstances: [DiagnosticsRuntimeInstanceSummary]
+        let timelines: [DiagnosticsTimelineSummary]
+        let workspaces: [DiagnosticsWorkspaceSummary]
+        let turns: DiagnosticsTurnCounters
+        let observer: DiagnosticsObserverDrain
+    }
+
+    @Test("Node diagnostics retain the previous initializer and read both wire shapes")
+    func nodeLabelCompatibility() throws {
+        let make = NodeDiagnostics.init(nodeID:runtimeInstances:timelines:workspaces:turns:observer:protocolMajor:)
+        let node = nodeSnapshot(label: "studio")
+        let old = make(node.nodeID, node.runtimeInstances, node.timelines, node.workspaces,
+                       node.turns, node.observer, node.protocolMajor)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let previous = try decoder.decode(PreviousNode.self, from: encoder.encode(node))
+        #expect(try decoder.decode(NodeDiagnostics.self, from: encoder.encode(previous)) == old)
+        #expect(old.label == nil)
+        #expect(!encoded(old).contains("\"label\""))
+        let page = DiagnosticsPage(snapshot: node, totalItems: node.pageItemCount, nextCursor: nil)
+        let read = try decoder.decode(DiagnosticsPage<PreviousNode>.self, from: encoder.encode(page))
+        #expect(read.snapshot == previous)
+        #expect(read.diagnosticsPageVersion == 1)
+        let previousPage = DiagnosticsPage(snapshot: previous, totalItems: node.pageItemCount, nextCursor: nil)
+        let current = try decoder.decode(DiagnosticsPage<NodeDiagnostics>.self, from: encoder.encode(previousPage))
+        #expect(current.snapshot == old)
+    }
+
+    @Test("Malformed wire labels fail decoding", arguments: [" ", "a\nb", String(repeating: "/", count: 33)])
+    func rejectsInvalidWireLabel(_ label: String) throws {
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(nodeSnapshot())) as? [String: Any])
+        json["label"] = label
+        let data = try JSONSerialization.data(withJSONObject: json)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(NodeDiagnostics.self, from: data) }
+    }
+
+    @Test("Legacy Node reads drop only the label when it alone exceeds the wire budget")
+    func legacyNodeLabelBudget() async throws {
+        let sample = nodeSnapshot()
+        let label = String(repeating: "\"", count: 32)
+        let ids = (0..<5).map { _ in UUID() }.sorted { $0.uuidString < $1.uuidString }
+        func snapshot(_ bytes: Int, label: String?) -> NodeDiagnostics {
+            let timelines = ids.enumerated().map { index, id in
+                let count = bytes / ids.count + (index < bytes % ids.count ? 1 : 0)
+                return DiagnosticsTimelineSummary(
+                    id: id, title: String(repeating: "x", count: count), runtimeInstanceID: ascendantID
+                )
+            }
+            return NodeDiagnostics(
+                nodeID: nodeID, label: label, runtimeInstances: sample.runtimeInstances, timelines: timelines,
+                workspaces: [], turns: sample.turns, observer: sample.observer
+            )
+        }
+        let encoder = JSONEncoder()
+        let available = 1_800 - (try encoder.encode(snapshot(0, label: label)).count)
+        let full = snapshot(available, label: label)
+        let over = snapshot(available + 1, label: label)
+        let without = snapshot(available + 1, label: nil)
+        #expect(try encoder.encode(full).count == 1_800)
+        #expect(try encoder.encode(over).count == 1_801)
+        for codec in [AxolotyPayloadCodec(profile: .coaty3JSON), .init(profile: .axoloty1CBOR)] {
+            for (input, expected) in [(full, full), (over, without)] {
+                let result = try await provider(node: { input }).handle(
+                    operation: DiagnosticsProvider.nodeOperation,
+                    parameters: encoded(DiagnosticsNodeRequest()), codec: codec
+                )
+                guard case let .success(value, _) = result else {
+                    Issue.record("expected a complete legacy response")
+                    return
+                }
+                #expect(value.utf8.count <= 1_800)
+                #expect(try codec.encodeReturn(result: value).count <= 2_048)
+                #expect(try JSONDecoder().decode(NodeDiagnostics.self, from: Data(value.utf8)) == expected)
+            }
+        }
+        let oversized = snapshot(available + 100, label: label)
+        let failure = try await provider(node: { oversized }).handle(
+            operation: DiagnosticsProvider.nodeOperation, parameters: encoded(DiagnosticsNodeRequest())
+        )
+        expectDiagnosticsFailure(failure, code: 413, reason: "diagnosticsResultTooLarge")
     }
 
     @Test("node diagnostics encode a payload-free snapshot")
@@ -157,7 +244,7 @@ struct DiagnosticsProviderTests {
             )
         }.sorted { $0.id.uuidString < $1.id.uuidString }
         let snapshot = NodeDiagnostics(
-            nodeID: sample.nodeID, runtimeInstances: sample.runtimeInstances,
+            nodeID: sample.nodeID, label: String(repeating: "\"", count: 32), runtimeInstances: sample.runtimeInstances,
             timelines: timelines, workspaces: sample.workspaces, turns: sample.turns, observer: sample.observer
         )
         let source = DiagnosticsSource(snapshot)
@@ -180,7 +267,9 @@ struct DiagnosticsProviderTests {
         }
         let page = try JSONDecoder().decode(DiagnosticsPage<NodeDiagnostics>.self, from: Data(value.utf8))
         let cursor = try #require(page.nextCursor)
-        #expect(try codec.encodeReturn(result: value).count <= GnosticWirePayload.maximumBytes)
+        #expect(page.snapshot?.label == snapshot.label)
+        #expect(value.utf8.count <= 1_800)
+        #expect(try codec.encodeReturn(result: value).count <= 2_048)
 
         let operations = [
             (restarted, DiagnosticsProvider.nodeOperation, DiagnosticsPageRequest(id: nil, cursor: cursor)),
@@ -218,12 +307,22 @@ struct DiagnosticsProviderTests {
         )
         expectDiagnosticsFailure(wrongTarget, code: 409, reason: "staleDiagnosticsCursor")
 
+        await source.update(NodeDiagnostics(
+            nodeID: snapshot.nodeID, runtimeInstances: snapshot.runtimeInstances, timelines: timelines,
+            workspaces: snapshot.workspaces, turns: snapshot.turns, observer: snapshot.observer
+        ))
+        let removedLabel = try await handler.handle(
+            operation: DiagnosticsProvider.nodeOperation,
+            parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: cursor))
+        )
+        expectDiagnosticsFailure(removedLabel, code: 409, reason: "staleDiagnosticsCursor")
+
         var changedTimelines = timelines
         changedTimelines[0] = DiagnosticsTimelineSummary(
             id: timelines[0].id, title: "Changed title", runtimeInstanceID: ascendantID
         )
         await source.update(NodeDiagnostics(
-            nodeID: snapshot.nodeID, runtimeInstances: snapshot.runtimeInstances, timelines: changedTimelines,
+            nodeID: snapshot.nodeID, label: snapshot.label, runtimeInstances: snapshot.runtimeInstances, timelines: changedTimelines,
             workspaces: snapshot.workspaces, turns: snapshot.turns, observer: snapshot.observer
         ))
         let changed = try await handler.handle(

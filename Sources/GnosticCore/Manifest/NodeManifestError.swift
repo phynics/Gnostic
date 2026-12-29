@@ -4,8 +4,9 @@ import Foundation
 import GnosticProtocol
 
 public enum NodeManifestError: Error, Sendable, Equatable, LocalizedError {
+    case invalidNodeLabel
     case unsupportedSchemaVersion(Int), invalidBroker, passwordWithoutUsername, credentialsOverZenoh, invalidNodeSettings, invalidUUID(UUID), invalidKind(kind: String, objectID: UUID), invalidBackend(UUID), invalidAttachment(UUID), invalidProject(UUID), duplicateID(UUID), duplicateAttachment(UUID, UUID), missingReference(from: UUID, to: UUID), invalidDefaultTimeline(UUID, UUID), immutableIdentity(UUID)
-    public var reasonCode: String { switch self { case .unsupportedSchemaVersion: "unsupportedSchemaVersion"; case .invalidBroker: "invalidBroker"; case .passwordWithoutUsername: "passwordWithoutUsername"; case .credentialsOverZenoh: "credentialsOverZenoh"; case .invalidNodeSettings: "invalidNodeSettings"; case .invalidUUID: "invalidUUID"; case .invalidKind: "invalidKind"; case .invalidBackend: "invalidBackend"; case .invalidAttachment: "invalidAttachment"; case .invalidProject: "invalidProject"; case .duplicateID: "duplicateID"; case .duplicateAttachment: "duplicateAttachment"; case .missingReference: "missingReference"; case .invalidDefaultTimeline: "invalidDefaultTimeline"; case .immutableIdentity: "immutableIdentity" } }
+    public var reasonCode: String { switch self { case .unsupportedSchemaVersion: "unsupportedSchemaVersion"; case .invalidBroker: "invalidBroker"; case .passwordWithoutUsername: "passwordWithoutUsername"; case .credentialsOverZenoh: "credentialsOverZenoh"; case .invalidNodeSettings: "invalidNodeSettings"; case .invalidNodeLabel: "invalidNodeLabel"; case .invalidUUID: "invalidUUID"; case .invalidKind: "invalidKind"; case .invalidBackend: "invalidBackend"; case .invalidAttachment: "invalidAttachment"; case .invalidProject: "invalidProject"; case .duplicateID: "duplicateID"; case .duplicateAttachment: "duplicateAttachment"; case .missingReference: "missingReference"; case .invalidDefaultTimeline: "invalidDefaultTimeline"; case .immutableIdentity: "immutableIdentity" } }
     public var errorDescription: String? {
         switch self {
         case let .unsupportedSchemaVersion(version) where version < NodeManifest.currentSchemaVersion:
@@ -15,6 +16,7 @@ public enum NodeManifestError: Error, Sendable, Equatable, LocalizedError {
         case .passwordWithoutUsername: "A broker password requires a username. Set broker.username or remove broker.password."
         case .credentialsOverZenoh: "Zenoh does not use broker credentials. Remove broker.username and broker.password, or set broker.transport to mqtt."
         case .invalidNodeSettings: "The manifest node approval mode or log level is invalid."
+        case .invalidNodeLabel: "The Node label must be nonblank, contain no control characters and fit 64 bytes of escaped JSON content."
         case let .invalidUUID(id): "Manifest object \(id.uuidString) must be a version 4 RFC 4122 UUID."
         case let .invalidKind(kind, id): "Manifest object \(id.uuidString) has invalid kind '\(kind)'."
         case let .invalidBackend(id): "Runtime instance \(id.uuidString) has an invalid backend configuration envelope."
