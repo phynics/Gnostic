@@ -136,7 +136,7 @@ final class ACPDispatcher: Sendable {
         let omittedCount = try omittedMCPServerCount(input.mcpServers)
         let selected = try await currentRuntime()
         let status = try await client.createTimeline(
-            title: "ACP \(URL(fileURLWithPath: cwd).lastPathComponent)",
+            title: GnosticWirePayload.boundedJSONLabel("ACP \(URL(fileURLWithPath: cwd).lastPathComponent)"),
             runtimeID: selected.runtimeID,
             project: project,
             providerID: selected.providerID

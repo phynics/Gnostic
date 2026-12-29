@@ -2,7 +2,9 @@
 
 import Foundation
 @testable import GnosticACPFrontend
+@testable import GnosticCore
 import GnosticProtocol
+import Synchronization
 import Testing
 @testable import GnosticCLI
 
@@ -16,7 +18,17 @@ struct ACPClientProjectTests {
 
     @Test(.timeLimit(.minutes(2)), .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil))
     func projectChoiceSurvivesRestart() async throws {
-        let harness = try #require(await ACPFrontendHarness.start(allowClientProject: true))
+        let scratch = FileManager.default.temporaryDirectory
+        let prompts = scratch.appendingPathComponent("prompts-\(UUID()).txt")
+        let resumes = scratch.appendingPathComponent("resumes-\(UUID()).jsonl")
+        defer {
+            try? FileManager.default.removeItem(at: prompts)
+            try? FileManager.default.removeItem(at: resumes)
+        }
+        let harness = try #require(await ACPFrontendHarness.start(environment: [
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompts.path,
+            "GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE": resumes.path,
+        ], allowClientProject: true))
         do {
             // An allowed cwd by itself does not request a local Project.
             let response = await harness.wire.response(id: 2, timeout: .seconds(2))
@@ -63,7 +75,13 @@ struct ACPClientProjectTests {
             let again = await restarted.send("session/prompt", prompt)
             let next = try #require(await restarted.wire.response(id: again, timeout: .seconds(20)))
             #expect(next.error == nil)
-            #expect(try runtimeSessions(at: canonical, root: root) == sessions)
+            let original = try #require(sessions.first)
+            let received = try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline)
+            #expect(received.map(String.init) == [original, original])
+            let resumeData = try Data(contentsOf: resumes)
+            let request = try #require(try JSONSerialization.jsonObject(with: resumeData) as? [String: Any])
+            #expect(request["sessionId"] as? String == original)
+            #expect(request["cwd"] as? String == canonical)
         } catch {
             await harness.tearDown()
             throw error
@@ -105,6 +123,71 @@ struct ACPClientProjectTests {
             throw error
         }
         await harness.tearDown()
+    }
+
+    @Test(.timeLimit(.minutes(2)), .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil))
+    func escapedFolderFitsWithGeneratedTitle() async throws {
+        let harness = try #require(await ACPFrontendHarness.start(allowClientProject: true))
+        do {
+            // 840 JSON bytes leave room for the temporary directory prefix.
+            // Sending that basename twice would overflow the create request.
+            let folder = harness.scratch.appendingPathComponent(String(repeating: "\u{01}", count: 140))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let canonical = try canonicalPath(folder.path)
+            let local = try await harness.openSecondConnection(useClientCWD: true)
+            let params = String(decoding: try JSONEncoder().encode(["cwd": folder.path]), as: UTF8.self)
+            let id = await local.send("session/new", params)
+            let reply = try #require(await local.wire.response(id: id, timeout: .seconds(20)))
+            #expect(reply.error == nil)
+            #expect(dictionary(dictionary(reply.result)["_meta"])["gnosticProjectPath"] == .string(canonical))
+        } catch {
+            await harness.tearDown()
+            throw error
+        }
+        await harness.tearDown()
+    }
+
+    @Test(.timeLimit(.minutes(2)), .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil))
+    func legacyProviderNeverReceivesLocalCreate() async throws {
+        // A pre-D40 Node handles create but has no project-roots operation.
+        let namespace = "acp-legacy-\(UUID().uuidString.lowercased())"
+        let runtimeID = UUID.makeVersion4()
+        let node = try TestBroker.makeManager(name: "legacy", namespace: namespace)
+        defer { node.stop() }
+        let creates = Mutex(0)
+        let handler = try await node.registerCallHandler(
+            operation: TimelineManagementProvider.createOperation, context: node.identity
+        ) { _ in
+            creates.withLock { $0 += 1 }
+            return try .encoded(TimelineStatus(
+                timelineID: UUID.makeVersion4(), title: "Scratch", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeID
+            ), context: "legacy create")
+        }
+        defer { handler.cancel() }
+        node.publishAdvertise(GnosticRuntimeInstanceObject(
+            id: runtimeID, name: "Legacy", kind: "fixture", nodeID: UUID.makeVersion4(),
+            rawCapabilities: ["session": .dictionary([:])]
+        ))
+        try await node.startAndWaitUntilReady()
+        let client = try RemoteTurnClient(
+            host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport
+        )
+        try await client.connect()
+        do {
+            let selected = try await client.selectRuntime(id: runtimeID)
+            await #expect(throws: (any Error).self) {
+                _ = try await client.createTimeline(
+                    title: "Local", runtimeID: runtimeID, project: .local("/work"), providerID: selected.providerID
+                )
+            }
+            #expect(creates.withLock { $0 } == 0)
+            _ = try await client.createTimeline(title: "Scratch", runtimeID: runtimeID, providerID: selected.providerID)
+            #expect(creates.withLock { $0 } == 1)
+        } catch {
+            await client.stop()
+            throw error
+        }
+        await client.stop()
     }
 
     private func canonicalPath(_ path: String) throws -> String {

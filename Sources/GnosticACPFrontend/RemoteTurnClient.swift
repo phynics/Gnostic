@@ -290,12 +290,33 @@ public final class RemoteTurnClient: Sendable {
     public func createTimeline(
         title: String,
         runtimeID: UUID,
-        project: Project? = nil,
         providerID: String? = nil
     ) async throws -> TimelineStatus {
         let timelines = try connectedTimelines()
         return try await tracked(providerID) {
-            try await timelines.create(title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID)
+            try await timelines.create(title: title, runtimeInstanceID: runtimeID, providerID: providerID)
+        }
+    }
+
+    func createTimeline(
+        title: String,
+        runtimeID: UUID,
+        project: Project?,
+        providerID: String
+    ) async throws -> TimelineStatus {
+        guard let project else {
+            return try await createTimeline(title: title, runtimeID: runtimeID, providerID: providerID)
+        }
+        let timelines = try connectedTimelines()
+        return try await tracked(providerID) {
+            // Pre-D40 Nodes ignore the Project field and create a scratch
+            // Timeline. Probe the same provider before any write. The Node
+            // still authorizes the path at creation, even if its policy changed.
+            _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
+            try Task.checkCancellation()
+            return try await timelines.create(
+                title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID
+            )
         }
     }
 
