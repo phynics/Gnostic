@@ -1370,6 +1370,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 code: "acpSessionOpenUnknown", message: "The Runtime did not confirm creation of the Session."
             ))
         }
+        // The Turn path shares the configuration hold. Otherwise a prompt
+        // after restart could repeat a resume whose reply never arrived.
+        if pendingConfigSetups[timelineID] == .resume {
+            throw AscendantBackendError.terminal(.init(
+                code: "acpSessionResumeUnknown", message: "The Runtime did not confirm resumption of the Session."
+            ))
+        }
         if sessionStates[timelineID] == .ambiguous {
             throw AscendantBackendError.terminal(.init(
                 code: "acpSessionRecoveryAmbiguous",

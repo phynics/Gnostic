@@ -339,6 +339,15 @@ extension ACPAscendantBackendTests {
         await #expect(throws: SessionConfigError.self) {
             try await restarted.sessionConfig(timelineID: timeline.id, change: nil)
         }
+        do {
+            _ = try await restarted.runTurn(
+                .init(timelineID: timeline.id, message: "hello", clientTurnID: "after-timeout"),
+                updates: RecordingUpdateSink()
+            )
+            Issue.record("A prompt bypassed the uncertain configuration resume.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == "acpSessionResumeUnknown")
+        }
         await restarted.shutdown()
         #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
     }

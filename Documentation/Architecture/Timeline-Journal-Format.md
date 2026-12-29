@@ -1,6 +1,7 @@
 # Timeline journal format
 
-This page defines the on-disk format used by `TimelineJournal` in Gnostic v0.5.
+This page defines the version 1 format used by `TimelineJournal` in Gnostic
+0.5 and the Session configuration additions in 0.6.
 ADR 0021 §5 defines the journal's role and recovery guarantees.
 
 ## File location
@@ -132,13 +133,13 @@ sets none on the size of a line, so a large frame is journaled whole. A frame
 of N bytes takes more than N bytes of journal, up to six times N when it is
 mostly control characters.
 
-Before an early configuration open, the Node syncs a
-`sessionSetup` event with `pending` set to `open`. A `resume` hold covers a configuration
-resume of an unused Session and a refresh of an active Session whose options
+Before an early configuration open, the Node syncs a `sessionSetup` event
+with `pending` set to `open`. A `resume` hold covers a configuration resume
+of an unused Session and a refresh of an active Session whose options
 are uncertain. A confirmed refusal clears `pending`. A Session transition or
 Project change also clears the hold. A restart retains an unresolved hold.
-Configuration requests cannot repeat the operation. When no Session ID was
-confirmed, neither startup nor a Turn can open another Session in its place.
+While the hold remains, startup, configuration requests and Turns cannot
+repeat the open or resume. The Node rejects prompts on that binding.
 The existing ambiguous-state rule applies to a used Session's native resume.
 
 A Session transition can store `effectiveOptions`, a map from Runtime option
