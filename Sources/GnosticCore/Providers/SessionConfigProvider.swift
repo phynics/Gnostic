@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
+
+import Axoloty
+import Foundation
+import GnosticProtocol
+
+/// Session configuration belongs to the bound Runtime. A read can establish
+/// the Session. Page reads and live notices must never establish or change it.
+@MainActor
+package protocol RuntimeSessionConfiguring: AnyObject, Sendable {
+    func sessionConfig(timelineID: UUID, change: SessionConfigChange?) async throws -> [GnosticJSONValue]?
+    var sessionConfigUpdated: (@MainActor @Sendable (UUID, [GnosticJSONValue]) -> Void)? { get set }
+}
+
+package struct SessionConfigChange: Codable, Sendable {
+    package let configId: String
+    package let value: GnosticJSONValue
+
+    package init(configId: String, value: GnosticJSONValue) {
+        self.configId = configId
+        self.value = value
+    }
+}
+
+package enum SessionConfigError: Error, Sendable {
+    case unsupported, invalidOption, busy, unavailable, outcomeUnknown, tooLarge
+    case rejected(code: Int, message: String)
+}
+
+package struct SessionConfigTarget: Codable, Sendable, Equatable {
+    package let timelineID: UUID
+    package let runtimeID: UUID
+
+    package init(timelineID: UUID, runtimeID: UUID) {
+        self.timelineID = timelineID
+        self.runtimeID = runtimeID
+    }
+}
+
+package struct SessionConfigRequest: Codable, Sendable {
+    package let protocolMajor: Int
+    package let target: SessionConfigTarget
+    package let change: SessionConfigChange?
+    package let snapshot: UUID?
+    package let offset: Int
+
+    package init(target: SessionConfigTarget, change: SessionConfigChange? = nil, snapshot: UUID? = nil, offset: Int = 0) {
+        protocolMajor = GnosticProtocol.currentMajor
+        self.target = target
+        self.change = change
+        self.snapshot = snapshot
+        self.offset = offset
+    }
+}
+
+package struct SessionConfigNotice: Codable, Sendable {
+    package let protocolMajor: Int
+    package let target: SessionConfigTarget
+    package let snapshot: UUID
+    package let revision: UInt64
+}
+
+package struct SessionConfigPage: Codable, Sendable {
+    package static let maximumBytes = 65_536
+    package static let pageBytes = 1_008
+
+    package let notice: SessionConfigNotice
+    package let offset: Int
+    package let bytes: String
+    package let more: Bool
+}
+
+/// A short-lived copy of each reply that needs more than one message.
+/// Option lists can contain a single large group. Slice encoded bytes, not
+/// options, so the largest group and unknown metadata survive unchanged.
+@MainActor
+package final class SessionConfigProvider {
+    package nonisolated static let operation = "me.atkn.gnostic.session.config"
+    package nonisolated static let updates = "me.atkn.gnostic.session.config.update"
+
+    private struct Snapshot {
+        let notice: SessionConfigNotice
+        let data: Data
+        let expires: ContinuousClock.Instant
+
+        func page(at offset: Int) throws -> CallHandlerResult {
+            guard offset >= 0, offset < data.count, offset.isMultiple(of: SessionConfigPage.pageBytes) else {
+                throw SessionConfigError.unavailable
+            }
+            let end = min(offset + SessionConfigPage.pageBytes, data.count)
+            // No slash escapes in the outer JSON envelope.
+            let bytes = data[offset..<end].base64EncodedString().replacingOccurrences(of: "/", with: "_")
+            let page = SessionConfigPage(notice: notice, offset: offset, bytes: bytes, more: end != data.count)
+            return try .encoded(page, context: "session.config result")
+        }
+    }
+
+    private var snapshots: [Snapshot] = []
+    private var revision: UInt64 = 0
+    private weak var manager: CommunicationManager?
+    private weak var operations: (any NodeOperations)?
+
+    init(operations: (any NodeOperations)?, manager: CommunicationManager) {
+        self.operations = operations
+        self.manager = manager
+    }
+
+    private func snapshot(_ options: [GnosticJSONValue]?, for target: SessionConfigTarget, live: Bool) throws -> Snapshot {
+        let data = try JSONEncoder().encode(options)
+        guard data.count <= SessionConfigPage.maximumBytes else { throw SessionConfigError.tooLarge }
+        revision += 1
+        let notice = SessionConfigNotice(protocolMajor: GnosticProtocol.currentMajor, target: target, snapshot: UUID(), revision: revision)
+        let snapshot = Snapshot(notice: notice, data: data, expires: .now + .seconds(60))
+        if live || data.count > SessionConfigPage.pageBytes {
+            if snapshots.count == 64 { snapshots.removeFirst() }
+            snapshots.append(snapshot)
+        }
+        return snapshot
+    }
+
+    private func publish(_ options: [GnosticJSONValue], for target: SessionConfigTarget) {
+        guard let manager, let snapshot = try? snapshot(options, for: target, live: true),
+              let data = try? GnosticWirePayload.encode(snapshot.notice, context: "session.config update"),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let event = try? ChannelEvent.with(
+                  object: CoatyObject(coreType: .coatyObject, objectType: CoatyObject.objectType,
+                                      objectId: CoatyUUID(), name: "Gnostic Session configuration"),
+                  channelId: Self.updates, privateData: fields
+              ) else { return }
+        manager.publishChannel(event)
+    }
+
+    func handle(_ parameters: String?) async throws -> CallHandlerResult {
+        if let failure = GnosticCallHandling.protocolFailure(
+            parameters, invalidReasonCode: "invalidSessionConfig", invalidMessage: "Invalid Session configuration request."
+        ) { return failure }
+        guard let request = GnosticCallHandling.decode(SessionConfigRequest.self, from: parameters),
+              request.snapshot == nil ? request.offset == 0 : request.change == nil else {
+            return .failure(code: 400, reasonCode: "invalidSessionConfig", message: "Invalid Session configuration request.")
+        }
+        do {
+            snapshots.removeAll { $0.expires <= .now }
+            if let id = request.snapshot {
+                guard let existing = snapshots.first(where: {
+                    $0.notice.snapshot == id && $0.notice.target == request.target
+                }) else { throw SessionConfigError.unavailable }
+                return try existing.page(at: request.offset)
+            }
+            guard let operations else { throw SessionConfigError.unavailable }
+            let options = try await operations.sessionConfig(request.target, change: request.change) { [weak self] target, options in
+                self?.publish(options, for: target)
+            }
+            return try snapshot(options, for: request.target, live: false).page(at: 0)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let SessionConfigError.rejected(code, message) {
+            return .failure(code: 400, reasonCode: "runtimeConfigRejected.\(code)", message: message)
+        } catch SessionConfigError.invalidOption, SessionConfigError.unsupported {
+            return .failure(code: 400, reasonCode: "invalidOption", message: "The Runtime Session does not offer this option or value.")
+        } catch SessionConfigError.busy {
+            return .failure(code: 409, reasonCode: "sessionBusy", message: "The Runtime Session is busy.")
+        } catch SessionConfigError.tooLarge {
+            return .failure(code: 413, reasonCode: "configTooLarge", message: "Runtime configuration exceeds 65,536 bytes.")
+        } catch SessionConfigError.unavailable {
+            return .failure(code: 409, reasonCode: "configUnavailable", message: "Session configuration is unavailable or expired. Resume to refresh.")
+        } catch {
+            return .failure(code: 502, reasonCode: "configOutcomeUnknown", message: "Could not confirm the Runtime Session or its configuration. The outcome is unknown.")
+        }
+    }
+}

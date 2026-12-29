@@ -732,6 +732,8 @@ public struct AscendantBackendOptionalSurfaces: OptionSet, Sendable, Hashable {
     /// Implements ``AscendantBackendProjectSelection``: a client chooses the
     /// Project of a new Timeline.
     public static let projectSelection = Self(rawValue: 1 << 4)
+    /// The adapter can establish a Session and read its Runtime-owned options.
+    package static let sessionConfiguration = Self(rawValue: 1 << 5)
 }
 
 /// Structural validation common to every backend envelope. Semantic settings

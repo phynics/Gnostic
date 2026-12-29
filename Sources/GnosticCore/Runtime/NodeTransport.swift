@@ -155,6 +155,19 @@ public final class NodeTransport {
                 }
             )
 
+            let config = SessionConfigProvider(operations: operations, manager: communication)
+            try hooks.beforeRegistration("session-config")
+            _ = try await registrationScope.acquire(
+                label: "session-config",
+                acquire: { [self] in
+                    try await communication.registerCallHandler(operation: SessionConfigProvider.operation, context: context) { [weak self] request in
+                        guard let self, await self.isAvailable() else { throw NodeRuntimeError.notRunning }
+                        return try await config.handle(request.parameters)
+                    }
+                },
+                cleanup: { registration in registration.cancel() }
+            )
+
             let status = TimelineStatusProvider { [weak self] request in
                 guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                 return try await operations.timelineStatus(for: request.timelineID)

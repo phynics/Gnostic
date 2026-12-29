@@ -21,6 +21,11 @@ protocol NodeOperations: AnyObject, Sendable {
     /// - Returns: `true` when an admitted Turn was cancelled.
     func cancelTurn(_ request: TurnCancellationRequest) async -> Bool
 
+    func sessionConfig(
+        _ target: SessionConfigTarget, change: SessionConfigChange?,
+        updated: @escaping @MainActor @Sendable (SessionConfigTarget, [GnosticJSONValue]) -> Void
+    ) async throws -> [GnosticJSONValue]?
+
     /// Returns the status of one Timeline.
     ///
     /// - Returns: The canonical status projection for the Timeline.

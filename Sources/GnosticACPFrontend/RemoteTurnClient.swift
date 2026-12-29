@@ -630,3 +630,32 @@ public final class RemoteTurnClient: Sendable {
         }
     }
 }
+
+extension RemoteTurnClient {
+    func sessionConfigNotices() async throws -> AsyncStream<(String, SessionConfigNotice)> {
+        try await connectedTimelines().sessionConfigNotices()
+    }
+
+    func sessionConfig(
+        _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
+        notice: SessionConfigNotice? = nil
+    ) async throws -> (UInt64, [GnosticJSONValue]?) {
+        let timelines = try connectedTimelines()
+        do {
+            return try await tracked(providerID) {
+                try await timelines.sessionConfig(target, providerID: providerID, change: change, notice: notice)
+            }
+        } catch let GnosticTimelineClientError.callFailed(reason, _, _, message) {
+            let prefix = "runtimeConfigRejected."
+            if reason.hasPrefix(prefix), let code = Int(reason.dropFirst(prefix.count)) {
+                throw SessionConfigError.rejected(code: code, message: message ?? "The Runtime refused the Session option.")
+            }
+            if reason == "invalidOption" {
+                throw JSONRPCMethodError.invalidParams(message ?? "Unsupported Session option.")
+            }
+            throw JSONRPCMethodError.invalidState(message ?? "Could not confirm the Runtime Session configuration. The outcome is unknown.")
+        } catch RemoteTurnClientError.promptTooLarge {
+            throw JSONRPCMethodError.invalidParams("The Session configuration request exceeds the wire limit.")
+        }
+    }
+}
