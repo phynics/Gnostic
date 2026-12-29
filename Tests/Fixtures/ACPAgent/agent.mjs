@@ -228,7 +228,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     }
     return { sessions: listedSessions };
   })
-  .onRequest(acp.methods.agent.session.resume, async ({ params, client }) => {
+  .onRequest(acp.methods.agent.session.resume, async ({ params, client, requestId }) => {
     if (process.env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE, `${JSON.stringify(params)}\n`);
     }
@@ -275,10 +275,15 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
-    if (configurable && process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY === "1") {
+    const updateOnly = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY;
+    if (configurable && updateOnly) {
+      if (updateOnly === "after") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
+      }
       await client.notify(acp.methods.client.session.update, {
         sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
       });
+      if (updateOnly === "after") await new Promise(() => {});
       return {};
     }
     return sessionConfig(session);

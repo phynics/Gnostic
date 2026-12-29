@@ -146,6 +146,9 @@ A Session transition can store `effectiveOptions`, a map from Runtime option
 IDs to their current string or boolean values. Both the source options and
 the map must fit 65,536 encoded bytes. The Node omits the map when the choices
 are ambiguous, unsupported or contain a known launch or gateway credential.
+If a reply supplies options that cannot be projected, the Session transition
+carries `configOptionsVerified: false` and clears the previous choices.
+Omitting options on an ordinary transition preserves the last known choices.
 A reply supplies no raw update. The Node commits a reply's choices before
 a later `config_option_update` for that Session. Only the Runtime supplies
 the options for a new or resumed Session.

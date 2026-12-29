@@ -925,11 +925,11 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
     private let journals: TimelineJournalStore
     private var configOptionsVerified: Bool?
 
-    /// Use this copy only for the frame whose entire option payload and
-    /// metadata the Runtime adapter checked before journaling.
-    package func verifyingSessionOptions() -> Self {
+    /// Use this copy only for the frame or reply the Runtime adapter checked.
+    /// A false marker clears stale choices on an unprojectable reply.
+    package func checkingSessionOptions(_ verified: Bool) -> Self {
         var recorder = self
-        recorder.configOptionsVerified = true
+        recorder.configOptionsVerified = verified
         return recorder
     }
 
@@ -1009,7 +1009,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
             cwd: cwd,
             unused: unused ? true : nil,
             effectiveOptions: effectiveOptions
-        ))
+        ), causalSpanID: nil, configOptionsVerified: configOptionsVerified)
     }
 
     /// Commits desired placement and retires the old Session projection.

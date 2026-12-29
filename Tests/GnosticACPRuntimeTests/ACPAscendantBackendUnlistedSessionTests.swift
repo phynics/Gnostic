@@ -352,20 +352,38 @@ extension ACPAscendantBackendTests {
         #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
     }
 
-    @Test("a choice for the former Project cannot configure its replacement")
+    @Test("a choice for the former Project cannot configure its replacement", arguments: [false, true])
     @MainActor
-    func configRecoveryReplacement() async throws {
+    func configRecoveryReplacement(_ reuseID: Bool) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let timeline = NodeManifest.Timeline(id: UUID(), title: "Replacement")
         let journaled = JournaledBackend(directory: home.url)
         var settings = try fixtureSettings(stateHome: home.url)
         settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        if reuseID {
+            settings["env.GNOSTIC_ACP_FIXTURE_REUSE_ID"] = .string("1")
+            settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_BEFORE_NEW"] = .string("1")
+        }
         let instance = try await start(journaled, settings: settings, timelines: [timeline])
         let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
         let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
         try await instance.setProject(.local(home.url.path), for: timeline.id)
-        _ = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let replacement = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        #expect(replacement.generation != original.generation)
+        if reuseID {
+            let journal = try await journaled.store.journal(for: timeline.id)
+            let records = try await journal.replay()
+            let start = try #require(records.lastIndex { if case .projectChanged = $0.payload { true } else { false } })
+            let order = records.suffix(from: start).compactMap { record -> String? in
+                switch record.payload {
+                case .sessionTransition: "transition"
+                case .rawACPUpdate: "update"
+                default: nil
+                }
+            }
+            #expect(order == ["transition", "update", "transition"])
+        }
         await #expect(throws: SessionConfigError.self) { try await instance.sessionConfig(timelineID: timeline.id, change: change) }
         await instance.shutdown()
     }
@@ -446,9 +464,10 @@ extension ACPAscendantBackendTests {
     }
 
 #if DEBUG
-    @Test("a setter reply and its following update commit in receipt order on a bound Session")
+    @Test("a setter reply and its following update commit in receipt order on a bound Session",
+          arguments: [false, true])
     @MainActor
-    func configRecoveryAfterSetterReply() async throws {
+    func configRecoveryAfterSetterReply(_ failedConfirmation: Bool) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let timeline = NodeManifest.Timeline(id: UUID(), title: "Adjacent")
@@ -471,6 +490,9 @@ extension ACPAscendantBackendTests {
             let deadline = ContinuousClock.now + .seconds(5)
             while !pending && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             try #require(pending)
+            // Model a failure processing the stamped response while a later
+            // notification is waiting. The setter outcome is still unknown.
+            if failedConfirmation { throw SessionConfigError.outcomeUnknown }
         }
         instance.testBeforeConfigPublication = {
             let deadline = ContinuousClock.now + .seconds(5)
@@ -478,14 +500,21 @@ extension ACPAscendantBackendTests {
             try #require(confirmation.received)
         }
         instance.sessionConfigUpdated = { _, update in notice = update }
-        let reply = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+        var replyRevision = original.revision
+        do {
+            let reply = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+            #expect(!failedConfirmation)
+            #expect(currentValue("effort-choice", in: reply) == .string("low"))
+            replyRevision = reply.revision
+        } catch SessionConfigError.outcomeUnknown {
+            #expect(failedConfirmation)
+        }
         confirmation.received = true
-        #expect(currentValue("effort-choice", in: reply) == .string("low"))
         let deadline = ContinuousClock.now + .seconds(5)
         while notice == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let update = try #require(notice)
         let live = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
-        #expect(update.revision > reply.revision)
+        #expect(update.revision > replyRevision)
         #expect(live.revision == update.revision)
         #expect(live.meta?["origin"] == .string("after-reply"))
         #expect(currentValue("effort-choice", in: live) == .string("high"))
@@ -503,7 +532,7 @@ extension ACPAscendantBackendTests {
                 return nil
             }
         }
-        #expect(events == ["reply", "update"])
+        #expect(events == (failedConfirmation ? ["update"] : ["reply", "update"]))
     }
 #endif
 
@@ -558,6 +587,7 @@ extension ACPAscendantBackendTests {
                 return options?["model-choice"] == .string("deep")
             }
             #expect(!recorded)
+            #expect(await reopened.timelineProjection()?.latestSession?.effectiveOptions == nil)
         } else {
             #expect(frames.count == 1)
             let retained = frames.first?.contains(echo == "id" ? "fixture-" : "Bearer ") == true
@@ -567,9 +597,10 @@ extension ACPAscendantBackendTests {
         }
     }
 
-    @Test("an update before an empty resume reply restores options without replaying an uncertain change")
+    @Test("updates around an empty resume reply restore options without replaying an uncertain change",
+          arguments: ["before", "after"])
     @MainActor
-    func configRecoveryUpdateOnlyResume() async throws {
+    func configRecoveryUpdateOnlyResume(_ order: String) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let timeline = NodeManifest.Timeline(id: UUID(), title: "Refresh")
@@ -579,7 +610,7 @@ extension ACPAscendantBackendTests {
         var settings = try fixtureSettings(stateHome: home.url, wireLogFile: wire)
         settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
         settings["env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE"] = .string("once")
-        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY"] = .string(order)
         settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumes.path)
         let instance = try await start(journaled, settings: settings, timelines: [timeline])
         let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
@@ -588,7 +619,16 @@ extension ACPAscendantBackendTests {
             _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
             Issue.record("A malformed response confirmed a change")
         } catch SessionConfigError.outcomeUnknown {}
-        let refreshed = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        defer { await instance.shutdown() }
+        var notice: SessionConfigObservation?
+        instance.sessionConfigUpdated = { _, update in notice = update }
+        let response = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        if order == "after" && response.options == nil {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while notice == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(notice != nil)
+        }
+        let refreshed = notice ?? response
         #expect(refreshed.generation == original.generation)
         #expect(currentValue("model-choice", in: refreshed) == .string("deep"))
         #expect(wireEvents(wire) == ["set_config_option"])
@@ -599,7 +639,6 @@ extension ACPAscendantBackendTests {
         } catch {
             Issue.record("The recovered choices could not be used: \(error)")
         }
-        await instance.shutdown()
         #expect(wireEvents(wire) == ["set_config_option", "set_config_option"])
         #expect(wireEvents(resumes).count == 1)
     }

@@ -534,7 +534,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         let gateway = workspaceGateways.removeValue(forKey: timelineID)
         defer { await gateway?.stop() }
-        sessionIDs.removeValue(forKey: timelineID)
+        removeSessionBinding(for: timelineID)
         sessionConfigurations.removeValue(forKey: timelineID)
         pendingConfigSetups[timelineID] = nil
         sessionCwds.removeValue(forKey: timelineID)
@@ -583,6 +583,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         await Task { try? await withSessionSetup(of: id) { [self] in await retireRemovedTimeline(id: id) } }.value
     }
 
+    // A replacement can reuse a retired opaque ID. Until it is bound,
+    // its updates must go through the opening queue like any other new ID.
+    private func removeSessionBinding(for timelineID: UUID) {
+        guard let id = sessionIDs.removeValue(forKey: timelineID),
+              timelineIDsBySessionID[id] == timelineID else { return }
+        timelineIDsBySessionID.removeValue(forKey: id)
+    }
+
     private func retireRemovedTimeline(id: UUID) async {
         if let sessionID = sessionIDs[id],
            let connection,
@@ -593,7 +601,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 )
             } catch { /* Closing a removed Timeline is best effort, not a backend health failure. */ }
         }
-        sessionIDs.removeValue(forKey: id)
+        removeSessionBinding(for: id)
         sessionConfigurations.removeValue(forKey: id)
         pendingConfigSetups[id] = nil
         let cwd = sessionCwds.removeValue(forKey: id)
@@ -1249,8 +1257,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                           activeSessionIDs.contains(timelineID), let sessionID = sessionIDs[timelineID],
                           let configuration = sessionConfigurations[timelineID] else { throw SessionConfigError.unavailable }
                     let request = try configuration.request(sessionID: sessionID, change: change)
+                    defer { finishConfigurationRequest(for: timelineID) }
                     do {
-                        defer { finishConfigurationRequest(for: timelineID) }
                         let (response, position): (ACPSetConfigResponse, UInt64) = try await configurationRequest(
                             ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection
                         )
@@ -1260,7 +1268,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         throw SessionConfigError.rejected(code: code)
                     } catch {
                         sessionConfigurations[timelineID] = .init(
-                            uncertainAt: configOrder.notification(), generation: configuration.generation
+                            // A later notification may already be waiting behind
+                            // the response that failed to decode or commit.
+                            uncertainAt: configOrder.responsePosition(for: timelineID) ?? configOrder.notification(),
+                            generation: configuration.generation
                         )
                         throw SessionConfigError.outcomeUnknown
                     }
@@ -1314,17 +1325,24 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard let id = sessionIDs[timelineID], let cwd = sessionCwds[timelineID] else { throw SessionConfigError.unavailable }
         let confirmed = configuration(options, for: timelineID, at: position)
         if sessionStates[timelineID] == .ambiguous || pendingConfigSetups[timelineID] != nil || options != nil {
-            try await timelineJournalRecorder?.appendSessionTransition(
+            let values = confirmed.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
+            // An omitted field preserves prior knowledge. An explicit but
+            // unusable snapshot invalidates it, even when replayed later.
+            let recorder = options != nil && values == nil
+                ? timelineJournalRecorder?.checkingSessionOptions(false) : timelineJournalRecorder
+            try await recorder?.appendSessionTransition(
                 timelineID: timelineID, sessionID: id, runtimeInstanceID: identity.id, state: .live,
                 projectKind: sessionProjectKinds[timelineID], cwd: cwd, unused: unusedSessionTimelineIDs.contains(timelineID),
-                effectiveOptions: confirmed.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
+                effectiveOptions: values
             )
             sessionStates[timelineID] = .live
             pendingConfigSetups[timelineID] = nil
         }
         // Resume may report the options only through a notification. An
         // omitted field carries no new choices, while an explicit [] does.
-        if options != nil || sessionConfigurations[timelineID] == nil {
+        // A successful empty refresh also ends uncertainty about the
+        // resume itself. The Runtime may send the choices after its reply.
+        if options != nil || sessionConfigurations[timelineID]?.needsRefresh != false {
             acceptConfiguration(confirmed, for: timelineID)
         }
     }
@@ -1701,7 +1719,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
             }
             let checked = configuration(config.configOptions, for: timelineID, at: configPosition ?? 0, meta: config.meta)
-            if !checked.needsRefresh { recorder = recorder?.verifyingSessionOptions() }
+            if !checked.needsRefresh { recorder = recorder?.checkingSessionOptions(true) }
             if configPosition != nil { snapshot = checked }
         }
         if let timelineJournalRecorder = recorder, let activeTurn = turn, activeTurns[timelineID] === activeTurn {
@@ -1857,7 +1875,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Do not retain an unrecorded Session mapping. The remote ACP
             // session may remain until process cleanup, but this Timeline will
             // not falsely resume it after a restart.
-            sessionIDs.removeValue(forKey: timelineID)
+            removeSessionBinding(for: timelineID)
             sessionConfigurations.removeValue(forKey: timelineID)
             sessionStates.removeValue(forKey: timelineID)
             sessionCwds.removeValue(forKey: timelineID)
@@ -1940,7 +1958,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         let cwd = sessionCwds.removeValue(forKey: timelineID)
         let kind = sessionProjectKinds.removeValue(forKey: timelineID)
-        sessionIDs.removeValue(forKey: timelineID)
+        removeSessionBinding(for: timelineID)
         sessionConfigurations.removeValue(forKey: timelineID)
         sessionStartedAt.removeValue(forKey: timelineID)
         activeSessionIDs.remove(timelineID)
