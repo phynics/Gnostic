@@ -147,18 +147,23 @@ IDs to their current string or boolean values. Both the source options and
 the map must fit 65,536 encoded bytes. The Node omits the map when the choices
 are ambiguous, unsupported or contain a known launch or gateway credential.
 If a reply supplies options that cannot be projected, the Session transition
-carries `configOptionsVerified: false` and clears the previous choices.
+carries `sessionOptions: unavailable` and clears the previous choices.
 Omitting options on an ordinary transition preserves the last known choices.
 A reply supplies no raw update. The Node commits a reply's choices before
 a later `config_option_update` for that Session. Only the Runtime supplies
 the options for a new or resumed Session.
 
 A record containing a `config_option_update` can carry the optional
-top-level field `configOptionsVerified: true`. The Runtime adapter sets it
+top-level field `sessionOptions: verified`. The Runtime adapter sets it
 after checking the size and scanning the option definitions and update
 metadata for known launch and gateway credentials. The Session projection
-uses the frame's current values only with this marker. A missing or false
-marker clears the projected choices, including on replay of older records.
+uses the frame's current values only with this marker. A missing marker
+clears the projected choices, including on replay of older records.
+
+During resume, `sessionOptions: pendingResume` preserves the raw frame
+without replacing the last confirmed choices. A successful transition
+records the reply's options or, if omitted, the last update received during
+that resume. A refused resume leaves the earlier choices intact.
 The journal retains the original ACP frame verbatim. Restrict access to the
 journal because raw frames can contain sensitive data.
 

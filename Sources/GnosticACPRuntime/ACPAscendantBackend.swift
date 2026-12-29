@@ -79,6 +79,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // The single stdout reader awaits each update before reading the next frame.
     private var waitingConfigUpdate: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var sessionConfigurations: [UUID: ACPSessionConfiguration] = [:]
+    // A resume may report options before its reply. Keep only the latest
+    // checked snapshot until the Runtime confirms this particular resume.
+    private final class ResumeOptions {
+        var snapshot: ACPSessionConfiguration?
+        var values: [String: GnosticJSONValue]?
+    }
+    private var resumingOptions: [UUID: ResumeOptions] = [:]
     private var pendingConfigSetups: [UUID: TimelineJournalSessionSetup] = [:]
     package var sessionConfigUpdated: (@MainActor @Sendable (UUID, SessionConfigObservation) -> Void)?
     /// Sessions that lost an update because the queue was full while a Session was created.
@@ -1329,13 +1336,17 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     private func confirmConfiguration(_ options: [ACPValue]?, for timelineID: UUID, at position: UInt64) async throws {
         guard let id = sessionIDs[timelineID], let cwd = sessionCwds[timelineID] else { throw SessionConfigError.unavailable }
-        let confirmed = configuration(options, for: timelineID, at: position)
-        if sessionStates[timelineID] == .ambiguous || pendingConfigSetups[timelineID] != nil || options != nil {
-            let values = confirmed.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
+        let resume = resumingOptions[timelineID]
+        let early = options == nil ? resume?.snapshot : nil
+        let confirmed = early ?? configuration(options, for: timelineID, at: position)
+        let supplied = options != nil || early != nil
+        if sessionStates[timelineID] == .ambiguous || pendingConfigSetups[timelineID] != nil || supplied {
+            let values = early != nil ? resume?.values :
+                (confirmed.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:)))
             // An omitted field preserves prior knowledge. An explicit but
             // unusable snapshot invalidates it, even when replayed later.
-            let recorder = options != nil && values == nil
-                ? timelineJournalRecorder?.checkingSessionOptions(false) : timelineJournalRecorder
+            let recorder = supplied && values == nil
+                ? timelineJournalRecorder?.withSessionOptions(.unavailable) : timelineJournalRecorder
             try await recorder?.appendSessionTransition(
                 timelineID: timelineID, sessionID: id, runtimeInstanceID: identity.id, state: .live,
                 projectKind: sessionProjectKinds[timelineID], cwd: cwd, unused: unusedSessionTimelineIDs.contains(timelineID),
@@ -1348,8 +1359,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // omitted field carries no new choices, while an explicit [] does.
         // A successful empty refresh also ends uncertainty about the
         // resume itself. The Runtime may send the choices after its reply.
-        if options != nil || sessionConfigurations[timelineID]?.needsRefresh != false {
-            acceptConfiguration(confirmed, for: timelineID)
+        if supplied || sessionConfigurations[timelineID]?.needsRefresh != false {
+            // A Workspace refresh has no editor response of its own.
+            // Publish the confirmed choices to any existing listeners.
+            acceptConfiguration(confirmed, for: timelineID, publish: resume != nil && supplied)
         }
     }
 
@@ -1383,7 +1396,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ) async throws {
         if configuring { try await markConfigSetup(.resume, for: timelineID) }
         do {
-            defer { finishConfigurationRequest(for: timelineID) }
+            resumingOptions[timelineID] = ResumeOptions()
+            defer {
+                resumingOptions[timelineID] = nil
+                finishConfigurationRequest(for: timelineID)
+            }
             let (response, position): (ACPResumeSessionResponse, UInt64) = try await configurationRequest(
                 ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
             )
@@ -1725,8 +1742,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
             }
             let checked = configuration(config.configOptions, for: timelineID, at: configPosition ?? 0, meta: config.meta)
-            if !checked.needsRefresh { recorder = recorder?.checkingSessionOptions(true) }
-            if configPosition != nil { snapshot = checked }
+            if let resume = resumingOptions[timelineID] {
+                // The single reader commits this frame before it can read
+                // the reply. A refusal leaves the prior choices intact.
+                recorder = recorder?.withSessionOptions(.pendingResume)
+                resume.snapshot = checked
+                resume.values = checked.needsRefresh ? nil : TimelineJournalSessionProjection.values(in: config.configOptions)
+            } else {
+                if !checked.needsRefresh { recorder = recorder?.withSessionOptions(.verified) }
+                if configPosition != nil { snapshot = checked }
+            }
         }
         if let timelineJournalRecorder = recorder, let activeTurn = turn, activeTurns[timelineID] === activeTurn {
             let terminalOutcome: TurnTerminalOutcome?

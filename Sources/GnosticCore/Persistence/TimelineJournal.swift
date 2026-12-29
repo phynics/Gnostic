@@ -90,6 +90,13 @@ public enum TimelineJournalSessionState: String, Codable, Sendable, Equatable {
     case ambiguous
 }
 
+/// How the Session projection should treat choices in this single record.
+package enum SessionOptionDisposition: String, Codable, Sendable {
+    case verified
+    case pendingResume
+    case unavailable
+}
+
 /// One versioned and checksummed event in a Timeline journal.
 ///
 /// The on-disk JSON-lines frame supplies the checksum. The record carries the
@@ -108,7 +115,7 @@ public struct TimelineJournalRecord: Codable, Sendable, Equatable {
     public let payload: TimelineJournalPayload
     // Only the Runtime adapter knows the launch and gateway credentials.
     // Replay cannot make that decision from the original ACP frame alone.
-    let configOptionsVerified: Bool?
+    let sessionOptions: SessionOptionDisposition?
 
     internal init(
         formatVersion: Int = TimelineJournalRecord.currentFormatVersion,
@@ -118,7 +125,7 @@ public struct TimelineJournalRecord: Codable, Sendable, Equatable {
         timestamp: Date,
         causalSpanID: UUID?,
         payload: TimelineJournalPayload,
-        configOptionsVerified: Bool? = nil
+        sessionOptions: SessionOptionDisposition? = nil
     ) {
         self.formatVersion = formatVersion
         self.timelineID = timelineID
@@ -127,7 +134,7 @@ public struct TimelineJournalRecord: Codable, Sendable, Equatable {
         self.timestamp = timestamp
         self.causalSpanID = causalSpanID
         self.payload = payload
-        self.configOptionsVerified = configOptionsVerified
+        self.sessionOptions = sessionOptions
     }
 }
 
@@ -453,12 +460,12 @@ public actor TimelineJournal {
         _ payload: TimelineJournalPayload,
         causalSpanID: UUID? = nil
     ) throws -> TimelineJournalRecord {
-        try append(payload, causalSpanID: causalSpanID, configOptionsVerified: nil)
+        try append(payload, causalSpanID: causalSpanID, sessionOptions: nil)
     }
 
     @discardableResult
     fileprivate func append(
-        _ payload: TimelineJournalPayload, causalSpanID: UUID?, configOptionsVerified: Bool?
+        _ payload: TimelineJournalPayload, causalSpanID: UUID?, sessionOptions: SessionOptionDisposition?
     ) throws -> TimelineJournalRecord {
         guard case .writable = availability else {
             if case let .quarantined(diagnostic) = availability {
@@ -484,7 +491,7 @@ public actor TimelineJournal {
             timestamp: Date(),
             causalSpanID: causalSpanID,
             payload: payload,
-            configOptionsVerified: configOptionsVerified
+            sessionOptions: sessionOptions
         )
         let frame: Range<UInt64>
         do {
@@ -923,13 +930,12 @@ public actor TimelineJournalStore {
 /// forwards them into Gnostic's Turn stream.
 public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Sendable {
     private let journals: TimelineJournalStore
-    private var configOptionsVerified: Bool?
+    private var sessionOptions: SessionOptionDisposition?
 
     /// Use this copy only for the frame or reply the Runtime adapter checked.
-    /// A false marker clears stale choices on an unprojectable reply.
-    package func checkingSessionOptions(_ verified: Bool) -> Self {
+    package func withSessionOptions(_ disposition: SessionOptionDisposition) -> Self {
         var recorder = self
-        recorder.configOptionsVerified = verified
+        recorder.sessionOptions = disposition
         return recorder
     }
 
@@ -965,7 +971,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         let journal = try await journals.journal(for: timelineID)
         try await journal.append(
             .rawACPUpdate(sessionID: sessionID, clientTurnID: clientTurnID, update: receivedUpdate),
-            causalSpanID: causalSpanID, configOptionsVerified: configOptionsVerified
+            causalSpanID: causalSpanID, sessionOptions: sessionOptions
         )
     }
 
@@ -978,7 +984,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         let journal = try await journals.journal(for: update.timelineID)
         try await journal.append(
             .acpUpdate(sessionID: sessionID, update: update),
-            causalSpanID: causalSpanID, configOptionsVerified: configOptionsVerified
+            causalSpanID: causalSpanID, sessionOptions: sessionOptions
         )
     }
 
@@ -1009,7 +1015,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
             cwd: cwd,
             unused: unused ? true : nil,
             effectiveOptions: effectiveOptions
-        ), causalSpanID: nil, configOptionsVerified: configOptionsVerified)
+        ), causalSpanID: nil, sessionOptions: sessionOptions)
     }
 
     /// Commits desired placement and retires the old Session projection.

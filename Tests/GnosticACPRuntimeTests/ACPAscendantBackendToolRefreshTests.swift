@@ -136,6 +136,34 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("a tool refresh cannot leave editors with superseded choices", arguments: ["confirm", "refuse"])
+    @MainActor
+    func configRecoveryToolRefresh(_ response: String) async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME": response,
+        ]) { fixture in
+            try await fixture.turn()
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            var notices: [SessionConfigObservation] = []
+            fixture.backend.sessionConfigUpdated = { _, observation in notices.append(observation) }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            try await fixture.turn()
+            try #require(try fixture.resumeCount() == 1)
+            let live = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let projection = try #require(try await fixture.journals.timelineProjection(for: id))
+            #expect(notices.allSatisfy { $0.options == initial.options })
+            if response == "refuse" { #expect(notices.isEmpty) }
+            #expect(live.options == initial.options)
+            #expect(projection.latestSession?.effectiveOptions?["model-choice"] == .string("compact"))
+            let journal = try await fixture.journals.journal(for: id)
+            let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
+            let recovered = await reopened.timelineProjection()?.latestSession
+            #expect(recovered?.effectiveOptions == projection.latestSession?.effectiveOptions)
+        }
+    }
+
     @Test("a Workspace attached before the first Turn is offered in the first Turn", arguments: ListOnceRuntime.allCases)
     @MainActor
     func attachmentBeforeFirstTurnReachesListOnceRuntime(_ runtime: ListOnceRuntime) async throws {

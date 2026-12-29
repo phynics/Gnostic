@@ -275,6 +275,15 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
+    const earlyChoice = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME;
+    if (configurable && earlyChoice) {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId, update: {
+          sessionUpdate: "config_option_update", ...sessionConfig({ ...session, model: "deep" }),
+        },
+      });
+      if (earlyChoice === "refuse") throw new Error("Fixture refused refresh");
+    }
     const updateOnly = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY;
     if (configurable && updateOnly) {
       if (updateOnly === "after") {
