@@ -234,6 +234,14 @@ public actor JSONRPCSession {
             } catch let error as JSONRPCMethodError {
                 guard !Task.isCancelled else { return }
                 await self?.complete(id: id, response: JSONRPCResponse(id: id, error: self?.errorObject(for: error) ?? JSONRPCErrorObject(code: JSONRPCErrorCode.internalError.rawValue, message: "Internal error")))
+            } catch let error as ProjectSelectionError {
+                guard !Task.isCancelled else { return }
+                let refusal = JSONRPCErrorObject(
+                    code: JSONRPCErrorCode.invalidParams.rawValue,
+                    message: error.localizedDescription,
+                    data: .dictionary(["gnosticCode": .string(error.reasonCode)])
+                )
+                await self?.complete(id: id, response: JSONRPCResponse(id: id, error: refusal))
             } catch let error as RemoteTurnClientError {
                 guard !Task.isCancelled else { return }
                 await self?.complete(id: id, response: JSONRPCResponse(id: id, error: self?.errorObject(for: error) ?? JSONRPCErrorObject(code: JSONRPCErrorCode.internalError.rawValue, message: "Internal error")))

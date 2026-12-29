@@ -148,7 +148,7 @@ public struct ProjectFolderPolicy: Sendable {
     // MARK: - Paths
 
     /// Collapses repeated separators and `.`, without touching the filesystem.
-    private static func normalized(_ path: String) throws -> String {
+    package static func normalized(_ path: String) throws -> String {
         let components = Self.components(path)
         guard path.utf8.first == UInt8(ascii: "/"), !path.utf8.contains(0),
               !components.contains(".."), jsonBytes(path) <= maximumPathBytes else {

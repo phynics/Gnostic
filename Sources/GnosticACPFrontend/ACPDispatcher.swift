@@ -43,6 +43,7 @@ final class ACPDispatcher: Sendable {
     private let requestedProviderID: String?
     private let requestedNodeID: UUID?
     private let omitClientMCPServers: Bool
+    private let useClientCWD: Bool
     private let publish: @Sendable (String, GnosticJSONValue) -> Void
     private let requestPermission: @Sendable (GnosticJSONValue) async throws -> GnosticJSONValue
     private var runtime: RuntimeInstance?
@@ -62,6 +63,7 @@ final class ACPDispatcher: Sendable {
         requestedProviderID: String? = nil,
         requestedNodeID: UUID? = nil,
         omitClientMCPServers: Bool = false,
+        useClientCWD: Bool = false,
         publish: @escaping @Sendable (String, GnosticJSONValue) -> Void,
         requestPermission: @escaping @Sendable (GnosticJSONValue) async throws -> GnosticJSONValue
     ) {
@@ -71,6 +73,7 @@ final class ACPDispatcher: Sendable {
         self.requestedProviderID = requestedProviderID
         self.requestedNodeID = requestedNodeID
         self.omitClientMCPServers = omitClientMCPServers
+        self.useClientCWD = useClientCWD
         self.publish = publish
         self.requestPermission = requestPermission
     }
@@ -125,14 +128,22 @@ final class ACPDispatcher: Sendable {
 
     private func newSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPSessionParameters = try decode(params)
+        // Check the client's original spelling before a file URL can turn a
+        // relative path into an absolute one or collapse a parent component.
+        // Only the owning Node resolves links and authorizes the Project.
+        let project: Project? = useClientCWD ? .local(try ProjectFolderPolicy.normalized(input.cwd)) : nil
         let cwd = try canonicalCWD(input.cwd)
         let omittedCount = try omittedMCPServerCount(input.mcpServers)
         let selected = try await currentRuntime()
         let status = try await client.createTimeline(
-            title: "ACP \(URL(fileURLWithPath: cwd).lastPathComponent)",
+            title: GnosticWirePayload.boundedJSONLabel("ACP \(URL(fileURLWithPath: cwd).lastPathComponent)"),
             runtimeID: selected.runtimeID,
+            project: project,
             providerID: selected.providerID
         )
+        guard !useClientCWD || status.project?.localPath != nil else {
+            throw JSONRPCMethodError.invalidState("The Node did not confirm the requested local Project.")
+        }
         let record = try await registry.create(
             profileFingerprint: profileFingerprint(for: selected),
             ascendantID: selected.runtimeID,
@@ -141,7 +152,12 @@ final class ACPDispatcher: Sendable {
             title: status.title,
             nodeID: selected.nodeID
         )
-        let metadata = sessionMetadata(cwd: cwd, status: status, omittedMCPServerCount: omittedCount)
+        // Only timeline.create reports the applied choice. A later status
+        // omits it, so resume and list cannot infer a placement from cwd.
+        var metadata = sessionMetadata(cwd: cwd, status: status, omittedMCPServerCount: omittedCount)
+        let applied = status.project ?? .scratch
+        metadata["gnosticProjectKind"] = .string(applied.kind.rawValue)
+        if let path = applied.localPath { metadata["gnosticProjectPath"] = .string(path) }
         return .dictionary([
             "sessionId": .string(record.id),
             "_meta": .dictionary(metadata.merging([
@@ -947,10 +963,8 @@ final class ACPDispatcher: Sendable {
         return URL(fileURLWithPath: cwd).standardizedFileURL.path
     }
 
-    /// ACP's cwd is client intent, not a host path that Gnostic may mount or
-    /// inspect. Report it alongside the timeline's actual attachment state so
-    /// clients can distinguish an attached runtime Workspace from their local
-    /// filesystem workspace.
+    /// The client's original folder and the Timeline's Workspace attachments
+    /// are independent of the Project selected on the Runtime's Node.
     private func sessionMetadata(
         cwd: String, status: TimelineStatus, omittedMCPServerCount: Int = 0
     ) -> [String: GnosticJSONValue] {

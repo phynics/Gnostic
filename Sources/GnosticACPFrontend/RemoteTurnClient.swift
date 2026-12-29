@@ -298,6 +298,39 @@ public final class RemoteTurnClient: Sendable {
         }
     }
 
+    func createTimeline(
+        title: String,
+        runtimeID: UUID,
+        project: Project?,
+        providerID: String
+    ) async throws -> TimelineStatus {
+        let timelines = try connectedTimelines()
+        return try await tracked(providerID) {
+            if project != nil {
+                // Pre-D40 Nodes ignore the Project field and create a scratch
+                // Timeline. Probe the same provider before any write. The Node
+                // still authorizes the path at creation.
+                do {
+                    _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
+                } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+                    throw JSONRPCMethodError.invalidState(
+                        "Could not confirm Project selection support. No Timeline create request was sent."
+                    )
+                }
+            }
+            try Task.checkCancellation()
+            do {
+                return try await timelines.create(
+                    title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID
+                )
+            } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+                throw JSONRPCMethodError.invalidState(
+                    "Timeline creation timed out. The Timeline may already exist. Check before retrying."
+                )
+            }
+        }
+    }
+
     /// Selects one compatible Runtime advertisement; Timeline creation happens separately.
     public func selectRuntime(
         id runtimeID: UUID? = nil,
@@ -585,6 +618,11 @@ public final class RemoteTurnClient: Sendable {
             case let .timelineUnavailable(id): RemoteTurnClientError.timelineUnavailable(id)
             case let .timelineAmbiguous(id): RemoteTurnClientError.timelineAmbiguous(id)
             case .providerMismatch: RemoteTurnClientError.providerMismatch
+            case .callFailed("projectInvalid", _, _, _): ProjectSelectionError.invalid
+            case .callFailed("projectNotAllowed", _, _, _): ProjectSelectionError.notAllowed
+            case .callFailed("projectUnavailable", _, _, _): ProjectSelectionError.unavailable
+            case .callFailed("capabilityUnavailable", _, _, _):
+                JSONRPCMethodError.invalidState("The Runtime does not support this Timeline operation.")
             case .callFailed: error
             }
         default:

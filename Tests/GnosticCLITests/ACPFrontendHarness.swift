@@ -39,7 +39,8 @@ final class ACPFrontendHarness {
     static func start(
         environment extra: [String: String] = [:],
         promptTimeout: Duration? = nil,
-        omitClientMCPServers: Bool = false
+        omitClientMCPServers: Bool = false,
+        allowClientProject: Bool = false
     ) async throws -> ACPFrontendHarness? {
         let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
         let scratch = FileManager.default.temporaryDirectory
@@ -49,7 +50,7 @@ final class ACPFrontendHarness {
         let namespace = "acp-frontend-\(UUID().uuidString.lowercased())"
         var environment = ["GNOSTIC_ACP_FIXTURE_STATE": scratch.appendingPathComponent("agent-sessions.json").path]
         environment.merge(extra) { _, new in new }
-        let configuration = AscendantBackendConfiguration(
+        var configuration = AscendantBackendConfiguration(
             kind: ACPAscendantBackend.kind,
             settings: [
                 "command": .string("node"),
@@ -57,6 +58,9 @@ final class ACPFrontendHarness {
                 "env": .string(String(decoding: try JSONEncoder().encode(environment), as: UTF8.self)),
             ]
         )
+        if allowClientProject {
+            configuration.settings["projectRoots"] = .string(String(decoding: try JSONEncoder().encode([scratch.path]), as: UTF8.self))
+        }
         let configuredTimelineID = UUID()
         let manifest = NodeManifest(
             broker: .test(namespace: namespace),
@@ -198,6 +202,9 @@ final class ACPFrontendHarness {
         return false
     }
 
+    /// Includes Timelines the frontend might have failed to register locally.
+    func timelineCount() async -> Int { await runtime.snapshot().timelineIDs.count }
+
     /// How many objects the Node shows to a client that asks for all of them.
     func visibleObjectCount() async -> Int { await client.listNetworkObjects().count }
 
@@ -274,7 +281,7 @@ final class ACPFrontendHarness {
 
     /// - Parameter restarted: Whether the connection reads the sessions from
     ///   the file, as a new `gnostic acp` process does.
-    func openSecondConnection(restarted: Bool = false) async throws -> SecondConnection {
+    func openSecondConnection(restarted: Bool = false, useClientCWD: Bool = false) async throws -> SecondConnection {
         let secondClient = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport)
         try await secondClient.connect()
         let secondWire = ACPWireCapture()
@@ -282,6 +289,7 @@ final class ACPFrontendHarness {
             client: secondClient,
             registry: restarted ? ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json")) : registry,
             requestedRuntimeID: runtimeID,
+            useClientCWD: useClientCWD,
             publish: { method, params in secondWire.record(notification: method, params: params) },
             requestPermission: { _ in throw CancellationError() }
         )
