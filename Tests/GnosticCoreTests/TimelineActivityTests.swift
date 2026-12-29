@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
 @testable import GnosticCore
 import GnosticProtocol
 import Testing
@@ -49,6 +50,39 @@ struct TimelineActivityTests {
         #expect(await activity(interrupted) == nil)
         #expect(try Data(contentsOf: file) == recovered)
         #expect(await turns.activity(for: completed, permissions: permissions, journals: nil) == nil)
+    }
+
+    @Test("a failed Turn needs its own confirmed idle, live and after restart", arguments: [false, true])
+    func failedTurnActivity(interrupted: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let id = UUID()
+        try await journals.ensureTimelineCreated(timelineID: id, title: "History", runtimeInstanceID: UUID(), attachments: [])
+        let updates = AscendantTurnUpdateStore(timelineJournals: journals)
+        let journal = try await journals.journal(for: id)
+        func idle(_ turn: String) async throws {
+            try await journal.append(.acpUpdate(sessionID: "runtime", update: TurnSessionUpdate(
+                timelineID: id, clientTurnID: turn, sequence: 1,
+                update: .stateUpdate(.idle(stopReason: .error(nil), meta: nil)),
+                terminal: true, terminalOutcome: .failed
+            )))
+        }
+        for name in interrupted ? ["confirmed", "interrupted"] : ["confirmed"] {
+            let turn = try await updates.validatedClientTurnID(name)
+            _ = try await updates.admit(timelineID: id, clientTurnID: turn, message: "go")
+            // A late idle from the previous admission cannot settle its successor.
+            try await idle("confirmed")
+            try await journal.append(.turnCompleted(clientTurnID: name, outcome: .failed, messageID: "inserted"))
+            #expect(await journals.confirmsIdle(for: id) == (name == "confirmed"))
+        }
+        if interrupted {
+            try await idle("interrupted")
+            #expect(await journals.confirmsIdle(for: id) == false)
+        }
+        let recovered = TimelineJournalStore(directoryURL: directory)
+        _ = try await recovered.timelineProjections()
+        #expect(await recovered.confirmsIdle(for: id) == !interrupted)
     }
 
     enum Resolution: CaseIterable { case answer, expire, cancel, failedWrite }

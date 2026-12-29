@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
 import GnosticProtocol
 
 /// What a Node keeps in memory of one Timeline journal.
@@ -93,6 +94,9 @@ struct TimelineJournalIndex: Sendable {
     private var highestTurnSequence = 0
     /// The client Turn ID of the last Turn while it has no end.
     private var runningTurnID: String?
+    /// Retirement can fail a Turn without a Runtime stop. Keep the evidence
+    /// for the latest admission only, folding the same records on recovery.
+    private(set) var lastTurnReportedIdle = false
     /// Completions that ended no running Turn, such as one written after a restart.
     private var lateCompletions: [Entry] = []
     private var permissionDecisions: [Entry] = []
@@ -108,7 +112,13 @@ struct TimelineJournalIndex: Sendable {
             interruptRunningTurn()
             turns.append(Turn(admission: location, identity: Self.identity(clientTurnID), end: nil))
             runningTurnID = clientTurnID
+            lastTurnReportedIdle = false
             highestTurnSequence = max(highestTurnSequence, turnSequence)
+        case let .acpUpdate(_, update) where update.terminal && update.timelineID == record.timelineID
+            && update.clientTurnID == runningTurnID:
+            if case let .stateUpdate(state)? = update.update, state.isIdle {
+                lastTurnReportedIdle = true
+            }
         case let .turnCompleted(clientTurnID, outcome, _):
             if let turn = turns.indices.last, runningTurnID == clientTurnID {
                 turns[turn].end = End(

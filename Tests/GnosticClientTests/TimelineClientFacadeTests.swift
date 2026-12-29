@@ -123,14 +123,17 @@ struct TimelineClientFacadeTests {
             host: host,
             port: port,
             // The Node can repeat an entry when a Timeline is created meanwhile.
-            options: .init(unadvertisedTimelineIDs: hidden + [hidden[0]])
+            options: .init(unadvertisedTimelineIDs: hidden + [hidden[0]], waitingTimelineID: hidden[149])
         )
         defer { fixture.teardown() }
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
+            #expect(await session.object(id: hidden[149], providerID: fixture.providerID) == nil)
             let listed = try await client.list()
             #expect(listed.map(\.timelineID) == [fixture.timelineID] + hidden)
+            #expect(listed.last?.activity == .waiting)
+            #expect(await session.object(id: hidden[149], providerID: fixture.providerID) == nil)
             #expect(listed.allSatisfy { $0.runtimeInstanceID == fixture.ascendantID })
             #expect(try await client.list(providerID: fixture.providerID.uppercased()).count == 151)
             #expect(await session.networkObjects().contains { $0.objectID == hidden[0] } == false)

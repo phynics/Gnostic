@@ -399,7 +399,11 @@ public actor TimelineJournal {
         guard case .writable = availability, !hasFailedRead, index.fields.creation != nil else { return false }
         guard let last = index.turns.last else { return true }
         guard let end = last.end, end.mark.kind == .completed else { return false }
-        return end.outcome != .insertionUnknown && end.outcome != .unavailable
+        switch end.outcome {
+        case .completed, .cancelled, .endedUnspecified: return true
+        case .failed: return index.lastTurnReportedIdle
+        case .insertionUnknown, .unavailable: return false
+        }
     }
 
     /// The last committed position, or `nil` when a corrupt journal has no
