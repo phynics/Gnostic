@@ -85,7 +85,9 @@ public actor AscendantTurnCoordinator {
             guard let id = active.clientTurnID else { return .running }
             let waiting = await permissions.hasAnswerableRequest(timelineID: timelineID, clientTurnID: id)
             guard activeTurns[timelineID]?.operationID == active.operationID else { return nil }
-            return waiting ? .waiting : .running
+            // Cancellation ends answerability before permission cleanup can
+            // remove the entry. The Turn still owns its slot until settlement.
+            return waiting && !active.task.isCancelled ? .waiting : .running
         }
         guard !admittingTimelines.contains(timelineID),
               await journals?.confirmsIdle(for: timelineID) == true,

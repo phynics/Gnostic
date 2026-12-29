@@ -2,7 +2,7 @@
 
 import Foundation
 import GnosticACPWire
-@testable import GnosticCore
+@_spi(RuntimeHost) @testable import GnosticCore
 import GnosticProtocol
 import Testing
 
@@ -137,6 +137,59 @@ struct TimelineActivityTests {
             _ = try await turn.value
             #expect(await activity() == .idle)
         }
+    }
+
+    @Test("listing after cancel stops offering a permission before the Turn settles")
+    @MainActor
+    func cancellationWithdrawsWaitingActivity() async throws {
+        let id = UUID(), instance = UUID()
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "cancel-activity-\(id)"),
+            node: .init(id: UUID()),
+            ascendants: [.init(id: instance, name: "Echo", defaultTimelineID: id, kind: "example-echo")],
+            timelines: [.init(id: id, title: "Waiting", operatingAscendantID: instance)]
+        )
+        let cleanup = AsyncStream<Void>.makeStream()
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, services, timelines in
+            let backend = EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+            backend.onTurn = { timelineID in
+                // Hold the permission entry and the Turn open until after the
+                // list read. This models a delayed cancellation cleanup task.
+                let approval = Task {
+                    await services.permission.requestApproval(for: BackendPermissionRequest(
+                        timelineID: timelineID, clientTurnID: "asking", toolCallID: "tool", title: "Write"
+                    ))
+                }
+                let release = Task { for await _ in cleanup.stream {} }
+                await release.value
+                approval.cancel()
+                _ = await approval.value
+            }
+            return backend
+        }
+        let runtime = try await NodeRuntime(plan: manifest.compileLaunchPlan(), adapters: adapters)
+        try await runtime.start()
+        let turn = Task { try await runtime.turn(.init(message: "go", timelineID: id, clientTurnID: "asking")) }
+        do {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while try await runtime.listTimelines().first?.activity != .waiting, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(try await runtime.listTimelines().first?.activity == .waiting)
+            #expect(await runtime.cancelTurn(.init(timelineID: id, clientTurnID: "other")) == false)
+            #expect(try await runtime.listTimelines().first?.activity == .waiting)
+            try #require(await runtime.cancelTurn(.init(timelineID: id, clientTurnID: "asking")))
+            #expect(try await runtime.listTimelines().first?.activity == .running)
+        } catch {
+            cleanup.continuation.finish()
+            _ = await turn.result
+            await runtime.shutdown()
+            throw error
+        }
+        cleanup.continuation.finish()
+        _ = await turn.result
+        await runtime.shutdown()
     }
 
     @Test("a permission left by an earlier Turn cannot make its successor wait")
