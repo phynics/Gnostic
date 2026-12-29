@@ -4,6 +4,7 @@ import Foundation
 @testable import GnosticACPFrontend
 import GnosticCore
 import GnosticProtocol
+import Synchronization
 import Testing
 
 @Suite("ACP Runtime Session options", .serialized, .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil))
@@ -115,24 +116,129 @@ struct ACPSessionConfigTests {
             "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
             "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
         ]) { harness in
-            await harness.wire.markBoundary()
-            try Data().write(to: trigger)
-            let prefix = "session/update "
-            let deadline = ContinuousClock.now + .seconds(10)
-            repeat {
-                for line in await harness.wire.notificationsAfterBoundary() where line.hasPrefix(prefix) {
-                    let data = Data(line.dropFirst(prefix.count).utf8)
-                    let params = fields(try JSONDecoder().decode(GnosticJSONValue.self, from: data))
-                    let update = params["update"]
-                    guard fields(update)["sessionUpdate"] == .string("config_option_update") else { continue }
-                    #expect(params["sessionId"] == .string(harness.sessionID))
-                    #expect(fields(fields(update)["_meta"])["origin"] == .string("idle"))
-                    try checkOptions(update, model: "deep", effort: "high")
-                    return
-                }
-                try await Task.sleep(for: .milliseconds(20))
-            } while ContinuousClock.now < deadline
-            Issue.record("Missing Runtime-initiated config_option_update on an idle Session")
+            try await checkIdleUpdate(on: harness, trigger: trigger)
+        }
+    }
+
+    private func checkIdleUpdate(on harness: ACPFrontendHarness, trigger: URL) async throws {
+        await harness.wire.markBoundary()
+        try Data().write(to: trigger)
+        let prefix = "session/update "
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            for line in await harness.wire.notificationsAfterBoundary() where line.hasPrefix(prefix) {
+                let data = Data(line.dropFirst(prefix.count).utf8)
+                let params = fields(try JSONDecoder().decode(GnosticJSONValue.self, from: data))
+                let update = params["update"]
+                guard fields(update)["sessionUpdate"] == .string("config_option_update") else { continue }
+                #expect(params["sessionId"] == .string(harness.sessionID))
+                #expect(fields(fields(update)["_meta"])["origin"] == .string("idle"))
+                try checkOptions(update, model: "deep", effort: "high")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        Issue.record("Missing Runtime-initiated config_option_update on an idle Session")
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func closedSessionCanResumeSetAndReceiveUpdates() async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("resume-update-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: trigger) }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_REPLY_ONLY": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+        ]) { harness in
+            let close = await harness.send("session/close", #"{"sessionId":"\#(harness.sessionID)"}"#)
+            let closed = try #require(await harness.wire.response(id: close, timeout: .seconds(20)))
+            #expect(closed.error == nil)
+            #expect(try await harness.isEnded(harness.sessionID))
+            let denied = try await set("model-choice", to: "deep", on: harness)
+            #expect(denied.error != nil)
+            let prompt = await harness.prompt("before resume")
+            let refused = try #require(await harness.wire.response(id: prompt, timeout: .seconds(20)))
+            #expect(refused.error != nil)
+
+            let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            let id = await harness.send("session/resume", params)
+            let resumed = try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
+            try checkOptions(resumed.result, model: "compact", effort: "low")
+            #expect(try await !harness.isEnded(harness.sessionID))
+            let changed = try await set("model-choice", to: "deep", on: harness)
+            try checkOptions(changed.result, model: "deep", effort: "low")
+            try await checkIdleUpdate(on: harness, trigger: trigger)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func refusedReservationCannotBeUsedByID() async throws {
+        let refuse = FileManager.default.temporaryDirectory.appendingPathComponent("refuse-binding-\(UUID())")
+        let opened = FileManager.default.temporaryDirectory.appendingPathComponent("binding-opens-\(UUID())")
+        defer {
+            try? FileManager.default.removeItem(at: refuse)
+            try? FileManager.default.removeItem(at: opened)
+        }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_REFUSE_NEW_FILE": refuse.path,
+            "GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE": opened.path,
+        ]) { harness in
+            // Capture the reserved ID while it is on disk, even if the refusal
+            // later withdraws it. Another window can read this same file.
+            let url = harness.scratch.appendingPathComponent("reservations.json")
+            let reserved = Mutex<ACPSessionRecord?>(nil)
+            let registry = ACPSessionRegistry(url: url, publish: { temporary, destination in
+                let data = try Data(contentsOf: temporary)
+                let records = try JSONDecoder().decode([ACPSessionRecord].self, from: data)
+                if let record = records.first { reserved.withLock { $0 = record } }
+                try data.write(to: destination, options: .atomic)
+            }, warn: { _ in Issue.record("Invalid registry") })
+            let dispatcher = ACPDispatcher(
+                client: harness.client, registry: registry, requestedRuntimeID: nil,
+                publish: { _, _ in }, requestPermission: { _ in throw CancellationError() }
+            )
+            _ = try await dispatcher.initialize()
+            try Data().write(to: refuse)
+            let request = JSONRPCRequest(id: .number(1), method: "session/new", params: .dictionary([
+                "cwd": .string(harness.scratch.path), "mcpServers": .array([]),
+            ]))
+            do {
+                _ = try await dispatcher.handle(request)
+                Issue.record("Runtime refusal did not end the open")
+            } catch JSONRPCMethodError.invalidState {}
+            try FileManager.default.removeItem(at: refuse)
+            let captured = reserved.withLock { $0 }
+            var reservation = try #require(captured)
+            let id = reservation.id
+            let reader = ACPDispatcher(
+                client: harness.client, registry: ACPSessionRegistry(url: url), requestedRuntimeID: nil,
+                publish: { _, _ in }, requestPermission: { _ in throw CancellationError() }
+            )
+            _ = try await reader.initialize()
+            for method in ["session/resume", "session/prompt"] {
+                let access = JSONRPCRequest(id: .number(2), method: method, params: .dictionary([
+                    "sessionId": .string(id), "cwd": .string(harness.scratch.path), "mcpServers": .array([]),
+                    "prompt": .array([.dictionary(["type": .string("text"), "text": .string("refused")])]),
+                ]))
+                do {
+                    _ = try await reader.handle(access)
+                    Issue.record("A refused editor ID admitted \(method)")
+                } catch is JSONRPCMethodError {}
+            }
+            // Older previews kept an ended reservation for diagnosis. Reproduce
+            // markEnded's v1 record without relying on wall-clock resolution.
+            reservation.closedAt = reservation.updatedAt.addingTimeInterval(1)
+            try JSONEncoder().encode([reservation]).write(to: url, options: .atomic)
+            let resume = JSONRPCRequest(id: .number(3), method: "session/resume", params: .dictionary([
+                "sessionId": .string(id), "cwd": .string(harness.scratch.path), "mcpServers": .array([]),
+            ]))
+            do {
+                _ = try await reader.handle(resume)
+                Issue.record("A retained diagnostic record was reopened")
+            } catch JSONRPCMethodError.invalidState {}
+            // Only startup and the harness's own Session should have opened.
+            #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 2)
         }
     }
 
@@ -301,6 +407,95 @@ struct ACPSessionConfigTests {
             let params = try JSONDecoder().decode(GnosticJSONValue.self, from: Data(notices[0].dropFirst("session/update ".count).utf8))
             #expect(fields(fields(fields(params)["update"])["_meta"])["origin"] == .string("idle"))
             await connection.finish()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func firstReplyPrecedesNoticeInWriterGap() async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("new-reply-gap-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: trigger) }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+        ]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let provider = try await harness.client.selectRuntime(id: record.ascendantID).providerID
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            let output = Mutex<[GnosticJSONValue]>([])
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, params in
+                output.withLock { $0.append(params) }
+            }
+            try await observer.start()
+            try observer.beginOpening(target, providerID: provider)
+            let initial = try await harness.client.sessionConfig(target, providerID: provider)
+            _ = try await observer.opened(record, providerID: provider, observation: initial)
+            let reply = try observer.reply(for: record, fields: ["sessionId": .string(record.id)], opening: true)
+            observer.endOpening(record.timelineID)
+
+            // Release the writer only after the observer has selected the new
+            // snapshot. Re-selecting the old page cannot roll the binding back.
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(10)
+            var selected = initial.options
+            repeat {
+                try await Task.sleep(for: .milliseconds(20))
+                selected = observer.bind(record, providerID: provider, observation: initial)
+            } while selected == initial.options && ContinuousClock.now < deadline
+            try #require(selected != initial.options)
+            let premature = output.withLock { $0.count }
+            #expect(premature == 0)
+            guard case let .ordered(write) = reply else {
+                Issue.record("Expected an ordered Session reply")
+                return
+            }
+            try write { result in output.withLock { $0.append(result) } }
+            let frames = output.withLock { $0 }
+            try #require(frames.count == 2)
+            #expect(fields(frames[0])["sessionId"] == .string(record.id))
+            try checkOptions(frames[0], model: "deep", effort: "high")
+            let update = fields(frames[1])["update"]
+            #expect(fields(fields(update)["_meta"])["origin"] == .string("idle"))
+            try checkOptions(update, model: "deep", effort: "high")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func equalRevisionSetterRelaysMetadataOnce() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let notices = Mutex<[GnosticJSONValue]>([])
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, params in
+                notices.withLock { $0.append(params) }
+            }
+            let generation = UUID()
+            @MainActor func emit(_ observation: SessionConfigObservation, opening: Bool = false) throws {
+                observer.bind(record, providerID: "owner", observation: observation)
+                let response = try observer.reply(for: record, fields: [:], opening: opening)
+                guard case let .ordered(write) = response else {
+                    Issue.record("Expected an ordered Session reply")
+                    return
+                }
+                try write { _ in }
+            }
+            try emit(.init(generation: generation, revision: 1, options: []), opening: true)
+            // A setter may return the snapshot of a committed update before
+            // the corresponding channel notice finishes paging.
+            let options: [GnosticJSONValue] = [.string("new")]
+            let update = SessionConfigObservation(
+                generation: generation, revision: 2, options: options, meta: ["origin": .string("runtime")]
+            )
+            try emit(.init(generation: generation, revision: 2, options: options))
+            try emit(update)
+            try emit(update)
+            try emit(.init(generation: generation, revision: 3, options: []))
+            try emit(update)
+            let frames = notices.withLock { $0 }
+            try #require(frames.count == 1)
+            let notice = fields(frames[0])["update"]
+            #expect(fields(notice)["configOptions"] == .array(options))
+            #expect(fields(fields(notice)["_meta"])["origin"] == .string("runtime"))
         }
     }
 

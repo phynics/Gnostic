@@ -38,6 +38,10 @@ final class ACPConfigOrder: Sendable {
         }
     }
 
+    func responsePosition(for timelineID: UUID) -> UInt64? {
+        state.withLock { $0.responses[timelineID] }
+    }
+
     @discardableResult
     func finish(_ timelineID: UUID) -> UInt64 {
         state.withLock { order in
@@ -54,6 +58,11 @@ struct ACPSessionConfiguration {
     let generation: UUID
     let position: UInt64
     let options: Result<[GnosticJSONValue]?, SessionConfigError>
+    private(set) var meta: [String: GnosticJSONValue]?
+
+    func observation() throws -> SessionConfigObservation {
+        SessionConfigObservation(generation: generation, revision: position, options: try options.get(), meta: meta)
+    }
 
     var needsRefresh: Bool {
         if case .failure = options { return true }
@@ -66,17 +75,40 @@ struct ACPSessionConfiguration {
         options = .failure(.outcomeUnknown)
     }
 
-    init(_ values: [ACPValue]?, position: UInt64, generation: UUID = UUID()) {
+    init(
+        _ values: [ACPValue]?, position: UInt64, generation: UUID = UUID(),
+        meta: [String: ACPValue]? = nil, containsCredential: (String) -> Bool = { _ in false }
+    ) {
         self.generation = generation
         self.position = position
         guard let values else {
             options = .success(nil)
             return
         }
-        guard let encoded = try? JSONEncoder().encode(values), encoded.count <= SessionConfigPage.maximumBytes else {
+        let payload: ACPValue = if let meta {
+            .object(["configOptions": .array(values), "_meta": .object(meta)])
+        } else {
+            .array(values)
+        }
+        guard let encoded = try? JSONEncoder().encode(payload), encoded.count <= SessionConfigPage.maximumBytes else {
             options = .failure(.tooLarge)
             return
         }
+        // Inspect decoded strings, including extension keys. JSON escaping can
+        // hide a credential from a search of the encoded bytes.
+        func hasCredential(_ value: ACPValue) -> Bool {
+            switch value {
+            case let .string(text): containsCredential(text)
+            case let .object(fields): fields.contains { containsCredential($0.key) || hasCredential($0.value) }
+            case let .array(items): items.contains(where: hasCredential)
+            default: false
+            }
+        }
+        guard !hasCredential(payload) else {
+            options = .failure(.unavailable)
+            return
+        }
+        self.meta = meta?.mapValues(GnosticJSONValue.init(acp:))
         options = .success(values.map(GnosticJSONValue.init(acp:)))
     }
 

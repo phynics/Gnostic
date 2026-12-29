@@ -49,6 +49,10 @@ struct ACPSessionRegistryTests {
         let current = try #require(try await restored.record(id: original.id))
         #expect(current.closedAt == ended.closedAt)
         #expect(current.title == "new")
+        // A clock adjustment cannot convert a reconciled record into a client close.
+        var equalTime = current
+        equalTime.updatedAt = try #require(current.closedAt)
+        #expect(equalTime.endedWithoutClose)
     }
 
     @Test("Malformed bytes survive a subsequent create outside the active registry")

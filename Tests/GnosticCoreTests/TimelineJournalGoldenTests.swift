@@ -203,6 +203,28 @@ struct TimelineJournalGoldenTests {
         #expect(try Data(contentsOf: url).prefix(prefix.count) == prefix)
     }
 
+    @Test("a Turn frame without a credential check stays verbatim and cannot supply Session options")
+    func configRecoveryUncheckedTurnFrame() async throws {
+        let url = try install(try golden())
+        let journal = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        let session = try #require(await journal.timelineProjection()?.latestSession)
+        let frame = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(session.sessionID)","update":{"sessionUpdate":"config_option_update","configOptions":[{"configId":"model","currentValue":"private"}],"_extra":1.00}}}"#
+        let raw = ReceivedACPUpdate(frame: frame)
+        try #require(raw.update != nil)
+        let record = try await journal.append(.acpUpdate(sessionID: session.sessionID, update: .init(
+            timelineID: Self.timelineID, clientTurnID: "unchecked", sequence: 1, receivedUpdate: raw
+        )))
+        #expect(await journal.timelineProjection()?.latestSession?.effectiveOptions == nil)
+        let reopened = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        #expect(await reopened.timelineProjection()?.latestSession?.effectiveOptions == nil)
+        let recovered = try await reopened.replay().first { $0.sequence == record.sequence }
+        guard case let .acpUpdate(_, update)? = recovered?.payload else {
+            Issue.record("Missing original Turn update")
+            return
+        }
+        #expect(update.receivedUpdate.frame == frame)
+    }
+
     @Test("A replacement that reuses the abandoned ID starts a new Session")
     func reusedIDAfterAbandonment() async throws {
         let url = try install(try golden())

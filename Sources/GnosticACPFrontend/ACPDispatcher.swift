@@ -174,7 +174,7 @@ final class ACPDispatcher: Sendable {
             let initial = try await client.sessionConfig(target, providerID: selected.providerID)
             _ = try await configObservation.opened(record, providerID: selected.providerID, observation: initial)
         } catch SessionConfigError.openRefused {
-            _ = try await registry.markEnded(id: record.id)
+            try await registry.discardRefusedOpen(record)
             throw JSONRPCMethodError.invalidState("The Runtime refused to open a Session for Timeline \(status.timelineID).")
         } catch {
             let detail: String
@@ -206,6 +206,7 @@ final class ACPDispatcher: Sendable {
         let omittedCount = try omittedMCPServerCount(input.mcpServers)
         let record = try await knownSession(id: input.sessionID, cwd: cwd)
         do {
+            guard !record.endedWithoutClose else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
             try await requireBinding(of: record)
             let providerID = try await boundProviderID(for: record)
             let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: providerID)
@@ -213,9 +214,8 @@ final class ACPDispatcher: Sendable {
             try configObservation.beginOpening(target, providerID: providerID)
             defer { configObservation.endOpening(record.timelineID) }
             let initial = try await client.sessionConfig(target, providerID: providerID)
-            try await registry.touch(id: record.id)
             _ = try await configObservation.opened(
-                record, providerID: providerID, observation: initial
+                record, providerID: providerID, observation: initial, resuming: true
             )
             let result: [String: GnosticJSONValue] = [
                 "_meta": .dictionary(sessionMetadata(
@@ -235,14 +235,15 @@ final class ACPDispatcher: Sendable {
         let record = try await requireSession(id: input.sessionId, cwd: nil)
         guard record.closedAt == nil else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
         let providerID = try await boundProviderID(for: record)
-        let generation = try configObservation.generation(for: record, providerID: providerID)
-        let change = try input.change(generation: generation)
+        let binding = try configObservation.activeBinding(for: record, providerID: providerID)
+        let change = try input.change(generation: binding.generation)
         let observation = try await client.sessionConfig(
             SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
             providerID: providerID, change: change
         )
-        guard observation.generation == generation,
-              try configObservation.generation(for: record, providerID: providerID) == generation,
+        guard observation.generation == binding.generation,
+              let latest = try await registry.record(id: record.id), latest.closedAt == nil,
+              try configObservation.activeBinding(for: latest, providerID: providerID) === binding,
               configObservation.bind(record, providerID: providerID, observation: observation) != nil else {
             throw JSONRPCMethodError.invalidState("The Runtime did not confirm the option change. Resume to refresh.")
         }
@@ -394,6 +395,7 @@ final class ACPDispatcher: Sendable {
         }
         let record = try await knownSession(id: input.sessionID, cwd: nil)
         do {
+            guard record.closedAt == nil else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
             // Refresh only before admission. A provider lost during a Turn may
             // already have accepted it, so never replay a prompt on that signal.
             if let cached = runtime, requestedProviderID == nil,

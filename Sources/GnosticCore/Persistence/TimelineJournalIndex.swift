@@ -271,11 +271,13 @@ struct TimelineJournalFields: Sendable {
             latestSession?.effectiveOptions = effective
         case let .rawACPUpdate(id, _, update) where latestSession?.sessionID == id:
             if case let .configOptionUpdate(config)? = update.update {
-                latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
+                latestSession?.effectiveOptions = record.configOptionsVerified == true
+                    ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
             }
         case let .acpUpdate(id, update) where latestSession?.sessionID == id:
             if case let .configOptionUpdate(config)? = update.update {
-                latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
+                latestSession?.effectiveOptions = record.configOptionsVerified == true
+                    ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
             }
         default:
             break

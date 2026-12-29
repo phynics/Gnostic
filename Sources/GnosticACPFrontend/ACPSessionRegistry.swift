@@ -75,8 +75,36 @@ public actor ACPSessionRegistry {
     @discardableResult
     func close(id: String) throws -> ACPSessionRecord? {
         try updateOpenRecord(id: id) { record in
-            record.closedAt = Date()
             record.updatedAt = Date()
+            record.closedAt = record.updatedAt
+            record.orphaned = false
+        }
+    }
+
+    /// A refused reservation was never a usable editor Session. Unlike an
+    /// orphaned Timeline there is no previous binding to retain for diagnosis.
+    func discardRefusedOpen(_ reservation: ACPSessionRecord) throws {
+        try withRegistry { records in
+            guard records[reservation.id]?.timelineID == reservation.timelineID else { return }
+            records.removeValue(forKey: reservation.id)
+            try persist(records)
+        }
+    }
+
+    /// Only a confirmed explicit resume can undo a client close. Re-read
+    /// under the file lock so a close or reconciliation during the RPC wins.
+    func resume(_ expected: ACPSessionRecord) throws {
+        try withRegistry { records in
+            guard var record = records[expected.id], record.timelineID == expected.timelineID,
+                  record.ascendantID == expected.ascendantID, record.closedAt == expected.closedAt,
+                  !record.endedWithoutClose else {
+                throw JSONRPCMethodError.invalidState("The Session changed while resuming.")
+            }
+            record.closedAt = nil
+            record.orphaned = nil
+            record.updatedAt = Date()
+            records[record.id] = record
+            try persist(records)
         }
     }
 
@@ -89,7 +117,10 @@ public actor ACPSessionRegistry {
     /// counts as client activity, so `updatedAt` stays put.
     @discardableResult
     func markEnded(id: String) throws -> ACPSessionRecord? {
-        try updateOpenRecord(id: id) { $0.closedAt = Date() }
+        try updateOpenRecord(id: id) { record in
+            record.closedAt = Date()
+            record.orphaned = true
+        }
     }
 
     func touch(id: String, title: String? = nil) throws {

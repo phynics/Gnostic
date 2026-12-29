@@ -117,6 +117,15 @@ struct ACPSessionRecord: Codable, Sendable, Identifiable {
     let createdAt: Date
     var updatedAt: Date
     var closedAt: Date?
+    // Older registry records did not distinguish client close from reconciliation.
+    var orphaned: Bool?
+
+    var endedWithoutClose: Bool {
+        guard let closedAt else { return false }
+        // Legacy close wrote updatedAt at or after closedAt. Reconciliation
+        // and old preview refusals left updatedAt untouched.
+        return orphaned ?? (updatedAt < closedAt)
+    }
 }
 
 extension ACPPromptParameters {

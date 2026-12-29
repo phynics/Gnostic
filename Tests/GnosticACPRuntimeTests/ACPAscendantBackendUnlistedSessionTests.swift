@@ -445,6 +445,128 @@ extension ACPAscendantBackendTests {
         #expect(TimelineJournalSessionProjection.values(in: config.configOptions)?["model-choice"] == .string("deep"))
     }
 
+#if DEBUG
+    @Test("a setter reply and its following update commit in receipt order on a bound Session")
+    @MainActor
+    func configRecoveryAfterSetterReply() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Adjacent")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_AFTER_REPLY"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        defer { Task { await instance.shutdown() } }
+        let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        // Hold the reply until stdout has either queued the update behind it
+        // or synced the update. Keep publication suspended across confirmation.
+        var pending = false
+        @MainActor final class Confirmation { var received = false }
+        let confirmation = Confirmation()
+        var notice: SessionConfigObservation?
+        instance.testConfigUpdatePending = { pending = true }
+        instance.testAfterConfigResponse = {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !pending && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(pending)
+        }
+        instance.testBeforeConfigPublication = {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !confirmation.received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(confirmation.received)
+        }
+        instance.sessionConfigUpdated = { _, update in notice = update }
+        let reply = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+        confirmation.received = true
+        #expect(currentValue("effort-choice", in: reply) == .string("low"))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while notice == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        let update = try #require(notice)
+        let live = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        #expect(update.revision > reply.revision)
+        #expect(live.revision == update.revision)
+        #expect(live.meta?["origin"] == .string("after-reply"))
+        #expect(currentValue("effort-choice", in: live) == .string("high"))
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: timeline.id)
+        let projection = try #require(await reopened.timelineProjection()?.latestSession)
+        #expect(projection.effectiveOptions?["effort-choice"] == currentValue("effort-choice", in: live))
+        let events = try await reopened.replay().compactMap { record -> String? in
+            switch record.payload {
+            case let .sessionTransition(_, _, _, _, _, _, _, options) where options?["model-choice"] == .string("deep"):
+                return "reply"
+            case let .rawACPUpdate(_, _, raw) where raw.frame?.contains("after-reply") == true:
+                return "update"
+            default:
+                return nil
+            }
+        }
+        #expect(events == ["reply", "update"])
+    }
+#endif
+
+    @Test("successful options and live updates cannot publish or project known credentials",
+          arguments: ["reply", "gateway", "meta", "id", "value"])
+    @MainActor
+    func configRecoveryCredentials(_ echo: String) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Credentials")
+        let journaled = JournaledBackend(directory: home.url)
+        let secret = "fixture-/\u{22}-\(UUID())"
+        var settings = try fixtureSettings(stateHome: home.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_ECHO"] = .string(echo)
+        try await journaled.store.ensureTimelineCreated(
+            timelineID: timeline.id, title: timeline.title, runtimeInstanceID: journaled.runtimeID, attachments: []
+        )
+        let instance = try backend(
+            settings: settings, secrets: ["env-secret.API_TOKEN": .string(secret), "env-secret.EMPTY": .string("")],
+            timelines: [timeline], ascendantID: journaled.runtimeID,
+            workspace: GatewayWorkspaceService(workspaceReference: .init(
+                id: UUID(), uri: "workspace://config", status: .available, tools: []
+            )),
+            optionalCapabilities: [TimelineJournalRecorder(journals: journaled.store)]
+        )
+        defer { Task { await instance.shutdown() } }
+        _ = try await instance.operatedTimelines()
+        let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        instance.sessionConfigUpdated = { _, _ in Issue.record("Delivered an unsafe configuration notice") }
+        let isReply = echo == "reply" || echo == "gateway"
+        do {
+            _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+            Issue.record("Returned a credential in successful options")
+        } catch SessionConfigError.unavailable {
+            #expect(isReply)
+        } catch SessionConfigError.rejected {
+            #expect(!isReply)
+        }
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: timeline.id)
+        let records = try await reopened.replay()
+        let frames = records.compactMap { record -> String? in
+            guard case let .rawACPUpdate(_, _, raw) = record.payload else { return nil }
+            return raw.frame
+        }
+        if isReply {
+            #expect(frames.isEmpty)
+            let recorded = records.contains { record in
+                guard case let .sessionTransition(_, _, _, _, _, _, _, options) = record.payload else { return false }
+                return options?["model-choice"] == .string("deep")
+            }
+            #expect(!recorded)
+        } else {
+            #expect(frames.count == 1)
+            let retained = frames.first?.contains(echo == "id" ? "fixture-" : "Bearer ") == true
+            #expect(retained)
+            let projected = await reopened.timelineProjection()?.latestSession?.effectiveOptions != nil
+            #expect(!projected)
+        }
+    }
+
     @Test("an update before an empty resume reply restores options without replaying an uncertain change")
     @MainActor
     func configRecoveryUpdateOnlyResume() async throws {

@@ -106,6 +106,9 @@ public struct TimelineJournalRecord: Codable, Sendable, Equatable {
     public let timestamp: Date
     public let causalSpanID: UUID?
     public let payload: TimelineJournalPayload
+    // Only the Runtime adapter knows the launch and gateway credentials.
+    // Replay cannot make that decision from the original ACP frame alone.
+    let configOptionsVerified: Bool?
 
     internal init(
         formatVersion: Int = TimelineJournalRecord.currentFormatVersion,
@@ -114,7 +117,8 @@ public struct TimelineJournalRecord: Codable, Sendable, Equatable {
         sequence: UInt64,
         timestamp: Date,
         causalSpanID: UUID?,
-        payload: TimelineJournalPayload
+        payload: TimelineJournalPayload,
+        configOptionsVerified: Bool? = nil
     ) {
         self.formatVersion = formatVersion
         self.timelineID = timelineID
@@ -123,6 +127,7 @@ public struct TimelineJournalRecord: Codable, Sendable, Equatable {
         self.timestamp = timestamp
         self.causalSpanID = causalSpanID
         self.payload = payload
+        self.configOptionsVerified = configOptionsVerified
     }
 }
 
@@ -448,6 +453,13 @@ public actor TimelineJournal {
         _ payload: TimelineJournalPayload,
         causalSpanID: UUID? = nil
     ) throws -> TimelineJournalRecord {
+        try append(payload, causalSpanID: causalSpanID, configOptionsVerified: nil)
+    }
+
+    @discardableResult
+    fileprivate func append(
+        _ payload: TimelineJournalPayload, causalSpanID: UUID?, configOptionsVerified: Bool?
+    ) throws -> TimelineJournalRecord {
         guard case .writable = availability else {
             if case let .quarantined(diagnostic) = availability {
                 throw TimelineJournalError.quarantined(diagnostic.localizedDescription)
@@ -471,7 +483,8 @@ public actor TimelineJournal {
             sequence: try Self.nextSequence(after: last.sequence),
             timestamp: Date(),
             causalSpanID: causalSpanID,
-            payload: payload
+            payload: payload,
+            configOptionsVerified: configOptionsVerified
         )
         let frame: Range<UInt64>
         do {
@@ -910,6 +923,15 @@ public actor TimelineJournalStore {
 /// forwards them into Gnostic's Turn stream.
 public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Sendable {
     private let journals: TimelineJournalStore
+    private var configOptionsVerified: Bool?
+
+    /// Use this copy only for the frame whose entire option payload and
+    /// metadata the Runtime adapter checked before journaling.
+    package func verifyingSessionOptions() -> Self {
+        var recorder = self
+        recorder.configOptionsVerified = true
+        return recorder
+    }
 
     public init(journals: TimelineJournalStore) {
         self.journals = journals
@@ -943,7 +965,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         let journal = try await journals.journal(for: timelineID)
         try await journal.append(
             .rawACPUpdate(sessionID: sessionID, clientTurnID: clientTurnID, update: receivedUpdate),
-            causalSpanID: causalSpanID
+            causalSpanID: causalSpanID, configOptionsVerified: configOptionsVerified
         )
     }
 
@@ -956,7 +978,7 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         let journal = try await journals.journal(for: update.timelineID)
         try await journal.append(
             .acpUpdate(sessionID: sessionID, update: update),
-            causalSpanID: causalSpanID
+            causalSpanID: causalSpanID, configOptionsVerified: configOptionsVerified
         )
     }
 

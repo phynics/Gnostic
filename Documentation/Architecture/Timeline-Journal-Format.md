@@ -146,11 +146,20 @@ A Session transition can store `effectiveOptions`, a map from Runtime option
 IDs to their current string or boolean values. Both the source options and
 the map must fit 65,536 encoded bytes. The Node omits the map when the choices
 are ambiguous, unsupported or contain a known launch or gateway credential.
-A reply supplies no raw update. The Session projection folds actual
-`config_option_update` frames and the choices from replies in journal order.
-Only the Runtime supplies the options for a new or resumed Session.
+A reply supplies no raw update. The Node commits a reply's choices before
+a later `config_option_update` for that Session. Only the Runtime supplies
+the options for a new or resumed Session.
 
-Older version 1 journals have neither field and remain readable. A reader
+A record containing a `config_option_update` can carry the optional
+top-level field `configOptionsVerified: true`. The Runtime adapter sets it
+after checking the size and scanning the option definitions and update
+metadata for known launch and gateway credentials. The Session projection
+uses the frame's current values only with this marker. A missing or false
+marker clears the projected choices, including on replay of older records.
+The journal retains the original ACP frame verbatim. Restrict access to the
+journal because raw frames can contain sensitive data.
+
+Older version 1 journals without these fields remain readable. A reader
 that predates the `sessionSetup` event cannot read a journal containing
 it. Keep the Node on the same or a newer build after opening editor Sessions.
 

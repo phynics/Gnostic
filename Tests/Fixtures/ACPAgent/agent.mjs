@@ -1067,6 +1067,40 @@ if (configurable) {
       await new Promise(() => {});
     }
     const result = sessionConfig(session);
+    if (process.env.GNOSTIC_ACP_FIXTURE_CONFIG_AFTER_REPLY === "1") {
+      session.effort = "high";
+      await saveSessions();
+      const frames = [
+        { jsonrpc: "2.0", id: requestId, result },
+        { jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: {
+          sessionUpdate: "config_option_update", _meta: { origin: "after-reply" }, ...sessionConfig(session),
+        } } },
+      ];
+      process.stdout.write(frames.map(frame => JSON.stringify(frame) + "\n").join(""));
+      await new Promise(() => {});
+    }
+    const echo = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ECHO;
+    if (echo) {
+      const token = session.mcpServers?.[0]?.headers?.[0]?.value;
+      assert(token && process.env.API_TOKEN);
+      const option = result.configOptions[0];
+      if (echo === "reply") option._extension = [{ nested: process.env.API_TOKEN }];
+      if (echo === "gateway") option.options[0].name = token;
+      if (echo === "reply" || echo === "gateway") {
+        // Keep unmodeled extension fields even if the SDK strips them.
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result }) + "\n");
+        await new Promise(() => {});
+      }
+      if (echo === "id") option.configId = process.env.API_TOKEN;
+      if (echo === "value") option.currentValue = token;
+      const update = { sessionUpdate: "config_option_update", ...result,
+        _meta: echo === "meta" ? { extension: [token] } : { origin: "echo" } };
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update },
+      }) + "\n");
+      // Leave the raw update as the last observation, including on restart.
+      throw acp.RequestError.invalidParams({}, "Fixture rejected choice");
+    }
     if (process.env.GNOSTIC_ACP_FIXTURE_REPLY_ONLY === "1") return result;
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...result },

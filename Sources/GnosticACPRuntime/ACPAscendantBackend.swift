@@ -76,6 +76,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var bindingTimelineIDsBySessionID: [String: UUID] = [:]
     private var pendingSessionUpdates: [String: [(update: ReceivedACPUpdate, configPosition: UInt64?)]] = [:]
     private let configOrder = ACPConfigOrder()
+    // The single stdout reader awaits each update before reading the next frame.
+    private var waitingConfigUpdate: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var sessionConfigurations: [UUID: ACPSessionConfiguration] = [:]
     private var pendingConfigSetups: [UUID: TimelineJournalSessionSetup] = [:]
     package var sessionConfigUpdated: (@MainActor @Sendable (UUID, SessionConfigObservation) -> Void)?
@@ -120,6 +122,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var processGroupID: pid_t?
     private var processTeardown: RuntimeProcessTeardown?
 #if DEBUG
+    var testAfterConfigResponse: (@MainActor () async throws -> Void)?
+    var testConfigUpdatePending: (@MainActor () -> Void)?
+    var testBeforeConfigPublication: (@MainActor () async throws -> Void)?
     var testBeforePrompt: (@MainActor () async throws -> Void)?
     var testAfterPromptResponse: (@MainActor () async throws -> Void)?
     var testLeaderIsRunning: Bool { processTeardown?.isLeaderRunning ?? false }
@@ -1245,6 +1250,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                           let configuration = sessionConfigurations[timelineID] else { throw SessionConfigError.unavailable }
                     let request = try configuration.request(sessionID: sessionID, change: change)
                     do {
+                        defer { finishConfigurationRequest(for: timelineID) }
                         let (response, position): (ACPSetConfigResponse, UInt64) = try await configurationRequest(
                             ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection
                         )
@@ -1273,9 +1279,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                       timelineRegistry.contains(id: timelineID), let configuration = sessionConfigurations[timelineID] else {
                     throw SessionConfigError.unavailable
                 }
-                return SessionConfigObservation(
-                    generation: configuration.generation, revision: configuration.position, options: try configuration.options.get()
-                )
+                return try configuration.observation()
             }
         } catch let error as SessionConfigError {
             throw error
@@ -1284,44 +1288,36 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
-    private func acceptConfiguration(
-        _ options: [ACPValue]?, for timelineID: UUID, at position: UInt64, update: ACPConfigOptionUpdate? = nil
-    ) {
-        let previous = sessionConfigurations[timelineID]
-        guard !isShuttingDown, position > (previous?.position ?? 0) else { return }
-        let configuration = ACPSessionConfiguration(options, position: position, generation: previous?.generation ?? UUID())
-        sessionConfigurations[timelineID] = configuration
-        if let update, let snapshot = try? configuration.options.get() {
-            sessionConfigUpdated?(timelineID, SessionConfigObservation(
-                generation: configuration.generation, revision: position, options: snapshot,
-                meta: update.meta?.mapValues(GnosticJSONValue.init(acp:))
-            ))
-        }
-    }
-
-    private func effectiveOptions(_ options: [ACPValue]?) -> [String: GnosticJSONValue]? {
-        guard let options, let values = TimelineJournalSessionProjection.values(in: options) else { return nil }
-        func containsSecret(_ text: String) -> Bool {
+    private func configuration(
+        _ options: [ACPValue]?, for timelineID: UUID, at position: UInt64,
+        meta: [String: ACPValue]? = nil, generation: UUID? = nil
+    ) -> ACPSessionConfiguration {
+        ACPSessionConfiguration(
+            options, position: position, generation: generation ?? sessionConfigurations[timelineID]?.generation ?? UUID(), meta: meta
+        ) { text in
             launchSpec.secretEnvironmentValues.contains { !$0.isEmpty && text.contains($0) }
                 || workspaceGateways.values.contains { $0.containsCredential(in: text) }
         }
-        for (id, value) in values {
-            if containsSecret(id) { return nil }
-            if case let .string(text) = value, containsSecret(text) { return nil }
-        }
-        return values
     }
 
-    /// A response can arrive before a notification whose journal write has
-    /// already finished by the time this task runs. Keep the newer observation.
+    private func acceptConfiguration(
+        _ configuration: ACPSessionConfiguration, for timelineID: UUID, publish: Bool = false
+    ) {
+        guard !isShuttingDown, configuration.position > (sessionConfigurations[timelineID]?.position ?? 0) else { return }
+        sessionConfigurations[timelineID] = configuration
+        if publish, let observation = try? configuration.observation() {
+            sessionConfigUpdated?(timelineID, observation)
+        }
+    }
+
     private func confirmConfiguration(_ options: [ACPValue]?, for timelineID: UUID, at position: UInt64) async throws {
         guard let id = sessionIDs[timelineID], let cwd = sessionCwds[timelineID] else { throw SessionConfigError.unavailable }
-        let newer = (sessionConfigurations[timelineID]?.position ?? 0) > position
-        if sessionStates[timelineID] == .ambiguous || pendingConfigSetups[timelineID] != nil || (!newer && options != nil) {
+        let confirmed = configuration(options, for: timelineID, at: position)
+        if sessionStates[timelineID] == .ambiguous || pendingConfigSetups[timelineID] != nil || options != nil {
             try await timelineJournalRecorder?.appendSessionTransition(
                 timelineID: timelineID, sessionID: id, runtimeInstanceID: identity.id, state: .live,
                 projectKind: sessionProjectKinds[timelineID], cwd: cwd, unused: unusedSessionTimelineIDs.contains(timelineID),
-                effectiveOptions: newer ? nil : effectiveOptions(options)
+                effectiveOptions: confirmed.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
             )
             sessionStates[timelineID] = .live
             pendingConfigSetups[timelineID] = nil
@@ -1329,7 +1325,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // Resume may report the options only through a notification. An
         // omitted field carries no new choices, while an explicit [] does.
         if options != nil || sessionConfigurations[timelineID] == nil {
-            acceptConfiguration(options, for: timelineID, at: position)
+            acceptConfiguration(confirmed, for: timelineID)
         }
     }
 
@@ -1341,16 +1337,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private func configurationRequest<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         _ method: String, _ request: Request, for timelineID: UUID, using connection: ACPProtocolLayer
     ) async throws -> (Response, UInt64) {
-        do {
-            let response: Response = try await connection.sendOrderedRequest(
-                method: method, params: request,
-                willSend: { [configOrder] in configOrder.begin($0, for: timelineID) }
-            )
-            return (response, configOrder.finish(timelineID))
-        } catch {
-            configOrder.finish(timelineID)
-            throw error
-        }
+        let response: Response = try await connection.sendOrderedRequest(
+            method: method, params: request,
+            willSend: { [configOrder] in configOrder.begin($0, for: timelineID) }
+        )
+#if DEBUG
+        try await testAfterConfigResponse?()
+#endif
+        guard let position = configOrder.responsePosition(for: timelineID) else { throw SessionConfigError.outcomeUnknown }
+        return (response, position)
+    }
+
+    private func finishConfigurationRequest(for timelineID: UUID) {
+        configOrder.finish(timelineID)
+        waitingConfigUpdate.removeValue(forKey: timelineID)?.resume()
     }
 
     private func resumeSession(
@@ -1359,6 +1359,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ) async throws {
         if configuring { try await markConfigSetup(.resume, for: timelineID) }
         do {
+            defer { finishConfigurationRequest(for: timelineID) }
             let (response, position): (ACPResumeSessionResponse, UInt64) = try await configurationRequest(
                 ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
             )
@@ -1685,7 +1686,25 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             warnUnknownSession(sessionID)
             return false
         }
-        if let timelineJournalRecorder, let activeTurn = turn, activeTurns[timelineID] === activeTurn {
+        var recorder = timelineJournalRecorder
+        var snapshot: ACPSessionConfiguration?
+        if case let .configOptionUpdate(config)? = update.update {
+            // Before a reply the reader must keep going so the request can
+            // complete. After receipt, wait for that reply's durable transition
+            // even if the request task has yet to resume on the main actor.
+            if let configPosition, let reply = configOrder.responsePosition(for: timelineID), reply < configPosition {
+                await withCheckedContinuation { continuation in
+                    waitingConfigUpdate[timelineID] = continuation
+#if DEBUG
+                    testConfigUpdatePending?()
+#endif
+                }
+            }
+            let checked = configuration(config.configOptions, for: timelineID, at: configPosition ?? 0, meta: config.meta)
+            if !checked.needsRefresh { recorder = recorder?.verifyingSessionOptions() }
+            if configPosition != nil { snapshot = checked }
+        }
+        if let timelineJournalRecorder = recorder, let activeTurn = turn, activeTurns[timelineID] === activeTurn {
             let terminalOutcome: TurnTerminalOutcome?
             if case let .stateUpdate(state)? = update.update, state.isIdle, !activeTurn.journaledIdle {
                 terminalOutcome = .from(stopReason: state.idleStopReason)
@@ -1704,7 +1723,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 )
             )
             if terminalOutcome != nil { activeTurn.journaledIdle = true }
-        } else if let timelineJournalRecorder {
+        } else if let timelineJournalRecorder = recorder {
             try await timelineJournalRecorder.appendRawACPUpdate(
                 timelineID: timelineID,
                 sessionID: sessionID,
@@ -1714,9 +1733,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         // Both the Turn and idle paths must sync before the value can
         // become readable or a live notice can leave this Node.
-        if let configPosition, case let .configOptionUpdate(config)? = update.update,
-           sessionIDs[timelineID] == sessionID {
-            acceptConfiguration(config.configOptions, for: timelineID, at: configPosition, update: config)
+        if let snapshot, sessionIDs[timelineID] == sessionID {
+#if DEBUG
+            testConfigUpdatePending?()
+            try await testBeforeConfigPublication?()
+#endif
+            acceptConfiguration(snapshot, for: timelineID, publish: true)
         }
         return true
     }
@@ -1761,6 +1783,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         do {
             let request = ACPNewSessionRequest(cwd: project.cwd, mcpServers: try mcpServers(for: timelineID))
             if configuring { try await markConfigSetup(.open, for: timelineID) }
+            defer { finishConfigurationRequest(for: timelineID) }
             (response, configPosition) = try await configurationRequest(
                 ACPv2Protocol.AgentMethod.sessionNew, request,
                 for: timelineID, using: connection
@@ -1790,6 +1813,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // Bind the Session before journaling any of its updates. If the
         // Runtime already reported options, record the reply's choices just
         // after that last earlier frame, before any later configuration.
+        let opening = configuration(response.configOptions, for: timelineID, at: configPosition, generation: UUID())
         let lastEarlierConfig = pendingSessionUpdates[response.sessionId]?.last {
             ($0.configPosition ?? .max) < configPosition
         }?.configPosition
@@ -1805,7 +1829,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 projectKind: project.kind,
                 cwd: project.cwd,
                 unused: true,
-                effectiveOptions: lastEarlierConfig == nil ? effectiveOptions(response.configOptions) : nil
+                effectiveOptions: lastEarlierConfig == nil && !opening.needsRefresh
+                    ? response.configOptions.flatMap(TimelineJournalSessionProjection.values(in:)) : nil
             )
             pendingConfigSetups[timelineID] = nil
         } catch {
@@ -1844,7 +1869,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         sessionConfigurations.removeValue(forKey: timelineID)
         if lastEarlierConfig == nil {
-            acceptConfiguration(response.configOptions, for: timelineID, at: configPosition)
+            acceptConfiguration(opening, for: timelineID)
         }
         // The transport can read adjacent response/update frames while this
         // actor awaits the durable transition. Drain those updates in order
