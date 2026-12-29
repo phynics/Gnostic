@@ -174,14 +174,31 @@ struct ACPClientProjectTests {
         )
         try await client.connect()
         do {
-            let selected = try await client.selectRuntime(id: runtimeID)
-            await #expect(throws: (any Error).self) {
-                _ = try await client.createTimeline(
-                    title: "Local", runtimeID: runtimeID, project: .local("/work"), providerID: selected.providerID
-                )
-            }
+            let registryURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(namespace).json")
+            defer { try? FileManager.default.removeItem(at: registryURL) }
+            let wire = ACPWireCapture()
+            let dispatcher = ACPDispatcher(
+                client: client, registry: ACPSessionRegistry(url: registryURL),
+                requestedRuntimeID: runtimeID, useClientCWD: true,
+                publish: { method, params in wire.record(notification: method, params: params) },
+                requestPermission: { _ in throw CancellationError() }
+            )
+            let connection = JSONRPCSession(
+                handler: { request in try await dispatcher.handle(request) },
+                output: { data in wire.record(frame: data) },
+                initialize: { try await dispatcher.initialize() }
+            )
+            await connection.receive(Data((
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n"
+                    + #"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work"}}"# + "\n"
+            ).utf8))
+            let reply = await wire.response(id: 2, timeout: .seconds(80))
+            await connection.finish()
+            let error = try #require(reply?.error)
+            #expect(error.code == JSONRPCErrorCode.invalidState.rawValue)
+            #expect(error.message == "Could not confirm Project selection support. No Timeline create request was sent.")
             #expect(creates.withLock { $0 } == 0)
-            _ = try await client.createTimeline(title: "Scratch", runtimeID: runtimeID, providerID: selected.providerID)
+            _ = try await client.createTimeline(title: "Scratch", runtimeID: runtimeID)
             #expect(creates.withLock { $0 } == 1)
         } catch {
             await client.stop()

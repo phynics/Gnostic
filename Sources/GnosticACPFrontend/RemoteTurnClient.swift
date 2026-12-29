@@ -312,7 +312,13 @@ public final class RemoteTurnClient: Sendable {
             // Pre-D40 Nodes ignore the Project field and create a scratch
             // Timeline. Probe the same provider before any write. The Node
             // still authorizes the path at creation, even if its policy changed.
-            _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
+            do {
+                _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
+            } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+                throw JSONRPCMethodError.invalidState(
+                    "Could not confirm Project selection support. No Timeline create request was sent."
+                )
+            }
             try Task.checkCancellation()
             return try await timelines.create(
                 title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID

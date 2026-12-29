@@ -424,8 +424,8 @@ for configuring an independent ACP Runtime.
 
 Start the client process with `gnostic acp --config <manifest>` for the
 configured broker or router. New Sessions use scratch by default. To open a
-repository at the same path on the Runtime's Node, allow its parent directory
-in that Runtime's `projectRoots` and start the frontend with
+repository at the same path on the Runtime's Node, add the repository
+directory to that Runtime's `projectRoots` and start the frontend with
 `gnostic acp --config <manifest> --use-client-cwd`. A refused folder fails
 Session creation. See [ACP Project selection](Documentation/Compatibility/0.6.0.md#acp-project-selection).
 
