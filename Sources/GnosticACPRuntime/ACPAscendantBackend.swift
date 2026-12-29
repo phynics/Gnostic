@@ -665,7 +665,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             let sessionID = activeTurn.sessionID
             defer {
-                activeTurn.isCancelled = true
                 activeTurn.isFinished = true
                 activeTurn.cancellationDeadline?.cancel()
                 activeTurn.endPermissionRequests()
@@ -730,6 +729,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     Task { @MainActor [weak self] in await self?.cancelActiveTurn(activeTurn) }
                 }
             } catch {
+                activeTurn.endPermissionRequests()
                 updateRouter.endTurn(sessionID: sessionID)
                 // Only a local pre-dispatch failure or a JSON-RPC refusal
                 // proves non-insertion. A lost or malformed response leaves
@@ -976,7 +976,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private func interruptActiveTurns(_ failure: AscendantBackendLifecycleFailure) {
         for turn in activeTurns.values where turn.interruptionFailure == nil {
             turn.interruptionFailure = failure
-            turn.isCancelled = true
             turn.endPermissionRequests()
             updateRouter.endTurn(sessionID: turn.sessionID)
         }
@@ -1458,6 +1457,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionID: String, update: ReceivedACPUpdate, through writes: UInt64
     ) async throws {
         let turn = updateRouter.turn(sessionID: sessionID, through: writes)
+        // A correlated idle ends the Runtime's right to request or use
+        // approval. Journaling and forwarding earlier updates may still
+        // suspend, and must keep their original Turn and outcome.
+        if let turn, case let .stateUpdate(state)? = update.update, state.isIdle {
+            await turn.endPermissionRequests()
+        }
         if try await recordRawSessionUpdate(sessionID: sessionID, update: update, turn: turn),
            let turn, let typed = update.update {
             updateRouter.enqueue(sessionID: sessionID, turn: turn, typed)
@@ -1670,7 +1675,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 permissionService: permissionService,
                 timelineJournalRecorder: timelineJournalRecorder,
                 activeTurn: { [weak self] id in
-                    guard let self, lifecycleFailure == nil, let turn = activeTurns[id], !turn.isCancelled else { return nil }
+                    guard let self, lifecycleFailure == nil, let turn = activeTurns[id], turn.acceptsPermissions else { return nil }
                     return (turn.clientTurnID, turn.sessionID)
                 }
             )
@@ -1756,7 +1761,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             )
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-        guard lifecycleFailure == nil, !activeTurn.isCancelled else {
+        guard lifecycleFailure == nil, activeTurn.acceptsPermissions else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
 
@@ -1786,7 +1791,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let decision = await activeTurn.requestPermission {
             await permissionService.requestApproval(for: backendPermissionRequest)
         }
-        guard lifecycleFailure == nil, !activeTurn.isCancelled else {
+        guard lifecycleFailure == nil, activeTurn.acceptsPermissions else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
         let recordedDecision: String
@@ -1804,7 +1809,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-        guard lifecycleFailure == nil, !activeTurn.isCancelled else {
+        guard lifecycleFailure == nil, activeTurn.acceptsPermissions else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
         switch decision {
@@ -2421,7 +2426,7 @@ private final class ACPActiveTurn {
     private var timelineUpdateSequence = 0
     // Pending frames can include another idle after the one that ended live forwarding.
     var journaledIdle = false
-    var isCancelled = false
+    private(set) var acceptsPermissions = true
     var isTurnCancelled = false
     /// Where the Turn's `session/prompt` stands. It decides how a cancel is sent.
     enum Insertion {
@@ -2488,7 +2493,6 @@ private final class ACPActiveTurn {
     }
 
     func cancelTurn() {
-        isCancelled = true
         isTurnCancelled = true
         endPermissionRequests()
     }
@@ -2496,6 +2500,8 @@ private final class ACPActiveTurn {
     /// Answers the open permission requests as unavailable. An ended or
     /// cancelled Turn cannot use a decision.
     func endPermissionRequests() {
+        guard acceptsPermissions else { return }
+        acceptsPermissions = false
         workspaceGateway?.withdrawApproval()
         let continuations = permissionContinuations.values
         permissionContinuations.removeAll()
@@ -2512,7 +2518,7 @@ private final class ACPActiveTurn {
     func requestPermission(
         _ operation: @escaping @Sendable () async -> AscendantPermissionDecision
     ) async -> AscendantPermissionDecision {
-        guard !isCancelled else { return .unavailable(reason: "turnCancelled") }
+        guard acceptsPermissions else { return .unavailable(reason: "turnCancelled") }
         let requestID = UUID()
         return await withCheckedContinuation { continuation in
             permissionContinuations[requestID] = continuation

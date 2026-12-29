@@ -666,10 +666,15 @@ extension ACPAscendantBackendTests {
         #expect(workspace.invocations.isEmpty)
     }
 
-    @Test("a late Workspace answer cannot run a tool after Turn cancellation or a sibling idle timeout",
-          .timeLimit(.minutes(1)), arguments: [false, true])
+    enum ApprovalFence: CaseIterable, Sendable {
+        case cancellation, siblingTimeout, terminalIdle
+    }
+
+    @Test("a late Workspace answer cannot run a tool after cancellation, Runtime failure or idle",
+          .timeLimit(.minutes(1)), arguments: ApprovalFence.allCases)
     @MainActor
-    func workspaceApprovalAtFence(timeout: Bool) async throws {
+    func workspaceApprovalAtFence(fence: ApprovalFence) async throws {
+        let timeout = fence == .siblingTimeout
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let id = UUID(), sibling = UUID(), probe = UUID(), workspaceID = UUID()
@@ -705,8 +710,11 @@ extension ACPAscendantBackendTests {
             // Keep the Workspace prompt's own insertion deadline later than the sibling's idle deadline.
             try await Task.sleep(for: .seconds(1))
         }
+        let destination: any AscendantBackendUpdateSink = fence == .terminalIdle ? sink : RecordingUpdateSink()
         let call = coordinatedTurn(
-            turns, backend: instance, timelineID: id, message: "[fixture:workspace-tool]", clientTurnID: "asking"
+            turns, backend: instance, timelineID: id,
+            message: fence == .terminalIdle ? "[fixture:workspace-tool-rejected]" : "[fixture:workspace-tool]",
+            clientTurnID: "asking", updates: destination
         )
         defer { call.cancel() }
         func pendingID(for turnID: String) async throws -> String {
@@ -722,7 +730,25 @@ extension ACPAscendantBackendTests {
         }
         let pending = try await pendingID(for: "asking")
         try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
-        if let afterTimeout {
+        if fence == .terminalIdle {
+            // Replay the transport callback while the HTTP request is awaiting
+            // permission. The fixture can only answer the prompt after the call.
+            let sessionID = try #require(instance.sessionBinding(for: id)?.sessionID)
+            let text = ReceivedACPUpdate(frame: #"""
+                {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(sessionID)",
+                 "update":{"sessionUpdate":"agent_message_chunk","messageId":"first","content":{"type":"text","text":"confirmed"}}}}
+                """#)
+            let idle = ReceivedACPUpdate(frame: #"""
+                {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(sessionID)",
+                 "update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}
+                """#)
+            try await instance.receiveSessionUpdate(sessionID: sessionID, update: text, through: .max)
+            try await sink.waitUntilBlocked(expectInsertion: false)
+            try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: 0)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: .max)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+        } else if let afterTimeout {
             try await Task.sleep(until: afterTimeout, clock: .continuous)
             let failure = await nextTurnError(turns, backend: instance, timelineID: probe)
             try #require(failure?.reasonCode == "backendLifecycleUnusable")
@@ -737,8 +763,9 @@ extension ACPAscendantBackendTests {
         #expect(!accepted)
         await sink.resume()
         if let blocked { _ = await settle(blocked) }
-        _ = await settle(call)
+        let result = await settle(call)
         #expect(workspace.invocations.isEmpty)
+        if fence == .terminalIdle { #expect(try result?.get().text == "confirmed") }
         if !timeout {
             // Scoped cancellation must leave the gateway usable by the next Turn.
             let next = coordinatedTurn(
