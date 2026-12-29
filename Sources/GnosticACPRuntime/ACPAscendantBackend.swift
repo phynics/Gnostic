@@ -965,6 +965,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Finish all streams before teardown can send a cleanup cancellation.
     /// An idle already queued still reaches the Turn, as on transport loss.
     private func interruptActiveTurns(_ failure: AscendantBackendLifecycleFailure) {
+        // The failed Runtime can no longer receive a Workspace reply. Cancel
+        // its HTTP requests now so their approvals stop being answerable
+        // while the Turns drain. Shutdown still joins the gateway tasks.
+        for gateway in workspaceGateways.values { gateway.beginStopping() }
         for turn in activeTurns.values where turn.interruptionFailure == nil {
             turn.interruptionFailure = failure
             turn.isCancelled = true

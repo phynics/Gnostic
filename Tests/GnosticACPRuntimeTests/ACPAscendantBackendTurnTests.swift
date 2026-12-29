@@ -613,6 +613,59 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("Runtime loss withdraws Workspace approval before the owning Turn settles", .timeLimit(.minutes(1)))
+    @MainActor
+    func workspaceApprovalAtRuntimeLoss() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let id = UUID(), sibling = UUID(), workspaceID = UUID(), runtimeID = UUID()
+        let updates = AscendantTurnUpdateStore()
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let workspace = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://approval", status: .available,
+            tools: [.init(id: "search", name: "Search", description: "Search", requiresPermission: true)]
+        ))
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url, mcpGateway: true),
+            timelines: [
+                .init(id: id, title: "Calling", attachments: [.local(workspaceID)]),
+                .init(id: sibling, title: "Exiting"),
+            ],
+            ascendantID: runtimeID, permission: permissions, workspace: workspace, promptTimeoutSeconds: 15
+        )
+        defer { await instance.shutdown() }
+        _ = try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "asking"), ascendantID: runtimeID) {
+            let call = Task {
+                try await instance.runTurn(
+                    .init(timelineID: id, message: "[fixture:workspace-tool]", clientTurnID: "asking"),
+                    updates: RecordingUpdateSink()
+                )
+            }
+            defer { call.cancel() }
+            let limit = ContinuousClock.now + .seconds(10)
+            while await permissions.pendingCount == 0 && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            do {
+                _ = try await instance.runTurn(
+                    .init(timelineID: sibling, message: "[fixture:exit-after-insertion]", clientTurnID: "exits"),
+                    updates: RecordingUpdateSink()
+                )
+                Issue.record("The sibling survived Runtime exit")
+            } catch AscendantBackendError.lifecycleUnusable {}
+            if case .success = await call.result { Issue.record("The interrupted Workspace call succeeded") }
+            // Keep the outer Turn admitted until these reads complete. The
+            // gateway is still allocated and shutdown has not started.
+            #expect(!Task.isCancelled)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(!(await permissions.hasAnswerableRequest(timelineID: id, clientTurnID: "asking")))
+            return "settled"
+        }
+        #expect(workspace.invocations.isEmpty)
+    }
+
     enum SiblingState: CaseIterable, Sendable {
         case waiting, completed, refused, waitingAtCollision
     }
