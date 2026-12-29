@@ -43,7 +43,7 @@ function sessionConfig(session) {
       {
         configId: "model-choice", category: "model", name: "Model", type: "select",
         // The response and live update both exceed the historic 2 KiB frame limit.
-        description: "m".repeat(2500), currentValue: model, _meta: { fixture: "runtime" },
+        description: "m".repeat(existsSync(process.env.GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE ?? "") ? 65536 : 2500), currentValue: model, _meta: { fixture: "runtime" },
         options: ["compact", "deep", "restricted"].map(value => ({ value, name: value })),
       },
       {
@@ -145,7 +145,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       },
     };
   })
-  .onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
+  .onRequest(acp.methods.agent.session.new, async ({ params, client, requestId }) => {
     const refuse = process.env.GNOSTIC_ACP_FIXTURE_REFUSE_NEW_FILE;
     if (refuse && existsSync(refuse)) throw new Error("Fixture refuses Session setup");
     if (sessions.size > 0) await delayRequest("new", "");
@@ -174,10 +174,14 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         session.effort = "high";
         await saveSessions();
         await client.notify(acp.methods.client.session.update, {
-          sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
+          sessionId, update: { sessionUpdate: "config_option_update", _meta: { origin: "idle" }, ...sessionConfig(session) },
         });
       }, 10);
       timer.unref();
+    }
+    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "1") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
+      await new Promise(() => {});
     }
     return { sessionId, ...sessionConfig(session) };
   })
@@ -1037,7 +1041,8 @@ if (configurable) {
         session.effort = params.value;
       }
     } else {
-      throw acp.RequestError.invalidParams({ details: "unavailable choice" }, "Fixture rejected choice");
+      const credential = session.mcpServers?.[0]?.headers?.[0]?.value;
+      throw acp.RequestError.invalidParams({ details: "unavailable choice" }, credential ?? "Fixture rejected choice");
     }
     await saveSessions();
     if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
@@ -1046,6 +1051,7 @@ if (configurable) {
       await new Promise(() => {});
     }
     const result = sessionConfig(session);
+    if (process.env.GNOSTIC_ACP_FIXTURE_REPLY_ONLY === "1") return result;
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...result },
     });

@@ -23,16 +23,16 @@ struct ACPSessionConfigurationTests {
             ])]),
         ])
         let config = ACPSessionConfiguration([option], position: 1)
-        let change = SessionConfigChange(configId: "model", value: .string(choice))
+        let change = SessionConfigChange(configId: "model", value: .string(choice), generation: config.generation)
         let request = try config.request(sessionID: "remote", change: change)
         #expect(request.type == "id")
         #expect(request.sessionId == "remote")
         #expect(request.configId == "model")
         #expect(request.value == .string(choice))
         #expect(throws: SessionConfigError.self) {
-            try config.request(sessionID: "remote", change: .init(configId: "model", value: .string("é")))
+            try config.request(sessionID: "remote", change: .init(configId: "model", value: .string("é"), generation: config.generation))
         }
-        let duplicate = ACPSessionConfiguration([option, option], position: 2)
+        let duplicate = ACPSessionConfiguration([option, option], position: 2, generation: config.generation)
         #expect(throws: SessionConfigError.self) {
             try duplicate.request(sessionID: "remote", change: change)
         }

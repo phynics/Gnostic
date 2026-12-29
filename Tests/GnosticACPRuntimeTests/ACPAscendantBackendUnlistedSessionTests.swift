@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
 @testable import GnosticACPRuntime
 @_spi(RuntimeHost) import GnosticCore
 @testable import GnosticCore
@@ -285,6 +286,134 @@ extension ACPAscendantBackendTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test("a lost configuration open response blocks another open across recovery")
+    @MainActor
+    func configRecoveryLostOpen() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Lost reply")
+        let journaled = JournaledBackend(directory: home.url)
+        let opened = home.url.appendingPathComponent("opened")
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(opened.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN"] = .string("1")
+        let instance = try backend(
+            settings: settings, timelines: [timeline], ascendantID: journaled.runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journaled.store)]
+        )
+        try await journaled.store.ensureTimelineCreated(
+            timelineID: timeline.id, title: timeline.title, runtimeInstanceID: journaled.runtimeID, attachments: []
+        )
+        await #expect(throws: (any Error).self) { try await instance.sessionConfig(timelineID: timeline.id, change: nil) }
+        await instance.shutdown()
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline])
+        await #expect(throws: SessionConfigError.self) {
+            try await restarted.sessionConfig(timelineID: timeline.id, change: nil)
+        }
+        #expect(restarted.sessionBinding(for: timeline.id) == nil)
+        await restarted.shutdown()
+        #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 1)
+    }
+
+    @Test("an unused Session resume timeout cannot dispatch a second configuration resume")
+    @MainActor
+    func configRecoveryTimeout() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Unused")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        await (try start(journaled, settings: settings, timelines: [timeline])).shutdown()
+        let slow = home.url.appendingPathComponent("slow")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        for _ in 0..<2 {
+            await #expect(throws: (any Error).self) { try await instance.sessionConfig(timelineID: timeline.id, change: nil) }
+        }
+        await instance.shutdown()
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        await #expect(throws: SessionConfigError.self) {
+            try await restarted.sessionConfig(timelineID: timeline.id, change: nil)
+        }
+        await restarted.shutdown()
+        #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
+    }
+
+    @Test("a choice for the former Project cannot configure its replacement")
+    @MainActor
+    func configRecoveryReplacement() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Replacement")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        try await instance.setProject(.local(home.url.path), for: timeline.id)
+        _ = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        await #expect(throws: SessionConfigError.self) { try await instance.sessionConfig(timelineID: timeline.id, change: change) }
+        await instance.shutdown()
+    }
+
+    @Test("reply-only Runtime options enter Session transitions without fake updates")
+    @MainActor
+    func configRecoveryReplyOnly() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Choices")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_REPLY_ONLY"] = .string("1")
+        let instance = try await start(journaled, settings: settings, timelines: [timeline])
+        let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
+        await instance.shutdown()
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline])
+        _ = try await restarted.sessionConfig(timelineID: timeline.id, change: nil)
+        await restarted.shutdown()
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let records = try await journal.replay()
+        let transitions = records.compactMap { record -> GnosticJSONValue? in
+            if case .rawACPUpdate = record.payload { Issue.record("A reply is not an update") }
+            guard case let .sessionTransition(_, _, _, _, _, _, _, options) = record.payload else { return nil }
+            return options?["model-choice"]
+        }
+        #expect(transitions == [.string("compact"), .string("deep"), .string("deep")])
+        let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: timeline.id)
+        let projection = try #require(await reopened.timelineProjection()?.latestSession)
+        #expect(projection.isUnused)
+        #expect(projection.effectiveOptions == [
+            "model-choice": .string("deep"), "effort-choice": .string("low"), "auto-summary": .boolean(false),
+        ])
+    }
+
+    @Test("a failed journal append cannot publish a live configuration")
+    @MainActor
+    func configRecoveryAppendFailure() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Append")
+        let journaled = JournaledBackend(directory: home.url)
+        let instance = try await start(journaled, settings: fixtureSettings(stateHome: home.url), timelines: [timeline])
+        let id = try #require(instance.sessionBinding(for: timeline.id)?.sessionID)
+        let journal = try await journaled.store.journal(for: timeline.id)
+        let file = await journal.fileURL
+        try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("saved"))
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        instance.sessionConfigUpdated = { _, _ in Issue.record("Published before sync") }
+        let frame = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
+        await #expect(throws: (any Error).self) {
+            try await instance.receiveSessionUpdate(sessionID: id, update: frame, through: 0)
+        }
+        await instance.shutdown()
     }
 
     @Test("a resume of an unused Session that times out fails only its own Turn")

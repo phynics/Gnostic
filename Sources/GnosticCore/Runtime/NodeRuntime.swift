@@ -528,8 +528,8 @@ public final class NodeRuntime {
 
     func sessionConfig(
         _ target: SessionConfigTarget, change: SessionConfigChange?,
-        updated: @escaping @MainActor @Sendable (SessionConfigTarget, [GnosticJSONValue]) -> Void
-    ) async throws -> [GnosticJSONValue]? {
+        updated: @escaping @MainActor @Sendable (SessionConfigTarget, SessionConfigObservation) -> Void
+    ) async throws -> SessionConfigObservation {
         try await timelineService.sessionConfig(target, change: change, updated: updated)
     }
 

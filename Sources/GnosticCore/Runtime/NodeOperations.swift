@@ -23,8 +23,8 @@ protocol NodeOperations: AnyObject, Sendable {
 
     func sessionConfig(
         _ target: SessionConfigTarget, change: SessionConfigChange?,
-        updated: @escaping @MainActor @Sendable (SessionConfigTarget, [GnosticJSONValue]) -> Void
-    ) async throws -> [GnosticJSONValue]?
+        updated: @escaping @MainActor @Sendable (SessionConfigTarget, SessionConfigObservation) -> Void
+    ) async throws -> SessionConfigObservation
 
     /// Returns the status of one Timeline.
     ///

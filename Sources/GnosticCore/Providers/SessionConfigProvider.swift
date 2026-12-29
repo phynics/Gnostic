@@ -8,15 +8,33 @@ import GnosticProtocol
 /// the Session. Page reads and live notices must never establish or change it.
 @MainActor
 package protocol RuntimeSessionConfiguring: AnyObject, Sendable {
-    func sessionConfig(timelineID: UUID, change: SessionConfigChange?) async throws -> [GnosticJSONValue]?
-    var sessionConfigUpdated: (@MainActor @Sendable (UUID, [GnosticJSONValue]) -> Void)? { get set }
+    func sessionConfig(timelineID: UUID, change: SessionConfigChange?) async throws -> SessionConfigObservation
+    var sessionConfigUpdated: (@MainActor @Sendable (UUID, SessionConfigObservation) -> Void)? { get set }
+}
+
+/// A generation identifies one binding in this Runtime adapter. Revisions
+/// within the generation come from its ordered ACP input stream.
+package struct SessionConfigObservation: Sendable {
+    package let generation: UUID
+    package let revision: UInt64
+    package let options: [GnosticJSONValue]?
+    package let meta: [String: GnosticJSONValue]?
+
+    package init(generation: UUID, revision: UInt64, options: [GnosticJSONValue]?, meta: [String: GnosticJSONValue]? = nil) {
+        self.generation = generation
+        self.revision = revision
+        self.options = options
+        self.meta = meta
+    }
 }
 
 package struct SessionConfigChange: Codable, Sendable {
     package let configId: String
     package let value: GnosticJSONValue
+    package let generation: UUID
 
-    package init(configId: String, value: GnosticJSONValue) {
+    package init(configId: String, value: GnosticJSONValue, generation: UUID) {
+        self.generation = generation
         self.configId = configId
         self.value = value
     }
@@ -24,7 +42,7 @@ package struct SessionConfigChange: Codable, Sendable {
 
 package enum SessionConfigError: Error, Sendable {
     case unsupported, invalidOption, busy, unavailable, outcomeUnknown, tooLarge
-    case rejected(code: Int, message: String)
+    case openRefused, rejected(code: Int)
 }
 
 package struct SessionConfigTarget: Codable, Sendable, Equatable {
@@ -53,7 +71,8 @@ package struct SessionConfigRequest: Codable, Sendable {
     }
 }
 
-package struct SessionConfigNotice: Codable, Sendable {
+package struct SessionConfigNotice: Codable, Sendable, Equatable {
+    package let generation: UUID
     package let protocolMajor: Int
     package let target: SessionConfigTarget
     package let snapshot: UUID
@@ -62,7 +81,7 @@ package struct SessionConfigNotice: Codable, Sendable {
 
 package struct SessionConfigPage: Codable, Sendable {
     package static let maximumBytes = 65_536
-    package static let pageBytes = 1_008
+    package static let pageBytes = 960
 
     package let notice: SessionConfigNotice
     package let offset: Int
@@ -96,7 +115,6 @@ package final class SessionConfigProvider {
     }
 
     private var snapshots: [Snapshot] = []
-    private var revision: UInt64 = 0
     private weak var manager: CommunicationManager?
     private weak var operations: (any NodeOperations)?
 
@@ -105,11 +123,20 @@ package final class SessionConfigProvider {
         self.manager = manager
     }
 
-    private func snapshot(_ options: [GnosticJSONValue]?, for target: SessionConfigTarget, live: Bool) throws -> Snapshot {
-        let data = try JSONEncoder().encode(options)
+    private func snapshot(_ observation: SessionConfigObservation, for target: SessionConfigTarget, live: Bool) throws -> Snapshot {
+        let data: Data
+        if let meta = observation.meta, let options = observation.options {
+            data = try JSONEncoder().encode(GnosticJSONValue.dictionary([
+                "configOptions": .array(options), "_meta": .dictionary(meta),
+            ]))
+        } else {
+            data = try JSONEncoder().encode(observation.options)
+        }
         guard data.count <= SessionConfigPage.maximumBytes else { throw SessionConfigError.tooLarge }
-        revision += 1
-        let notice = SessionConfigNotice(protocolMajor: GnosticProtocol.currentMajor, target: target, snapshot: UUID(), revision: revision)
+        let notice = SessionConfigNotice(
+            generation: observation.generation, protocolMajor: GnosticProtocol.currentMajor,
+            target: target, snapshot: UUID(), revision: observation.revision
+        )
         let snapshot = Snapshot(notice: notice, data: data, expires: .now + .seconds(60))
         if live || data.count > SessionConfigPage.pageBytes {
             if snapshots.count == 64 { snapshots.removeFirst() }
@@ -118,7 +145,7 @@ package final class SessionConfigProvider {
         return snapshot
     }
 
-    private func publish(_ options: [GnosticJSONValue], for target: SessionConfigTarget) {
+    private func publish(_ options: SessionConfigObservation, for target: SessionConfigTarget) {
         guard let manager, let snapshot = try? snapshot(options, for: target, live: true),
               let data = try? GnosticWirePayload.encode(snapshot.notice, context: "session.config update"),
               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -153,8 +180,10 @@ package final class SessionConfigProvider {
             return try snapshot(options, for: request.target, live: false).page(at: 0)
         } catch is CancellationError {
             throw CancellationError()
-        } catch let SessionConfigError.rejected(code, message) {
-            return .failure(code: 400, reasonCode: "runtimeConfigRejected.\(code)", message: message)
+        } catch SessionConfigError.openRefused {
+            return .failure(code: 409, reasonCode: "sessionOpenRefused", message: "The Runtime refused to open the Session.")
+        } catch let SessionConfigError.rejected(code) {
+            return .failure(code: 400, reasonCode: "runtimeConfigRejected.\(code)", message: "The Runtime refused the Session option.")
         } catch SessionConfigError.invalidOption, SessionConfigError.unsupported {
             return .failure(code: 400, reasonCode: "invalidOption", message: "The Runtime Session does not offer this option or value.")
         } catch SessionConfigError.busy {

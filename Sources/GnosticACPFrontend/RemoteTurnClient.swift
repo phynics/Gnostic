@@ -639,7 +639,7 @@ extension RemoteTurnClient {
     func sessionConfig(
         _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
         notice: SessionConfigNotice? = nil
-    ) async throws -> (UInt64, [GnosticJSONValue]?) {
+    ) async throws -> SessionConfigObservation {
         let timelines = try connectedTimelines()
         do {
             return try await tracked(providerID) {
@@ -648,8 +648,9 @@ extension RemoteTurnClient {
         } catch let GnosticTimelineClientError.callFailed(reason, _, _, message) {
             let prefix = "runtimeConfigRejected."
             if reason.hasPrefix(prefix), let code = Int(reason.dropFirst(prefix.count)) {
-                throw SessionConfigError.rejected(code: code, message: message ?? "The Runtime refused the Session option.")
+                throw SessionConfigError.rejected(code: code)
             }
+            if reason == "sessionOpenRefused" { throw SessionConfigError.openRefused }
             if reason == "invalidOption" {
                 throw JSONRPCMethodError.invalidParams(message ?? "Unsupported Session option.")
             }

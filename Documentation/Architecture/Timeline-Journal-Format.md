@@ -48,7 +48,7 @@ Each JSON record has these fields:
 JSON UUID values, such as `timelineID` and `replayEpoch`, use the uppercase
 form that Foundation encodes. The committed fixture
 `Tests/Fixtures/TimelineJournal/timeline-v1.golden.jsonl` pins the frame, the
-checksum, and the JSON shape of every payload kind. Its tests check the frame
+checksum, and the JSON shapes written before Session configuration. Its tests check the frame
 against a checksum that is computed without the implementation.
 
 The first event starts the initial replay epoch. Every later open appends an
@@ -131,6 +131,27 @@ JSON escapes. The journal sets no limit on the size of a record. The transport
 sets none on the size of a line, so a large frame is journaled whole. A frame
 of N bytes takes more than N bytes of journal, up to six times N when it is
 mostly control characters.
+
+Before an early configuration open, the Node syncs a
+`sessionSetup` event with `pending` set to `open`. A `resume` hold covers a configuration
+resume of an unused Session and a refresh of an active Session whose options
+are uncertain. A confirmed refusal clears `pending`. A Session transition or
+Project change also clears the hold. A restart retains an unresolved hold.
+Configuration requests cannot repeat the operation. When no Session ID was
+confirmed, neither startup nor a Turn can open another Session in its place.
+The existing ambiguous-state rule applies to a used Session's native resume.
+
+A Session transition can store `effectiveOptions`, a map from Runtime option
+IDs to their current string or boolean values. Both the source options and
+the map must fit 65,536 encoded bytes. The Node omits the map when the choices
+are ambiguous, unsupported or contain a known launch or gateway credential.
+A reply supplies no raw update. The Session projection folds actual
+`config_option_update` frames and the choices from replies in journal order.
+Only the Runtime supplies the options for a new or resumed Session.
+
+Older version 1 journals have neither field and remain readable. A reader
+that predates the `sessionSetup` event cannot read a journal containing
+it. Keep the Node on the same or a newer build after opening editor Sessions.
 
 A Session transition can hold `unused: true`. It means that the Session accepted
 no prompt, so it has no context. The backend writes it when it opens the

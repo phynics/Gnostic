@@ -149,35 +149,48 @@ final class ACPDispatcher: Sendable {
         guard !useClientCWD || status.project?.localPath != nil else {
             throw JSONRPCMethodError.invalidState("The Node did not confirm the requested local Project.")
         }
-        let target = SessionConfigTarget(timelineID: status.timelineID, runtimeID: selected.runtimeID)
-        configObservation.beginOpening(target, providerID: selected.providerID)
-        defer { configObservation.endOpening(status.timelineID) }
-        let revision: UInt64
-        let options: [GnosticJSONValue]?
+        // Reserve a durable editor ID before the first Runtime effect. A
+        // failed page or lost response can then be recovered by ID, without
+        // guessing whether two opens of the same directory are the same.
+        let record: ACPSessionRecord
         do {
-            (revision, options) = try await client.sessionConfig(target, providerID: selected.providerID)
-        } catch let JSONRPCMethodError.invalidState(message) {
+            record = try await registry.create(
+                profileFingerprint: profileFingerprint(for: selected),
+                ascendantID: selected.runtimeID,
+                timelineID: status.timelineID,
+                cwd: cwd,
+                title: status.title,
+                nodeID: selected.nodeID
+            )
+        } catch {
             throw JSONRPCMethodError.invalidState(
-                "Timeline \(status.timelineID) was created. \(message) Check it before retrying."
+                "Timeline \(status.timelineID) was created. The editor binding could not be saved. No Runtime open was sent."
             )
         }
-        let record = try await registry.create(
-            profileFingerprint: profileFingerprint(for: selected),
-            ascendantID: selected.runtimeID,
-            timelineID: status.timelineID,
-            cwd: cwd,
-            title: status.title,
-            nodeID: selected.nodeID
-        )
+        let target = SessionConfigTarget(timelineID: status.timelineID, runtimeID: selected.runtimeID)
+        try configObservation.beginOpening(target, providerID: selected.providerID)
+        defer { configObservation.endOpening(status.timelineID) }
+        let currentOptions: [GnosticJSONValue]?
+        do {
+            let initial = try await client.sessionConfig(target, providerID: selected.providerID)
+            currentOptions = try await configObservation.opened(record, providerID: selected.providerID, observation: initial)
+        } catch SessionConfigError.openRefused {
+            _ = try await registry.markEnded(id: record.id)
+            throw JSONRPCMethodError.invalidState("The Runtime refused to open a Session for Timeline \(status.timelineID).")
+        } catch {
+            let detail: String
+            if case let JSONRPCMethodError.invalidState(message) = error { detail = message }
+            else { detail = "The Runtime Session outcome is unknown." }
+            throw JSONRPCMethodError.recoverSession(
+                record.id, "Timeline \(status.timelineID) was created. \(detail) Use session/resume with \(record.id) to recover."
+            )
+        }
         // Only timeline.create reports the applied choice. A later status
         // omits it, so resume and list cannot infer a placement from cwd.
         var metadata = sessionMetadata(cwd: cwd, status: status, omittedMCPServerCount: omittedCount)
         let applied = status.project ?? .scratch
         metadata["gnosticProjectKind"] = .string(applied.kind.rawValue)
         if let path = applied.localPath { metadata["gnosticProjectPath"] = .string(path) }
-        let currentOptions = await configObservation.opened(
-            record, providerID: selected.providerID, revision: revision, options: options
-        )
         var result: [String: GnosticJSONValue] = [
             "sessionId": .string(record.id),
             "_meta": .dictionary(metadata.merging([
@@ -199,12 +212,12 @@ final class ACPDispatcher: Sendable {
             let providerID = try await boundProviderID(for: record)
             let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: providerID)
             let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
-            configObservation.beginOpening(target, providerID: providerID)
+            try configObservation.beginOpening(target, providerID: providerID)
             defer { configObservation.endOpening(record.timelineID) }
-            let (revision, initial) = try await client.sessionConfig(target, providerID: providerID)
+            let initial = try await client.sessionConfig(target, providerID: providerID)
             try await registry.touch(id: record.id)
-            let options = await configObservation.opened(
-                record, providerID: providerID, revision: revision, options: initial
+            let options = try await configObservation.opened(
+                record, providerID: providerID, observation: initial
             )
             var result: [String: GnosticJSONValue] = [
                 "_meta": .dictionary(sessionMetadata(
@@ -213,6 +226,8 @@ final class ACPDispatcher: Sendable {
             ]
             result["configOptions"] = options.map(GnosticJSONValue.array)
             return .dictionary(result)
+        } catch SessionConfigError.openRefused {
+            throw JSONRPCMethodError.invalidState("The Runtime refused to open a Session for this Timeline.")
         } catch {
             throw await orphanAwareError(error, for: record)
         }
@@ -220,16 +235,20 @@ final class ACPDispatcher: Sendable {
 
     private func setConfigOption(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPConfigParameters = try decode(params)
-        let change = try input.change()
         let record = try await requireSession(id: input.sessionId, cwd: nil)
         guard record.closedAt == nil else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
         let providerID = try await boundProviderID(for: record)
-        let (revision, options) = try await client.sessionConfig(
+        let generation = try configObservation.generation(for: record, providerID: providerID)
+        let change = try input.change(generation: generation)
+        let observation = try await client.sessionConfig(
             SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
             providerID: providerID, change: change
         )
-        guard let options else { throw JSONRPCMethodError.invalidState("The Runtime did not confirm the option change.") }
-        configObservation.bind(record, providerID: providerID, revision: revision)
+        guard observation.generation == generation,
+              try configObservation.generation(for: record, providerID: providerID) == generation,
+              let options = configObservation.bind(record, providerID: providerID, observation: observation) else {
+            throw JSONRPCMethodError.invalidState("The Runtime did not confirm the option change. Resume to refresh.")
+        }
         return .dictionary(["configOptions": .array(options)])
     }
 

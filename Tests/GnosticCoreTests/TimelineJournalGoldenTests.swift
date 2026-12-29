@@ -10,7 +10,7 @@ import Testing
 /// (`Documentation/Architecture/Timeline-Journal-Format.md`) to committed bytes.
 ///
 /// `Tests/Fixtures/TimelineJournal/timeline-v1.golden.jsonl` holds thirteen
-/// frames, one for each payload kind and a second replay epoch. Its checksums
+/// frames from before Session configuration, including a second replay epoch. Its checksums
 /// are FNV-1a 64-bit values that a script computed independently of the
 /// implementation, and its admission digest was cross-checked against
 /// `hashlib.sha256` over the RFC 8785 form of the admission document. A change
@@ -175,6 +175,32 @@ struct TimelineJournalGoldenTests {
         #expect(projection.latestSession?.sessionID == "session-golden")
         #expect(projection.latestSession?.state == .live)
         #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+    }
+
+    @Test("an older journal records pending setup, refusal and reply-only options without rewriting its prefix")
+    func sessionConfigurationOnOlderJournal() async throws {
+        let prefix = try golden()
+        let url = try install(prefix)
+        let original = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        let session = try #require(await original.timelineProjection()?.latestSession)
+        #expect(session.effectiveOptions == nil)
+        try await original.append(.sessionSetup(pending: .open))
+        let waiting = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        #expect(await waiting.timelineProjection()?.pendingSessionSetup == .open)
+        try await waiting.append(.sessionSetup(pending: nil))
+        let refused = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        #expect(await refused.timelineProjection()?.pendingSessionSetup == nil)
+        try await refused.append(.sessionSetup(pending: .resume))
+        try await refused.append(.sessionTransition(
+            sessionID: session.sessionID, runtimeInstanceID: session.runtimeInstanceID,
+            state: .live, projectKind: session.projectKind, cwd: session.cwd,
+            effectiveOptions: ["model": .string("selected"), "summary": .boolean(true)]
+        ))
+        let confirmed = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
+        let timeline = try #require(await confirmed.timelineProjection())
+        #expect(timeline.pendingSessionSetup == nil)
+        #expect(timeline.latestSession?.effectiveOptions == ["model": .string("selected"), "summary": .boolean(true)])
+        #expect(try Data(contentsOf: url).prefix(prefix.count) == prefix)
     }
 
     @Test("A replacement that reuses the abandoned ID starts a new Session")

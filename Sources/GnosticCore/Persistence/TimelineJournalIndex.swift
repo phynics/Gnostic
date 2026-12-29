@@ -197,6 +197,7 @@ struct TimelineJournalFields: Sendable {
     private var updatedAt: Date?
     private var project: Project?
     private var latestSession: TimelineJournalSessionProjection?
+    private var pendingSessionSetup: TimelineJournalSessionSetup?
     private var hasLostSession = false
     private var hasAbandonedSession = false
     private var hasReplacedUnusedSession = false
@@ -216,7 +217,10 @@ struct TimelineJournalFields: Sendable {
             }
             createdAt = record.timestamp
             updatedAt = record.timestamp
+        case let .sessionSetup(pending):
+            pendingSessionSetup = pending
         case let .projectChanged(nextProject):
+            pendingSessionSetup = nil
             project = nextProject
             if latestSession?.isUnused == true { projectChangeRetiredUnusedSession = true }
             latestSession = nil
@@ -235,7 +239,9 @@ struct TimelineJournalFields: Sendable {
             attachments.removeValue(forKey: workspaceID)
             attachmentOrder.removeAll { $0 == workspaceID }
             updatedAt = record.timestamp
-        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, operatorAbandoned):
+        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, operatorAbandoned, options):
+            pendingSessionSetup = nil
+            var effective = options
             if state == .lost {
                 if operatorAbandoned == true { hasAbandonedSession = true }
                 else { hasLostSession = true }
@@ -248,6 +254,7 @@ struct TimelineJournalFields: Sendable {
             if let previousSession = latestSession, previousSession.sessionID == sessionID,
                previousSession.state != .lost {
                 startedAt = previousSession.startedAt
+                effective = options ?? previousSession.effectiveOptions
             } else {
                 if latestSession?.isUnused == true || projectChangeRetiredUnusedSession { hasReplacedUnusedSession = true }
                 startedAt = record.timestamp
@@ -261,6 +268,15 @@ struct TimelineJournalFields: Sendable {
                 startedAt: startedAt,
                 isUnused: unused == true
             )
+            latestSession?.effectiveOptions = effective
+        case let .rawACPUpdate(id, _, update) where latestSession?.sessionID == id:
+            if case let .configOptionUpdate(config)? = update.update {
+                latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
+            }
+        case let .acpUpdate(id, update) where latestSession?.sessionID == id:
+            if case let .configOptionUpdate(config)? = update.update {
+                latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
+            }
         default:
             break
         }
@@ -269,7 +285,7 @@ struct TimelineJournalFields: Sendable {
 
     func projection(of timelineID: UUID) -> TimelineJournalTimelineProjection? {
         guard let title, let createdAt, let updatedAt else { return nil }
-        return TimelineJournalTimelineProjection(
+        var timeline = TimelineJournalTimelineProjection(
             timelineID: timelineID,
             title: title,
             runtimeInstanceID: runtimeInstanceID,
@@ -282,5 +298,7 @@ struct TimelineJournalFields: Sendable {
             hasAbandonedSession: hasAbandonedSession,
             hasReplacedUnusedSession: hasReplacedUnusedSession
         )
+        timeline.pendingSessionSetup = pendingSessionSetup
+        return timeline
     }
 }

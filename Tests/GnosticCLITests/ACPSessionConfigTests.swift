@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticACPFrontend
+@testable import GnosticACPFrontend
 import GnosticProtocol
 import Testing
 
@@ -18,6 +18,7 @@ struct ACPSessionConfigTests {
         }
         try await withHarness(environment: [
             "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_MCP": "1",
             "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompted.path,
             "GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE": opened.path,
         ]) { harness in
@@ -39,7 +40,9 @@ struct ACPSessionConfigTests {
             // This option is advertised, but the Runtime refuses to apply it.
             let refused = try await set("model-choice", to: "restricted", on: harness)
             #expect(refused.error?.code == -32602)
-            #expect(refused.error?.message == "Invalid params: Fixture rejected choice")
+            // The fixture echoes its dynamically minted gateway credential. Never log it on failure.
+            let safe = refused.error?.message == "The Runtime refused the Session option."
+            #expect(safe)
             #expect(refused.result == nil)
             let unknown = try await set("not-a-choice", to: "deep", on: harness)
             #expect(unknown.error?.code == -32602)
@@ -83,6 +86,10 @@ struct ACPSessionConfigTests {
             let stale = try await set("model-choice", to: "compact", on: harness)
             #expect(stale.result == nil)
             #expect(stale.error?.message.contains("unknown") == true)
+            let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            let id = await harness.send("session/resume", params)
+            let refreshed = try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
+            try checkOptions(refreshed.result, model: "deep", effort: "low")
             let calls = try String(contentsOf: log, encoding: .utf8).split(whereSeparator: \.isNewline)
             #expect(calls == ["set_config_option"])
         }
@@ -118,6 +125,7 @@ struct ACPSessionConfigTests {
                     let update = params["update"]
                     guard fields(update)["sessionUpdate"] == .string("config_option_update") else { continue }
                     #expect(params["sessionId"] == .string(harness.sessionID))
+                    #expect(fields(fields(update)["_meta"])["origin"] == .string("idle"))
                     try checkOptions(update, model: "deep", effort: "high")
                     return
                 }
@@ -162,6 +170,73 @@ struct ACPSessionConfigTests {
             let runtimeOpens = try String(contentsOf: opened, encoding: .utf8).split(whereSeparator: \.isNewline)
             // The configured Timeline, the harness Session, and the successful retry.
             #expect(runtimeOpens.count == 3)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func oversizedOpenRecoversByEditorID() async throws {
+        let flag = FileManager.default.temporaryDirectory.appendingPathComponent("large-config-\(UUID())")
+        let opened = FileManager.default.temporaryDirectory.appendingPathComponent("config-open-\(UUID())")
+        defer {
+            try? FileManager.default.removeItem(at: flag)
+            try? FileManager.default.removeItem(at: opened)
+        }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE": flag.path,
+            "GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE": opened.path,
+        ]) { harness in
+            try Data().write(to: flag)
+            let attempt = await harness.send("session/new", #"{"cwd":"\#(harness.scratch.path)","mcpServers":[]}"#)
+            let failed = try #require(await harness.wire.response(id: attempt, timeout: .seconds(20)))
+            #expect(failed.result == nil)
+            guard case let .string(id)? = fields(failed.error?.data)["sessionId"] else {
+                Issue.record("A confirmed Runtime Session has no editor ID for recovery")
+                return
+            }
+            #expect(id != harness.sessionID)
+            try FileManager.default.removeItem(at: flag)
+            let params = #"{"sessionId":"\#(id)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            let resume = await harness.send("session/resume", params)
+            let recovered = try #require(await harness.wire.response(id: resume, timeout: .seconds(20)))
+            try checkOptions(recovered.result, model: "compact", effort: "low")
+            #expect(await harness.timelineCount() == 3)
+            #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 3)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func registryFailurePrecedesRuntimeCreation() async throws {
+        let opened = FileManager.default.temporaryDirectory.appendingPathComponent("config-open-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: opened) }
+        try await withHarness(environment: ["GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE": opened.path]) { harness in
+            let lock = harness.scratch.appendingPathComponent(".acp-sessions.json.lock")
+            try FileManager.default.removeItem(at: lock)
+            try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+            let params = #"{"cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            let attempt = await harness.send("session/new", params)
+            let failed = try #require(await harness.wire.response(id: attempt, timeout: .seconds(20)))
+            #expect(failed.error != nil)
+            try FileManager.default.removeItem(at: lock)
+            let retry = await harness.send("session/new", params)
+            let created = try #require(await harness.wire.response(id: retry, timeout: .seconds(20)))
+            #expect(created.error == nil)
+            #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 3)
+        }
+    }
+
+    @Test
+    func delayedConfigPageCannotRollBackAnObservedChange() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let observer = ACPConfigObservation(client: harness.client, registry: registry, publish: { _, _ in })
+            let generation = UUID()
+            observer.bind(record, providerID: "owner", observation: .init(generation: generation, revision: 3, options: [.string("latest")]))
+            let result = try await observer.opened(
+                record, providerID: "owner", observation: .init(generation: generation, revision: 2, options: [.string("stale")])
+            )
+            #expect(result == [.string("latest")])
         }
     }
 

@@ -234,9 +234,9 @@ public actor JSONRPCSession {
             } catch let error as JSONRPCMethodError {
                 guard !Task.isCancelled else { return }
                 await self?.complete(id: id, response: JSONRPCResponse(id: id, error: self?.errorObject(for: error) ?? JSONRPCErrorObject(code: JSONRPCErrorCode.internalError.rawValue, message: "Internal error")))
-            } catch let SessionConfigError.rejected(code, message) {
+            } catch let SessionConfigError.rejected(code) {
                 guard !Task.isCancelled else { return }
-                let refusal = JSONRPCErrorObject(code: code, message: message)
+                let refusal = JSONRPCErrorObject(code: code, message: "The Runtime refused the Session option.")
                 await self?.complete(id: id, response: JSONRPCResponse(id: id, error: refusal))
             } catch let error as ProjectSelectionError {
                 guard !Task.isCancelled else { return }
@@ -304,6 +304,8 @@ public actor JSONRPCSession {
         case let .invalidParams(message): errorObject(code: .invalidParams, message: message)
         case let .methodNotFound(message): errorObject(code: .methodNotFound, message: message)
         case let .invalidState(message): errorObject(code: .invalidState, message: message)
+        case let .recoverSession(id, message):
+            JSONRPCErrorObject(code: JSONRPCErrorCode.invalidState.rawValue, message: message, data: .dictionary(["sessionId": .string(id)]))
         case let .internalError(message): errorObject(code: .internalError, message: message)
         }
     }

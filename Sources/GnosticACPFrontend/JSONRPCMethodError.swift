@@ -7,5 +7,6 @@ public enum JSONRPCMethodError: Error, Sendable {
     case invalidParams(String)
     case methodNotFound(String)
     case invalidState(String)
+    case recoverSession(String, String)
     case internalError(String)
 }

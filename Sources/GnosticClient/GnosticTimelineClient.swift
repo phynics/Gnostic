@@ -304,11 +304,11 @@ extension GnosticTimelineClient {
     package func sessionConfig(
         _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
         notice: SessionConfigNotice? = nil
-    ) async throws -> (UInt64, [GnosticJSONValue]?) {
+    ) async throws -> SessionConfigObservation {
         let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
         guard notice == nil || (notice?.target == target && change == nil) else { throw invalid }
         var request = SessionConfigRequest(target: target, change: change, snapshot: notice?.snapshot)
-        var revision = notice?.revision
+        var expected = notice
         var data = Data()
         while true {
             try Task.checkCancellation()
@@ -319,17 +319,30 @@ extension GnosticTimelineClient {
             try GnosticProtocol.validate(page.notice.protocolMajor)
             guard page.notice.target == target, page.offset == data.count,
                   request.snapshot == nil || page.notice.snapshot == request.snapshot,
-                  revision == nil || page.notice.revision == revision,
+                  expected == nil || page.notice == expected,
                   let bytes = Data(base64Encoded: page.bytes.replacingOccurrences(of: "_", with: "/")),
                   !bytes.isEmpty, bytes.count <= SessionConfigPage.pageBytes,
                   data.count + bytes.count <= SessionConfigPage.maximumBytes else { throw invalid }
             data.append(bytes)
             if !page.more {
-                let options = try JSONDecoder().decode([GnosticJSONValue]?.self, from: data)
-                return (page.notice.revision, options)
+                let options: [GnosticJSONValue]?
+                var meta: [String: GnosticJSONValue]?
+                switch try JSONDecoder().decode(GnosticJSONValue.self, from: data) {
+                case .null: options = nil
+                case let .array(values): options = values
+                case let .dictionary(update):
+                    guard case let .array(values)? = update["configOptions"],
+                          case let .dictionary(fields)? = update["_meta"] else { throw invalid }
+                    options = values
+                    meta = fields
+                default: throw invalid
+                }
+                return SessionConfigObservation(
+                    generation: page.notice.generation, revision: page.notice.revision, options: options, meta: meta
+                )
             }
             guard bytes.count == SessionConfigPage.pageBytes, data.count < SessionConfigPage.maximumBytes else { throw invalid }
-            revision = page.notice.revision
+            expected = page.notice
             request = SessionConfigRequest(target: target, snapshot: page.notice.snapshot, offset: data.count)
         }
     }

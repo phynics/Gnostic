@@ -53,6 +53,11 @@ final class WorkspaceMCPGateway {
         self.activeTurn = activeTurn
     }
 
+    func containsCredential(in value: String) -> Bool {
+        guard let server else { return false }
+        return server.containsCredential(in: value)
+    }
+
     func start() throws -> ACPMcpServer {
         if let server {
             guard !server.isStopping else { throw POSIXError(.ECANCELED) }
@@ -354,6 +359,8 @@ private final class WorkspaceMCPHTTPServer {
         self.listenerFD = fd
         self.port = port
     }
+
+    func containsCredential(in value: String) -> Bool { value.contains(token) }
 
     func configuration(revision: Int) -> ACPMcpServer {
         .http(

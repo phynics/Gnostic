@@ -21,6 +21,9 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
     case projectChanged(project: Project)
     case workspaceAttached(workspaceID: UUID, uri: String, scope: NodeManifest.AttachmentScope)
     case workspaceDetached(workspaceID: UUID)
+    /// No Session ID exists yet when a configuration read first asks the
+    /// Runtime to open a Session. Hold retries until a transition or refusal.
+    case sessionSetup(pending: TimelineJournalSessionSetup?)
     /// `unused` is `true` while the Session accepted no prompt. A record
     /// without it, as in an older journal, counts as used.
     case sessionTransition(
@@ -30,7 +33,8 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
         projectKind: Project.Kind?,
         cwd: String,
         unused: Bool? = nil,
-        operatorAbandoned: Bool? = nil
+        operatorAbandoned: Bool? = nil,
+        effectiveOptions: [String: GnosticJSONValue]? = nil
     )
     case turnAdmitted(
         clientTurnID: String,
@@ -70,6 +74,12 @@ public struct TimelineJournalWorkspaceAttachment: Codable, Sendable, Equatable {
     init(_ attachment: NodeManifest.WorkspaceAttachment) {
         self.init(workspaceID: attachment.workspaceID, uri: attachment.uri, scope: attachment.scope)
     }
+}
+
+/// A configuration request whose outcome the Node has not confirmed.
+public enum TimelineJournalSessionSetup: String, Codable, Sendable {
+    case open
+    case resume
 }
 
 /// The Gnostic-owned state recorded when a Runtime Session changes.
@@ -126,6 +136,8 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
     public let startedAt: Date
     /// Whether the journal proves that the Session accepted no prompt.
     public let isUnused: Bool
+    /// Last observed option IDs and values. Never used to configure a Runtime.
+    public internal(set) var effectiveOptions: [String: GnosticJSONValue]?
 
     public init(
         sessionID: String,
@@ -146,6 +158,21 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
     }
 }
 
+extension TimelineJournalSessionProjection {
+    /// Keep only the effective choices. Labels, descriptions, available choices
+    /// and arbitrary metadata in a reply have no place in the Session record.
+    package static func values(in options: [ACPValue]) -> [String: GnosticJSONValue]? {
+        guard let data = try? JSONEncoder().encode(options), data.count <= SessionConfigPage.maximumBytes else { return nil }
+        var values: [String: GnosticJSONValue] = [:]
+        for option in options {
+            guard case let .object(fields) = option, case let .string(id)? = fields["configId"],
+                  let selected = fields["currentValue"], values[id] == nil else { return nil }
+            values[id] = GnosticJSONValue(acp: selected)
+        }
+        return TimelineJournal.validOptions(values) ? values : nil
+    }
+}
+
 /// The current Gnostic-owned Timeline fields folded from one journal.
 public struct TimelineJournalTimelineProjection: Sendable, Equatable {
     public let timelineID: UUID
@@ -157,6 +184,7 @@ public struct TimelineJournalTimelineProjection: Sendable, Equatable {
     /// Desired placement, retained even between Project change and Session creation.
     public let project: Project?
     public let latestSession: TimelineJournalSessionProjection?
+    package var pendingSessionSetup: TimelineJournalSessionSetup?
     /// Confirmed loss and operator abandonment have different evidence.
     public let hasLostSession: Bool
     public let hasAbandonedSession: Bool
@@ -648,7 +676,8 @@ public actor TimelineJournal {
             if title.isEmpty { return "Timeline title is empty" }
         case let .workspaceAttached(_, uri, scope):
             if !isValid(uri: uri, scope: scope) { return "Workspace attachment has an invalid scope or URI" }
-        case let .sessionTransition(sessionID, _, state, _, cwd, unused, operatorAbandoned):
+        case let .sessionTransition(sessionID, _, state, _, cwd, unused, operatorAbandoned, options):
+            if let options, !Self.validOptions(options) { return "Invalid effective Session options" }
             if operatorAbandoned == true, state != .lost || unused == true {
                 return "Operator abandonment requires a lost, used Session"
             }
@@ -675,10 +704,20 @@ public actor TimelineJournal {
             if (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) != clientTurnID {
                 return "Turn completion has an invalid clientTurnID"
             }
-        case .workspaceDetached, .replayEpochStarted:
+        case .workspaceDetached, .replayEpochStarted, .sessionSetup:
             break
         }
         return nil
+    }
+
+    static func validOptions(_ options: [String: GnosticJSONValue]) -> Bool {
+        guard options.values.allSatisfy({ value in
+            switch value {
+            case .boolean, .string: true
+            default: false
+            }
+        }), let data = try? JSONEncoder().encode(options) else { return false }
+        return data.count <= SessionConfigPage.maximumBytes
     }
 
     private static func isValid(_ attachment: TimelineJournalWorkspaceAttachment) -> Bool {
@@ -921,6 +960,11 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         )
     }
 
+    package func recordSessionSetup(_ pending: TimelineJournalSessionSetup?, for timelineID: UUID) async throws {
+        let journal = try await journals.journal(for: timelineID)
+        try await journal.append(.sessionSetup(pending: pending))
+    }
+
     /// Commits one Session transition to its owning Timeline journal.
     ///
     /// Pass `unused` only while the Session accepted no prompt.
@@ -931,7 +975,8 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         state: TimelineJournalSessionState,
         projectKind: Project.Kind?,
         cwd: String,
-        unused: Bool = false
+        unused: Bool = false,
+        effectiveOptions: [String: GnosticJSONValue]? = nil
     ) async throws {
         let journal = try await journals.journal(for: timelineID)
         try await journal.append(.sessionTransition(
@@ -940,7 +985,8 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
             state: state,
             projectKind: projectKind,
             cwd: cwd,
-            unused: unused ? true : nil
+            unused: unused ? true : nil,
+            effectiveOptions: effectiveOptions
         ))
     }
 

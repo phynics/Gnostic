@@ -51,15 +51,23 @@ final class ACPConfigOrder: Sendable {
 /// A snapshot belongs to exactly one Runtime Session. It is never restored
 /// from a journal or applied as a preference to a replacement Session.
 struct ACPSessionConfiguration {
+    let generation: UUID
     let position: UInt64
     let options: Result<[GnosticJSONValue]?, SessionConfigError>
 
-    init(uncertainAt position: UInt64) {
+    var needsRefresh: Bool {
+        if case .failure = options { return true }
+        return false
+    }
+
+    init(uncertainAt position: UInt64, generation: UUID) {
+        self.generation = generation
         self.position = position
         options = .failure(.outcomeUnknown)
     }
 
-    init(_ values: [ACPValue]?, position: UInt64) {
+    init(_ values: [ACPValue]?, position: UInt64, generation: UUID = UUID()) {
+        self.generation = generation
         self.position = position
         guard let values else {
             options = .success(nil)
@@ -73,6 +81,7 @@ struct ACPSessionConfiguration {
     }
 
     func request(sessionID: String, change: SessionConfigChange) throws -> ACPSetConfigRequest {
+        guard generation == change.generation else { throw SessionConfigError.unavailable }
         guard let options = try options.get(), !options.isEmpty else { throw SessionConfigError.unsupported }
         let matches = options.compactMap { option -> [String: GnosticJSONValue]? in
             guard case let .dictionary(fields) = option,

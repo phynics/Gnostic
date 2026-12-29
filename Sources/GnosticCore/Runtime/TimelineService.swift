@@ -40,8 +40,8 @@ public final class TimelineService {
 
     func sessionConfig(
         _ target: SessionConfigTarget, change: SessionConfigChange?,
-        updated: @escaping @MainActor @Sendable (SessionConfigTarget, [GnosticJSONValue]) -> Void
-    ) async throws -> [GnosticJSONValue]? {
+        updated: @escaping @MainActor @Sendable (SessionConfigTarget, SessionConfigObservation) -> Void
+    ) async throws -> SessionConfigObservation {
         guard !backendProvider.isClosed,
               try await registry.requireOperatingAscendant(for: target.timelineID) == target.runtimeID else {
             throw SessionConfigError.unavailable
@@ -52,7 +52,7 @@ public final class TimelineService {
             .sessionConfiguration, as: (any RuntimeSessionConfiguring).self
         ) else {
             if change != nil { throw SessionConfigError.unsupported }
-            return nil
+            return SessionConfigObservation(generation: session.lease, revision: 0, options: nil)
         }
         let lease = session.lease
         let runtimeID = target.runtimeID
