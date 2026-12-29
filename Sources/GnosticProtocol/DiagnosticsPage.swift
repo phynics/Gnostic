@@ -42,6 +42,7 @@ package protocol PagedDiagnostics: Codable, Sendable {
     var protocolMajor: Int { get }
     var pageItemCount: Int { get }
     var diagnosticsSubjectID: UUID? { get }
+    func continues(_ first: Self) -> Bool
     var hasOrderedCollections: Bool { get }
     func page(offset: Int, count: Int) -> Self
     func pageIdentity(using encoder: JSONEncoder) throws -> Data
@@ -51,6 +52,9 @@ package protocol PagedDiagnostics: Codable, Sendable {
 extension NodeDiagnostics: PagedDiagnostics {
     package var pageItemCount: Int { runtimeInstances.count + timelines.count + workspaces.count }
     package var diagnosticsSubjectID: UUID? { nodeID }
+    package func continues(_ first: Self) -> Bool {
+        nodeID == first.nodeID && (label == nil || label == first.label)
+    }
     package var hasOrderedCollections: Bool {
         strictlyOrdered(runtimeInstances, by: \.id)
             && strictlyOrdered(timelines, by: \.id)
@@ -68,6 +72,7 @@ extension NodeDiagnostics: PagedDiagnostics {
         }
         return Self(
             nodeID: nodeID,
+            label: offset == 0 ? label : nil,
             runtimeInstances: slice(runtimeInstances, startingAt: 0),
             timelines: slice(timelines, startingAt: timelineOffset),
             workspaces: slice(workspaces, startingAt: workspaceOffset),
@@ -79,18 +84,20 @@ extension NodeDiagnostics: PagedDiagnostics {
     package func pageIdentity(using encoder: JSONEncoder) throws -> Data {
         struct Collections: Encodable {
             let nodeID: UUID?
+            let label: String?
             let runtimeInstances: [DiagnosticsRuntimeInstanceSummary]
             let timelines: [DiagnosticsTimelineSummary]
             let workspaces: [DiagnosticsWorkspaceSummary]
         }
         return try encoder.encode(Collections(
-            nodeID: nodeID, runtimeInstances: runtimeInstances, timelines: timelines, workspaces: workspaces
+            nodeID: nodeID, label: label, runtimeInstances: runtimeInstances, timelines: timelines, workspaces: workspaces
         ))
     }
 
     package static func combine(pages: [Self], first: Self) -> Self {
         Self(
             nodeID: first.nodeID,
+            label: first.label,
             runtimeInstances: pages.flatMap(\.runtimeInstances),
             timelines: pages.flatMap(\.timelines),
             workspaces: pages.flatMap(\.workspaces),
@@ -103,6 +110,7 @@ extension NodeDiagnostics: PagedDiagnostics {
 extension RuntimeInstanceDiagnostics: PagedDiagnostics {
     package var pageItemCount: Int { timelines.count }
     package var diagnosticsSubjectID: UUID? { runtimeInstance.id }
+    package func continues(_ first: Self) -> Bool { runtimeInstance.id == first.runtimeInstance.id }
     package var hasOrderedCollections: Bool { strictlyOrdered(timelines, by: \.id) }
 
     package func page(offset: Int, count: Int) -> Self {

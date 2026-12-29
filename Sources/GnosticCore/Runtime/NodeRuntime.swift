@@ -318,6 +318,7 @@ public final class NodeRuntime {
         )
         return NodeDiagnostics(
             nodeID: plan.nodeID,
+            label: plan.node.label,
             runtimeInstances: ascendents,
             timelines: timelines,
             workspaces: workspaces,

@@ -27,6 +27,9 @@ struct TwoNodeMQTTIntegrationTests {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(namespace, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
+        let store = CLIConfigurationStore(baseDirectory: scratch.appendingPathComponent("owner"), environment: [:])
+        try store.initializeManifest()
+        try store.mutateManifest { $0.node.label = "studio" }
         let owner = try await launchNode(
             name: "owner", namespace: namespace, serveBinary: binary,
             agentFixture: fixture, scratch: scratch, additionalRuntimeCount: 1,
@@ -34,7 +37,6 @@ struct TwoNodeMQTTIntegrationTests {
         )
 
         do {
-            let store = CLIConfigurationStore(baseDirectory: scratch.appendingPathComponent("owner"), environment: [:])
             let manifest = try store.loadManifest()
             let runtimeID = try #require(owner.runtimeID)
 
@@ -43,6 +45,8 @@ struct TwoNodeMQTTIntegrationTests {
                 config: store.path(), namespace: namespace, scratch: scratch
             )
             if let node {
+                #expect(node.label == "studio")
+                #expect(node.nodeID == manifest.node.id)
                 #expect(node.timelines.map(\.id) == manifest.timelines.map(\.id).sorted { $0.uuidString < $1.uuidString })
             }
 
@@ -59,6 +63,24 @@ struct TwoNodeMQTTIntegrationTests {
             throw error
         }
         await owner.shutdown()
+
+        let unlabelled = try store.mutateManifest { $0.node.label = nil }
+        let restarted = try await launchNode(
+            name: "owner", namespace: namespace, serveBinary: binary,
+            agentFixture: fixture, scratch: scratch, restarting: true
+        )
+        do {
+            let node = try await inspectDiagnostics(
+                ["node"], as: NodeDiagnostics.self, binary: binary,
+                config: store.path(), namespace: namespace, scratch: scratch
+            )
+            #expect(node?.nodeID == unlabelled.node.id)
+            #expect(node?.label == nil)
+        } catch {
+            await restarted.shutdown()
+            throw error
+        }
+        await restarted.shutdown()
     }
 
     @MainActor

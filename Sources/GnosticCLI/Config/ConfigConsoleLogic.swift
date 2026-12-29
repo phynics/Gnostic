@@ -110,6 +110,9 @@ public enum ConfigConsoleLogic {
         case .credentialsOverZenoh:
             path = "broker"
             hint = "Clear the credentials with `config broker set --username \"\"` and `config broker set-password`, or use MQTT with `config broker set --transport mqtt`."
+        case .invalidNodeLabel:
+            path = "node.label"
+            hint = "Set a short, single-line display label or remove `node.label`."
         case .invalidNodeSettings:
             path = "node"
             hint = "Set `node.approvalMode` to auto or deny, and `node.logLevel` to trace, debug, info, warning, or error."
