@@ -563,6 +563,7 @@ public final class CommunicationManager {
         WorkspaceOpsProvider.listOperation,
         WorkspaceOpsProvider.attachOperation,
         WorkspaceOpsProvider.detachOperation,
+        SessionConfigProvider.operation,
         TimelineStatusProvider.statusOperation,
         TimelineHistoryProvider.historyOperation,
         TimelineManagementProvider.createOperation,
@@ -578,6 +579,7 @@ public final class CommunicationManager {
     nonisolated static let registeredChannelIdentifiers = [
         AscendantPermissionProvider.responseChannel,
         AscendantTurnProvider.updateChannel,
+        SessionConfigProvider.updates,
     ]
 
     public convenience init(identity: Identity, communicationOptions: CommunicationOptions, commonOptions: CommonOptions?) throws {

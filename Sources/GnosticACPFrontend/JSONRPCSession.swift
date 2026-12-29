@@ -234,6 +234,10 @@ public actor JSONRPCSession {
             } catch let error as JSONRPCMethodError {
                 guard !Task.isCancelled else { return }
                 await self?.complete(id: id, response: JSONRPCResponse(id: id, error: self?.errorObject(for: error) ?? JSONRPCErrorObject(code: JSONRPCErrorCode.internalError.rawValue, message: "Internal error")))
+            } catch let SessionConfigError.rejected(code, message) {
+                guard !Task.isCancelled else { return }
+                let refusal = JSONRPCErrorObject(code: code, message: message)
+                await self?.complete(id: id, response: JSONRPCResponse(id: id, error: refusal))
             } catch let error as ProjectSelectionError {
                 guard !Task.isCancelled else { return }
                 let refusal = JSONRPCErrorObject(

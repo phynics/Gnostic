@@ -38,6 +38,40 @@ public final class TimelineService {
         return Self.status(record.timeline)
     }
 
+    func sessionConfig(
+        _ target: SessionConfigTarget, change: SessionConfigChange?,
+        updated: @escaping @MainActor @Sendable (SessionConfigTarget, [GnosticJSONValue]) -> Void
+    ) async throws -> [GnosticJSONValue]? {
+        guard !backendProvider.isClosed,
+              try await registry.requireOperatingAscendant(for: target.timelineID) == target.runtimeID else {
+            throw SessionConfigError.unavailable
+        }
+        let session = try await backendProvider.usableSession(for: target.runtimeID)
+        try backendProvider.requireCurrentSession(session)
+        guard let adapter = session.backend.optionalCapability(
+            .sessionConfiguration, as: (any RuntimeSessionConfiguring).self
+        ) else {
+            if change != nil { throw SessionConfigError.unsupported }
+            return nil
+        }
+        let lease = session.lease
+        let runtimeID = target.runtimeID
+        adapter.sessionConfigUpdated = { [weak self] timelineID, options in
+            guard self?.backendProvider.session(for: runtimeID)?.lease == lease else { return }
+            updated(SessionConfigTarget(timelineID: timelineID, runtimeID: runtimeID), options)
+        }
+        do {
+            let options = try await adapter.sessionConfig(timelineID: target.timelineID, change: change)
+            try backendProvider.requireCurrentSession(session)
+            return options
+        } catch let AscendantBackendError.lifecycleUnusable(failure) {
+            if backendProvider.isCurrentSession(session) {
+                await backendProvider.markLifecycleFailure(session, failure: failure)
+            }
+            throw SessionConfigError.outcomeUnknown
+        }
+    }
+
     func projectRoots(for ascendantID: UUID) async throws -> [String] {
         guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
         let session = try await backendProvider.usableSession(for: ascendantID)

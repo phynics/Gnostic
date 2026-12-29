@@ -73,7 +73,7 @@ struct RuntimeObservationIntegrationTests {
         let allowedLabels: Set<String> = [
             "observe-presence", "observe-transport-state",
             "turn-observation", "workspace-handler", "workspace-query-responder", "turn",
-            "turn-replay", "turn-cancel", "permission-handler", "permission-observation", "timeline-status",
+            "turn-replay", "turn-cancel", "permission-handler", "permission-observation", "session-config", "timeline-status",
             "timeline-history",
             "timeline-management", "workspace-operations", "diagnostics", "advertisement-teardown",
             "advertisements", "permission", "registrations", "responders", "turn-update-publisher",

@@ -297,3 +297,56 @@ public final class GnosticTimelineClient {
         }
     }
 }
+
+extension GnosticTimelineClient {
+    /// Transport for the in-package preview adapter. A continuation contains
+    /// only the opaque snapshot ID. It cannot repeat a mutation or open.
+    package func sessionConfig(
+        _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
+        notice: SessionConfigNotice? = nil
+    ) async throws -> (UInt64, [GnosticJSONValue]?) {
+        let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
+        guard notice == nil || (notice?.target == target && change == nil) else { throw invalid }
+        var request = SessionConfigRequest(target: target, change: change, snapshot: notice?.snapshot)
+        var revision = notice?.revision
+        var data = Data()
+        while true {
+            try Task.checkCancellation()
+            let page: SessionConfigPage = try await channel.call(
+                SessionConfigProvider.operation, request: request, context: "session.config request",
+                providerID: providerID, timeout: request.snapshot == nil ? runtimeStartTimeout : timeout
+            )
+            try GnosticProtocol.validate(page.notice.protocolMajor)
+            guard page.notice.target == target, page.offset == data.count,
+                  request.snapshot == nil || page.notice.snapshot == request.snapshot,
+                  revision == nil || page.notice.revision == revision,
+                  let bytes = Data(base64Encoded: page.bytes.replacingOccurrences(of: "_", with: "/")),
+                  !bytes.isEmpty, bytes.count <= SessionConfigPage.pageBytes,
+                  data.count + bytes.count <= SessionConfigPage.maximumBytes else { throw invalid }
+            data.append(bytes)
+            if !page.more {
+                let options = try JSONDecoder().decode([GnosticJSONValue]?.self, from: data)
+                return (page.notice.revision, options)
+            }
+            guard bytes.count == SessionConfigPage.pageBytes, data.count < SessionConfigPage.maximumBytes else { throw invalid }
+            revision = page.notice.revision
+            request = SessionConfigRequest(target: target, snapshot: page.notice.snapshot, offset: data.count)
+        }
+    }
+
+    package func sessionConfigNotices() async throws -> AsyncStream<(String, SessionConfigNotice)> {
+        let events = try await channel.manager.observeChannelStream(channelId: SessionConfigProvider.updates)
+        return AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
+            let task = Task {
+                for await event in events {
+                    guard let provider = event.sourceId, let raw = event.privateData,
+                          let notice = try? JSONDecoder().decode(SessionConfigNotice.self, from: Data(raw.utf8)),
+                          notice.protocolMajor == GnosticProtocol.currentMajor else { continue }
+                    continuation.yield((provider, notice))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

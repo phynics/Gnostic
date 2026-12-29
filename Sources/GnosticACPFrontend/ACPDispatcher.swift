@@ -39,6 +39,7 @@ final class ACPDispatcher: Sendable {
 
     private let client: RemoteTurnClient
     private let registry: ACPSessionRegistry
+    private let configObservation: ACPConfigObservation
     private let requestedRuntimeID: UUID?
     private let requestedProviderID: String?
     private let requestedNodeID: UUID?
@@ -69,6 +70,7 @@ final class ACPDispatcher: Sendable {
     ) {
         self.client = client
         self.registry = registry
+        configObservation = ACPConfigObservation(client: client, registry: registry, publish: publish)
         self.requestedRuntimeID = requestedRuntimeID
         self.requestedProviderID = requestedProviderID
         self.requestedNodeID = requestedNodeID
@@ -80,6 +82,7 @@ final class ACPDispatcher: Sendable {
 
     func initialize() async throws -> GnosticJSONValue {
         runtime = try await resolveRuntime()
+        try await configObservation.start()
         return .dictionary([
             "protocolVersion": .integer(Int64(ACPProtocol.version)),
             "info": .dictionary([
@@ -113,6 +116,8 @@ final class ACPDispatcher: Sendable {
             return try await newSession(request.params)
         case "session/resume":
             return try await resumeSession(request.params)
+        case "session/set_config_option":
+            return try await setConfigOption(request.params)
         case "session/list":
             return try await listSessions(request.params)
         case "session/close":
@@ -144,6 +149,18 @@ final class ACPDispatcher: Sendable {
         guard !useClientCWD || status.project?.localPath != nil else {
             throw JSONRPCMethodError.invalidState("The Node did not confirm the requested local Project.")
         }
+        let target = SessionConfigTarget(timelineID: status.timelineID, runtimeID: selected.runtimeID)
+        configObservation.beginOpening(target, providerID: selected.providerID)
+        defer { configObservation.endOpening(status.timelineID) }
+        let revision: UInt64
+        let options: [GnosticJSONValue]?
+        do {
+            (revision, options) = try await client.sessionConfig(target, providerID: selected.providerID)
+        } catch let JSONRPCMethodError.invalidState(message) {
+            throw JSONRPCMethodError.invalidState(
+                "Timeline \(status.timelineID) was created. \(message) Check it before retrying."
+            )
+        }
         let record = try await registry.create(
             profileFingerprint: profileFingerprint(for: selected),
             ascendantID: selected.runtimeID,
@@ -158,13 +175,18 @@ final class ACPDispatcher: Sendable {
         let applied = status.project ?? .scratch
         metadata["gnosticProjectKind"] = .string(applied.kind.rawValue)
         if let path = applied.localPath { metadata["gnosticProjectPath"] = .string(path) }
-        return .dictionary([
+        let currentOptions = await configObservation.opened(
+            record, providerID: selected.providerID, revision: revision, options: options
+        )
+        var result: [String: GnosticJSONValue] = [
             "sessionId": .string(record.id),
             "_meta": .dictionary(metadata.merging([
                 "gnosticRuntimeID": .string(selected.runtimeID.uuidString.lowercased()),
                 "gnosticTimelineID": .string(record.timelineID.uuidString.lowercased()),
             ]) { _, new in new }),
-        ])
+        ]
+        result["configOptions"] = currentOptions.map(GnosticJSONValue.array)
+        return .dictionary(result)
     }
 
     private func resumeSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
@@ -174,16 +196,41 @@ final class ACPDispatcher: Sendable {
         let record = try await knownSession(id: input.sessionID, cwd: cwd)
         do {
             try await requireBinding(of: record)
-            let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: try await boundProviderID(for: record))
+            let providerID = try await boundProviderID(for: record)
+            let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: providerID)
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            configObservation.beginOpening(target, providerID: providerID)
+            defer { configObservation.endOpening(record.timelineID) }
+            let (revision, initial) = try await client.sessionConfig(target, providerID: providerID)
             try await registry.touch(id: record.id)
-            return .dictionary([
+            let options = await configObservation.opened(
+                record, providerID: providerID, revision: revision, options: initial
+            )
+            var result: [String: GnosticJSONValue] = [
                 "_meta": .dictionary(sessionMetadata(
                     cwd: record.cwd, status: status, omittedMCPServerCount: omittedCount
                 )),
-            ])
+            ]
+            result["configOptions"] = options.map(GnosticJSONValue.array)
+            return .dictionary(result)
         } catch {
             throw await orphanAwareError(error, for: record)
         }
+    }
+
+    private func setConfigOption(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
+        let input: ACPConfigParameters = try decode(params)
+        let change = try input.change()
+        let record = try await requireSession(id: input.sessionId, cwd: nil)
+        guard record.closedAt == nil else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
+        let providerID = try await boundProviderID(for: record)
+        let (revision, options) = try await client.sessionConfig(
+            SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
+            providerID: providerID, change: change
+        )
+        guard let options else { throw JSONRPCMethodError.invalidState("The Runtime did not confirm the option change.") }
+        configObservation.bind(record, providerID: providerID, revision: revision)
+        return .dictionary(["configOptions": .array(options)])
     }
 
     private func listSessions(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
@@ -252,7 +299,8 @@ final class ACPDispatcher: Sendable {
 
     private func closeSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
         let input: ACPCloseParameters = try decode(params)
-        _ = try await requireSession(id: input.sessionID, cwd: nil)
+        let record = try await requireSession(id: input.sessionID, cwd: nil)
+        configObservation.remove(record.timelineID)
         await endPrompts(in: input.sessionID, closing: true)
         _ = try await registry.close(id: input.sessionID)
         return .dictionary([:])

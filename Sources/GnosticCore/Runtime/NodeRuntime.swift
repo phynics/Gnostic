@@ -526,6 +526,13 @@ public final class NodeRuntime {
         try await timelineService.list()
     }
 
+    func sessionConfig(
+        _ target: SessionConfigTarget, change: SessionConfigChange?,
+        updated: @escaping @MainActor @Sendable (SessionConfigTarget, [GnosticJSONValue]) -> Void
+    ) async throws -> [GnosticJSONValue]? {
+        try await timelineService.sessionConfig(target, change: change, updated: updated)
+    }
+
     public func timelineStatus(for timelineID: UUID) async throws -> TimelineStatus {
         try await timelineService.status(for: timelineID)
     }

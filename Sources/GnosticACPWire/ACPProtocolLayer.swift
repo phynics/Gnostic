@@ -85,6 +85,22 @@ public actor ACPProtocolLayer {
         timeoutSeconds: Double? = nil,
         didSend: (@Sendable (ACPRequestId) async -> Void)? = nil
     ) async throws -> Resp {
+        try await sendOrderedRequest(
+            method: method, params: params, responseType: responseType, timeoutSeconds: timeoutSeconds,
+            didSend: didSend, willSend: { _ in }
+        )
+    }
+
+    /// Registers a response-order marker before a transport can answer. This
+    /// does not indicate delivery and must not be used to send cancellation.
+    package func sendOrderedRequest<Req: Encodable, Resp: Decodable>(
+        method: String,
+        params: Req,
+        responseType: Resp.Type = Resp.self,
+        timeoutSeconds: Double? = nil,
+        didSend: (@Sendable (ACPRequestId) async -> Void)? = nil,
+        willSend: @Sendable (ACPRequestId) -> Void
+    ) async throws -> Resp {
         guard !isClosed else { throw ACPTransportError.transportClosed }
         let reqID = nextRequestID
         nextRequestID += 1
@@ -94,6 +110,7 @@ public actor ACPProtocolLayer {
         let paramsValue = try JSONDecoder().decode(ACPValue.self, from: paramsData)
         let request = ACPJSONRPCRequest(id: .int(Int(reqID)), method: method, params: paramsValue)
 
+        willSend(request.id)
         let effectiveTimeout = timeoutSeconds ?? defaultTimeoutSeconds
 
         let response: ACPJSONRPCResponse = try await withThrowingTaskGroup(of: ACPJSONRPCResponse.self) { [self] group in
