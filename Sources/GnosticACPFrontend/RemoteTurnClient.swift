@@ -638,12 +638,14 @@ extension RemoteTurnClient {
 
     func sessionConfig(
         _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
-        notice: SessionConfigNotice? = nil
+        notice: SessionConfigNotice? = nil, existingOnly: Bool = false
     ) async throws -> SessionConfigObservation {
         let timelines = try connectedTimelines()
         do {
             return try await tracked(providerID) {
-                try await timelines.sessionConfig(target, providerID: providerID, change: change, notice: notice)
+                try await timelines.sessionConfig(
+                    target, providerID: providerID, change: change, notice: notice, existingOnly: existingOnly
+                )
             }
         } catch let GnosticTimelineClientError.callFailed(reason, _, _, message) {
             let prefix = "runtimeConfigRejected."

@@ -119,6 +119,8 @@ struct ACPSessionRecord: Codable, Sendable, Identifiable {
     var closedAt: Date?
     // Older registry records did not distinguish client close from reconciliation.
     var orphaned: Bool?
+    // A reservation permits recovery of a confirmed Runtime binding only.
+    var pendingOpen: Bool?
 
     var endedWithoutClose: Bool {
         guard let closedAt else { return false }

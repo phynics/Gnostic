@@ -159,10 +159,10 @@ final class ACPConfigObservation {
             current = try await client.sessionConfig(notice.target, providerID: providerID, notice: notice)
         }
         try opening[record.timelineID]?.validate(current)
-        if resuming {
+        if resuming || record.pendingOpen == true {
             // Complete all page reads before reopening a closed record. Another
             // window may have closed it while those reads were in progress.
-            try await registry.resume(record)
+            try await registry.confirmBinding(record)
             try opening[record.timelineID]?.validate(current)
         }
         let buffered = opening[record.timelineID]?.latest
@@ -227,7 +227,10 @@ final class ACPConfigObservation {
             if pending.latest?.generation != notice.generation || notice.revision > (pending.latest?.revision ?? 0) {
                 opening[target.timelineID]?.latest = notice
             }
-            return
+            // Keep the established subscription live during a refresh. If
+            // the refresh fails, its buffered notice would otherwise be lost.
+            guard let existing = bindings[target.timelineID],
+                  existing.selection.withLock({ $0.active }) else { return }
         }
         guard let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
               binding.providerID == source.lowercased(), binding.selection.withLock({ $0.accepts(notice) }),

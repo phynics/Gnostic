@@ -160,7 +160,7 @@ final class ACPDispatcher: Sendable {
                 timelineID: status.timelineID,
                 cwd: cwd,
                 title: status.title,
-                nodeID: selected.nodeID
+                nodeID: selected.nodeID, pendingOpen: true
             )
         } catch {
             throw JSONRPCMethodError.invalidState(
@@ -213,7 +213,9 @@ final class ACPDispatcher: Sendable {
             let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
             try configObservation.beginOpening(target, providerID: providerID)
             defer { configObservation.endOpening(record.timelineID) }
-            let initial = try await client.sessionConfig(target, providerID: providerID)
+            let initial = try await client.sessionConfig(
+                target, providerID: providerID, existingOnly: record.pendingOpen == true
+            )
             _ = try await configObservation.opened(
                 record, providerID: providerID, observation: initial, resuming: true
             )
@@ -224,6 +226,7 @@ final class ACPDispatcher: Sendable {
             ]
             return try configObservation.reply(for: record, fields: result, opening: true)
         } catch SessionConfigError.openRefused {
+            if record.pendingOpen == true { try await registry.discardRefusedOpen(record) }
             throw JSONRPCMethodError.invalidState("The Runtime refused to open a Session for this Timeline.")
         } catch {
             throw await orphanAwareError(error, for: record)
@@ -396,6 +399,9 @@ final class ACPDispatcher: Sendable {
         let record = try await knownSession(id: input.sessionID, cwd: nil)
         do {
             guard record.closedAt == nil else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
+            guard record.pendingOpen != true else {
+                throw JSONRPCMethodError.invalidState("Resume this Session before sending a prompt.")
+            }
             // Refresh only before admission. A provider lost during a Turn may
             // already have accepted it, so never replay a prompt on that signal.
             if let cached = runtime, requestedProviderID == nil,

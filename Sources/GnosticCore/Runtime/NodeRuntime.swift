@@ -528,10 +528,10 @@ public final class NodeRuntime {
     }
 
     func sessionConfig(
-        _ target: SessionConfigTarget, change: SessionConfigChange?,
+        _ target: SessionConfigTarget, change: SessionConfigChange?, existingOnly: Bool,
         updated: @escaping @MainActor @Sendable (SessionConfigTarget, SessionConfigObservation) -> Void
     ) async throws -> SessionConfigObservation {
-        try await timelineService.sessionConfig(target, change: change, updated: updated)
+        try await timelineService.sessionConfig(target, change: change, existingOnly: existingOnly, updated: updated)
     }
 
     public func timelineStatus(for timelineID: UUID) async throws -> TimelineStatus {

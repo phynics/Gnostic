@@ -1240,12 +1240,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// A read can open the Session before the first prompt, but changing an
     /// option never opens, resumes or replaces a Session on the caller's behalf.
-    package func sessionConfig(timelineID: UUID, change: SessionConfigChange?) async throws -> SessionConfigObservation {
+    package func sessionConfig(
+        timelineID: UUID, change: SessionConfigChange?, existingOnly: Bool = false
+    ) async throws -> SessionConfigObservation {
         do {
             return try await withSessionSetup(of: timelineID) { [self] in
                 let connection = try await requireConnection()
                 guard timelineRegistry.contains(id: timelineID) else { throw SessionConfigError.unavailable }
                 guard pendingConfigSetups[timelineID] == nil else { throw SessionConfigError.outcomeUnknown }
+                // Check inside the serialized setup, after any competing open.
+                // A second editor may have read the provisional registry entry
+                // before the first editor received the Runtime's refusal.
+                if existingOnly && sessionIDs[timelineID] == nil { throw SessionConfigError.unavailable }
                 if let change {
                     // Check before selecting the current options. A notification
                     // can arrive while we await the journal's status.

@@ -303,11 +303,13 @@ extension GnosticTimelineClient {
     /// only the opaque snapshot ID. It cannot repeat a mutation or open.
     package func sessionConfig(
         _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
-        notice: SessionConfigNotice? = nil
+        notice: SessionConfigNotice? = nil, existingOnly: Bool = false
     ) async throws -> SessionConfigObservation {
         let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
         guard notice == nil || (notice?.target == target && change == nil) else { throw invalid }
-        var request = SessionConfigRequest(target: target, change: change, snapshot: notice?.snapshot)
+        var request = SessionConfigRequest(
+            target: target, change: change, snapshot: notice?.snapshot, existingOnly: existingOnly
+        )
         var expected = notice
         var data = Data()
         while true {

@@ -37,7 +37,7 @@ public actor ACPSessionRegistry {
         timelineID: UUID,
         cwd: String,
         title: String,
-        nodeID: UUID? = nil
+        nodeID: UUID? = nil, pendingOpen: Bool = false
     ) throws -> ACPSessionRecord {
         let now = Date()
         let record = ACPSessionRecord(
@@ -51,7 +51,7 @@ public actor ACPSessionRegistry {
             title: title,
             createdAt: now,
             updatedAt: now,
-            closedAt: nil
+            closedAt: nil, pendingOpen: pendingOpen ? true : nil
         )
         return try withRegistry { records in
             records[record.id] = record
@@ -85,7 +85,8 @@ public actor ACPSessionRegistry {
     /// orphaned Timeline there is no previous binding to retain for diagnosis.
     func discardRefusedOpen(_ reservation: ACPSessionRecord) throws {
         try withRegistry { records in
-            guard records[reservation.id]?.timelineID == reservation.timelineID else { return }
+            guard let current = records[reservation.id], current.timelineID == reservation.timelineID,
+                  current.pendingOpen == true else { return }
             records.removeValue(forKey: reservation.id)
             try persist(records)
         }
@@ -93,7 +94,7 @@ public actor ACPSessionRegistry {
 
     /// Only a confirmed explicit resume can undo a client close. Re-read
     /// under the file lock so a close or reconciliation during the RPC wins.
-    func resume(_ expected: ACPSessionRecord) throws {
+    func confirmBinding(_ expected: ACPSessionRecord) throws {
         try withRegistry { records in
             guard var record = records[expected.id], record.timelineID == expected.timelineID,
                   record.ascendantID == expected.ascendantID, record.closedAt == expected.closedAt,
@@ -102,6 +103,7 @@ public actor ACPSessionRegistry {
             }
             record.closedAt = nil
             record.orphaned = nil
+            record.pendingOpen = nil
             record.updatedAt = Date()
             records[record.id] = record
             try persist(records)
@@ -117,9 +119,13 @@ public actor ACPSessionRegistry {
     /// counts as client activity, so `updatedAt` stays put.
     @discardableResult
     func markEnded(id: String) throws -> ACPSessionRecord? {
-        try updateOpenRecord(id: id) { record in
-            record.closedAt = Date()
+        try withRegistry { records in
+            guard var record = records[id], record.orphaned != true else { return records[id] }
+            if record.closedAt == nil { record.closedAt = Date() }
             record.orphaned = true
+            records[id] = record
+            try persist(records)
+            return record
         }
     }
 

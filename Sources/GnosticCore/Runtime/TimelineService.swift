@@ -39,7 +39,7 @@ public final class TimelineService {
     }
 
     func sessionConfig(
-        _ target: SessionConfigTarget, change: SessionConfigChange?,
+        _ target: SessionConfigTarget, change: SessionConfigChange?, existingOnly: Bool,
         updated: @escaping @MainActor @Sendable (SessionConfigTarget, SessionConfigObservation) -> Void
     ) async throws -> SessionConfigObservation {
         guard !backendProvider.isClosed,
@@ -61,7 +61,7 @@ public final class TimelineService {
             updated(SessionConfigTarget(timelineID: timelineID, runtimeID: runtimeID), options)
         }
         do {
-            let options = try await adapter.sessionConfig(timelineID: target.timelineID, change: change)
+            let options = try await adapter.sessionConfig(timelineID: target.timelineID, change: change, existingOnly: existingOnly)
             try backendProvider.requireCurrentSession(session)
             return options
         } catch let AscendantBackendError.lifecycleUnusable(failure) {

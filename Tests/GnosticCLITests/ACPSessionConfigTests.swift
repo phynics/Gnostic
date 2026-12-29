@@ -226,6 +226,20 @@ struct ACPSessionConfigTests {
                     Issue.record("A refused editor ID admitted \(method)")
                 } catch is JSONRPCMethodError {}
             }
+            // A second window can have the reservation even if the first
+            // frontend exited before the Node's refusal reached the editor.
+            // Neither a prompt nor recovery may turn it into another open.
+            for method in ["session/prompt", "session/resume"] {
+                try JSONEncoder().encode([reservation]).write(to: url, options: .atomic)
+                let access = JSONRPCRequest(id: .number(4), method: method, params: .dictionary([
+                    "sessionId": .string(id), "cwd": .string(harness.scratch.path), "mcpServers": .array([]),
+                    "prompt": .array([.dictionary(["type": .string("text"), "text": .string("pending")])]),
+                ]))
+                do {
+                    _ = try await reader.handle(access)
+                    Issue.record("An unconfirmed reservation started a new Session via \(method)")
+                } catch is JSONRPCMethodError {}
+            }
             // Older previews kept an ended reservation for diagnosis. Reproduce
             // markEnded's v1 record without relying on wall-clock resolution.
             reservation.closedAt = reservation.updatedAt.addingTimeInterval(1)
@@ -410,8 +424,8 @@ struct ACPSessionConfigTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2)))
-    func firstReplyPrecedesNoticeInWriterGap() async throws {
+    @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+    func firstReplyPrecedesNoticeInWriterGap(_ refreshing: Bool) async throws {
         let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("new-reply-gap-\(UUID())")
         defer { try? FileManager.default.removeItem(at: trigger) }
         try await withHarness(environment: [
@@ -432,6 +446,27 @@ struct ACPSessionConfigTests {
             _ = try await observer.opened(record, providerID: provider, observation: initial)
             let reply = try observer.reply(for: record, fields: ["sessionId": .string(record.id)], opening: true)
             observer.endOpening(record.timelineID)
+
+            if refreshing {
+                guard case let .ordered(send) = reply else {
+                    Issue.record("Expected an ordered opening reply")
+                    return
+                }
+                try send { _ in }
+                // A second read that never confirms must not interrupt live
+                // notices on the existing binding.
+                try observer.beginOpening(target, providerID: provider)
+                defer { observer.endOpening(record.timelineID) }
+                try Data().write(to: trigger)
+                let limit = ContinuousClock.now + .seconds(5)
+                while output.withLock({ $0.isEmpty }) && ContinuousClock.now < limit {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let frames = output.withLock { $0 }
+                try #require(frames.count == 1)
+                try checkOptions(fields(frames[0])["update"], model: "deep", effort: "high")
+                return
+            }
 
             // Release the writer only after the observer has selected the new
             // snapshot. Re-selecting the old page cannot roll the binding back.

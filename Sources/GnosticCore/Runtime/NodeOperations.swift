@@ -22,7 +22,7 @@ protocol NodeOperations: AnyObject, Sendable {
     func cancelTurn(_ request: TurnCancellationRequest) async -> Bool
 
     func sessionConfig(
-        _ target: SessionConfigTarget, change: SessionConfigChange?,
+        _ target: SessionConfigTarget, change: SessionConfigChange?, existingOnly: Bool,
         updated: @escaping @MainActor @Sendable (SessionConfigTarget, SessionConfigObservation) -> Void
     ) async throws -> SessionConfigObservation
 

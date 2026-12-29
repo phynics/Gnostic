@@ -55,6 +55,22 @@ struct ACPSessionRegistryTests {
         #expect(equalTime.endedWithoutClose)
     }
 
+    @Test("A Timeline lost after close stays unavailable after a frontend restart")
+    func lostAfterClose() async throws {
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let registry = ACPSessionRegistry(url: url)
+        let session = try await create(in: registry, title: "closed")
+        let closed = try #require(try await registry.close(id: session.id))
+        _ = try await registry.markEnded(id: session.id)
+        let restored = ACPSessionRegistry(url: url)
+        let lost = try #require(try await restored.record(id: session.id))
+        #expect(lost.closedAt == closed.closedAt)
+        #expect(lost.endedWithoutClose)
+        await #expect(throws: JSONRPCMethodError.self) { try await restored.confirmBinding(closed) }
+    }
+
     @Test("Malformed bytes survive a subsequent create outside the active registry")
     func quarantineMalformedFile() async throws {
         let folder = try TemporaryFolder().url

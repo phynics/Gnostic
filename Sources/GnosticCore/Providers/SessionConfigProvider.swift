@@ -8,7 +8,7 @@ import GnosticProtocol
 /// the Session. Page reads and live notices must never establish or change it.
 @MainActor
 package protocol RuntimeSessionConfiguring: AnyObject, Sendable {
-    func sessionConfig(timelineID: UUID, change: SessionConfigChange?) async throws -> SessionConfigObservation
+    func sessionConfig(timelineID: UUID, change: SessionConfigChange?, existingOnly: Bool) async throws -> SessionConfigObservation
     var sessionConfigUpdated: (@MainActor @Sendable (UUID, SessionConfigObservation) -> Void)? { get set }
 }
 
@@ -62,7 +62,14 @@ package struct SessionConfigRequest: Codable, Sendable {
     package let snapshot: UUID?
     package let offset: Int
 
-    package init(target: SessionConfigTarget, change: SessionConfigChange? = nil, snapshot: UUID? = nil, offset: Int = 0) {
+    /// Recovery of a provisional editor ID cannot initiate a new open.
+    package let existingOnly: Bool?
+
+    package init(
+        target: SessionConfigTarget, change: SessionConfigChange? = nil, snapshot: UUID? = nil,
+        offset: Int = 0, existingOnly: Bool = false
+    ) {
+        self.existingOnly = existingOnly ? true : nil
         protocolMajor = GnosticProtocol.currentMajor
         self.target = target
         self.change = change
@@ -174,7 +181,9 @@ package final class SessionConfigProvider {
                 return try existing.page(at: request.offset)
             }
             guard let operations else { throw SessionConfigError.unavailable }
-            let options = try await operations.sessionConfig(request.target, change: request.change) { [weak self] target, options in
+            let options = try await operations.sessionConfig(
+                request.target, change: request.change, existingOnly: request.existingOnly == true
+            ) { [weak self] target, options in
                 self?.publish(options, for: target)
             }
             return try snapshot(options, for: request.target, live: false).page(at: 0)
