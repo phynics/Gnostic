@@ -112,12 +112,14 @@ public struct DiagnosticsObserverDrain : Swift::Codable, Swift::Sendable, Swift:
 public struct NodeDiagnostics : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let protocolMajor: Swift::Int
   public let nodeID: FoundationEssentials::UUID?
+  public let label: Swift::String?
   public let runtimeInstances: [GnosticProtocol::DiagnosticsRuntimeInstanceSummary]
   public let timelines: [GnosticProtocol::DiagnosticsTimelineSummary]
   public let workspaces: [GnosticProtocol::DiagnosticsWorkspaceSummary]
   public let turns: GnosticProtocol::DiagnosticsTurnCounters
   public let observer: GnosticProtocol::DiagnosticsObserverDrain
   public init(nodeID: FoundationEssentials::UUID?, runtimeInstances: [GnosticProtocol::DiagnosticsRuntimeInstanceSummary], timelines: [GnosticProtocol::DiagnosticsTimelineSummary], workspaces: [GnosticProtocol::DiagnosticsWorkspaceSummary], turns: GnosticProtocol::DiagnosticsTurnCounters, observer: GnosticProtocol::DiagnosticsObserverDrain, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
+  public init(nodeID: FoundationEssentials::UUID?, label: Swift::String?, runtimeInstances: [GnosticProtocol::DiagnosticsRuntimeInstanceSummary], timelines: [GnosticProtocol::DiagnosticsTimelineSummary], workspaces: [GnosticProtocol::DiagnosticsWorkspaceSummary], turns: GnosticProtocol::DiagnosticsTurnCounters, observer: GnosticProtocol::DiagnosticsObserverDrain, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
   public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::NodeDiagnostics, _ b: GnosticProtocol::NodeDiagnostics) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws

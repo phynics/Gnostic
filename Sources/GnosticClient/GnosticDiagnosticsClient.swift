@@ -68,7 +68,8 @@ public final class GnosticDiagnosticsClient {
     /// - Parameter providerID: The expected provider that serves diagnostics,
     ///   or `nil` to resolve the single advertising provider from the session
     ///   catalog.
-    /// - Returns: The payload-free node diagnostics snapshot.
+    /// - Returns: The payload-free Node snapshot. Display its optional label
+    ///   or fall back to the Node UUID. A failed read leaves the label unknown.
     /// - Throws: ``GnosticDiagnosticsClientError`` when no provider advertises a
     ///   Runtime instance (`nodeUnavailable`), more than one does, or the serve
     ///   rejected the call.
@@ -173,7 +174,7 @@ public final class GnosticDiagnosticsClient {
                   id == nil || page.diagnosticsSubjectID == id else {
                 throw Self.invalidPage
             }
-            if let first = pages.first, first.diagnosticsSubjectID != page.diagnosticsSubjectID {
+            if let first = pages.first, !page.continues(first) {
                 throw Self.invalidPage
             }
             receivedItems += page.pageItemCount

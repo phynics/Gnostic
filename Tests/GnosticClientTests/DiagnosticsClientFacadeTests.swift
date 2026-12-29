@@ -51,6 +51,8 @@ struct DiagnosticsClientFacadeTests {
 
             let readNode = try await client.node()
             #expect(readNode == node)
+            #expect(readNode.label == nil)
+            #expect(readNode.nodeID != nil)
 
             let readAscendant = try await client.runtimeInstance(ascendantID)
             #expect(readAscendant == ascendant)
@@ -70,7 +72,7 @@ struct DiagnosticsClientFacadeTests {
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
-                _ = try await client.node()
+                _ = try await client.node(providerID: provider.providerID)
                 Issue.record("a Node without a Runtime instance was accepted")
             } catch let error as GnosticDiagnosticsClientError {
                 #expect(error == .nodeUnavailable)
@@ -104,7 +106,7 @@ struct DiagnosticsClientFacadeTests {
         }
     }
 
-    @Test("reports node ambiguity when two providers advertise diagnostics")
+    @Test("duplicate labels leave provider selection and Node identity intact")
     func reportsNodeAmbiguity() async throws {
         let namespace = namespaced("ambiguous")
         let first = try await startProvider(
@@ -117,10 +119,27 @@ struct DiagnosticsClientFacadeTests {
             name: "gnostic-diagnostics-provider-b"
         )
         defer { second.manager.stop() }
+        var handlers: [CallHandlerRegistration] = []
+        defer { handlers.forEach { $0.cancel() } }
+        for provider in [first, second] {
+            let node = nodeSnapshot(
+                ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID(),
+                nodeID: provider.nodeID, label: "studio"
+            )
+            let registrations = try await DiagnosticsProvider(
+                node: { node }, runtimeInstance: { _ in fatalError("unused") }, timeline: { _ in fatalError("unused") }
+            ).register(on: provider.manager)
+            handlers.append(contentsOf: registrations)
+        }
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
+            for provider in [first, second] {
+                let read = try await client.node(providerID: provider.providerID)
+                #expect(read.label == "studio")
+                #expect(read.nodeID == provider.nodeID)
+            }
             do {
                 _ = try await client.node()
                 Issue.record("an ambiguous Node diagnostics target was accepted")
@@ -190,13 +209,21 @@ struct DiagnosticsClientFacadeTests {
         }
     }
 
-    @Test("a malformed diagnostics continuation fails the whole read", arguments: [false, true])
-    func rejectsIncompleteOrDuplicatePages(duplicate: Bool) async throws {
+    enum InvalidContinuation: CaseIterable { case empty, duplicate, changedLabel }
+
+    @Test("a malformed diagnostics continuation fails the whole read", arguments: InvalidContinuation.allCases)
+    func rejectsIncompleteOrDuplicatePages(_ invalid: InvalidContinuation) async throws {
         let namespace = namespaced("bad-page")
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
         let snapshot = nodeSnapshot(
             ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID()
+        )
+        // Construct the malformed continuation directly. Production page
+        // slicing would omit the label after the first page.
+        let renamed = NodeDiagnostics(
+            nodeID: snapshot.nodeID, label: "changed", runtimeInstances: [],
+            timelines: snapshot.timelines, workspaces: [], turns: snapshot.turns, observer: snapshot.observer
         )
         let registration = try await provider.manager.registerCallHandler(
             operation: DiagnosticsProvider.nodeOperation
@@ -205,9 +232,14 @@ struct DiagnosticsClientFacadeTests {
                 DiagnosticsPageRequest.self, from: Data((call.parameters ?? "").utf8)
             )
             let first = request.page?.cursor == nil
-            let count = first || duplicate ? 1 : 0
+            let item = snapshot.page(offset: 0, count: 1)
+            let continuation = switch invalid {
+            case .empty: snapshot.page(offset: 1, count: 0)
+            case .duplicate: item
+            case .changedLabel: renamed
+            }
             let page = DiagnosticsPage(
-                snapshot: snapshot.page(offset: 0, count: count),
+                snapshot: first ? item : continuation,
                 totalItems: 2, nextCursor: first ? "next" : nil
             )
             let data = try GnosticWirePayload.encode(page, context: "test diagnostics")
@@ -295,13 +327,16 @@ struct DiagnosticsClientFacadeTests {
     private struct AdvertisedProvider {
         let manager: CommunicationManager
         let providerID: String
+        let nodeID: UUID
         let ascendantID: UUID
         let timelineID: UUID
     }
 
-    private func nodeSnapshot(ascendantID: UUID, timelineID: UUID, workspaceID: UUID) -> NodeDiagnostics {
+    private func nodeSnapshot(
+        ascendantID: UUID, timelineID: UUID, workspaceID: UUID, nodeID: UUID = UUID(), label: String? = nil
+    ) -> NodeDiagnostics {
         NodeDiagnostics(
-            nodeID: UUID(),
+            nodeID: nodeID, label: label,
             runtimeInstances: [
                 DiagnosticsRuntimeInstanceSummary(id: ascendantID, name: "Diagnostics Ascendant", health: .healthy, quarantined: false),
             ],
@@ -372,12 +407,13 @@ struct DiagnosticsClientFacadeTests {
     ) async throws -> AdvertisedProvider {
         let manager = try makeProvider(namespace: namespace, name: name)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let nodeID = UUID()
         if advertisesRuntimeInstance {
             manager.publishAdvertise(GnosticRuntimeInstanceObject(
                 id: ascendantID,
                 name: "Diagnostics Runtime",
                 kind: "acp",
-                nodeID: UUID(),
+                nodeID: nodeID,
                 rawCapabilities: ["session": .dictionary([:])]
             ))
         }
@@ -395,6 +431,7 @@ struct DiagnosticsClientFacadeTests {
         return AdvertisedProvider(
             manager: manager,
             providerID: manager.identity.objectId.string,
+            nodeID: nodeID,
             ascendantID: ascendantID,
             timelineID: timelineID
         )

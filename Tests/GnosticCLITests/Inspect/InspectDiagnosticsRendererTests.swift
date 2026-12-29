@@ -12,9 +12,10 @@ struct InspectDiagnosticsRendererTests {
     private let timelineID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000003")!
     private let workspaceID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000004")!
 
-    private func nodeSnapshot() -> NodeDiagnostics {
+    private func nodeSnapshot(label: String? = nil) -> NodeDiagnostics {
         NodeDiagnostics(
             nodeID: UUID(uuidString: "D1A60000-0000-4000-8000-000000000001")!,
+            label: label,
             runtimeInstances: [
                 DiagnosticsRuntimeInstanceSummary(id: ascendantID, name: "Ascendant", health: .failed, quarantined: true),
             ],
@@ -38,6 +39,9 @@ struct InspectDiagnosticsRendererTests {
     @Test("node text renders health, quarantine, and counts deterministically")
     func nodeTextRendersLiveState() {
         let text = InspectRenderer.nodeText(nodeSnapshot())
+        let id = "d1a60000-0000-4000-8000-000000000001"
+        #expect(text.hasPrefix("node  \(id)  protocolMajor=3\n"))
+        #expect(InspectRenderer.nodeText(nodeSnapshot(label: "studio")).hasPrefix("node  \(id)  protocolMajor=3  label=studio\n"))
         #expect(text.contains("runtime-instances  1\n"))
         #expect(text.contains("health=failed quarantined=true"))
         #expect(text.contains("turns  inFlight=2 completed=5 observationPending=1 observationClosed=false"))

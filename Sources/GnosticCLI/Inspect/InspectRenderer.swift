@@ -123,8 +123,9 @@ public enum InspectRenderer {
     /// - Parameter snapshot: The node diagnostics snapshot.
     /// - Returns: Newline-terminated text.
     public static func nodeText(_ snapshot: NodeDiagnostics) -> String {
+        let label = snapshot.label.map { "  label=\($0)" } ?? ""
         var lines: [String] = [
-            "node  \(snapshot.nodeID?.uuidString.lowercased() ?? "<unassigned>")  protocolMajor=\(snapshot.protocolMajor)",
+            "node  \(snapshot.nodeID?.uuidString.lowercased() ?? "<unassigned>")  protocolMajor=\(snapshot.protocolMajor)\(label)",
             "turns  inFlight=\(snapshot.turns.inFlight) completed=\(snapshot.turns.completed) observationPending=\(snapshot.turns.observationPending) observationClosed=\(snapshot.turns.observationClosed)",
             "observer  live=\(snapshot.observer.liveObservations) cleanupFailures=\(snapshot.observer.cleanupFailures) retainedInFlight=\(snapshot.observer.retainedInFlight) retainedCompleted=\(snapshot.observer.retainedCompleted) retainedTombstones=\(snapshot.observer.retainedTombstones)",
             "runtime-instances  \(snapshot.runtimeInstances.count)",

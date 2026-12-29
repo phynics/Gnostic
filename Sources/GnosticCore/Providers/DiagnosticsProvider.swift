@@ -80,7 +80,21 @@ public struct DiagnosticsProvider: Sendable {
                     let snapshot = try await runtimeInstance(target)
                     return try page(snapshot, pagination: pagination, scope: target.uuidString, codec: codec)
                 }
-                return try page(await node(), pagination: pagination, scope: "node", codec: codec)
+                let snapshot = try await node()
+                do {
+                    return try page(snapshot, pagination: pagination, scope: "node", codec: codec)
+                } catch where error is GnosticWirePayload.Error || error is ResultTooLarge {
+                    // Try the complete legacy snapshot or the smallest first
+                    // page without the label. The cursor must still bind it.
+                    guard snapshot.label != nil else { throw error }
+                    if case .page(.some) = pagination { throw error }
+                    let original = NodeDiagnostics(
+                        nodeID: snapshot.nodeID, runtimeInstances: snapshot.runtimeInstances,
+                        timelines: snapshot.timelines, workspaces: snapshot.workspaces,
+                        turns: snapshot.turns, observer: snapshot.observer, protocolMajor: snapshot.protocolMajor
+                    )
+                    return try page(original, pagination: pagination, scope: "node", codec: codec, identitySource: snapshot)
+                }
             }
         default:
             guard let request = GnosticCallHandling.decode(DiagnosticsTargetRequest.self, from: parameters) else {
@@ -114,7 +128,8 @@ public struct DiagnosticsProvider: Sendable {
     }
 
     private func page<Snapshot: PagedDiagnostics>(
-        _ snapshot: Snapshot, pagination: Pagination, scope: String, codec: AxolotyPayloadCodec
+        _ snapshot: Snapshot, pagination: Pagination, scope: String, codec: AxolotyPayloadCodec,
+        identitySource: Snapshot? = nil
     ) throws -> CallHandlerResult {
         try Task.checkCancellation()
         guard case let .page(cursor) = pagination else { return try checkedResult(snapshot, codec: codec) }
@@ -122,7 +137,7 @@ public struct DiagnosticsProvider: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         var identity = Data("\(incarnation.uuidString)/\(scope)/".utf8)
-        identity.append(try snapshot.pageIdentity(using: encoder))
+        identity.append(try (identitySource ?? snapshot).pageIdentity(using: encoder))
         let generation = SHA256.hexDigest(Array(identity))
         func continuation(at offset: Int) -> String {
             let fingerprint = SHA256.hexDigest("\(generation):\(offset)")
