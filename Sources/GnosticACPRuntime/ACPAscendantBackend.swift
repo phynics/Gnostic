@@ -136,7 +136,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // The backend contract serializes Turns per Timeline; one active entry per Timeline is intentional.
     private var activeTurns: [UUID: ACPActiveTurn] = [:]
     private let updateRouter = ACPUpdateRouter()
-    private var lifecycleFailure: AscendantBackendLifecycleFailure?
+    private var lifecycleFailure: AscendantBackendLifecycleFailure? {
+        didSet {
+            guard lifecycleFailure != nil else { return }
+            // Retirement may wait on a blocked update sink. Stop taking
+            // decisions at the fence, leaving queued Turn outcomes intact.
+            for gateway in workspaceGateways.values { gateway.beginStopping() }
+            for turn in activeTurns.values { turn.endPermissionRequests() }
+        }
+    }
 
     /// Creates the ACP backend and projects its configured Gnostic Timelines.
     ///
@@ -651,6 +659,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     ))
                 }
                 let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
+                activeTurn.workspaceGateway = workspaceGateways[request.timelineID]
                 activeTurns[request.timelineID] = activeTurn
                 return activeTurn
             }
@@ -965,10 +974,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Finish all streams before teardown can send a cleanup cancellation.
     /// An idle already queued still reaches the Turn, as on transport loss.
     private func interruptActiveTurns(_ failure: AscendantBackendLifecycleFailure) {
-        // The failed Runtime can no longer receive a Workspace reply. Cancel
-        // its HTTP requests now so their approvals stop being answerable
-        // while the Turns drain. Shutdown still joins the gateway tasks.
-        for gateway in workspaceGateways.values { gateway.beginStopping() }
         for turn in activeTurns.values where turn.interruptionFailure == nil {
             turn.interruptionFailure = failure
             turn.isCancelled = true
@@ -1665,7 +1670,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 permissionService: permissionService,
                 timelineJournalRecorder: timelineJournalRecorder,
                 activeTurn: { [weak self] id in
-                    guard let turn = self?.activeTurns[id] else { return nil }
+                    guard let self, lifecycleFailure == nil, let turn = activeTurns[id], !turn.isCancelled else { return nil }
                     return (turn.clientTurnID, turn.sessionID)
                 }
             )
@@ -1751,7 +1756,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             )
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-        guard !activeTurn.isCancelled else {
+        guard lifecycleFailure == nil, !activeTurn.isCancelled else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
 
@@ -1781,7 +1786,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let decision = await activeTurn.requestPermission {
             await permissionService.requestApproval(for: backendPermissionRequest)
         }
-        guard !activeTurn.isCancelled else {
+        guard lifecycleFailure == nil, !activeTurn.isCancelled else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
         let recordedDecision: String
@@ -1799,7 +1804,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-        guard !activeTurn.isCancelled else {
+        guard lifecycleFailure == nil, !activeTurn.isCancelled else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
         switch decision {
@@ -2438,6 +2443,7 @@ private final class ACPActiveTurn {
     private var permissionTasks: [UUID: Task<Void, Never>] = [:]
     /// The newest permission request. The next one waits for it.
     private var lastPermissionTask: Task<Void, Never>?
+    weak var workspaceGateway: WorkspaceMCPGateway?
 
     init(clientTurnID: String, sessionID: String) {
         self.clientTurnID = clientTurnID
@@ -2490,6 +2496,7 @@ private final class ACPActiveTurn {
     /// Answers the open permission requests as unavailable. An ended or
     /// cancelled Turn cannot use a decision.
     func endPermissionRequests() {
+        workspaceGateway?.withdrawApproval()
         let continuations = permissionContinuations.values
         permissionContinuations.removeAll()
         let tasks = permissionTasks.values

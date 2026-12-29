@@ -666,6 +666,96 @@ extension ACPAscendantBackendTests {
         #expect(workspace.invocations.isEmpty)
     }
 
+    @Test("a late Workspace answer cannot run a tool after Turn cancellation or a sibling idle timeout",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    @MainActor
+    func workspaceApprovalAtFence(timeout: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let id = UUID(), sibling = UUID(), probe = UUID(), workspaceID = UUID()
+        let updates = AscendantTurnUpdateStore()
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let workspace = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://approval", status: .available,
+            tools: [.init(id: "search", name: "Search", description: "Search", requiresPermission: true)]
+        ))
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url, mcpGateway: true),
+            timelines: [
+                .init(id: id, title: "Calling", attachments: [.local(workspaceID)]),
+                .init(id: sibling, title: "Blocked"), .init(id: probe, title: "Probe"),
+            ],
+            permission: permissions, workspace: workspace, promptTimeoutSeconds: timeout ? 3 : 15
+        )
+        let sink = BlockedSink()
+        defer {
+            await sink.resume()
+            await instance.shutdown()
+        }
+        var blocked: Task<TurnResult, any Error>?
+        var afterTimeout: ContinuousClock.Instant?
+        if timeout {
+            blocked = coordinatedTurn(
+                turns, backend: instance, timelineID: sibling,
+                message: "[fixture:as-received] [fixture:ignore-cancel]", clientTurnID: "blocked", updates: sink
+            )
+            try await sink.waitUntilBlocked()
+            afterTimeout = .now + .milliseconds(3200)
+            // Keep the Workspace prompt's own insertion deadline later than the sibling's idle deadline.
+            try await Task.sleep(for: .seconds(1))
+        }
+        let call = coordinatedTurn(
+            turns, backend: instance, timelineID: id, message: "[fixture:workspace-tool]", clientTurnID: "asking"
+        )
+        defer { call.cancel() }
+        func pendingID(for turnID: String) async throws -> String {
+            let limit = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < limit {
+                let replay = try await updates.replay(timelineID: id, clientTurnID: turnID)
+                if let pending = replay.updates.compactMap({ $0.permissionState?.correlationID }).first {
+                    return pending
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            throw CancellationError()
+        }
+        let pending = try await pendingID(for: "asking")
+        try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+        if let afterTimeout {
+            try await Task.sleep(until: afterTimeout, clock: .continuous)
+            let failure = await nextTurnError(turns, backend: instance, timelineID: probe)
+            try #require(failure?.reasonCode == "backendLifecycleUnusable")
+        } else {
+            try #require(await turns.cancelTurn(timelineID: id, clientTurnID: "asking"))
+        }
+        #expect(await turns.activity(for: id, permissions: permissions, journals: nil) != .waiting)
+        #expect(!(await permissions.hasAnswerableRequest(timelineID: id, clientTurnID: "asking")))
+        let accepted = await permissions.respond(
+            correlationID: pending, timelineID: id, clientTurnID: "asking", approved: true
+        )
+        #expect(!accepted)
+        await sink.resume()
+        if let blocked { _ = await settle(blocked) }
+        _ = await settle(call)
+        #expect(workspace.invocations.isEmpty)
+        if !timeout {
+            // Scoped cancellation must leave the gateway usable by the next Turn.
+            let next = coordinatedTurn(
+                turns, backend: instance, timelineID: id, message: "[fixture:workspace-tool]", clientTurnID: "next"
+            )
+            defer { next.cancel() }
+            let fresh = try await pendingID(for: "next")
+            try #require(fresh != pending)
+            #expect(await permissions.respond(
+                correlationID: fresh, timelineID: id, clientTurnID: "next", approved: true
+            ))
+            let outcome = await settle(next)
+            _ = try #require(try outcome?.get())
+            #expect(workspace.invocations.count == 1)
+        }
+    }
+
     enum SiblingState: CaseIterable, Sendable {
         case waiting, completed, refused, waitingAtCollision
     }

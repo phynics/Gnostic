@@ -27,6 +27,8 @@ final class WorkspaceMCPGateway {
     private let activeTurn: @MainActor (UUID) -> (clientTurnID: String, sessionID: String)?
     private let connectionTimeout: TimeInterval
     private var server: WorkspaceMCPHTTPServer?
+    // The HTTP loop handles one request at a time for this Timeline.
+    private var approval: Task<AscendantPermissionDecision, Never>?
     /// The tools in the Runtime's last `tools/list` answer, or `nil` before the first.
     private var listedTools: [Tool]?
     /// The tools that existed at the last ``offerChangedTools()`` that found a change.
@@ -90,6 +92,11 @@ final class WorkspaceMCPGateway {
 
     /// Makes the next ``offerChangedTools()`` repeat an offer that the Runtime did not get.
     func withdrawOffer() { offeredTools = nil }
+
+    /// End the current Turn's wait without closing the next Turn's gateway.
+    func withdrawApproval() {
+        approval?.cancel()
+    }
 
     /// Interrupts the gateway before its caller reaches a suspension point.
     func beginStopping() {
@@ -159,6 +166,7 @@ final class WorkspaceMCPGateway {
         default:
             return error(request.id, code: ACPv2Protocol.ErrorCode.invalidParams, "tools/call arguments must be an object.")
         }
+        let caller = activeTurn(timelineID)
         let tools = await availableTools()
         guard !Task.isCancelled else { return nil }
         guard let tool = tools.first(where: { $0.gatewayName == name }) else {
@@ -174,9 +182,8 @@ final class WorkspaceMCPGateway {
         guard timelineRegistry.attachedWorkspaceIDs(for: timelineID).contains(tool.workspaceID) else {
             return error(request.id, code: -32003, "Workspace is not attached to this Timeline.")
         }
-        var permissionApproved = false
         if tool.definition.requiresPermission {
-            guard let turn = activeTurn(timelineID) else {
+            guard let turn = caller, let current = activeTurn(timelineID), current == turn else {
                 return error(request.id, code: -32003, "Workspace tool requires an active, approved Turn.")
             }
             guard let detail = try? TurnPermissionDetail.json(arguments) else {
@@ -189,7 +196,17 @@ final class WorkspaceMCPGateway {
                 title: "Run Workspace tool \(tool.definition.name)",
                 detail: detail
             )
-            let decision = await permissionService.requestApproval(for: permissionRequest)
+            let waiting = Task { [permissionService] in
+                guard !Task.isCancelled else { return AscendantPermissionDecision.unavailable(reason: "turnCancelled") }
+                return await permissionService.requestApproval(for: permissionRequest)
+            }
+            approval = waiting
+            let decision = await withTaskCancellationHandler {
+                await waiting.value
+            } onCancel: {
+                waiting.cancel()
+            }
+            approval = nil
             // Keep the decision record for an approval request already made.
             let value: String
             switch decision {
@@ -206,22 +223,26 @@ final class WorkspaceMCPGateway {
                 return self.error(request.id, code: -32003, "Workspace permission could not be committed.")
             }
             guard !Task.isCancelled else { return nil }
-            guard decision == .approved,
-                  let current = activeTurn(timelineID), current.clientTurnID == turn.clientTurnID,
-                  current.sessionID == turn.sessionID else {
+            guard decision == .approved else {
                 return error(request.id, code: -32003, "Workspace tool permission was not approved.")
             }
-            permissionApproved = true
         }
-        guard timelineRegistry.attachedWorkspaceIDs(for: timelineID).contains(tool.workspaceID),
-              await availableTools().contains(where: { $0.gatewayName == name }) else {
+        guard await availableTools().contains(tool),
+              timelineRegistry.attachedWorkspaceIDs(for: timelineID).contains(tool.workspaceID) else {
             return error(request.id, code: -32003, "Workspace attachment or availability changed before dispatch.")
         }
         guard !Task.isCancelled else { return nil }
+        // Availability lookup suspends. Recheck authority after the last
+        // suspension so a cancelled or replaced Turn cannot spend an approval.
+        if tool.definition.requiresPermission {
+            guard let caller, let current = activeTurn(timelineID), current == caller else {
+                return error(request.id, code: -32003, "Workspace tool permission was not approved.")
+            }
+        }
         do {
             let result = try await workspaceService.invoke(BackendWorkspaceInvocation(
                 timelineID: timelineID,
-                permissionApproved: permissionApproved,
+                permissionApproved: tool.definition.requiresPermission,
                 workspaceID: tool.workspaceID,
                 toolID: tool.providerToolID,
                 arguments: arguments
