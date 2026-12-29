@@ -136,6 +136,66 @@ struct DiagnosticsProviderTests {
         expectDiagnosticsFailure(failure, code: 413, reason: "diagnosticsResultTooLarge")
     }
 
+    @Test("A label cannot displace a one-item page, including a continuation", arguments: [false, true])
+    func singletonLabelBudget(largeFirst: Bool) async throws {
+        let sample = nodeSnapshot()
+        let large = String(repeating: "\u{1}", count: 200)
+        let label = String(repeating: "x", count: 64)
+        let titles = largeFirst ? [large, "other"] : ["other", large, "last"]
+        let rows = titles.enumerated().map { index, title in
+            DiagnosticsTimelineSummary(id: [nodeID, timelineID, workspaceID][index], title: title, runtimeInstanceID: ascendantID)
+        }
+        for codec in [AxolotyPayloadCodec(profile: .coaty3JSON), .init(profile: .axoloty1CBOR)] {
+            for configured in [nil, label] {
+                let snapshot = NodeDiagnostics(
+                    nodeID: nodeID, label: configured, runtimeInstances: [], timelines: rows, workspaces: [],
+                    turns: sample.turns, observer: sample.observer
+                )
+                let handler = provider(node: { snapshot })
+                var cursor: String?
+                var pages: [NodeDiagnostics] = []
+                repeat {
+                    let result = try await handler.handle(
+                        operation: DiagnosticsProvider.nodeOperation,
+                        parameters: encoded(DiagnosticsPageRequest(id: nil, cursor: cursor)), codec: codec
+                    )
+                    guard case let .success(value, _) = result else {
+                        Issue.record("A previously readable Timeline no longer fits. Label set: \(configured != nil)")
+                        break
+                    }
+                    #expect(value.utf8.count <= 1_800)
+                    #expect(try codec.encodeReturn(result: value).count <= 2_048)
+                    let data = Data(value.utf8)
+                    let page = try JSONDecoder().decode(DiagnosticsPage<NodeDiagnostics>.self, from: data)
+                    let previous = try JSONDecoder().decode(DiagnosticsPage<PreviousNode>.self, from: data)
+                    #expect(previous.snapshot?.timelines == page.snapshot?.timelines)
+                    pages.append(try #require(page.snapshot))
+                    cursor = page.nextCursor
+                } while cursor != nil && pages.count < rows.count
+                try #require(pages.count == rows.count)
+                let first = try #require(pages.first)
+                let combined = NodeDiagnostics.combine(pages: pages, first: first)
+                #expect(combined.timelines == rows)
+                #expect(combined.label == (largeFirst ? nil : configured))
+                #expect(pages.allSatisfy { $0.continues(first) })
+            }
+        }
+    }
+
+    @Test("Cancellation during a labelled legacy Node read prevents a successful reply")
+    func cancelledLabelRead() async throws {
+        let sample = nodeSnapshot(label: "studio")
+        let handler = provider(node: {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return sample
+        })
+        let parameters = encoded(DiagnosticsNodeRequest())
+        let task = Task {
+            try await handler.handle(operation: DiagnosticsProvider.nodeOperation, parameters: parameters)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
     @Test("node diagnostics encode a payload-free snapshot")
     func nodeDiagnosticsEncodePayloadFreeSnapshot() async throws {
         let snapshot = nodeSnapshot()

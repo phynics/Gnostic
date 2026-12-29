@@ -174,7 +174,7 @@ public final class GnosticDiagnosticsClient {
                   id == nil || page.diagnosticsSubjectID == id else {
                 throw Self.invalidPage
             }
-            if let first = pages.first, !first.hasSameSubject(as: page) {
+            if let first = pages.first, !page.continues(first) {
                 throw Self.invalidPage
             }
             receivedItems += page.pageItemCount

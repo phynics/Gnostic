@@ -42,7 +42,7 @@ package protocol PagedDiagnostics: Codable, Sendable {
     var protocolMajor: Int { get }
     var pageItemCount: Int { get }
     var diagnosticsSubjectID: UUID? { get }
-    func hasSameSubject(as other: Self) -> Bool
+    func continues(_ first: Self) -> Bool
     var hasOrderedCollections: Bool { get }
     func page(offset: Int, count: Int) -> Self
     func pageIdentity(using encoder: JSONEncoder) throws -> Data
@@ -52,8 +52,8 @@ package protocol PagedDiagnostics: Codable, Sendable {
 extension NodeDiagnostics: PagedDiagnostics {
     package var pageItemCount: Int { runtimeInstances.count + timelines.count + workspaces.count }
     package var diagnosticsSubjectID: UUID? { nodeID }
-    package func hasSameSubject(as other: Self) -> Bool {
-        nodeID == other.nodeID && label == other.label
+    package func continues(_ first: Self) -> Bool {
+        nodeID == first.nodeID && (label == nil || label == first.label)
     }
     package var hasOrderedCollections: Bool {
         strictlyOrdered(runtimeInstances, by: \.id)
@@ -72,7 +72,7 @@ extension NodeDiagnostics: PagedDiagnostics {
         }
         return Self(
             nodeID: nodeID,
-            label: label,
+            label: offset == 0 ? label : nil,
             runtimeInstances: slice(runtimeInstances, startingAt: 0),
             timelines: slice(timelines, startingAt: timelineOffset),
             workspaces: slice(workspaces, startingAt: workspaceOffset),
@@ -110,7 +110,7 @@ extension NodeDiagnostics: PagedDiagnostics {
 extension RuntimeInstanceDiagnostics: PagedDiagnostics {
     package var pageItemCount: Int { timelines.count }
     package var diagnosticsSubjectID: UUID? { runtimeInstance.id }
-    package func hasSameSubject(as other: Self) -> Bool { runtimeInstance.id == other.runtimeInstance.id }
+    package func continues(_ first: Self) -> Bool { runtimeInstance.id == first.runtimeInstance.id }
     package var hasOrderedCollections: Bool { strictlyOrdered(timelines, by: \.id) }
 
     package func page(offset: Int, count: Int) -> Self {

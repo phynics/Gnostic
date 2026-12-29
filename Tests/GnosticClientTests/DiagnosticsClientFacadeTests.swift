@@ -219,9 +219,11 @@ struct DiagnosticsClientFacadeTests {
         let snapshot = nodeSnapshot(
             ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID()
         )
+        // Construct the malformed continuation directly. Production page
+        // slicing would omit the label after the first page.
         let renamed = NodeDiagnostics(
-            nodeID: snapshot.nodeID, label: "changed", runtimeInstances: snapshot.runtimeInstances,
-            timelines: snapshot.timelines, workspaces: snapshot.workspaces, turns: snapshot.turns, observer: snapshot.observer
+            nodeID: snapshot.nodeID, label: "changed", runtimeInstances: [],
+            timelines: snapshot.timelines, workspaces: [], turns: snapshot.turns, observer: snapshot.observer
         )
         let registration = try await provider.manager.registerCallHandler(
             operation: DiagnosticsProvider.nodeOperation
@@ -234,7 +236,7 @@ struct DiagnosticsClientFacadeTests {
             let continuation = switch invalid {
             case .empty: snapshot.page(offset: 1, count: 0)
             case .duplicate: item
-            case .changedLabel: renamed.page(offset: 1, count: 1)
+            case .changedLabel: renamed
             }
             let page = DiagnosticsPage(
                 snapshot: first ? item : continuation,
