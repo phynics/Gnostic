@@ -147,25 +147,48 @@ struct ACPClientProjectTests {
         await harness.tearDown()
     }
 
-    @Test(.timeLimit(.minutes(2)), .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil))
-    func legacyProviderNeverReceivesLocalCreate() async throws {
-        // A pre-D40 Node handles create but has no project-roots operation.
-        let namespace = "acp-legacy-\(UUID().uuidString.lowercased())"
+    enum MissingReply: CaseIterable, Sendable {
+        case projectRoots, localCreate, scratchCreate
+    }
+
+    @Test(
+        .timeLimit(.minutes(2)),
+        .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil),
+        arguments: MissingReply.allCases
+    )
+    func sessionCreationTimeout(missing: MissingReply) async throws {
+        let namespace = "acp-create-\(UUID().uuidString.lowercased())"
         let runtimeID = UUID.makeVersion4()
-        let node = try TestBroker.makeManager(name: "legacy", namespace: namespace)
+        let node = try TestBroker.makeManager(name: "provider", namespace: namespace)
         defer { node.stop() }
+        // A pre-D40 Node handles create but has no project-roots operation.
+        let roots: CallHandlerRegistration?
+        if missing == .localCreate {
+            roots = try await node.registerCallHandler(
+                operation: TimelineManagementProvider.projectRootsOperation, context: node.identity
+            ) { _ in
+                try .encoded(TimelineProjectRootsResult(roots: ["/work"]), context: "roots")
+            }
+        } else {
+            roots = nil
+        }
+        defer { roots?.cancel() }
         let creates = Mutex(0)
         let handler = try await node.registerCallHandler(
             operation: TimelineManagementProvider.createOperation, context: node.identity
         ) { _ in
             creates.withLock { $0 += 1 }
+            if missing != .projectRoots {
+                // Simulate the client failure for a missing reply after dispatch.
+                return .failure(code: 504, reasonCode: "callTimedOut", message: "Timeout", retryable: true)
+            }
             return try .encoded(TimelineStatus(
                 timelineID: UUID.makeVersion4(), title: "Scratch", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeID
             ), context: "legacy create")
         }
         defer { handler.cancel() }
         node.publishAdvertise(GnosticRuntimeInstanceObject(
-            id: runtimeID, name: "Legacy", kind: "fixture", nodeID: UUID.makeVersion4(),
+            id: runtimeID, name: "Provider", kind: "fixture", nodeID: UUID.makeVersion4(),
             rawCapabilities: ["session": .dictionary([:])]
         ))
         try await node.startAndWaitUntilReady()
@@ -179,7 +202,7 @@ struct ACPClientProjectTests {
             let wire = ACPWireCapture()
             let dispatcher = ACPDispatcher(
                 client: client, registry: ACPSessionRegistry(url: registryURL),
-                requestedRuntimeID: runtimeID, useClientCWD: true,
+                requestedRuntimeID: runtimeID, useClientCWD: missing != .scratchCreate,
                 publish: { method, params in wire.record(notification: method, params: params) },
                 requestPermission: { _ in throw CancellationError() }
             )
@@ -196,9 +219,13 @@ struct ACPClientProjectTests {
             await connection.finish()
             let error = try #require(reply?.error)
             #expect(error.code == JSONRPCErrorCode.invalidState.rawValue)
-            #expect(error.message == "Could not confirm Project selection support. No Timeline create request was sent.")
-            #expect(creates.withLock { $0 } == 0)
-            _ = try await client.createTimeline(title: "Scratch", runtimeID: runtimeID)
+            if missing == .projectRoots {
+                #expect(error.message == "Could not confirm Project selection support. No Timeline create request was sent.")
+                #expect(creates.withLock { $0 } == 0)
+                _ = try await client.createTimeline(title: "Scratch", runtimeID: runtimeID)
+            } else {
+                #expect(error.message == "Timeline creation timed out. The Timeline may already exist. Check before retrying.")
+            }
             #expect(creates.withLock { $0 } == 1)
         } catch {
             await client.stop()

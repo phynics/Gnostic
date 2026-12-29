@@ -304,25 +304,30 @@ public final class RemoteTurnClient: Sendable {
         project: Project?,
         providerID: String
     ) async throws -> TimelineStatus {
-        guard let project else {
-            return try await createTimeline(title: title, runtimeID: runtimeID, providerID: providerID)
-        }
         let timelines = try connectedTimelines()
         return try await tracked(providerID) {
-            // Pre-D40 Nodes ignore the Project field and create a scratch
-            // Timeline. Probe the same provider before any write. The Node
-            // still authorizes the path at creation, even if its policy changed.
-            do {
-                _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
-            } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
-                throw JSONRPCMethodError.invalidState(
-                    "Could not confirm Project selection support. No Timeline create request was sent."
-                )
+            if project != nil {
+                // Pre-D40 Nodes ignore the Project field and create a scratch
+                // Timeline. Probe the same provider before any write. The Node
+                // still authorizes the path at creation.
+                do {
+                    _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
+                } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+                    throw JSONRPCMethodError.invalidState(
+                        "Could not confirm Project selection support. No Timeline create request was sent."
+                    )
+                }
             }
             try Task.checkCancellation()
-            return try await timelines.create(
-                title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID
-            )
+            do {
+                return try await timelines.create(
+                    title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID
+                )
+            } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+                throw JSONRPCMethodError.invalidState(
+                    "Timeline creation timed out. The Timeline may already exist. Check before retrying."
+                )
+            }
         }
     }
 
