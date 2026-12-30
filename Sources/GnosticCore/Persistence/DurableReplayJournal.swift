@@ -60,16 +60,41 @@ public struct DurableReplayJournal<Payload: Codable & Sendable & Equatable>: Sen
 
     /// Recovers the valid prefix and replays each record through `replay`.
     ///
-    /// The recovered records replay before the caller installs this journal, so
-    /// a replayed mutation never re-journals itself. ``AppendOnlyEventLog/recover()``
-    /// truncates a torn tail first, so `replay` sees only records that passed
-    /// their checksum. A throwing `replay` aborts recovery and propagates to
-    /// the caller.
+    /// The first pass validates every committed record and truncates a torn
+    /// tail before any callback. The second reads and decodes the validated
+    /// prefix again so the journal need not retain all the payloads. A throwing
+    /// `replay` aborts recovery and propagates to the caller.
     ///
     /// - Parameter replay: The store's own mutation path for one record.
     public func recover(replaying replay: (Payload) throws -> Void) throws {
-        for envelope in try log.recover() {
+        var validatedEnd: UInt64 = 0
+        let tail = try log.walk { _, frame in
+            validatedEnd = frame.upperBound
+            return true
+        }
+        if let tail {
+            guard tail.kind == .torn else {
+                throw EventLogError.committedCorruption(reason: tail.reason, validByteCount: tail.validByteCount)
+            }
+            try log.truncate(to: tail.validByteCount)
+        }
+        guard validatedEnd > 0 else { return }
+
+        var replayedEnd: UInt64 = 0
+        let replayTail = try log.walk(to: validatedEnd) { envelope, frame in
             try replay(envelope.payload)
+            replayedEnd = frame.upperBound
+            return true
+        }
+        if let replayTail {
+            // This prefix was committed at validation. Never repair it during replay.
+            throw EventLogError.committedCorruption(
+                reason: replayTail.reason, validByteCount: replayTail.validByteCount
+            )
+        }
+        // walk clamps its limit to the file size, even if a whole frame disappeared.
+        guard replayedEnd == validatedEnd else {
+            throw EventLogError.changedByAnotherWriter(expectedByteCount: validatedEnd, actualByteCount: replayedEnd)
         }
     }
 
