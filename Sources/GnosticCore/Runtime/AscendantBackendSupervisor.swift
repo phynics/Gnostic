@@ -115,8 +115,12 @@ final class AscendantBackendSupervisor: BackendSessionProviding {
     private var backendHealthByID: [UUID: GnosticRuntimeInstanceHealth]
     private var quarantinedAscendantIDs: Set<UUID> = []
     private var backendLeases: [UUID: UUID]
-    /// Retained so a factory cannot reissue an instance with late calls from a prior lease.
-    private var retiredBackends: [any AscendantBackend] = []
+    /// Fence reuse while a factory or a late call still holds the instance.
+    /// A deallocated instance cannot be reissued, even if its address is reused.
+    private struct RetiredBackend {
+        weak var backend: (any AscendantBackend)?
+    }
+    private var retiredBackends: [RetiredBackend] = []
     private var reconstructionTasks: [UUID: Task<any AscendantBackend, Error>] = [:]
 
     init(
@@ -325,8 +329,8 @@ final class AscendantBackendSupervisor: BackendSessionProviding {
         quarantinedAscendantIDs.insert(ascendantID)
         readvertiseAscendant(ascendantID, health: .failed)
         backendLeases.removeValue(forKey: ascendantID)
+        rememberRetirement(backend)
         await registry.invalidateBackendLease(for: ascendantID)
-        retiredBackends.append(backend)
         await backendRetirementSupervisor.retire(
             [(id: ascendantID, backend: backend)],
             stage: .quarantine
@@ -344,7 +348,8 @@ final class AscendantBackendSupervisor: BackendSessionProviding {
         backendLeases.removeAll()
         for backend in backends { backendHealthByID[backend.id] = .unknown }
         quarantinedAscendantIDs.removeAll()
-        retiredBackends.append(contentsOf: backends.map(\.backend))
+        retiredBackends.removeAll { $0.backend == nil }
+        retiredBackends.append(contentsOf: backends.map { RetiredBackend(backend: $0.backend) })
         await backendRetirementSupervisor.retire(backends, stage: stage)
     }
 
@@ -458,16 +463,20 @@ final class AscendantBackendSupervisor: BackendSessionProviding {
     }
 
     private func retireCandidate(_ ascendantID: UUID, backend: any AscendantBackend) async {
+        rememberRetirement(backend)
         await backendRetirementSupervisor.retire(
             [(id: ascendantID, backend: backend)],
             stage: .reconstructionCandidate
         )
     }
 
+    private func rememberRetirement(_ backend: any AscendantBackend) {
+        retiredBackends.removeAll { $0.backend == nil }
+        retiredBackends.append(RetiredBackend(backend: backend))
+    }
+
     private func isRetiredBackend(_ candidate: any AscendantBackend) -> Bool {
-        retiredBackends.contains { retired in
-            (retired as AnyObject) === (candidate as AnyObject)
-        }
+        retiredBackends.contains { $0.backend === candidate }
     }
 
     private func readvertiseAscendant(_ ascendantID: UUID, health: GnosticRuntimeInstanceHealth) {
