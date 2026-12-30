@@ -251,9 +251,10 @@ extension ACPAscendantBackendTests {
     @MainActor
     private struct JournaledBackend {
         let store: TimelineJournalStore
-        let runtimeID = UUID()
+        let runtimeID: UUID
 
-        init(directory: URL) {
+        init(directory: URL, runtimeID: UUID = UUID()) {
+            self.runtimeID = runtimeID
             store = TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals"))
         }
 
@@ -353,7 +354,7 @@ extension ACPAscendantBackendTests {
     }
 
     @Test("a native resume of a configured unused Session cannot be repeated by editor recovery",
-          arguments: ["ordinary", "setter", "open", "oversizedLive"])
+          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume"])
     @MainActor
     func configRecheckNativeResumeTimeout(_ source: String) async throws {
         let home = try makeTemporaryStateHome()
@@ -364,14 +365,21 @@ extension ACPAscendantBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
         settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(source)
         let trigger = home.url.appendingPathComponent("large")
-        if source == "oversizedLive" {
+        let live = source == "oversizedLive" || source == "discardedLive"
+        if live || source == "earlyResume" {
             settings["env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS"] = .string("1")
+        }
+        if live {
             settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER"] = .string(trigger.path)
-            settings["env.GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = .string(trigger.path)
+            if source == "discardedLive" {
+                settings["env.GNOSTIC_ACP_FIXTURE_DEEP_CONFIG"] = .string("1")
+            } else {
+                settings["env.GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = .string(trigger.path)
+            }
         }
         let editor = try await start(journaled, settings: settings, timelines: [timeline])
         let original = try await editor.sessionConfig(timelineID: timeline.id, change: nil)
-        if source == "oversizedLive" {
+        if live {
             try #require(original.options == nil)
             var received = false
             editor.testConfigUpdatePending = { received = true }
@@ -380,6 +388,8 @@ extension ACPAscendantBackendTests {
             while !received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             try #require(received)
             try FileManager.default.removeItem(at: trigger)
+        } else if source == "earlyResume" {
+            try #require(original.options == nil)
         } else if source != "open" {
             _ = try await editor.sessionConfig(
                 timelineID: timeline.id,
@@ -391,10 +401,17 @@ extension ACPAscendantBackendTests {
             let configured = try await journaled.projection(timeline.id)
             #expect(configured.latestSession?.effectiveOptions == nil)
         }
-        let slow = home.url.appendingPathComponent("slow")
-        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
-        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
-        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        let prompts = home.url.appendingPathComponent("prompts")
+        settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(prompts.path)
+        let attempts = home.url.appendingPathComponent("attempts")
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(attempts.path)
+        if source == "earlyResume" {
+            settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME"] = .string("timeout")
+        } else {
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(home.url.appendingPathComponent("delay").path)
+            settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        }
         let native = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
         do {
             _ = try await native.runTurn(
@@ -405,16 +422,18 @@ extension ACPAscendantBackendTests {
             #expect(failure.code == "acpSessionResumeUnknown")
         }
         await native.shutdown()
-        let projection = try await journaled.projection(timeline.id)
+        let recovered = JournaledBackend(directory: home.url, runtimeID: journaled.runtimeID)
+        let projection = try await recovered.projection(timeline.id)
         #expect(projection.pendingSessionSetup == .resume)
         #expect(projection.latestSession?.effectiveOptions == nil)
-        let restarted = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        let restarted = try await start(recovered, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
         do {
             _ = try await restarted.sessionConfig(timelineID: timeline.id, change: nil, existingOnly: true)
             Issue.record("Editor recovery repeated the native resume")
         } catch SessionConfigError.outcomeUnknown {}
         await restarted.shutdown()
-        #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
+        #expect(!FileManager.default.fileExists(atPath: prompts.path))
+        #expect(try String(contentsOf: attempts, encoding: .utf8).split(separator: "\n").count == 1)
     }
 
     @Test("a native replacement of a configured Session cannot reopen after losing the reply")
@@ -968,7 +987,9 @@ extension ACPAscendantBackendTests {
             // Only a lifecycle failure retires the Runtime.
             #expect(failure.code == "acpSessionResumeTimedOut")
         }
-        let session = try #require(try await journaled.projection(unused.id).latestSession)
+        let projection = try await journaled.projection(unused.id)
+        let session = try #require(projection.latestSession)
+        #expect(projection.pendingSessionSetup == nil)
         #expect(session.isUnused && session.state == .live, "The next Turn can try again.")
 
         await instance.cancelTurn(timelineID: busy.id, clientTurnID: "busy")

@@ -153,7 +153,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
   })
   .onRequest(acp.methods.agent.session.new, async ({ params, client, requestId }) => {
     const replacement = process.env.GNOSTIC_ACP_FIXTURE_REPLACING;
-    if (replacement && activeSessions.size === 1) {
+    const replacingActive = replacement && activeSessions.size === 1;
+    if (replacingActive) {
       const [previous] = activeSessions;
       const session = sessions.get(previous);
       session.model = "deep";
@@ -189,6 +190,11 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         session.model = "deep";
         session.effort = "high";
         await saveSessions();
+        if (process.env.GNOSTIC_ACP_FIXTURE_DEEP_CONFIG === "1") {
+          const nested = "[".repeat(512) + "]".repeat(512);
+          process.stdout.write(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":${JSON.stringify(sessionId)},"update":{"sessionUpdate":"config_option_update","configOptions":${nested}}}}\n`);
+          return;
+        }
         if (process.env.GNOSTIC_ACP_FIXTURE_BAD_CONFIG_META === "1") {
           // Bypass SDK validation to exercise an identifiable but undecodable update.
           process.stdout.write(JSON.stringify({
@@ -206,7 +212,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
-    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "1" ||
+    if ((replacement === "unconfirmed" && replacingActive) ||
+        process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "1" ||
         (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "replacement" && sessions.size > 1)) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});

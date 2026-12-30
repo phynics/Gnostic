@@ -244,6 +244,42 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("an unconfirmed replacement cannot publish a reused ID’s provisional choices")
+    @MainActor
+    func configRecheckUnknownReplacement() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_REUSE_ID": "1",
+            "GNOSTIC_ACP_FIXTURE_REPLACING": "unconfirmed",
+        ]) { fixture in
+            let id = fixture.timelineID
+            _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let oldID = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
+            var notices: [UUID] = []
+            fixture.backend.sessionConfigUpdated = { _, update in
+                if update.options != nil { notices.append(update.generation) }
+            }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            await #expect(throws: (any Error).self) { try await fixture.backend.sessionConfig(timelineID: id, change: nil) }
+            // A later frame is just as ambiguous as the queued one.
+            let late = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
+            try await fixture.backend.receiveSessionUpdate(sessionID: oldID, update: late, through: 0)
+            #expect(notices.isEmpty)
+            let journal = try await fixture.journals.journal(for: id)
+            let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
+            let projection = try #require(await reopened.timelineProjection())
+            #expect(projection.pendingSessionSetup == .open)
+            #expect(projection.latestSession?.effectiveOptions?["model-choice"] != .string("deep"))
+            let records = try await reopened.replay()
+            let frames = records.filter {
+                if case let .rawACPUpdate(source, _, update) = $0.payload,
+                   source == oldID, case .configOptionUpdate? = update.update { return true }
+                return false
+            }
+            #expect(frames.count == 2)
+            #expect(frames.allSatisfy { $0.sessionOptions == .superseded })
+        }
+    }
+
     @Test("a replacement that reuses the ID without options cannot inherit the previous Session’s update")
     @MainActor
     func configRecheckReuseWithoutOptions() async throws {

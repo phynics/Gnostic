@@ -302,6 +302,7 @@ struct TimelineJournalFields: Sendable {
         // Older queues could drain a frame under a canonically equivalent ID.
         if let source = update.frameSessionID, !source.utf8.elementsEqual(sessionID.utf8) { return }
         guard case let .configOptionUpdate(config)? = update.update else {
+            latestSession?.hasConfigurationEvidence = true
             latestSession?.effectiveOptions = nil
             return
         }

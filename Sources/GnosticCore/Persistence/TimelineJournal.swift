@@ -490,7 +490,8 @@ public actor TimelineJournal {
     fileprivate func discardSessionOptions(sessionID: String) throws {
         guard let timeline = timelineProjection(), timeline.pendingSessionSetup == nil,
               let session = timeline.latestSession, session.state != .lost,
-              session.sessionID.utf8.elementsEqual(sessionID.utf8), session.effectiveOptions != nil else { return }
+              session.sessionID.utf8.elementsEqual(sessionID.utf8),
+              session.effectiveOptions != nil || !session.hasConfigurationEvidence else { return }
         try append(.sessionTransition(
             sessionID: session.sessionID, runtimeInstanceID: session.runtimeInstanceID, state: session.state,
             projectKind: session.projectKind, cwd: session.cwd, unused: session.isUnused ? true : nil

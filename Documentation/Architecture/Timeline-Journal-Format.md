@@ -135,10 +135,11 @@ mostly control characters.
 
 Before an early configuration open, the Node syncs a `sessionSetup` event
 with `pending` set to `open`. The Node records a `resume` hold before
-resuming an unused Session for configuration or for a native Turn
-when the journal shows that the Session had configuration choices.
-A bound live advertisement counts even when the choices exceed the
-projection limit. Provisional and superseded updates do not count.
+resuming an unused Session, including for a native Turn. The Runtime
+can advertise its first choices during that request. A provisional update
+keeps the hold on timeout without making any choice effective. A bound
+live advertisement counts even when the choices exceed the projection
+limit. Superseded updates do not count.
 Before a `session/new` that replaces an existing binding, the Node syncs
 an `open` hold. This also covers Workspace changes on native Turns.
 The Node records a resume hold before refreshing uncertain options or
@@ -170,6 +171,8 @@ a setter. A replacement starts with its own evidence.
 A raw option update received before the reply carries
 `sessionOptions: superseded` if the reply supplied choices. Replay retains
 the frame without applying it, even if the log ends at that frame.
+If a replacement remains unconfirmed, the previous ID could name either
+Session. Updates for that ID also carry `superseded` until ownership is clear.
 
 A Session transition can store `effectiveOptions`, a map from Runtime option
 IDs to their current string or boolean values. Both the source options and
@@ -179,8 +182,9 @@ If a reply supplies options that cannot be projected, the Session transition
 carries `sessionOptions: unavailable` and clears the previous choices.
 An uncertain setter or a discarded configuration update with a readable
 Session ID and discriminator also clears any effective choices with this
-transition. The journal preserves the binding and usage state and stores
-no discarded payload. Both routing and replay compare the UTF-8 bytes of
+transition. Even when the first bound update is discarded, the transition
+records configuration uncertainty. The journal preserves the binding and
+usage state and stores no discarded payload. Both routing and replay compare the UTF-8 bytes of
 Runtime Session IDs, including the original frame ID when present.
 Omitting options on an ordinary transition preserves the last known choices.
 A reply supplies no raw update. The Node commits a reply's choices before
@@ -220,9 +224,10 @@ field counts as used, which includes every record of an older journal.
 After a restart, the backend tries to resume an unused Session. If the Runtime
 refuses, the backend opens a new Session and records no loss. It logs a warning,
 and the Timeline diagnostics report the replacement. If a native Turn
-times out resuming an unused Session without recorded choices, only that
-Turn fails. A later Turn can try again. A configuration resume or a native
-resume with recorded choices retains the hold on timeout. A Project
+times out resuming an unused Session without prior configuration evidence
+or a provisional update, the Node clears the hold. Only that Turn fails.
+A later Turn can try again. All other unused Session resumes retain the
+hold on timeout. A Project
 change also replaces an unused Session without a `lost` record. A used Session
 whose resume fails becomes `ambiguous` and blocks its own Timeline only. A
 Session that `session/list` omits is not a proof of loss: the next Turn tries to

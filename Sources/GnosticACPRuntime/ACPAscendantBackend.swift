@@ -1574,10 +1574,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     private func resumeSession(
         _ request: ACPResumeSessionRequest, for timelineID: UUID, using connection: ACPProtocolLayer,
-        configuring: Bool = false
+        configuring: Bool = false, attempt: ResumeOptions = ResumeOptions()
     ) async throws {
         if configuring { try await markConfigSetup(.resume, for: timelineID) }
-        resumingOptions[timelineID] = ResumeOptions()
+        resumingOptions[timelineID] = attempt
         defer {
             resumingOptions[timelineID] = nil
             finishConfigurationRequest(for: timelineID)
@@ -1692,27 +1692,25 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         configuring: Bool, existingOnly: Bool
     ) async throws -> String {
         if sessionCapabilities?.supportsResume == true {
-            // Native prompts have no editor generation. The binding itself
-            // carries evidence of options, including live-only advertisements.
-            let protectResume: Bool
-            if configuring {
-                protectResume = true
-            } else {
-                let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
-                protectResume = timeline?.latestSession?.hasConfigurationEvidence == true
-            }
+            // The first evidence of choices can arrive during this resume.
+            // Record the hold before dispatch, even for a native prompt.
+            let attempt = ResumeOptions()
             do {
                 try await resumeSession(ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-                ), for: timelineID, using: connection, configuring: protectResume)
+                ), for: timelineID, using: connection, configuring: true, attempt: attempt)
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
             } catch ACPTransportError.timeout {
                 if configuring { throw SessionConfigError.outcomeUnknown }
-                if protectResume { throw Self.resumeUnknown }
-                // Only this Turn fails. A late answer changes nothing, because the
-                // Session has no context, and the next Turn sends the request again.
+                let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
+                guard attempt.snapshot == nil, timeline?.latestSession?.hasConfigurationEvidence != true else {
+                    throw Self.resumeUnknown
+                }
+                // Only a native resume with no prior or provisional choices
+                // keeps the unused-Session timeout exception.
+                try await markConfigSetup(nil, for: timelineID)
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionResumeTimedOut",
                     message: "The ACP Runtime did not answer the request to resume the Session in time. Send the Turn again."
@@ -1944,7 +1942,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// - Returns: `false` when the backend does not know the Session.
     private func recordBoundSessionUpdate(
-        sessionID: String, update: ReceivedACPUpdate?, turn: ACPActiveTurn?, configPosition: UInt64?
+        sessionID: String, update: ReceivedACPUpdate?, turn: ACPActiveTurn?, configPosition: UInt64?,
+        confirmedPriorBinding: Bool = false
     ) async throws -> Bool {
         let key = sessionID.sessionKey
         guard let timelineID = timelineIDsBySessionID[key] else {
@@ -1985,7 +1984,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 recorder = recorder?.withSessionOptions(.pendingResume)
                 resume?.snapshot = checked
                 resume?.values = checked.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
-            } else if configPosition == nil || sessionIDs[timelineID]?.sessionKey != key {
+            } else if configPosition == nil || sessionIDs[timelineID]?.sessionKey != key
+                        || (pendingConfigSetups[timelineID] == .open && !confirmedPriorBinding) {
+                // An unconfirmed replacement could have reused the old ID.
+                // Keep the frame, but never publish it on the prior generation.
                 recorder = recorder?.withSessionOptions(.superseded)
             } else {
                 if !checked.needsRefresh { recorder = recorder?.withSessionOptions(.verified) }
@@ -2097,7 +2099,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 for: timelineID, using: connection
             )
         } catch {
-            if let replacing { try await drainEstablishedUpdates(for: replacing) }
+            if let replacing {
+                try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: Self.isRefusal(error))
+            }
             if protectOpen, pendingConfigSetups[timelineID] != nil {
                 // A lost answer can leave a Runtime using this folder.
                 guard Self.isRefusal(error) else { throw error }
@@ -2112,7 +2116,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let key = response.sessionId.sessionKey
         let reusedID = previousKey == key
         if let replacing, !reusedID {
-            try await drainEstablishedUpdates(for: replacing)
+            try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: true)
         }
         if let existingTimelineID = timelineIDsBySessionID[key] ?? bindingTimelineIDsBySessionID[key],
            existingTimelineID != timelineID {
@@ -2216,12 +2220,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // Until session/new replies we cannot tell whether the old ID will
     // be reused. On refusal or a distinct new ID the queued frames still
     // belong to the established Session. Drain in receive order.
-    private func drainEstablishedUpdates(for sessionID: String) async throws {
+    private func drainReplacementUpdates(for sessionID: String, confirmedPriorBinding: Bool) async throws {
         let key = sessionID.sessionKey
         while let queued = pendingSessionUpdates.removeValue(forKey: key) {
             for entry in queued {
                 _ = try await recordBoundSessionUpdate(
-                    sessionID: sessionID, update: entry.update, turn: nil, configPosition: entry.configPosition
+                    sessionID: sessionID, update: entry.update, turn: nil, configPosition: entry.configPosition,
+                    confirmedPriorBinding: confirmedPriorBinding
                 )
             }
         }
