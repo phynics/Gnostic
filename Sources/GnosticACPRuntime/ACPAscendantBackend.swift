@@ -136,6 +136,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     var testConfigUpdatePending: (@MainActor () -> Void)?
     var testBeforeConfigPublication: (@MainActor () async throws -> Void)?
     var testRefusalRouted: (@MainActor () async -> Void)?
+    var testBeforeConfigDispatch: (@MainActor () async throws -> Void)?
     var testBeforePrompt: (@MainActor () async throws -> Void)?
     var testAfterPromptResponse: (@MainActor () async throws -> Void)?
     var testLeaderIsRunning: Bool { processTeardown?.isLeaderRunning ?? false }
@@ -1187,6 +1188,22 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     }
                     try checkGeneration(turn.expectedSessionGeneration, for: timelineID)
                 },
+                checkSetter: { [weak self] id, requestID in
+                    // Live updates can change the available choices even
+                    // while this setter owns the Session setup lock.
+                    guard let self, !isShuttingDown, lifecycleFailure == nil,
+                          let timelineID = timelineIDsBySessionID[id], sessionIDs[timelineID] == id,
+                          timelineRegistry.contains(id: timelineID), activeSessionIDs.contains(timelineID),
+                          let change = configOrder.change(for: requestID, on: timelineID),
+                          let configuration = sessionConfigurations[timelineID] else {
+                        throw SetterRefusal(reason: .unavailable)
+                    }
+                    do {
+                        _ = try configuration.request(sessionID: id, change: change)
+                    } catch let reason as SessionConfigError {
+                        throw SetterRefusal(reason: reason)
+                    }
+                },
                 onPromptWritten: { [updateRouter] id, requestID, sequence in
                     updateRouter.promptWritten(sessionID: id, requestID: requestID, sequence: sequence)
                 },
@@ -1331,26 +1348,28 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                           activeSessionIDs.contains(timelineID), let sessionID = sessionIDs[timelineID],
                           let configuration = sessionConfigurations[timelineID] else { throw SessionConfigError.unavailable }
                     let request = try configuration.request(sessionID: sessionID, change: change)
+#if DEBUG
+                    try await testBeforeConfigDispatch?()
+#endif
                     defer { finishConfigurationRequest(for: timelineID) }
                     do {
                         let (response, position): (ACPSetConfigResponse, UInt64) = try await configurationRequest(
-                            ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection
+                            ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection, change: change
                         )
                         try await confirmConfiguration(
                             response.configOptions, for: timelineID, at: position, setterAfter: configuration.position
                         )
+                    } catch let refusal as SetterRefusal {
+                        throw refusal.reason
                     } catch let ACPError.custom(code, _, _) {
                         // A Runtime can echo even a freshly issued gateway token.
                         throw SessionConfigError.rejected(code: code)
                     } catch {
-                        sessionConfigurations[timelineID] = .init(
-                            // A later notification may already be waiting behind
-                            // the response that failed to decode or commit.
-                            uncertainAt: configOrder.responsePosition(for: timelineID) ?? configOrder.notification(),
-                            // An intervening update may already have retired
-                            // the generation used to dispatch this setter.
-                            generation: sessionConfigurations[timelineID]?.generation ?? configuration.generation
-                        )
+                        // A reply can fail after the Runtime applied the
+                        // choice. Fence old pages and prompts, but let a
+                        // checked update after that reply restore options.
+                        let position = configOrder.responsePosition(for: timelineID) ?? configOrder.notification()
+                        acceptConfiguration(.init(uncertainAt: position), for: timelineID)
                         throw SessionConfigError.outcomeUnknown
                     }
                 } else if !activeSessionIDs.contains(timelineID) {
@@ -1418,7 +1437,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard !isShuttingDown, configuration.position > (sessionConfigurations[timelineID]?.position ?? 0) else { return }
         // Rejected payloads carry no publishable choices. Invalidate pages
         // and queued editor replies without retiring the Runtime Session.
-        if configuration.needsRefresh { retireConfiguration(for: timelineID) }
+        if configuration.needsRefresh, sessionConfigurations[timelineID]?.needsRefresh == false {
+            retireConfiguration(for: timelineID)
+        }
         sessionConfigurations[timelineID] = configuration
         if publish, let value = try? observation(of: configuration, for: timelineID) {
             sessionConfigUpdated?(timelineID, value)
@@ -1476,12 +1497,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         pendingConfigSetups[timelineID] = pending
     }
 
+    /// A refusal before enqueue is distinct from a failure to confirm a write.
+    private struct SetterRefusal: Error {
+        let reason: SessionConfigError
+    }
+
     private func configurationRequest<Request: Encodable & Sendable, Response: Decodable & Sendable>(
-        _ method: String, _ request: Request, for timelineID: UUID, using connection: ACPProtocolLayer
+        _ method: String, _ request: Request, for timelineID: UUID, using connection: ACPProtocolLayer,
+        change: SessionConfigChange? = nil
     ) async throws -> (Response, UInt64) {
         let response: Response = try await connection.sendOrderedRequest(
             method: method, params: request,
-            willSend: { [configOrder] in configOrder.begin($0, for: timelineID) }
+            willSend: { [configOrder] in configOrder.begin($0, for: timelineID, change: change) }
         )
 #if DEBUG
         try await testAfterConfigResponse?()

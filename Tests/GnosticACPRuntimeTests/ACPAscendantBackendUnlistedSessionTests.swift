@@ -587,7 +587,15 @@ extension ACPAscendantBackendTests {
             while !confirmation.received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             try #require(confirmation.received)
         }
-        instance.sessionConfigUpdated = { _, update in notice = update }
+        var retired = false
+        instance.sessionConfigUpdated = { _, update in
+            if update.isCurrent() {
+                notice = update
+            } else {
+                #expect(!retired && update.generation == original.generation)
+                retired = true
+            }
+        }
         var replyRevision = original.revision
         do {
             let reply = try await instance.sessionConfig(timelineID: timeline.id, change: change)
@@ -602,6 +610,8 @@ extension ACPAscendantBackendTests {
         while notice == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let update = try #require(notice)
         let live = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
+        #expect(retired == failedConfirmation)
+        #expect((update.generation != original.generation) == failedConfirmation)
         #expect(update.revision > replyRevision)
         #expect(live.revision == update.revision)
         #expect(live.meta?["origin"] == .string("after-reply"))
@@ -724,7 +734,8 @@ extension ACPAscendantBackendTests {
             try #require(notice != nil)
         }
         let refreshed = notice ?? response
-        #expect(refreshed.generation == original.generation)
+        #expect(refreshed.generation != original.generation)
+        #expect(!original.isCurrent())
         #expect(currentValue("model-choice", in: refreshed) == .string("deep"))
         #expect(wireEvents(wire) == ["set_config_option"])
         let next = SessionConfigChange(configId: "effort-choice", value: .string("high"), generation: refreshed.generation)

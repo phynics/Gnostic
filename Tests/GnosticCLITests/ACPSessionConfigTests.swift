@@ -111,7 +111,7 @@ struct ACPSessionConfigTests {
             #expect(failed.error?.message.contains("unknown") == true)
             let stale = try await set("model-choice", to: "compact", on: harness)
             #expect(stale.result == nil)
-            #expect(stale.error?.message.contains("unknown") == true)
+            #expect(stale.error?.message.contains("Resume") == true)
             let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
             let id = await harness.send("session/resume", params)
             let refreshed = try #require(await harness.wire.response(id: id, timeout: .seconds(20)))

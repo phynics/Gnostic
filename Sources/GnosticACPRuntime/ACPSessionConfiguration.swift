@@ -12,20 +12,29 @@ import Synchronization
 final class ACPConfigOrder: Sendable {
     private struct State {
         var position: UInt64 = 0
-        var requests: [String: UUID] = [:]
+        var requests: [String: (timelineID: UUID, change: SessionConfigChange?)] = [:]
         var responses: [UUID: UInt64] = [:]
     }
     private let state = Mutex(State())
 
-    func begin(_ id: ACPRequestId, for timelineID: UUID) {
+    func begin(_ id: ACPRequestId, for timelineID: UUID, change: SessionConfigChange? = nil) {
         guard let key = id.stringValue else { return }
-        state.withLock { $0.requests[key] = timelineID }
+        state.withLock { $0.requests[key] = (timelineID, change) }
+    }
+
+    /// Only the pending request that validated this change may queue it.
+    func change(for id: ACPRequestId, on timelineID: UUID) -> SessionConfigChange? {
+        guard let key = id.stringValue else { return nil }
+        return state.withLock { order in
+            guard let pending = order.requests[key], pending.timelineID == timelineID else { return nil }
+            return pending.change
+        }
     }
 
     func received(_ id: ACPRequestId) {
         guard let key = id.stringValue else { return }
         state.withLock { order in
-            guard let timelineID = order.requests.removeValue(forKey: key) else { return }
+            guard let timelineID = order.requests.removeValue(forKey: key)?.timelineID else { return }
             order.position += 1
             order.responses[timelineID] = order.position
         }
@@ -46,7 +55,7 @@ final class ACPConfigOrder: Sendable {
     func finish(_ timelineID: UUID) -> UInt64 {
         state.withLock { order in
             if let position = order.responses.removeValue(forKey: timelineID) { return position }
-            order.requests = order.requests.filter { $0.value != timelineID }
+            order.requests = order.requests.filter { $0.value.timelineID != timelineID }
             return 0
         }
     }
@@ -69,8 +78,8 @@ struct ACPSessionConfiguration {
         return false
     }
 
-    init(uncertainAt position: UInt64, generation: UUID) {
-        self.generation = generation
+    init(uncertainAt position: UInt64) {
+        generation = UUID()
         self.position = position
         options = .failure(.outcomeUnknown)
     }

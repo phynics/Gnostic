@@ -296,6 +296,45 @@ extension ACPAscendantBackendTests {
     }
 
 #if DEBUG
+    @Test("the stdio queue refuses a retired generation or a withdrawn option", arguments: [false, true])
+    @MainActor
+    func configRecheckSetterDispatch(retire: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let trigger = home.url.appendingPathComponent("update")
+        let wire = home.url.appendingPathComponent("wire")
+        var environment = [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+            "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
+        ]
+        if retire { environment["GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = trigger.path }
+        else { environment["GNOSTIC_ACP_FIXTURE_EMPTY_UPDATE"] = "1" }
+        try await withToolRefresh(.replace, environment: environment) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            var received = false
+            fixture.backend.sessionConfigUpdated = { _, _ in received = true }
+            fixture.backend.testBeforeConfigDispatch = {
+                try Data().write(to: trigger)
+                let deadline = ContinuousClock.now + .seconds(8)
+                while !received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+                try #require(received)
+                try #require(first.isCurrent() == !retire)
+            }
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+                Issue.record("A withdrawn choice reached the Runtime")
+            } catch SessionConfigError.unavailable where retire {
+            } catch SessionConfigError.unsupported where !retire {
+            } catch {
+                Issue.record("Expected a local refusal, got \(error)")
+            }
+            #expect(!FileManager.default.fileExists(atPath: wire.path))
+            #expect(first.isCurrent() == !retire)
+        }
+    }
+
     @Test("configuration retirement during first use prevents dispatch and restores the unused marker")
     @MainActor
     func configRecheckRetirementBeforeDispatch() async throws {
@@ -342,6 +381,49 @@ extension ACPAscendantBackendTests {
         }
     }
 #endif
+
+    @Test("an uncertain setter retires pages and prompt admission until a checked refresh")
+    @MainActor
+    func configRecheckUncertainSetter() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let wire = home.url.appendingPathComponent("wire")
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "once",
+            "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            var notices: [SessionConfigObservation] = []
+            fixture.backend.sessionConfigUpdated = { _, notice in notices.append(notice) }
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+                Issue.record("Malformed setter response confirmed the change")
+            } catch SessionConfigError.outcomeUnknown {}
+            #expect(!first.isCurrent())
+            #expect(notices.count == 1)
+            #expect(notices.allSatisfy { $0.generation == first.generation && !$0.isCurrent() && $0.options == nil })
+            var request = AscendantBackendTurnRequest(timelineID: id, message: "stale", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = first.generation
+            do {
+                _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+                Issue.record("A prompt ran under an unconfirmed model")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionRefreshRequired")
+            }
+            #expect(try String(contentsOf: wire, encoding: .utf8) == "set_config_option\n")
+            let fresh = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(fresh.isCurrent() && !first.isCurrent())
+            #expect(fresh.generation != first.generation)
+            #expect(fresh.options != first.options)
+            request = .init(timelineID: id, message: "fresh", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = fresh.generation
+            _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+            let calls = try String(contentsOf: wire, encoding: .utf8).split(separator: "\n")
+            #expect(calls.count == 2 && calls.first == "set_config_option" && calls.last?.hasPrefix("prompt ") == true)
+        }
+    }
 
     @Test("an oversized live update retires paged choices and refuses stale prompts until refresh", arguments: [false, true])
     @MainActor

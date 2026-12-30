@@ -15,6 +15,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let input: FileHandle
     private let output: FileHandle
     private let checkPrompt: @MainActor @Sendable (String) throws -> Void
+    private let checkSetter: @MainActor @Sendable (String, ACPRequestId) throws -> Void
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
     private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
@@ -30,6 +31,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         input: FileHandle,
         output: FileHandle,
         checkPrompt: @escaping @MainActor @Sendable (String) throws -> Void = { _ in },
+        checkSetter: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> Void = { _, _ in },
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
         onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
@@ -39,6 +41,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         self.input = input
         self.output = output
         self.checkPrompt = checkPrompt
+        self.checkSetter = checkSetter
         self.onPromptWritten = onPromptWritten
         self.onResponse = onResponse
         self.onSessionUpdate = onSessionUpdate
@@ -131,13 +134,18 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     }
 
     func send(_ message: ACPJSONRPCMessage) async throws {
-        if case let .request(request) = message, request.method == ACPv2Protocol.AgentMethod.sessionPrompt,
+        if case let .request(request) = message,
+           request.method == ACPv2Protocol.AgentMethod.sessionPrompt || request.method == ACPv2Protocol.AgentMethod.sessionSetConfigOption,
            let id = Self.sessionID(in: request.params) {
-            // Once queued, a prompt may execute. Keep the admission check
+            // Once queued, a request may execute. Keep the admission check
             // and the handoff together, without holding the transport lock
             // while consulting the backend.
             try await MainActor.run {
-                try checkPrompt(id)
+                if request.method == ACPv2Protocol.AgentMethod.sessionPrompt {
+                    try checkPrompt(id)
+                } else {
+                    try checkSetter(id, request.id)
+                }
                 try enqueue(message)
             }
         } else {
