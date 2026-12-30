@@ -93,6 +93,12 @@ function recordWire(line) {
   }
 }
 
+// Record the endpoint before a possible refusal, without the bearer header.
+function recordGateway(params) {
+  const file = process.env.GNOSTIC_ACP_FIXTURE_GATEWAY_URLS;
+  if (file) appendFileSync(file, `${params.mcpServers[0].url}\n`);
+}
+
 const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
   .onRequest(acp.methods.agent.initialize, async () => {
     if (process.env.GNOSTIC_ACP_FIXTURE_INITIALIZE_FILE) {
@@ -122,6 +128,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
   })
   .onRequest(acp.methods.agent.session.new, async ({ params }) => {
     if (sessions.size > 0) await delayRequest("new", "");
+    recordGateway(params);
     if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_CRASH_CWD) process.exit(23);
     if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD) throw new Error("fixture refuses this folder");
     // Closed Sessions leave the fixture state, but journals retain their IDs.
@@ -178,6 +185,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     if (process.env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE) {
       await appendFile(process.env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE, `${JSON.stringify(params)}\n`);
     }
+    recordGateway(params);
     if (process.env.GNOSTIC_ACP_FIXTURE_ASSERT_AMBIGUOUS_JOURNAL_FILE) {
       const journal = await readFile(process.env.GNOSTIC_ACP_FIXTURE_TIMELINE_JOURNAL_FILE, "utf8");
       const priorSessionRecord = journal.trim().split("\n").reverse()

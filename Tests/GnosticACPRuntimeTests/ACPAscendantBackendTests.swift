@@ -975,6 +975,93 @@ struct ACPAscendantBackendTests {
         #expect(workspaceService.invocations.count == 1)
     }
 
+    @Test("a refused Session setup closes only the newly offered gateway", arguments: ["new", "resume"])
+    @MainActor
+    func failedSessionSetupReleasesGateway(_ method: String) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let runtimeID = UUID(), workspaceID = UUID()
+        let workspace = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://setup", status: .available, tools: [SearchWorkspace.tool]
+        ))
+        let sibling = NodeManifest.Timeline(id: UUID(), title: "Live", attachments: [.local(workspaceID)])
+        let target = NodeManifest.Timeline(id: UUID(), title: "Refused", project: .local(home.url.path))
+        var settings = try fixtureSettings(stateHome: home.url, mcpGateway: true)
+        if method == "resume" {
+            let first = try backend(settings: settings, timelines: [target], ascendantID: runtimeID)
+            defer { await first.shutdown() }
+            _ = try await first.runTurn(.init(timelineID: target.id, message: "first"), updates: RecordingUpdateSink())
+            settings["env.GNOSTIC_ACP_FIXTURE_REJECT_RESUME"] = .string("1")
+        } else {
+            settings["env.GNOSTIC_ACP_FIXTURE_REFUSE_CWD"] = .string(home.url.path)
+        }
+        let log = home.url.appendingPathComponent("gateways")
+        settings["env.GNOSTIC_ACP_FIXTURE_GATEWAY_URLS"] = .string(log.path)
+        let instance = try backend(
+            settings: settings, timelines: [sibling, target], ascendantID: runtimeID, workspace: workspace
+        )
+        defer { await instance.shutdown() }
+        _ = try await instance.runTurn(.init(timelineID: sibling.id, message: "start"), updates: RecordingUpdateSink())
+        do {
+            _ = try await instance.runTurn(.init(timelineID: target.id, message: "fail"), updates: RecordingUpdateSink())
+            Issue.record("The Runtime should have refused Session setup.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == (method == "resume" ? "acpSessionRecoveryAmbiguous" : "acpAgentFailure"))
+        }
+
+        let endpoints = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").compactMap { URL(string: String($0)) }
+        try #require(endpoints.count == 2)
+        #expect(endpoints[0] != endpoints[1])
+        try await expectClosedGateway(endpoints[1])
+        _ = try await instance.runTurn(
+            .init(timelineID: sibling.id, message: "[fixture:workspace-tool]"), updates: RecordingUpdateSink()
+        )
+        #expect(workspace.invocations.count == 1)
+        await instance.shutdown()
+        try await expectClosedGateway(endpoints[0])
+    }
+
+    @Test("an accepted resume keeps its gateway if saving the Session map fails")
+    @MainActor
+    func acceptedResumeKeepsGatewayAfterMapFailure() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let runtimeID = UUID(), workspaceID = UUID()
+        let workspace = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://resume", status: .available, tools: [SearchWorkspace.tool]
+        ))
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Resume", attachments: [.local(workspaceID)])
+        let settings = try fixtureSettings(stateHome: home.url, mcpGateway: true)
+        do {
+            let first = try backend(settings: settings, timelines: [timeline], ascendantID: runtimeID)
+            defer { await first.shutdown() }
+            _ = try await first.runTurn(.init(timelineID: timeline.id, message: "first"), updates: RecordingUpdateSink())
+        }
+        let instance = try backend(settings: settings, timelines: [timeline], ascendantID: runtimeID, workspace: workspace)
+        defer { await instance.shutdown() }
+        // The backend has read the binding. Only the write after resume will fail.
+        let map = home.url.appendingPathComponent("\(runtimeID.uuidString).json")
+        try FileManager.default.removeItem(at: map)
+        try FileManager.default.createDirectory(at: map, withIntermediateDirectories: false)
+        await #expect(throws: AscendantBackendError.self) {
+            _ = try await instance.runTurn(.init(timelineID: timeline.id, message: "resume"), updates: RecordingUpdateSink())
+        }
+        _ = try await instance.runTurn(
+            .init(timelineID: timeline.id, message: "[fixture:workspace-tool]"), updates: RecordingUpdateSink()
+        )
+        #expect(workspace.invocations.count == 1)
+    }
+
+    @MainActor
+    private func expectClosedGateway(_ endpoint: URL) async throws {
+        do {
+            let reply = try await mcpRequest(url: endpoint, authorization: nil, method: "ping", params: [:])
+            Issue.record("The listener still answered with HTTP \(reply.response.statusCode).")
+        } catch let error as URLError {
+            #expect(error.code == .cannotConnectToHost)
+        }
+    }
+
     @Test("ACP sessions receive the live MCP gateway for attached Workspaces")
     @MainActor
     func acpSessionInvokesAttachedWorkspaceThroughMCP() async throws {
@@ -1088,7 +1175,7 @@ struct ACPAscendantBackendTests {
     }
 
     @MainActor
-    private func mcpRequest(
+    func mcpRequest(
         url: URL,
         authorization: String?,
         method: String,

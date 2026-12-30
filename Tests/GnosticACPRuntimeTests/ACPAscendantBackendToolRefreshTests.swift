@@ -1,7 +1,11 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import GnosticACPRuntime
+import GnosticACPWire
 @_spi(RuntimeHost) import GnosticCore
 @testable import GnosticCore
 import GnosticProtocol
@@ -307,6 +311,19 @@ extension ACPAscendantBackendTests {
 
             let projection = try #require(try await fixture.journals.timelineProjection(for: fixture.timelineID))
             #expect(projection.latestSession?.state == .live)
+            if fault == "GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR" {
+                // The close cleared the active flag, but the gateway predates this setup.
+                let data = try Data(contentsOf: fixture.directory.appendingPathComponent("resumes.jsonl"))
+                let resume = try JSONDecoder().decode(ACPResumeSessionRequest.self, from: data)
+                guard case let .http(_, endpoint, headers, _)? = resume.mcpServers?.first,
+                      let url = URL(string: endpoint),
+                      let token = headers?.first(where: { $0.name == "Authorization" })?.value else {
+                    Issue.record("The refresh did not offer the existing gateway.")
+                    return
+                }
+                let reply = try await mcpRequest(url: url, authorization: token, method: "ping", params: [:])
+                #expect(reply.response.statusCode == 200)
+            }
         }
     }
 
