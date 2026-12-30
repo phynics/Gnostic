@@ -31,6 +31,29 @@ struct PresenceOrderTests {
         }
     }
 
+    @Test("Shutdown spends one presence wait across all advertised objects")
+    @MainActor
+    func sharedWithdrawalBudget() async throws {
+        let container = try GnosticCore.Container.resolve(
+            components: .init(), configuration: .init(communication: .init(
+                namespace: "withdraw", mqttClientOptions: .init(host: "127.0.0.1", port: 1883)
+            ))
+        )
+        let manager = try #require(container.communicationManager)
+        let lifecycle = try #require(container.controller(named: "ObjectLifecycleController"))
+        let objects = (0..<8).map { _ in
+            GnosticTimelineObject(id: UUID(), title: "Timeline", createdAt: .now, updatedAt: .now)
+        }
+        for object in objects { lifecycle.advertiseDiscoverableObject(object: object) }
+        // Simulate a deadline expired before the publisher finishes.
+        var waits = 0
+        manager.waitForPresence = { _ in waits += 1 }
+        await lifecycle.withdrawForShutdown(objects)
+        #expect(waits == 1)
+        await lifecycle.withdrawForShutdown([])
+        #expect(waits == 1)
+    }
+
     @Test("a withdrawal that arrives after the newer advertisement is ignored", arguments: [UInt32(1_000), 1_001])
     func lateWithdrawal(advertisedAt: UInt32) {
         let result = admitted([

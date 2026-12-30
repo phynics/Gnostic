@@ -270,8 +270,8 @@ public final class ObjectLifecycleController {
     }
     public func deadvertiseDiscoverableObject(object: CoatyObject) { communication?.publishDeadvertise(object) }
 
-    func deadvertiseDiscoverableObjectAndWait(object: CoatyObject) async {
-        await communication?.publishDeadvertiseAndWait(object)
+    func withdrawForShutdown(_ objects: [CoatyObject]) async {
+        await communication?.withdrawForShutdown(objects)
     }
 }
 
@@ -301,6 +301,10 @@ private actor CompatibilityDispatch {
 
     func storeAdvertisedObject(id: String, payload: [UInt8]) {
         advertisedObjects[id] = payload
+    }
+
+    func removeAdvertisedObjects(ids: Set<String>) {
+        for id in ids { advertisedObjects[id] = nil }
     }
 
     func removeAdvertisedObject(id: String) {
@@ -1625,6 +1629,19 @@ public final class CommunicationManager {
         unplacedAnnouncements.removeAll()
     }
 
+    /// Stage every withdrawal before yielding, then spend one shared presence budget.
+    func withdrawForShutdown(_ objects: [CoatyObject]) async {
+        dropWaitingObjects()
+        let ids = Set(objects.map { $0.objectId.string })
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            timelineDates[id] = nil
+            currentAdvertisements[id] = nil
+        }
+        await dispatch.removeAdvertisedObjects(ids: ids)
+        await waitForPresence(publishProjections(ids))
+    }
+
     func publishDeadvertise(_ object: CoatyObject) {
         let changed = unstageAdvertisement(of: object.objectId.string)
         Task { await dispatch.removeAdvertisedObject(id: object.objectId.string) }
@@ -1715,7 +1732,7 @@ public final class CommunicationManager {
         return task
     }
 
-    private func waitForPresence(_ task: Task<Void, Never>) async {
+    var waitForPresence: @MainActor (Task<Void, Never>) async -> Void = { task in
         _ = await BoundedWait.run(timeout: .seconds(1)) { await task.value }
     }
 
