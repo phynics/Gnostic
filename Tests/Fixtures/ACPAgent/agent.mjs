@@ -206,7 +206,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
-    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "1") {
+    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "1" ||
+        (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN === "replacement" && sessions.size > 1)) {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});
     }

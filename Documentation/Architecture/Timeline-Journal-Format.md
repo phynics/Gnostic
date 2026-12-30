@@ -137,10 +137,12 @@ Before an early configuration open, the Node syncs a `sessionSetup` event
 with `pending` set to `open`. The Node records a `resume` hold before
 resuming an unused Session for configuration or for a native Turn
 when the journal shows that the Session had configuration choices.
-If the Runtime refuses that resume or lacks resume support, the Node
-syncs an `open` hold before requesting a replacement. The Node also
-records the resume hold before refreshing uncertain options or resuming
-to refresh Workspace tools. While the hold remains,
+A bound live advertisement counts even when the choices exceed the
+projection limit. Provisional and superseded updates do not count.
+Before a `session/new` that replaces an existing binding, the Node syncs
+an `open` hold. This also covers Workspace changes on native Turns.
+The Node records a resume hold before refreshing uncertain options or
+resuming to refresh Workspace tools. While a resume hold remains,
 live and reconstructed projections hide the last effective options.
 Even after a timeout, an option notification carries `pendingResume` and
 cannot confirm the request. A confirmed refusal clears `pending` and

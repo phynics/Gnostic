@@ -353,26 +353,41 @@ extension ACPAscendantBackendTests {
     }
 
     @Test("a native resume of a configured unused Session cannot be repeated by editor recovery",
-          arguments: ["ordinary", "setter", "open"])
+          arguments: ["ordinary", "setter", "open", "oversizedLive"])
     @MainActor
-    func configRecheckNativeResumeTimeout(_ distinctIDs: String) async throws {
+    func configRecheckNativeResumeTimeout(_ source: String) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let timeline = NodeManifest.Timeline(id: UUID(), title: "Configured")
         let journaled = JournaledBackend(directory: home.url)
         var settings = try fixtureSettings(stateHome: home.url)
         settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
-        settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(distinctIDs)
+        settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(source)
+        let trigger = home.url.appendingPathComponent("large")
+        if source == "oversizedLive" {
+            settings["env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS"] = .string("1")
+            settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER"] = .string(trigger.path)
+            settings["env.GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = .string(trigger.path)
+        }
         let editor = try await start(journaled, settings: settings, timelines: [timeline])
         let original = try await editor.sessionConfig(timelineID: timeline.id, change: nil)
-        if distinctIDs != "open" {
+        if source == "oversizedLive" {
+            try #require(original.options == nil)
+            var received = false
+            editor.testConfigUpdatePending = { received = true }
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            try #require(received)
+            try FileManager.default.removeItem(at: trigger)
+        } else if source != "open" {
             _ = try await editor.sessionConfig(
                 timelineID: timeline.id,
                 change: .init(configId: "model-choice", value: .string("deep"), generation: original.generation)
             )
         }
         await editor.shutdown()
-        if distinctIDs != "ordinary" {
+        if source != "ordinary" {
             let configured = try await journaled.projection(timeline.id)
             #expect(configured.latestSession?.effectiveOptions == nil)
         }

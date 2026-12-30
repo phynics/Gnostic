@@ -297,6 +297,43 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("an uncertain Workspace replacement after live choices cannot be repeated by editor recovery")
+    @MainActor
+    func configRecheckNativeToolReplacement() async throws {
+        let state = try makeTemporaryStateHome()
+        defer { state.cleanup() }
+        let trigger = state.url.appendingPathComponent("update")
+        let opened = state.url.appendingPathComponent("opens")
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path, "GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE": opened.path,
+            "GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN": "replacement",
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            try #require(initial.options == nil)
+            var live: SessionConfigObservation?
+            fixture.backend.sessionConfigUpdated = { _, update in live = update }
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while live == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            try #require(live?.options?.isEmpty == false)
+            try FileManager.default.removeItem(at: trigger)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            await #expect(throws: (any Error).self) { try await fixture.turn() }
+            let journal = try await fixture.journals.journal(for: id)
+            let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
+            #expect(await reopened.timelineProjection()?.pendingSessionSetup == .open)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+                Issue.record("Editor recovery ignored an unconfirmed replacement")
+            } catch SessionConfigError.outcomeUnknown {}
+            catch { Issue.record("Expected a retained open hold, got \(error)") }
+            #expect(try fixture.offers().isEmpty)
+            #expect(wireEvents(opened).count == 2, "One initial open and only one replacement")
+        }
+    }
+
     @Test("choices first advertised live protect an unused Session before a Workspace refresh")
     @MainActor
     func configRecheckLiveChoices() async throws {

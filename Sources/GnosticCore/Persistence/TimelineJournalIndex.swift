@@ -301,12 +301,15 @@ struct TimelineJournalFields: Sendable {
               session.sessionID.utf8.elementsEqual(sessionID.utf8) else { return }
         // Older queues could drain a frame under a canonically equivalent ID.
         if let source = update.frameSessionID, !source.utf8.elementsEqual(sessionID.utf8) { return }
-        if record.sessionOptions == .verified, case let .configOptionUpdate(config)? = update.update {
-            if !config.configOptions.isEmpty { latestSession?.hasConfigurationEvidence = true }
-            latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
-        } else {
+        guard case let .configOptionUpdate(config)? = update.update else {
             latestSession?.effectiveOptions = nil
+            return
         }
+        // A bound advertisement can exceed the projection limit. It still
+        // protects setup, but only verified choices can become effective.
+        if !config.configOptions.isEmpty { latestSession?.hasConfigurationEvidence = true }
+        latestSession?.effectiveOptions = record.sessionOptions == .verified
+            ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
     }
 
     func projection(of timelineID: UUID) -> TimelineJournalTimelineProjection? {

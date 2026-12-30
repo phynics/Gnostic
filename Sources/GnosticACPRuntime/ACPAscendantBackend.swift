@@ -1691,26 +1691,26 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         _ sessionID: String, for timelineID: UUID, project: ResolvedProject, connection: ACPProtocolLayer,
         configuring: Bool, existingOnly: Bool
     ) async throws -> String {
-        // A first native prompt can resume or replace a Session configured by
-        // an editor. Neither operation is safe to repeat after a lost reply.
-        let protectSetup: Bool
-        if configuring {
-            protectSetup = true
-        } else {
-            let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
-            protectSetup = timeline?.latestSession?.hasConfigurationEvidence == true
-        }
         if sessionCapabilities?.supportsResume == true {
+            // Native prompts have no editor generation. The binding itself
+            // carries evidence of options, including live-only advertisements.
+            let protectResume: Bool
+            if configuring {
+                protectResume = true
+            } else {
+                let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
+                protectResume = timeline?.latestSession?.hasConfigurationEvidence == true
+            }
             do {
                 try await resumeSession(ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-                ), for: timelineID, using: connection, configuring: protectSetup)
+                ), for: timelineID, using: connection, configuring: protectResume)
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
             } catch ACPTransportError.timeout {
                 if configuring { throw SessionConfigError.outcomeUnknown }
-                if protectSetup { throw Self.resumeUnknown }
+                if protectResume { throw Self.resumeUnknown }
                 // Only this Turn fails. A late answer changes nothing, because the
                 // Session has no context, and the next Turn sends the request again.
                 throw AscendantBackendError.terminal(.init(
@@ -1729,7 +1729,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard !existingOnly else { throw SessionConfigError.unavailable }
         // Without a scratch root, a failure here does not discard the Timeline's folder.
         return try await createSession(
-            for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection, configuring: protectSetup
+            for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection, configuring: configuring
         )
     }
 
@@ -2071,6 +2071,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         // An unused Session may be replaced with the same opaque ID.
         // Buffer its early frames until the new binding is committed.
         let replacing = sessionIDs[timelineID]
+        // A replacement can leave the old binding intact on a lost reply.
+        // Fence every replacement at dispatch, including Workspace refresh
+        // on a native Turn, regardless of when choices arrived.
+        let protectOpen = configuring || replacing != nil
         let previousKey = replacing?.sessionKey
         if let previousKey { bindingTimelineIDsBySessionID[previousKey] = timelineID }
         pendingSessionCreations += 1
@@ -2086,7 +2090,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let configPosition: UInt64
         do {
             let request = ACPNewSessionRequest(cwd: project.cwd, mcpServers: try mcpServers(for: timelineID))
-            if configuring { try await markConfigSetup(.open, for: timelineID) }
+            if protectOpen { try await markConfigSetup(.open, for: timelineID) }
             defer { finishConfigurationRequest(for: timelineID) }
             (response, configPosition) = try await configurationRequest(
                 ACPv2Protocol.AgentMethod.sessionNew, request,
@@ -2094,12 +2098,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             )
         } catch {
             if let replacing { try await drainEstablishedUpdates(for: replacing) }
-            if configuring, pendingConfigSetups[timelineID] != nil {
+            if protectOpen, pendingConfigSetups[timelineID] != nil {
                 // A lost answer can leave a Runtime using this folder.
                 guard Self.isRefusal(error) else { throw error }
                 try await markConfigSetup(nil, for: timelineID)
                 if project.isManagedScratch { try? projectResolver.discard(project) }
-                throw SessionConfigError.openRefused
+                if configuring { throw SessionConfigError.openRefused }
+                throw error
             }
             if project.isManagedScratch { try? projectResolver.discard(project) }
             throw error
