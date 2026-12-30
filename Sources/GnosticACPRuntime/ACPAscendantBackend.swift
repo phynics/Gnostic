@@ -154,6 +154,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var processGroupID: pid_t?
     private var processTeardown: RuntimeProcessTeardown?
 #if DEBUG
+    var testHasPendingConfiguration: Bool { transport?.testHasPendingConfiguration == true }
     var testAfterConfigResponse: (@MainActor () async throws -> Void)?
     var testConfigUpdatePending: (@MainActor () -> Void)?
     var testBeforeConfigPublication: (@MainActor () async throws -> Void)?
@@ -1245,10 +1246,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     guard attempt.retry else { return nil }
                     // The reader can learn about the original attempt after
                     // retry selection. Consume eligibility only at enqueue.
-                    guard attempt.snapshot == nil, let previous = retryableUnusedResumes.removeValue(forKey: timelineID) else {
+                    guard attempt.snapshot == nil, let previous = retryableUnusedResumes[timelineID] else {
                         throw Self.resumeUnknown
                     }
                     return previous
+                },
+                resumeEnqueued: { [weak self] id in
+                    // A refusal before queue admission leaves the previous
+                    // attempt eligible to receive its own late reply.
+                    guard let self, let timelineID = timelineIDsBySessionID[id.sessionKey] else { return }
+                    retryableUnusedResumes.removeValue(forKey: timelineID)
                 },
                 checkSetter: { [weak self] id, requestID in
                     // Live updates can change the available choices even
@@ -2032,7 +2039,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             return false
         }
         return try await recordBoundSessionUpdate(
-            sessionID: sessionID, update: update, turn: turn, configPosition: configPosition
+            sessionID: sessionID, update: update, turn: turn, configPosition: configPosition, fromReader: true
         )
     }
 
@@ -2047,7 +2054,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// - Returns: `false` when the backend does not know the Session.
     private func recordBoundSessionUpdate(
         sessionID: String, update: ReceivedACPUpdate?, turn: ACPActiveTurn?, configPosition: UInt64?,
-        confirmedPriorBinding: Bool = false
+        confirmedPriorBinding: Bool = false, fromReader: Bool = false
     ) async throws -> Bool {
         let key = sessionID.sessionKey
         guard let timelineID = timelineIDsBySessionID[key] else {
@@ -2146,6 +2153,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             testConfigUpdatePending?()
             try await testBeforeConfigPublication?()
 #endif
+            // Publish and admit the new generation in one actor turn.
+            // A buffered frame must never release a newer reader's fence.
+            if fromReader { transport?.endConfigurationUpdate() }
             updatingAfterClear.remove(timelineID)
             acceptConfiguration(snapshot, for: timelineID, publish: pendingConfigSetups[timelineID] == nil)
         }

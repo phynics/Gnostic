@@ -897,7 +897,11 @@ extension ACPAscendantBackendTests {
         } catch SessionConfigError.outcomeUnknown {}
         defer { await instance.shutdown() }
         var notice: SessionConfigObservation?
-        instance.sessionConfigUpdated = { _, update in notice = update }
+        instance.sessionConfigUpdated = { [weak instance] _, update in
+            // An editor can immediately use the generation it just received.
+            if order == "after", notice == nil, update.isCurrent() { #expect(instance?.testHasPendingConfiguration == false) }
+            notice = update
+        }
         let response = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
         if order == "after" && response.options == nil {
             let deadline = ContinuousClock.now + .seconds(5)

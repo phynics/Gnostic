@@ -20,6 +20,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     /// Whether the prompt depends on the observed configuration.
     private let checkPrompt: @MainActor @Sendable (String) throws -> Bool
     private let checkResume: @MainActor @Sendable (String, ACPRequestId) throws -> ACPRequestId?
+    private let resumeEnqueued: @MainActor @Sendable (String) -> Void
     private let checkSetter: @MainActor @Sendable (String, ACPRequestId) throws -> TimelineJournal.WriteAdmission?
     private let onDiscardedResponse: @Sendable (ACPRequestId) async throws -> Bool
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
@@ -47,6 +48,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         output: FileHandle,
         checkPrompt: @escaping @MainActor @Sendable (String) throws -> Bool = { _ in false },
         checkResume: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> ACPRequestId? = { _, _ in nil },
+        resumeEnqueued: @escaping @MainActor @Sendable (String) -> Void = { _ in },
         checkSetter: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> TimelineJournal.WriteAdmission? = { _, _ in nil },
         onDiscardedResponse: @escaping @Sendable (ACPRequestId) async throws -> Bool = { _ in false },
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
@@ -60,6 +62,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         self.output = output
         self.checkPrompt = checkPrompt
         self.checkResume = checkResume
+        self.resumeEnqueued = resumeEnqueued
         self.checkSetter = checkSetter
         self.onDiscardedResponse = onDiscardedResponse
         self.onPromptWritten = onPromptWritten
@@ -217,7 +220,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         withLock { pendingConfigSessionID = sessionID }
     }
 
-    private func endConfigurationUpdate() {
+#if DEBUG
+    var testHasPendingConfiguration: Bool { withLock { pendingConfigSessionID != nil } }
+#endif
+
+    func endConfigurationUpdate() {
         withLock { pendingConfigSessionID = nil }
     }
 
@@ -237,6 +244,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                 } else if request.method == ACPv2Protocol.AgentMethod.sessionResume {
                     let retry = try checkResume(id, request.id)
                     try enqueue(message, unlessUpdating: retry != nil ? id : nil, retrying: retry)
+                    if retry != nil { resumeEnqueued(id) }
                 } else if let admission = try checkSetter(id, request.id) {
                     let sent = try admission.ifWritable { try enqueue(message, unlessUpdating: id) }
                     guard sent else { throw ConfigurationPending() }
