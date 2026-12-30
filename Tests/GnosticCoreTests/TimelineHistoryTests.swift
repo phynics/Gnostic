@@ -181,6 +181,32 @@ struct TimelineHistoryTests {
         #expect(missed.entries.allSatisfy { !$0.turnIsRunning })
     }
 
+    #if os(Linux)
+    @Test("a cold history page reads a large finished admission once")
+    func readsAdmissionOnce() async throws {
+        // rchar counts bytes returned by read, including the filesystem cache.
+        // Keep both samples and the synchronous page read on this thread.
+        func bytesRead() throws -> Int {
+            let io = try String(contentsOfFile: "/proc/thread-self/io", encoding: .utf8)
+            let line = try #require(io.split(separator: "\n").first { $0.hasPrefix("rchar:") })
+            return try #require(line.split(separator: " ").last.flatMap { Int($0) })
+        }
+
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let bytes = 1_100_000
+        try await fixture.turn(1, prompt: String(repeating: "p", count: bytes), answer: "answer")
+        let journal = try await fixture.journals.journal(for: fixture.timelineID)
+        let reader = await journal.historyReader(cache: TimelineHistoryCache())
+        let before = try bytesRead()
+        let page = try reader.page(from: .newest, limit: 2)
+        let read = try bytesRead() - before
+        #expect(page.entries.map(\.text) == ["answer", nil])
+        // Allow for framing, the update and reading the counter itself.
+        #expect(read >= bytes && read < bytes + 16_384, "read \(read) bytes for a \(bytes)-byte prompt")
+    }
+    #endif
+
     @Test("paging through a large Turn reads its records from the file once")
     func largeTurnIsReadOnce() async throws {
         let fixture = Fixture()
@@ -261,6 +287,61 @@ struct TimelineHistoryTests {
 
         let entries = try await fixture.readAll(backwards: false)
         #expect(entries.map(\.text) == ["q1", "final second", nil])
+    }
+
+    @Test("a replacement and a raw message share the last bytes of an entry and its cursor")
+    func splitAcrossMessages() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try await fixture.admit("t", "", sequence: 1)
+        try await fixture.chunk("t", "draft", message: "a")
+        let journal = try await fixture.journals.journal(for: fixture.timelineID)
+        let frame = #"""
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","messageId":"b","content":{"type":"text","text":"\/\u0001e\u0301😀"}}}}
+        """#
+        try await journal.append(.acpUpdate(sessionID: "s", update: TurnSessionUpdate(
+            timelineID: fixture.timelineID, clientTurnID: "t", sequence: 2, receivedUpdate: ReceivedACPUpdate(frame: frame)
+        )))
+        // The ID leaves 1,249 bytes. Slash, control and e take the last nine,
+        // so the combining mark starts the next entry even though it joins e.
+        let replacement = String(repeating: "x", count: 1_240)
+        try await fixture.update("t", .agentMessage(.init(messageId: "a", content: [.text(.init(text: replacement))])))
+        try await fixture.complete("t")
+
+        let entries = try await fixture.readAll(backwards: false, limit: 1)
+        #expect(entries.map(\.text) == ["", replacement + "/\u{1}e", "\u{301}😀", nil])
+        #expect(entries.map(\.part) == [0, 1, 2, 3])
+        #expect(try await fixture.readAll(backwards: true, limit: 1) == entries)
+        let prompt = try #require(try await fixture.read(.oldest, limit: 1).endCursor)
+        let first = try await fixture.read(.after(cursor: prompt), limit: 1)
+        let cursor = try #require(first.endCursor)
+        #expect(cursor == String(prompt.dropLast()) + "1.c6")
+        let next = try await fixture.read(.after(cursor: cursor), limit: 1, from: fixture.reopened())
+        #expect(next.entries.map(\.text) == ["\u{301}😀"])
+    }
+
+    @Test("a valid admission frame must match the indexed epoch and sequence")
+    func mismatchedAdmission() throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let log = AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fixture.fileURL, synchronizeEachAppend: false)
+        let epoch = UUID()
+        func admission(_ epoch: UUID, _ sequence: UInt64) -> TimelineJournalRecord {
+            TimelineJournalRecord(
+                timelineID: fixture.timelineID, replayEpoch: epoch, sequence: sequence, timestamp: Date(), causalSpanID: nil,
+                payload: .turnAdmitted(clientTurnID: "t", admissionDigest: "", turnSequence: 1, acpVersionTag: "v2", prompt: [])
+            )
+        }
+        let frame = try log.append(admission(epoch, 2), at: 0)
+        for expected in [admission(UUID(), 2), admission(epoch, 3)] {
+            var index = TimelineJournalIndex()
+            index.add(expected, at: frame)
+            index.interruptRunningTurn()
+            let reader = TimelineHistoryReader(timelineID: fixture.timelineID, index: index, log: log, isQuarantined: false)
+            #expect(throws: TimelineJournalError.readFailed("the file has another record in its place")) {
+                try reader.page(from: .newest, limit: 1)
+            }
+        }
     }
 
     @Test("a cursor from another journal or a malformed one is rejected with one stable code")

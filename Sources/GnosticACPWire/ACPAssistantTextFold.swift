@@ -14,6 +14,11 @@ package struct ACPAssistantTextFold: Sendable {
     /// The text of every message, joined.
     package var text: String { order.map { messages[$0] ?? "" }.joined() }
 
+    /// Visits the final messages in start order without joining their text.
+    package func orderedMessages() -> some Sequence<String> {
+        order.lazy.map { messages[$0] ?? "" }
+    }
+
     /// Applies one update. Returns whether it was a message update with content.
     @discardableResult
     package mutating func apply(_ update: ACPSessionUpdate) -> Bool {
