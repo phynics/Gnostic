@@ -11,6 +11,29 @@ import Testing
 @Suite("ACP Runtime Session options", .serialized, .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil))
 @MainActor
 struct ACPSessionConfigTests {
+    @Test(.timeLimit(.minutes(2)), arguments: ["matching", "mismatch", "updateOnly"])
+    func configRecheckOpeningMetadata(_ mode: String) async throws {
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_BEFORE_NEW": mode == "mismatch" ? "1" : "matching",
+            "GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS": mode == "updateOnly" ? "1" : "0",
+        ]) { harness in
+            let created = try #require(await harness.wire.response(id: 2, timeout: .seconds(2)))
+            try checkOptions(created.result, model: "compact", effort: "low")
+            let prefix = "session/update "
+            let notices = await harness.wire.notificationsAfterBoundary().filter {
+                $0.hasPrefix(prefix) && $0.contains("config_option_update") && $0.contains("before-new")
+            }
+            #expect(notices.count == (mode == "mismatch" ? 0 : 1))
+            if let notice = notices.first {
+                let data = Data(notice.dropFirst(prefix.count).utf8)
+                let params = fields(try JSONDecoder().decode(GnosticJSONValue.self, from: data))
+                #expect(params["sessionId"] == .string(harness.sessionID))
+                try checkOptions(params["update"], model: "compact", effort: "low")
+            }
+        }
+    }
+
     @Test(.timeLimit(.minutes(2)))
     func runtimeChoicesBeforeFirstPrompt() async throws {
         let prompted = FileManager.default.temporaryDirectory.appendingPathComponent("configured-prompt-\(UUID())")

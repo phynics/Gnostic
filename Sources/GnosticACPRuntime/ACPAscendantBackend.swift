@@ -708,7 +708,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     }
                 }
                 try checkGeneration()
-                let sessionID = try await requireSession(for: request.timelineID, connection: connection)
+                let sessionID = try await requireSession(
+                    for: request.timelineID, connection: connection, existingOnly: request.expectedSessionGeneration != nil
+                )
                 try checkGeneration()
                 guard !isShuttingDown else {
                     throw AscendantBackendError.lifecycleUnusable(.init(
@@ -1529,7 +1531,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             if activeSessionIDs.contains(timelineID) {
                 return try await refreshTools(
-                    for: timelineID, sessionID: sessionID, project: desired, connection: connection, configuring: configuring
+                    for: timelineID, sessionID: sessionID, project: desired, connection: connection,
+                    configuring: configuring, existingOnly: existingOnly
                 )
             }
             if unusedSessionTimelineIDs.contains(timelineID) {
@@ -1660,7 +1663,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ///
     /// - Returns: The active Session to prompt.
     private func refreshTools(
-        for timelineID: UUID, sessionID: String, project: ResolvedProject, connection: ACPProtocolLayer, configuring: Bool
+        for timelineID: UUID, sessionID: String, project: ResolvedProject, connection: ACPProtocolLayer,
+        configuring: Bool, existingOnly: Bool
     ) async throws -> String {
         guard sessionCapabilities?.supportsResume == true,
               let gateway = workspaceGateways[timelineID], await gateway.offerChangedTools() else { return sessionID }
@@ -1669,16 +1673,24 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if runtimeNeedsCloseToReplaceServers {
                 if unusedSessionTimelineIDs.contains(timelineID) {
                     // Codex cannot resume a Session that accepted no prompt.
-                    // It can still hold choices made by the editor.
-                    if !configuring && observedUnusedOptions.contains(timelineID) {
+                    // The editor may have seen choices only in a live update.
+                    // Refuse before session/new can discard that generation.
+                    if existingOnly || (!configuring && observedUnusedOptions.contains(timelineID)) {
                         throw AscendantBackendError.terminal(.init(
                             code: "acpSessionRefreshRequired",
                             message: "Workspace tools changed. Resume the Session and check its options before prompting."
                         ))
                     }
+                    // Keep routing the old ID through close, even after its
+                    // choices retire. Refusal or ID reuse keeps the binding.
+                    defer {
+                        if sessionIDs[timelineID] != sessionID, timelineIDsBySessionID[sessionID] == timelineID {
+                            timelineIDsBySessionID.removeValue(forKey: sessionID)
+                        }
+                    }
                     let replacement = try await createSession(
                         for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd),
-                        using: connection, configuring: configuring
+                        using: connection, configuring: configuring, keepPreviousRouteUntilClose: true
                     )
                     if replacement != sessionID { _ = try? await connection.closeSession(request: close) }
                     return replacement
@@ -1923,7 +1935,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         for timelineID: UUID,
         project: ResolvedProject,
         using connection: ACPProtocolLayer,
-        configuring: Bool = false
+        configuring: Bool = false,
+        keepPreviousRouteUntilClose: Bool = false
     ) async throws -> String {
         // An unused Session may be replaced with the same opaque ID.
         // Buffer its early frames until the new binding is committed.
@@ -1976,10 +1989,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         // Bind the reply and its options atomically. Superseded frames
         // are still retained, even though they cannot change the projection.
-        let opening = configuration(response.configOptions, for: timelineID, at: configPosition, generation: UUID())
-        let updateOnly = response.configOptions == nil && pendingSessionUpdates[response.sessionId]?.contains {
+        var opening = configuration(response.configOptions, for: timelineID, at: configPosition, generation: UUID())
+        let early = pendingSessionUpdates[response.sessionId]?.last {
             ($0.configPosition ?? .max) < configPosition
-        } == true
+        }
+        // With a reused ID we cannot attribute a pre-reply frame to the
+        // new generation, even when the reply provides no choices.
+        let reusedID = replacing == response.sessionId
+        let updateOnly = !reusedID && response.configOptions == nil && early != nil
+        if !reusedID, response.configOptions != nil,
+           let early, let position = early.configPosition, case let .configOptionUpdate(config)? = early.update.update {
+            opening.preserveMetadata(from: configuration(
+                config.configOptions, for: timelineID, at: position, meta: config.meta, generation: opening.generation
+            ))
+        }
         do {
             guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
                 throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
@@ -2006,7 +2029,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if project.isManagedScratch { try? projectResolver.discard(project) }
             throw error
         }
-        removeSessionBinding(for: timelineID)
+        removeSessionBinding(for: timelineID, keepJournalRoute: keepPreviousRouteUntilClose && replacing != response.sessionId)
         sessionIDs[timelineID] = response.sessionId
         sessionStates[timelineID] = .live
         timelineIDsBySessionID[response.sessionId] = timelineID
@@ -2039,7 +2062,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         while let queued = pendingSessionUpdates.removeValue(forKey: response.sessionId) {
             for entry in queued {
                 // Preserve the raw frame without publishing superseded choices.
-                let superseded = response.configOptions != nil && (entry.configPosition ?? .max) < configPosition
+                let superseded = (reusedID || response.configOptions != nil) && (entry.configPosition ?? .max) < configPosition
                 _ = try await recordBoundSessionUpdate(
                     sessionID: response.sessionId, update: entry.update, turn: nil,
                     configPosition: superseded ? nil : entry.configPosition

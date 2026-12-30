@@ -200,6 +200,101 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("a replacement that reuses the ID without options cannot inherit the previous Session’s update")
+    @MainActor
+    func configRecheckReuseWithoutOptions() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_REUSE_ID": "1", "GNOSTIC_ACP_FIXTURE_REPLACING": "replace",
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let oldID = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            let next = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(fixture.backend.sessionBinding(for: id)?.sessionID == oldID)
+            #expect(next.generation != initial.generation)
+            #expect(next.options == nil)
+            let journal = try await fixture.journals.journal(for: id)
+            let projection = try #require(await journal.timelineProjection()?.latestSession)
+            #expect(projection.effectiveOptions == nil)
+            let records = try await journal.replay()
+            #expect(records.contains {
+                if case let .rawACPUpdate(source, _, update) = $0.payload,
+                   source == oldID, case .configOptionUpdate? = update.update { return true }
+                return false
+            })
+        }
+    }
+
+    @Test("a replaced Workspace Session retains its final frames without changing the new choices")
+    @MainActor
+    func configRecheckWorkspaceClose() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_ON_CLOSE": "1",
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let oldID = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            let next = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(fixture.backend.sessionBinding(for: id)?.sessionID != oldID)
+            #expect(next.options == initial.options)
+            #expect(next.isCurrent())
+            let journal = try await fixture.journals.journal(for: id)
+            let raw = try await journal.replay().filter {
+                if case let .rawACPUpdate(source, _, update) = $0.payload,
+                   source == oldID, case .configOptionUpdate? = update.update { return true }
+                return false
+            }
+            #expect(raw.count == 1)
+            let projection = try #require(await journal.timelineProjection()?.latestSession)
+            #expect(projection.effectiveOptions?["model-choice"] == .string("compact"))
+        }
+    }
+
+    @Test("choices first advertised live protect an unused Session before a Workspace refresh")
+    @MainActor
+    func configRecheckLiveChoices() async throws {
+        let state = try makeTemporaryStateHome()
+        defer { state.cleanup() }
+        let trigger = state.url.appendingPathComponent("update")
+        let opened = state.url.appendingPathComponent("opens")
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path, "GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE": opened.path,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            try #require(initial.options == nil)
+            let oldID = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
+            var live: SessionConfigObservation?
+            fixture.backend.sessionConfigUpdated = { _, update in live = update }
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while live == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            let choices = try #require(live)
+            try #require(choices.options?.isEmpty == false)
+            try FileManager.default.removeItem(at: trigger)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            var request = AscendantBackendTurnRequest(timelineID: id, message: "hello", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = choices.generation
+            do {
+                _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+                Issue.record("Prompt reached an unobserved replacement")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionRefreshRequired")
+            }
+            #expect(try fixture.offers().isEmpty)
+            #expect(choices.isCurrent())
+            #expect(fixture.backend.sessionBinding(for: id)?.sessionID == oldID)
+            #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 1)
+            let next = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(next.generation != choices.generation)
+            #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 2)
+        }
+    }
+
     @Test("an oversized replacement retires the old configuration even without publishable options")
     @MainActor
     func configRecheckOversizedReplacement() async throws {

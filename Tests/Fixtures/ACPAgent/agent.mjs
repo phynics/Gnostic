@@ -196,14 +196,16 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});
     }
-    if (configurable && process.env.GNOSTIC_ACP_FIXTURE_CONFIG_BEFORE_NEW === "1") {
+    const beforeNew = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_BEFORE_NEW;
+    if (configurable && (beforeNew === "1" || beforeNew === "matching")) {
       await client.notify(acp.methods.client.session.update, {
         sessionId, update: {
           sessionUpdate: "config_option_update", _meta: { origin: "before-new" },
-          ...sessionConfig({ ...session, model: "deep" }),
+          ...sessionConfig(beforeNew === "matching" ? session : { ...session, model: "deep" }),
         },
       });
     }
+    if (process.env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS === "1") return { sessionId };
     return { sessionId, ...sessionConfig(session) };
   })
   .onRequest(acp.methods.agent.session.list, async ({ params }) => {
