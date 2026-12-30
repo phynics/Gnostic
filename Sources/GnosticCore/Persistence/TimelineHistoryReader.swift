@@ -217,67 +217,97 @@ struct TimelineHistoryReader: Sendable {
         return folded
     }
 
-    /// Every entry of one Turn. A running Turn has only its prompt, because its
-    /// text can still grow and an entry must never change.
-    private func entries(of turn: TimelineJournalIndex.Turn) throws -> [TimelineHistoryEntry] {
-        let admission = try log.committedRecord(at: turn.admission)
-        guard case let .turnAdmitted(clientTurnID, _, turnSequence, _, prompt) = admission.payload else {
-            throw TimelineJournalError.readFailed("the file has another record in its place")
+    private struct FoldedTurn {
+        let clientTurnID: String
+        let turnSequence: Int
+        let prompt: [ACPContentBlock]
+        let admittedAt: Date
+        var assistant = ACPAssistantTextFold()
+        var lastChange: Date?
+
+        init(_ record: TimelineJournalRecord, at cursor: TimelineReplayCursor) throws {
+            guard record.sequence == cursor.sequence, record.replayEpoch == cursor.replayEpoch,
+                  case let .turnAdmitted(id, _, sequence, _, blocks) = record.payload else {
+                throw TimelineJournalError.readFailed("the file has another record in its place")
+            }
+            clientTurnID = id
+            turnSequence = sequence
+            prompt = blocks
+            admittedAt = record.timestamp
         }
+
+        mutating func apply(_ record: TimelineJournalRecord) {
+            guard case let .acpUpdate(_, journaled) = record.payload,
+                  journaled.clientTurnID == clientTurnID,
+                  let update = journaled.update, assistant.apply(update) else { return }
+            lastChange = record.timestamp
+        }
+    }
+
+    /// A finished Turn's verified range starts with the admission itself.
+    /// A running Turn has only its prompt, because its text can still grow.
+    private func fold(_ turn: TimelineJournalIndex.Turn) throws -> FoldedTurn {
+        let admission = turn.admission
+        guard let end = turn.end else {
+            return try FoldedTurn(log.committedRecord(at: admission), at: admission.cursor)
+        }
+        var folded: FoldedTurn?
+        try log.walkCommitted(admission.offset..<end.offset) { record in
+            if folded == nil {
+                folded = try FoldedTurn(record, at: admission.cursor)
+            } else {
+                folded?.apply(record)
+            }
+        }
+        guard let folded else { throw TimelineJournalError.readFailed("the file is too short") }
+        return folded
+    }
+
+    private func entries(of turn: TimelineJournalIndex.Turn) throws -> [TimelineHistoryEntry] {
+        let folded = try fold(turn)
         var entries: [TimelineHistoryEntry] = []
         func append(_ kind: TimelineHistoryEntryKind, text: String? = nil, outcome: TurnTerminalOutcome? = nil, at timestamp: Date) {
             entries.append(TimelineHistoryEntry(
-                clientTurnID: clientTurnID, turnSequence: turnSequence, part: entries.count,
+                clientTurnID: folded.clientTurnID, turnSequence: folded.turnSequence, part: entries.count,
                 kind: kind, text: text, outcome: outcome, timestamp: timestamp, turnIsRunning: turn.end == nil
             ))
         }
-        let textBytes = Self.entryContentBytes - Self.encodedBytes(of: clientTurnID)
-        for piece in Self.pieces(of: ACPAssistantTextFold.text(in: prompt), maximumBytes: textBytes) {
-            append(.prompt, text: piece, at: admission.timestamp)
+        let textBytes = Self.entryContentBytes - Self.encodedBytes(of: folded.clientTurnID)
+        Self.split(folded.prompt.lazy.compactMap(\.textValue), maximumBytes: textBytes, includeEmpty: true) {
+            append(.prompt, text: $0, at: folded.admittedAt)
         }
         guard let end = turn.end else { return entries }
-        if let (text, timestamp) = try assistantText(of: clientTurnID, in: turn.admission.offset..<end.offset), !text.isEmpty {
-            for piece in Self.pieces(of: text, maximumBytes: textBytes) {
-                append(.assistantText, text: piece, at: timestamp)
+        if let timestamp = folded.lastChange {
+            Self.split(folded.assistant.orderedMessages(), maximumBytes: textBytes, includeEmpty: false) {
+                append(.assistantText, text: $0, at: timestamp)
             }
         }
         append(.outcome, outcome: end.outcome, at: end.timestamp)
         return entries
     }
 
-    /// The Turn's assistant text and the time of its last change.
-    private func assistantText(of clientTurnID: String, in frames: Range<UInt64>) throws -> (String, Date)? {
-        var fold = ACPAssistantTextFold()
-        var timestamp: Date?
-        try log.walkCommitted(frames) { record in
-            guard case let .acpUpdate(_, journaled) = record.payload,
-                  journaled.clientTurnID == clientTurnID,
-                  let update = journaled.update, fold.apply(update) else { return }
-            timestamp = record.timestamp
-        }
-        return timestamp.map { (fold.text, $0) }
-    }
-
     // MARK: - Splitting
 
-    /// Splits text on scalar boundaries into pieces of at most `maximumBytes`
-    /// encoded bytes. Empty text is one empty piece.
-    static func pieces(of text: String, maximumBytes: Int) -> [String] {
-        var pieces: [String] = []
+    /// Carry the byte count across blocks and messages. Only a scalar that
+    /// exceeds the remaining budget starts a new entry, preserving old cursors.
+    private static func split(
+        _ texts: some Sequence<String>, maximumBytes: Int, includeEmpty: Bool, emit: (String) -> Void
+    ) {
         var piece = String.UnicodeScalarView()
         var bytes = 0
-        for scalar in text.unicodeScalars {
-            let width = encodedBytes(of: scalar)
-            if bytes + width > maximumBytes, !piece.isEmpty {
-                pieces.append(String(piece))
-                piece = String.UnicodeScalarView()
-                bytes = 0
+        for text in texts {
+            for scalar in text.unicodeScalars {
+                let width = encodedBytes(of: scalar)
+                if bytes + width > maximumBytes, !piece.isEmpty {
+                    emit(String(piece))
+                    piece = String.UnicodeScalarView()
+                    bytes = 0
+                }
+                piece.append(scalar)
+                bytes += width
             }
-            piece.append(scalar)
-            bytes += width
         }
-        if !piece.isEmpty || pieces.isEmpty { pieces.append(String(piece)) }
-        return pieces
+        if !piece.isEmpty || includeEmpty { emit(String(piece)) }
     }
 
     private static func encodedBytes(of text: String) -> Int {
