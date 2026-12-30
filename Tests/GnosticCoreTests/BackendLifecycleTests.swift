@@ -107,6 +107,51 @@ struct BackendLifecycleTests {
         #expect(await probe.factoryCount == 3)
     }
 
+    @Test("A running Node releases quarantined backends once retirement drains")
+    @MainActor
+    func releasesQuarantinedBackends() async throws {
+        @MainActor final class Reference {
+            weak var instance: LifecycleFixtureBackend?
+        }
+        let reference = Reference()
+        let runtimeID = UUID()
+        let timelineID = UUID()
+        let probe = LifecycleBackendProbe()
+        var adapters = NodeRuntimeAdapters.default
+        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
+            let backend = LifecycleFixtureBackend(
+                ascendant: ascendant, timelines: timelines, probe: probe, outcome: .lifecycle
+            )
+            reference.instance = backend
+            return backend
+        }
+        let runtime = try await NodeRuntime(
+            plan: makeManifest(
+                ascendants: [.init(id: runtimeID, name: "Runtime", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "Default", operatingAscendantID: runtimeID)]
+            ).compileLaunchPlan(),
+            adapters: adapters
+        )
+        try await runtime.start()
+        defer { Task { @MainActor in await runtime.shutdown() } }
+        #expect(reference.instance != nil)
+        for index in 1...3 {
+            let turnID = "retire-\(index)"
+            await #expect(throws: TurnError.lifecycleUnusable(
+                timelineID: timelineID, clientTurnID: turnID, detail: "backend lifecycle failed"
+            )) {
+                _ = try await runtime.turn(.init(message: "fail", timelineID: timelineID, clientTurnID: turnID))
+            }
+            #expect(await probe.shutdownCount == index)
+            // The cancelled deadline task may still hold the instance until its next hop.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while reference.instance != nil && .now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(reference.instance == nil)
+        }
+    }
+
     @Test("concurrent new Turns share one reconstruction flight")
     @MainActor
     func concurrentRecoveryIsSingleFlight() async throws {
