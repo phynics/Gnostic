@@ -33,6 +33,23 @@ struct TurnWireContractTests {
         #expect(decoded.clientTurnID == "turn-long")
     }
 
+    @Test("Only a Turn with a Session precondition carries the generation on the wire")
+    func optionalSessionGeneration() throws {
+        var request = TurnRequest(message: "continue", timelineID: timelineID, clientTurnID: "turn-1")
+        let native = try GnosticWirePayload.encode(request, context: "native request")
+        let fields = try #require(try JSONSerialization.jsonObject(with: native) as? [String: Any])
+        #expect(fields["expectedSessionGeneration"] == nil)
+        let decoded = try JSONDecoder().decode(TurnRequest.self, from: native)
+        #expect(decoded.expectedSessionGeneration == nil)
+
+        let generation = UUID()
+        request.expectedSessionGeneration = generation
+        let configured = try GnosticWirePayload.encode(request, context: "configured request")
+        let received = try JSONDecoder().decode(TurnRequest.self, from: configured)
+        #expect(received.expectedSessionGeneration == generation)
+        #expect(received.clientTurnID == request.clientTurnID)
+    }
+
     @Test("Turn encode and decode share one prompt bound and reject instead of truncating")
     func requestRejectsOversizePrompt() throws {
         let message = String(repeating: "p", count: GnosticWirePayload.maximumTurnMessageBytes + 1)
