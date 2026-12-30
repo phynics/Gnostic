@@ -14,7 +14,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let sendContinuation: AsyncStream<ACPJSONRPCMessage>.Continuation
     private let input: FileHandle
     private let output: FileHandle
-    private let checkPrompt: @MainActor @Sendable (String) throws -> Void
+    /// A local refusal. No bytes from this request entered the write queue.
+    struct ConfigurationPending: Error {}
+
+    /// Whether the prompt depends on the observed configuration.
+    private let checkPrompt: @MainActor @Sendable (String) throws -> Bool
     private let checkSetter: @MainActor @Sendable (String, ACPRequestId) throws -> Void
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
     private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
@@ -22,6 +26,9 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let onFailure: @Sendable () -> Void
     private let onDiagnostic: @Sendable (String) -> Void
     private let lock = NSLock()
+    // One serial reader handles the frame through journal commit and publication.
+    // The lock orders that interval against queue admission for the same Session.
+    private var pendingConfigSessionID: String?
     private var started = false
     private var closed = false
     private var reader: Task<Void, Never>?
@@ -30,7 +37,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     init(
         input: FileHandle,
         output: FileHandle,
-        checkPrompt: @escaping @MainActor @Sendable (String) throws -> Void = { _ in },
+        checkPrompt: @escaping @MainActor @Sendable (String) throws -> Bool = { _ in false },
         checkSetter: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> Void = { _, _ in },
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
         onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
@@ -90,7 +97,14 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                             // The journal keeps the text of the line. A frame with a usable
                             // sessionId is journaled even when its update does not decode.
                             if let sessionID = Self.sessionID(in: notification.params) {
-                                try await onSessionUpdate(sessionID, ReceivedACPUpdate(frame: line), lines.completedWrites)
+                                let update = ReceivedACPUpdate(frame: line)
+                                if case .configOptionUpdate? = update.update {
+                                    self?.beginConfigurationUpdate(sessionID)
+                                    try await onSessionUpdate(sessionID, update, lines.completedWrites)
+                                    self?.endConfigurationUpdate()
+                                } else {
+                                    try await onSessionUpdate(sessionID, update, lines.completedWrites)
+                                }
                             } else {
                                 onDiagnostic("Ignored a session/update without a usable sessionId; it cannot belong to a Timeline.")
                             }
@@ -133,6 +147,14 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         return sessionID
     }
 
+    private func beginConfigurationUpdate(_ sessionID: String) {
+        withLock { pendingConfigSessionID = sessionID }
+    }
+
+    private func endConfigurationUpdate() {
+        withLock { pendingConfigSessionID = nil }
+    }
+
     func send(_ message: ACPJSONRPCMessage) async throws {
         if case let .request(request) = message,
            request.method == ACPv2Protocol.AgentMethod.sessionPrompt || request.method == ACPv2Protocol.AgentMethod.sessionSetConfigOption,
@@ -142,20 +164,22 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             // while consulting the backend.
             try await MainActor.run {
                 if request.method == ACPv2Protocol.AgentMethod.sessionPrompt {
-                    try checkPrompt(id)
+                    let configured = try checkPrompt(id)
+                    try enqueue(message, unlessUpdating: configured ? id : nil)
                 } else {
                     try checkSetter(id, request.id)
+                    try enqueue(message, unlessUpdating: id)
                 }
-                try enqueue(message)
             }
         } else {
             try enqueue(message)
         }
     }
 
-    private func enqueue(_ message: ACPJSONRPCMessage) throws {
+    private func enqueue(_ message: ACPJSONRPCMessage, unlessUpdating sessionID: String? = nil) throws {
         try withLock {
             guard started, !closed else { throw ACPTransportError.transportClosed }
+            if let sessionID, pendingConfigSessionID == sessionID { throw ConfigurationPending() }
             sendContinuation.yield(message)
         }
     }

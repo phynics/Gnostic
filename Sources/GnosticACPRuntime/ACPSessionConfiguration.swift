@@ -121,9 +121,47 @@ struct ACPSessionConfiguration {
             options = .failure(.unavailable)
             return
         }
+        guard Self.validOptions(values) else {
+            self.generation = UUID()
+            options = .failure(.outcomeUnknown)
+            return
+        }
         self.generation = generation
         self.meta = meta?.mapValues(GnosticJSONValue.init(acp:))
         options = .success(values.map(GnosticJSONValue.init(acp:)))
+    }
+
+    /// Check required fields from the pinned v2 schema without reconstructing
+    /// the payload. Future and custom variants only share the common fields.
+    private static func validOptions(_ values: [ACPValue]) -> Bool {
+        var ids = Set<String>()
+        for entry in values {
+            guard case let .object(option) = entry,
+                  case let .string(id)? = option["configId"], ids.insert(id).inserted,
+                  case .string? = option["name"], case let .string(type)? = option["type"] else { return false }
+            switch type {
+            case "boolean":
+                guard case .bool? = option["currentValue"] else { return false }
+            case "select":
+                guard case .string? = option["currentValue"], case let .array(items)? = option["options"],
+                      items.allSatisfy(validChoice) || items.allSatisfy(validGroup) else { return false }
+            default:
+                continue
+            }
+        }
+        return true
+    }
+
+    private static func validChoice(_ entry: ACPValue) -> Bool {
+        guard case let .object(fields) = entry,
+              case .string? = fields["name"], case .string? = fields["value"] else { return false }
+        return true
+    }
+
+    private static func validGroup(_ entry: ACPValue) -> Bool {
+        guard case let .object(fields) = entry, case .string? = fields["groupId"],
+              case .string? = fields["name"], case let .array(items)? = fields["options"] else { return false }
+        return items.allSatisfy(validChoice)
     }
 
     /// A matching open, resume or setter reply confirms the already checked update.

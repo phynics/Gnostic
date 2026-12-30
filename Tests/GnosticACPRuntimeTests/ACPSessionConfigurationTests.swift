@@ -40,15 +40,47 @@ struct ACPSessionConfigurationTests {
 
     @Test("The Session limit covers the encoded array including JSON escaping")
     func encodedOptionsLimit() throws {
-        let text = String(repeating: "\n", count: 32_766)
-        let exact = ACPSessionConfiguration([.string(text)], position: 1)
+        func extensionOption(_ text: String) -> ACPValue {
+            .object(["configId": .string("custom"), "type": .string("_custom"),
+                     "name": .string("Custom"), "_payload": .string(text)])
+        }
+        let available = 65_536 - (try JSONEncoder().encode([extensionOption("")]).count)
+        let text = String(repeating: "\n", count: available / 2) + String(repeating: "x", count: available % 2)
+        let exact = ACPSessionConfiguration([extensionOption(text)], position: 1)
         let options = try exact.options.get()
-        #expect(options == [.string(text)])
-        let over = ACPSessionConfiguration([.string(text + "a")], position: 2)
+        #expect(options == [.dictionary(["configId": .string("custom"), "type": .string("_custom"),
+                                         "name": .string("Custom"), "_payload": .string(text)])])
+        let over = ACPSessionConfiguration([extensionOption(text + "a")], position: 2)
         do {
             _ = try over.options.get()
             Issue.record("Accepted a 65,537-byte configuration")
         } catch SessionConfigError.tooLarge {}
+    }
+
+    @Test("Invalid known options retire the whole snapshot without dropping future variants")
+    func configRecheckOptionShape() throws {
+        let future: ACPValue = .object([
+            "configId": .string("x"), "type": .string("future"), "name": .string("Future"),
+            "_extra": .array([.null, .bool(false)]),
+        ])
+        let original = ACPSessionConfiguration([future], position: 1)
+        let values = try original.options.get()
+        #expect(values?.count == 1)
+        let fields: [String: ACPValue] = [
+            "configId": .string("m"), "type": .string("select"), "name": .string("Model"),
+            "currentValue": .string("m"), "options": .array([]),
+        ]
+        for invalid: ACPValue in [
+            .null, .object([:]), .object(fields.merging(["options": .array([.null])]) { $1 }),
+            .object(fields.merging(["type": .string("boolean")]) { $1 }),
+            .object(fields.merging(["options": .array([.object([
+                "groupId": .string("g"), "name": .string("Group"), "options": .array([.object([:])]),
+            ])])]) { $1 }),
+        ] {
+            let snapshot = ACPSessionConfiguration([future, invalid], position: 2, generation: original.generation)
+            #expect(snapshot.generation != original.generation)
+            #expect(snapshot.needsRefresh)
+        }
     }
 
     @Test("An update after a response stays newer even when the request task resumes last")

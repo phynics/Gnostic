@@ -1114,6 +1114,10 @@ if (configurable) {
         sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
       });
     }
+    if (malformed === "null-entry") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: { configOptions: [null] } }) + "\n");
+      await new Promise(() => {});
+    }
     if (malformedOnce || malformed === "1" || malformed === "after-update") {
       malformedOnce = false;
       // Apply the change but omit the required response field to simulate an uncertain result.

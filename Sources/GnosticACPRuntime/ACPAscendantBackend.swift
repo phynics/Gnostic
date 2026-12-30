@@ -676,12 +676,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
+    private static var refreshRequired: AscendantBackendError {
+        .terminal(.init(
+            code: "acpSessionRefreshRequired",
+            message: "The Session changed. Resume and check its options before prompting."
+        ))
+    }
+
     private func checkGeneration(_ expected: UUID?, for timelineID: UUID) throws {
         if let expected, sessionConfigurations[timelineID]?.generation != expected {
-            throw AscendantBackendError.terminal(.init(
-                code: "acpSessionRefreshRequired",
-                message: "The Session changed. Resume and check its options before prompting."
-            ))
+            throw Self.refreshRequired
         }
     }
 
@@ -802,7 +806,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 // Only a local pre-dispatch failure or a JSON-RPC refusal
                 // proves non-insertion. A lost or malformed response leaves
                 // work outstanding even if storing an earlier update failed.
-                if !(error is AscendantBackendError), !Self.isRefusal(error) {
+                let pendingConfiguration = error is ACPProcessStdioTransport.ConfigurationPending
+                if !pendingConfiguration, !(error is AscendantBackendError), !Self.isRefusal(error) {
                     let failure = AscendantBackendLifecycleFailure(
                         code: "acpTransportUnusable",
                         message: "The ACP Runtime did not return a usable response to session/prompt."
@@ -827,6 +832,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     throw AscendantBackendError.lifecycleUnusable(failure)
                 }
                 if let updateError = outcome.error { throw updateError }
+                if pendingConfiguration { throw Self.refreshRequired }
                 throw error
             }
 #if DEBUG
@@ -1187,6 +1193,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         throw AscendantBackendError.cancelled
                     }
                     try checkGeneration(turn.expectedSessionGeneration, for: timelineID)
+                    return turn.expectedSessionGeneration != nil
                 },
                 checkSetter: { [weak self] id, requestID in
                     // Live updates can change the available choices even
@@ -1359,6 +1366,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         try await confirmConfiguration(
                             response.configOptions, for: timelineID, at: position, setterAfter: configuration.position
                         )
+                    } catch is ACPProcessStdioTransport.ConfigurationPending {
+                        throw SessionConfigError.unavailable
                     } catch let refusal as SetterRefusal {
                         throw refusal.reason
                     } catch let ACPError.custom(code, _, _) {

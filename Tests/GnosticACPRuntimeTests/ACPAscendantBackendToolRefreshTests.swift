@@ -296,6 +296,71 @@ extension ACPAscendantBackendTests {
     }
 
 #if DEBUG
+    @Test("a pending configuration update fences dispatch before publication", arguments: [false, true])
+    @MainActor
+    func configRecheckPendingPublication(prompt: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let trigger = home.url.appendingPathComponent("update")
+        let wire = home.url.appendingPathComponent("wire")
+        var environment = [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+            "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
+        ]
+        if prompt { environment["GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = trigger.path }
+        else { environment["GNOSTIC_ACP_FIXTURE_EMPTY_UPDATE"] = "1" }
+        try await withToolRefresh(.replace, environment: environment) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            @MainActor final class Barrier {
+                var pending = false
+                var released = false
+                var published = false
+            }
+            let barrier = Barrier()
+            fixture.backend.sessionConfigUpdated = { _, _ in barrier.published = true }
+            fixture.backend.testBeforeConfigPublication = {
+                barrier.pending = true
+                let end = ContinuousClock.now + .seconds(8)
+                while !barrier.released && !FileManager.default.fileExists(atPath: wire.path) && ContinuousClock.now < end {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            defer { barrier.released = true }
+            let triggerUpdate: @MainActor () async throws -> Void = {
+                try Data().write(to: trigger)
+                let end = ContinuousClock.now + .seconds(8)
+                while !barrier.pending && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(barrier.pending && !barrier.published)
+            }
+            if prompt {
+                fixture.backend.testBeforePrompt = triggerUpdate
+                var request = AscendantBackendTurnRequest(timelineID: id, message: "stale", clientTurnID: UUID().uuidString)
+                request.expectedSessionGeneration = first.generation
+                do {
+                    _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+                    Issue.record("Prompt dispatched during retirement")
+                } catch let AscendantBackendError.terminal(failure) {
+                    #expect(failure.code == "acpSessionRefreshRequired")
+                }
+            } else {
+                fixture.backend.testBeforeConfigDispatch = triggerUpdate
+                let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
+                do {
+                    _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+                    Issue.record("Choice dispatched during withdrawal")
+                } catch SessionConfigError.unavailable {}
+            }
+            #expect(!barrier.published)
+            #expect(!FileManager.default.fileExists(atPath: wire.path))
+            barrier.released = true
+            let end = ContinuousClock.now + .seconds(8)
+            while !barrier.published && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(barrier.published)
+            #expect(first.isCurrent() == !prompt)
+        }
+    }
+
     @Test("the stdio queue refuses a retired generation or a withdrawn option", arguments: [false, true])
     @MainActor
     func configRecheckSetterDispatch(retire: Bool) async throws {
@@ -382,14 +447,15 @@ extension ACPAscendantBackendTests {
     }
 #endif
 
-    @Test("an uncertain setter retires pages and prompt admission until a checked refresh")
+    @Test("an uncertain setter retires pages and prompt admission until a checked refresh",
+          arguments: ["once", "null-entry"])
     @MainActor
-    func configRecheckUncertainSetter() async throws {
+    func configRecheckUncertainSetter(_ malformed: String) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let wire = home.url.appendingPathComponent("wire")
         try await withToolRefresh(.replace, environment: [
-            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "once",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": malformed,
             "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
         ]) { fixture in
             let id = fixture.timelineID
