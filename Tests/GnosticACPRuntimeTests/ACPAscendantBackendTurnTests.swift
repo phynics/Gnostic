@@ -667,10 +667,10 @@ extension ACPAscendantBackendTests {
     }
 
     enum ApprovalFence: CaseIterable, Sendable {
-        case cancellation, siblingTimeout, terminalIdle
+        case cancellation, siblingTimeout, terminalIdle, refusal
     }
 
-    @Test("a late Workspace answer cannot run a tool after cancellation, Runtime failure or idle",
+    @Test("a late Workspace answer cannot run a tool after cancellation, Runtime failure, refusal or idle",
           .timeLimit(.minutes(1)), arguments: ApprovalFence.allCases)
     @MainActor
     func workspaceApprovalAtFence(fence: ApprovalFence) async throws {
@@ -685,8 +685,11 @@ extension ACPAscendantBackendTests {
             id: workspaceID, uri: "workspace://approval", status: .available,
             tools: [.init(id: "search", name: "Search", description: "Search", requiresPermission: true)]
         ))
+        let refuse = home.url.appendingPathComponent("refuse")
+        var settings = try fixtureSettings(stateHome: home.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_REFUSE_PROMPT_FILE"] = .string(refuse.path)
         let instance = try backend(
-            settings: fixtureSettings(stateHome: home.url, mcpGateway: true),
+            settings: settings,
             timelines: [
                 .init(id: id, title: "Calling", attachments: [.local(workspaceID)]),
                 .init(id: sibling, title: "Blocked"), .init(id: probe, title: "Probe"),
@@ -710,10 +713,24 @@ extension ACPAscendantBackendTests {
             // Keep the Workspace prompt's own insertion deadline later than the sibling's idle deadline.
             try await Task.sleep(for: .seconds(1))
         }
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        var routed = false
+        if fence == .refusal {
+            instance.testRefusalRouted = {
+                routed = true
+                for await _ in release.stream {}
+            }
+        }
+        let message = switch fence {
+        case .refusal: "[fixture:workspace-tool] [fixture:refuse-while-asking]"
+        case .terminalIdle: "[fixture:workspace-tool-rejected]"
+        default: "[fixture:workspace-tool]"
+        }
         let destination: any AscendantBackendUpdateSink = fence == .terminalIdle ? sink : RecordingUpdateSink()
         let call = coordinatedTurn(
             turns, backend: instance, timelineID: id,
-            message: fence == .terminalIdle ? "[fixture:workspace-tool-rejected]" : "[fixture:workspace-tool]",
+            message: message,
             clientTurnID: "asking", updates: destination
         )
         defer { call.cancel() }
@@ -748,6 +765,11 @@ extension ACPAscendantBackendTests {
             #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
             try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: .max)
             #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+        } else if fence == .refusal {
+            try Data().write(to: refuse)
+            for _ in 0..<500 where !routed { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(routed)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
         } else if let afterTimeout {
             try await Task.sleep(until: afterTimeout, clock: .continuous)
             let failure = await nextTurnError(turns, backend: instance, timelineID: probe)
@@ -761,11 +783,19 @@ extension ACPAscendantBackendTests {
             correlationID: pending, timelineID: id, clientTurnID: "asking", approved: true
         )
         #expect(!accepted)
+        release.continuation.finish()
         await sink.resume()
         if let blocked { _ = await settle(blocked) }
         let result = await settle(call)
         #expect(workspace.invocations.isEmpty)
         if fence == .terminalIdle { #expect(try result?.get().text == "confirmed") }
+        if fence == .refusal {
+            guard case .failure(let error as TurnError)? = result else {
+                Issue.record("Expected a refused prompt")
+                return
+            }
+            #expect(error.reasonCode == "acpAgentFailure")
+        }
         if !timeout {
             // Scoped cancellation must leave the gateway usable by the next Turn.
             let next = coordinatedTurn(

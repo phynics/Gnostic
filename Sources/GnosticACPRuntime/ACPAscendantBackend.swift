@@ -116,6 +116,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var processGroupID: pid_t?
     private var processTeardown: RuntimeProcessTeardown?
 #if DEBUG
+    var testRefusalRouted: (@MainActor () async -> Void)?
     var testBeforePrompt: (@MainActor () async throws -> Void)?
     var testAfterPromptResponse: (@MainActor () async throws -> Void)?
     var testLeaderIsRunning: Bool { processTeardown?.isLeaderRunning ?? false }
@@ -1112,8 +1113,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 onPromptWritten: { [updateRouter] id, requestID, sequence in
                     updateRouter.promptWritten(sessionID: id, requestID: requestID, sequence: sequence)
                 },
-                onResponse: { [updateRouter] response, writes in
-                    updateRouter.received(response, through: writes)
+                onResponse: { [weak self] response, writes in
+                    guard let self else { return }
+                    await self.updateRouter.received(response, through: writes)
+#if DEBUG
+                    if response.error != nil { await self.testRefusalRouted?() }
+#endif
                 },
                 onSessionUpdate: { [weak self] sessionID, update, writes in
                     try await self?.receiveSessionUpdate(sessionID: sessionID, update: update, through: writes)
@@ -2594,17 +2599,22 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
     /// Match the protocol layer's request key in stdout order. Only the Turn task
     /// validates insertion and binds the message ID. This closes the attribution
     /// window even when that task has not yet resumed.
+    @MainActor
     func received(_ response: ACPJSONRPCResponse, through writes: UInt64) {
         guard let key = response.id.stringValue else { return }
-        lock.withLock {
+        let refused: ACPActiveTurn? = lock.withLock {
             guard let (sessionID, route) = routes.first(where: { $0.value.promptWrite?.key == key }),
-                  let sent = route.promptWrite, sent.sequence <= writes, route.state != .answered else { return }
+                  let sent = route.promptWrite, sent.sequence <= writes, route.state != .answered else { return nil }
             if response.error != nil || route.state == .idleBeforeResponse {
                 routes.removeValue(forKey: sessionID)?.continuation.finish()
-            } else {
-                routes[sessionID]?.state = .answered
+                return response.error == nil ? nil : route.turn
             }
+            routes[sessionID]?.state = .answered
+            return nil
         }
+        // Close eligibility in the same actor turn as the routing decision.
+        // The transport must not hand off the refusal before withdrawal.
+        refused?.endPermissionRequests()
     }
 
     /// Suppress live updates received after cancellation without discarding
