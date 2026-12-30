@@ -176,8 +176,8 @@ public enum ConfigConsoleLogic {
         }
         let preview = try store.previewManifest()
         defer { preview.discard() }
+        let before = try preview.store.loadManifestOrEmpty()
         try apply(preview.store)
-        let before = try store.loadManifestOrEmpty()
         let after = try preview.store.loadManifestOrEmpty()
         writeOutput(ManifestDiff.render(before: before, after: after))
     }

@@ -71,7 +71,9 @@ public struct CLIConfigurationStore: Sendable {
         guard let snapshot = try readSnapshot() else { throw CLIConfigurationError.missingFile(path()) }
         guard snapshot.needsNormalization else { return snapshot.manifest }
         return try ManifestStoreLock.withLock(at: path(), readOnly: { snapshot.manifest }) {
-            guard let manifest = try loadManifestUnlocked() else { throw CLIConfigurationError.missingFile(path()) }
+            guard let manifest = try loadManifestUnlocked(allowReadOnly: true) else {
+                throw CLIConfigurationError.missingFile(path())
+            }
             return manifest
         }
     }
@@ -195,9 +197,11 @@ public struct CLIConfigurationStore: Sendable {
         manifest.redactedDescription()
     }
 
-    private func loadManifestUnlocked() throws -> NodeManifest? {
+    private func loadManifestUnlocked(allowReadOnly: Bool = false) throws -> NodeManifest? {
         guard let snapshot = try readSnapshot() else { return nil }
-        if snapshot.needsNormalization { try writeManifestUnlocked(snapshot.manifest) }
+        if snapshot.needsNormalization {
+            try writeManifestUnlocked(snapshot.manifest, allowReadOnly: allowReadOnly)
+        }
         return snapshot.manifest
     }
 
@@ -239,7 +243,7 @@ public struct CLIConfigurationStore: Sendable {
         )
     }
 
-    private func writeManifestUnlocked(_ manifest: NodeManifest) throws {
+    private func writeManifestUnlocked(_ manifest: NodeManifest, allowReadOnly: Bool = false) throws {
         let url = path()
         do {
             let directory = url.deletingLastPathComponent()
@@ -252,9 +256,15 @@ public struct CLIConfigurationStore: Sendable {
             let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID.makeVersion4().uuidString).tmp")
             try Self.writePrivate(data, to: temporary)
             guard rename(temporary.path, url.path) == 0 else {
+                let code = errno
                 try? FileManager.default.removeItem(at: temporary)
-                throw CLIConfigurationError.writeFailed(url)
+                // Linux rejects replacement of a bind mount even with a writable parent.
+                if allowReadOnly && code == EBUSY { return }
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
+        } catch let error as POSIXError where allowReadOnly && [.EROFS, .EACCES, .EPERM].contains(error.code) {
+            // The locked snapshot is already normalized and validated.
+            return
         } catch {
             throw CLIConfigurationError.writeFailed(url)
         }
@@ -263,7 +273,7 @@ public struct CLIConfigurationStore: Sendable {
     /// Set permissions at creation, before the file holds any manifest bytes.
     private static func writePrivate(_ data: Data, to file: URL) throws {
         let fd = open(file.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw CLIConfigurationError.writeFailed(file) }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
             try handle.write(contentsOf: data)

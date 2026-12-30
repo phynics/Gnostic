@@ -37,6 +37,67 @@ struct CLIConfigurationTests {
         #expect(!manager.fileExists(atPath: preview.store.baseDirectory.path))
     }
 
+    private func writeEmptyCredential(to url: URL) throws -> Data {
+        let manifest = NodeManifest.makeDefault(
+            broker: .init(host: "old.example", port: 1883, namespace: "ns", password: "")
+        )
+        let data = try JSONEncoder().encode(manifest)
+        try data.write(to: url)
+        return data
+    }
+
+    @Test("A dry run normalizes only the preview and diffs it against its own before-image")
+    func dryRunPreservesEmptyCredentialSource() throws {
+        let folder = try TemporaryFolder()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: folder.url) }
+        let source = store(folder: folder)
+        let original = try writeEmptyCredential(to: source.path())
+        try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: source.path().path)
+
+        var diff = ""
+        try ConfigConsoleLogic.applyMutation(store: source, dryRun: true) { preview in
+            try preview.setValue("new.example", for: .mqttHost)
+        } writeOutput: { diff = $0 }
+
+        #expect(diff.contains("old.example") && diff.contains("new.example"))
+        #expect(try Data(contentsOf: source.path()) == original)
+        let attributes = try manager.attributesOfItem(atPath: source.path().path)
+        #expect(attributes[.posixPermissions] as? Int == 0o644)
+        #expect(!manager.fileExists(atPath: folder.url.appendingPathComponent(".config.json.lock").path))
+    }
+
+    @Test("A writable lock does not guarantee the manifest can be replaced", .enabled(if: geteuid() != 0))
+    func readOnlyNormalizationAfterLock() throws {
+        let folder = try TemporaryFolder()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: folder.url) }
+        let source = store(folder: folder)
+        let original = try writeEmptyCredential(to: source.path())
+        // Keep the lock writable but deny creation of the replacement file.
+        try Data().write(to: folder.url.appendingPathComponent(".config.json.lock"))
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.url.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.url.path) }
+
+        #expect(try source.loadManifest().broker.password == nil)
+        #expect(throws: CLIConfigurationError.writeFailed(source.path())) {
+            try source.setValue("new.example", for: .mqttHost)
+        }
+        #expect(try Data(contentsOf: source.path()) == original)
+    }
+
+    @Test("Normalization reports unrelated replacement failures")
+    func normalizationReportsWriteFailure() throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        // The manifest and lock fit in 255 bytes, but the UUID-suffixed temporary name does not.
+        let path = folder.url.appendingPathComponent(String(repeating: "m", count: 230))
+        let source = CLIConfigurationStore(configPath: path, environment: [:])
+        let original = try writeEmptyCredential(to: path)
+        #expect(throws: CLIConfigurationError.writeFailed(path)) { try source.loadManifest() }
+        #expect(try Data(contentsOf: path) == original)
+    }
+
     @Test("A read-only configuration needs no adjacent lock file")
     func readOnlyManifest() throws {
         let folder = try TemporaryFolder()
