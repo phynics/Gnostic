@@ -308,11 +308,7 @@ public final class NodeTransport {
     private func deadvertiseAll() async {
         let objects = Array(advertisedObjects.values)
         advertisedObjects.removeAll()
-        guard let lifecycle else { return }
-        communication?.dropWaitingObjects()
-        for object in objects {
-            await lifecycle.deadvertiseDiscoverableObjectAndWait(object: object)
-        }
+        await lifecycle?.withdrawForShutdown(objects)
     }
 
     func effectSnapshots() async -> [RuntimeEffectSnapshot] {

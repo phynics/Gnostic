@@ -205,6 +205,55 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
+    @Test("A peer sees every shutdown withdrawal after one stalled publish", .enabled(if: brokerIsConfigured))
+    func shutdownWithdrawalsReachPeer() async throws {
+        let namespace = "gnostic-withdraw-\(UUID().uuidString.lowercased())"
+        let transports = FloodableTransports()
+        let owner = try Self.manager("owner", namespace: namespace, transports: transports)
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await Self.withReadyPeers(owner, peer) {
+            let objects = (0..<8).map {
+                GnosticTimelineObject(id: .makeVersion4(), title: "\($0)", createdAt: .now, updatedAt: .now)
+            }
+            let ids = Set(objects.map { $0.objectId.string })
+            let advertisements = await peer.observeAdvertiseStream()
+            let withdrawals = await peer.observeDeadvertiseStream()
+            for object in objects { await owner.readvertiseDiscoverableObjectAndWait(object) }
+            var observed = Set<String>()
+            for await event in advertisements {
+                observed.insert(event.object.objectId)
+                if ids.isSubset(of: observed) { break }
+            }
+            try #require(ids.isSubset(of: observed))
+
+            let transport = try #require(transports.current)
+            let release = AsyncStream<Void>.makeStream()
+            defer { release.continuation.finish() }
+            transport.pauseSends(until: release.stream)
+            var waits = 0
+            owner.waitForPresence = { _ in
+                waits += 1
+                // Return before the blocked send completes, as at the deadline.
+                let deadline = ContinuousClock.now + .seconds(5)
+                while !transport.sendBlocked, ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            await owner.withdrawForShutdown(objects)
+            #expect(waits == 1)
+            try #require(transport.sendBlocked)
+            release.continuation.finish()
+
+            // Keep the owner connected. A provider disconnect cannot satisfy this check.
+            var missing = ids
+            for await event in withdrawals {
+                missing.subtract(event.objectIds)
+                if missing.isEmpty { break }
+            }
+            #expect(missing.isEmpty)
+        }
+    }
+
     @Test("an object that goes right after it was advertised does not stay visible", .enabled(if: brokerIsConfigured))
     func objectRemovedAtOnceIsGone() async throws {
         let namespace = "gnostic-brief-\(UUID().uuidString.lowercased())"
@@ -1046,6 +1095,8 @@ private final class FloodableTransport: AxolotyRuntimeTransport {
     }
 
     private let paused = Mutex<AsyncStream<Void>?>(nil)
+    private let blocked = Atomic(false)
+    var sendBlocked: Bool { blocked.load(ordering: .acquiring) }
 
     func pauseSends(until release: AsyncStream<Void>) {
         paused.withLock { $0 = release }
@@ -1053,7 +1104,9 @@ private final class FloodableTransport: AxolotyRuntimeTransport {
 
     func perform(_ effect: RuntimeTransportEffect) async throws(AxolotyError) {
         if let gate = paused.withLock({ $0 }) {
+            blocked.store(true, ordering: .releasing)
             for await _ in gate {}
+            blocked.store(false, ordering: .releasing)
             paused.withLock { $0 = nil }
         }
         try await base.perform(effect)
