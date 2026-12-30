@@ -117,6 +117,9 @@ public actor AscendantTurnUpdateStore {
     /// The journal is compacted once its on-disk size exceeds this bound.
     /// Zero or less disables compaction.
     private let maxJournalBytes: Int
+    /// Size left by the last attempt when the journal could not fit the bound.
+    private var oversizedJournalBytes: UInt64 = 0
+    private(set) var checkpointBuildCount = 0
     private let timelineJournals: TimelineJournalStore?
     private var entries: [Key: Entry] = [:]
     private var entryOrder: [Key] = []
@@ -224,6 +227,7 @@ public actor AscendantTurnUpdateStore {
         // active slot.
         for key in entries.keys { entries[key]?.finished = true }
         journal = candidate
+        oversizedJournalBytes = 0
         compactJournalIfNeeded()
     }
 
@@ -300,24 +304,27 @@ public actor AscendantTurnUpdateStore {
         compactJournalIfNeeded()
     }
 
-    /// Replaces the journal with one checkpoint per retained Turn once it
-    /// exceeds ``maxJournalBytes``.
-    ///
-    /// Compaction keeps `recover()` semantics: a checkpoint carries the same
-    /// bounded state recovery would rebuild from the records it supersedes, so
-    /// a restarted store sees the same ledger. The rewrite is skipped when it
-    /// would not shrink the file, which keeps a misconfigured bound from
-    /// rewriting on every append.
+    /// When the retained ledger itself exceeds the trigger, wait for a quarter
+    /// of that size in new records before building it again. This amortizes the
+    /// full encoding over journal growth and bounds the extra tail to a quarter
+    /// of the previous size plus the record that crosses the threshold.
     private func compactJournalIfNeeded() {
         guard let journal, maxJournalBytes > 0 else { return }
         guard let currentBytes = try? journal.byteCount(),
-              currentBytes > UInt64(maxJournalBytes)
+              currentBytes > UInt64(maxJournalBytes),
+              currentBytes >= oversizedJournalBytes,
+              currentBytes - oversizedJournalBytes >= oversizedJournalBytes / 4
         else { return }
+        // A skipped or failed rewrite leaves the original append log intact.
+        // Charge the build even then, so the next small append won't retry it.
+        oversizedJournalBytes = currentBytes
+        checkpointBuildCount += 1
         let records = checkpointRecords()
         guard !records.isEmpty, let projectedBytes = Self.encodedSize(records),
-              projectedBytes < Int(currentBytes)
+              UInt64(projectedBytes) < currentBytes,
+              (try? journal.replaceAll(with: records)) != nil
         else { return }
-        try? journal.replaceAll(with: records)
+        oversizedJournalBytes = projectedBytes > maxJournalBytes ? UInt64(projectedBytes) : 0
     }
 
     /// One checkpoint per retained Turn, in retention order, preceded by a
