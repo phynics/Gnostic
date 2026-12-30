@@ -36,18 +36,16 @@ public final class TurnService {
 
     func turn(_ request: TurnRequest) async throws -> TurnResult {
         try GnosticProtocol.validate(request.protocolMajor)
-        let turnRequest: TurnRequest
+        var canonical = request
         if let rawClientTurnID = request.clientTurnID {
-            let clientTurnID = try GnosticWirePayload.canonicalClientTurnID(rawClientTurnID)
-            turnRequest = TurnRequest(
-                message: request.message,
-                timelineID: request.timelineID,
-                clientTurnID: clientTurnID,
+            canonical = TurnRequest(
+                message: request.message, timelineID: request.timelineID,
+                clientTurnID: try GnosticWirePayload.canonicalClientTurnID(rawClientTurnID),
                 protocolMajor: request.protocolMajor
             )
-        } else {
-            turnRequest = request
+            canonical.expectedSessionGeneration = request.expectedSessionGeneration
         }
+        let turnRequest = canonical
         guard let record = await registry.timeline(id: turnRequest.timelineID) else {
             return try await remoteRouter.turn(turnRequest)
         }
@@ -105,10 +103,11 @@ public final class TurnService {
             )
         }
         do {
-            let result = try await session.backend.runTurn(
-                AscendantBackendTurnRequest(timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID),
-                updates: sink
+            var backendRequest = AscendantBackendTurnRequest(
+                timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID
             )
+            backendRequest.expectedSessionGeneration = request.expectedSessionGeneration
+            let result = try await session.backend.runTurn(backendRequest, updates: sink)
             // A retired backend's return value alone cannot settle a Turn.
             // Keep a bound completion that the Turn's sink already accepted.
             if !backendProvider.isCurrentSession(session) {

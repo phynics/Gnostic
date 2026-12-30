@@ -146,6 +146,16 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     };
   })
   .onRequest(acp.methods.agent.session.new, async ({ params, client, requestId }) => {
+    const replacement = process.env.GNOSTIC_ACP_FIXTURE_REPLACING;
+    if (replacement && activeSessions.size === 1) {
+      const [previous] = activeSessions;
+      const session = sessions.get(previous);
+      session.model = "deep";
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: previous, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
+      });
+      if (replacement === "refuse") throw new Error("Replacement refused");
+    }
     const refuse = process.env.GNOSTIC_ACP_FIXTURE_REFUSE_NEW_FILE;
     if (refuse && existsSync(refuse)) throw new Error("Fixture refuses Session setup");
     if (sessions.size > 0) await delayRequest("new", "");

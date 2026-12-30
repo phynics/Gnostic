@@ -16,7 +16,13 @@ public struct TurnRequest: Codable, Sendable {
         self.clientTurnID = clientTurnID
     }
 
-    private enum CodingKeys: String, CodingKey { case protocolMajor, message, timelineID, clientTurnID }
+    // Only the ACP preview sets this optional precondition. It is not
+    // part of the Turn identity, and absent for native callers.
+    package var expectedSessionGeneration: UUID?
+
+    private enum CodingKeys: String, CodingKey {
+        case protocolMajor, message, timelineID, clientTurnID, expectedSessionGeneration
+    }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -24,11 +30,13 @@ public struct TurnRequest: Codable, Sendable {
         try container.encode(try GnosticWirePayload.canonicalTurnMessage(message), forKey: .message)
         try container.encode(timelineID, forKey: .timelineID)
         try container.encodeIfPresent(clientTurnID, forKey: .clientTurnID)
+        try container.encodeIfPresent(expectedSessionGeneration, forKey: .expectedSessionGeneration)
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        expectedSessionGeneration = try container.decodeIfPresent(UUID.self, forKey: .expectedSessionGeneration)
         message = try GnosticWirePayload.canonicalTurnMessage(try container.decode(String.self, forKey: .message))
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
         clientTurnID = try container.decodeIfPresent(String.self, forKey: .clientTurnID).map {

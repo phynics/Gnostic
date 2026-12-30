@@ -567,6 +567,8 @@ final class ACPDispatcher: Sendable {
         let channel = try await client.turnUpdates(for: turnID, timelineID: record.timelineID, providerID: providerID)
         // The last suspension before the Turn starts is above.
         guard !cancelledSessions.contains(record.id) else { throw CancellationError() }
+        var request = TurnRequest(message: message, timelineID: record.timelineID, clientTurnID: turnID)
+        request.expectedSessionGeneration = try configObservation.promptGeneration(for: record)
         let inbox = TurnUpdateInbox()
         let collector = Task {
             // A lost observation ends the stream with an error, not with an
@@ -578,13 +580,8 @@ final class ACPDispatcher: Sendable {
                 }
             } catch {}
         }
-        let turnTask = Task {
-            try await client.turn(
-                message: message,
-                timelineID: record.timelineID,
-                clientTurnID: turnID,
-                providerID: providerID
-            )
+        let turnTask = Task { [request] in
+            try await client.turn(request, providerID: providerID)
         }
         let completion = PromptCompletion()
         let completionWatcher = Task {

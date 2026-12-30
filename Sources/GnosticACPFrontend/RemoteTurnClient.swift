@@ -206,9 +206,13 @@ public final class RemoteTurnClient: Sendable {
         clientTurnID: String?,
         providerID: String? = nil
     ) async throws -> TurnResult {
+        try await turn(TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID), providerID: providerID)
+    }
+
+    func turn(_ request: TurnRequest, providerID: String?) async throws -> TurnResult {
         let turns = try connectedTurns()
         return try await tracked(providerID) {
-            try await turns.run(message: message, timelineID: timelineID, clientTurnID: clientTurnID, providerID: providerID)
+            try await turns.run(request, providerID: providerID)
         }
     }
 

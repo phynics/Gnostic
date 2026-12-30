@@ -12,6 +12,8 @@ public struct AscendantBackendTurnRequest: Sendable, Equatable {
     /// The caller's idempotency key, when the Turn is identified.
     public let clientTurnID: String?
 
+    package var expectedSessionGeneration: UUID?
+
     /// Creates a Timeline-addressed Turn request.
     public init(timelineID: UUID, message: String, clientTurnID: String? = nil) {
         self.timelineID = timelineID

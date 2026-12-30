@@ -17,6 +17,9 @@ package protocol RuntimeSessionConfiguring: AnyObject, Sendable {
 package struct SessionConfigObservation: Sendable {
     package let generation: UUID
     package let revision: UInt64
+    // A cached page must never outlive its Runtime binding. This local
+    // check cannot open a Session or repeat the operation behind the page.
+    package var isCurrent: @MainActor @Sendable () -> Bool = { true }
     package let options: [GnosticJSONValue]?
     package let meta: [String: GnosticJSONValue]?
 
@@ -109,8 +112,11 @@ package final class SessionConfigProvider {
         let data: Data
         let expires: ContinuousClock.Instant
 
+        let isCurrent: @MainActor @Sendable () -> Bool
+
+        @MainActor
         func page(at offset: Int) throws -> CallHandlerResult {
-            guard offset >= 0, offset < data.count, offset.isMultiple(of: SessionConfigPage.pageBytes) else {
+            guard isCurrent(), offset >= 0, offset < data.count, offset.isMultiple(of: SessionConfigPage.pageBytes) else {
                 throw SessionConfigError.unavailable
             }
             let end = min(offset + SessionConfigPage.pageBytes, data.count)
@@ -144,7 +150,9 @@ package final class SessionConfigProvider {
             generation: observation.generation, protocolMajor: GnosticProtocol.currentMajor,
             target: target, snapshot: UUID(), revision: observation.revision
         )
-        let snapshot = Snapshot(notice: notice, data: data, expires: .now + .seconds(60))
+        let snapshot = Snapshot(
+            notice: notice, data: data, expires: .now + .seconds(60), isCurrent: observation.isCurrent
+        )
         if live || data.count > SessionConfigPage.pageBytes {
             if snapshots.count == 64 { snapshots.removeFirst() }
             snapshots.append(snapshot)

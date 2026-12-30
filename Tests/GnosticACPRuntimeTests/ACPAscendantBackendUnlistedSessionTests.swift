@@ -444,6 +444,29 @@ extension ACPAscendantBackendTests {
         #expect(resumed.meta?["origin"] == .string("early"))
     }
 
+    @Test("a provisional editor cannot replace a confirmed unused Session after restart")
+    @MainActor
+    func configRecoveryExistingOnlyRefusal() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Existing only")
+        let journaled = JournaledBackend(directory: home.url)
+        let opens = home.url.appendingPathComponent("opens")
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(opens.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_REJECT_RESUME"] = .string("1")
+        let original = try await start(journaled, settings: settings, timelines: [timeline])
+        _ = try await original.sessionConfig(timelineID: timeline.id, change: nil)
+        await original.shutdown()
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline])
+        do {
+            _ = try await restarted.sessionConfig(timelineID: timeline.id, change: nil, existingOnly: true)
+            Issue.record("Provisional recovery opened a replacement")
+        } catch SessionConfigError.unavailable {}
+        await restarted.shutdown()
+        #expect(try String(contentsOf: opens, encoding: .utf8).split(separator: "\n").count == 1)
+    }
+
     private func currentValue(_ id: String, in observation: SessionConfigObservation) -> GnosticJSONValue? {
         for case let .dictionary(fields) in observation.options ?? [] where fields["configId"] == .string(id) {
             return fields["currentValue"]

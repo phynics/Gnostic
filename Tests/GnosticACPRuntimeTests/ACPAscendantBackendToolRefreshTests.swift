@@ -161,6 +161,45 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("an established Session keeps its raw updates during replacement", arguments: ["replace", "refuse"])
+    @MainActor
+    func configRecoveryPreviousFrames(_ action: String) async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_REPLACING": action,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let oldID = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
+            var notices: [UUID] = []
+            fixture.backend.sessionConfigUpdated = { _, update in notices.append(update.generation) }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            do {
+                let next = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+                #expect(action == "replace")
+                #expect(next.generation != initial.generation)
+                #expect(!initial.isCurrent())
+                #expect(next.isCurrent())
+                #expect(notices.last == next.generation)
+                #expect(next.options == initial.options)
+            } catch SessionConfigError.openRefused {
+                #expect(action == "refuse")
+                let stillLive = try await fixture.backend.sessionConfig(timelineID: id, change: nil, existingOnly: true)
+                #expect(initial.isCurrent())
+                #expect(stillLive.generation == initial.generation)
+                #expect(stillLive.options != initial.options)
+            }
+            let journal = try await fixture.journals.journal(for: id)
+            let raw = try await journal.replay().filter {
+                if case let .rawACPUpdate(source, _, update) = $0.payload,
+                   source == oldID, case .configOptionUpdate? = update.update { return true }
+                return false
+            }
+            #expect(raw.count == 1)
+            let projection = try #require(await journal.timelineProjection()?.latestSession)
+            #expect(projection.effectiveOptions?["model-choice"] == .string(action == "replace" ? "compact" : "deep"))
+        }
+    }
+
     @Test("a resume confirming the same options preserves the early update metadata")
     @MainActor
     func configRecoveryMatchingResume() async throws {

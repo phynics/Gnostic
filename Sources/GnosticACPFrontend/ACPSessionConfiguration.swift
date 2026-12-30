@@ -138,6 +138,16 @@ final class ACPConfigObservation {
         opening[timelineID] = nil
     }
 
+    func promptGeneration(for record: ACPSessionRecord) throws -> UUID? {
+        guard let binding = bindings[record.timelineID], binding.sessionID == record.id else { return nil }
+        return try binding.selection.withLock { selection in
+            guard let current = selection.current else {
+                throw JSONRPCMethodError.invalidState("The Session changed. Resume to refresh its options.")
+            }
+            return current.options?.isEmpty == false ? binding.generation : nil
+        }
+    }
+
     func activeBinding(for record: ACPSessionRecord, providerID: String) throws -> Binding {
         guard let binding = bindings[record.timelineID], binding.sessionID == record.id,
               binding.providerID == providerID.lowercased(), binding.runtimeID == record.ascendantID,
@@ -180,7 +190,7 @@ final class ACPConfigObservation {
         let provider = providerID.lowercased()
         if let existing = bindings[record.timelineID], existing.providerID == provider,
            existing.sessionID == record.id, existing.runtimeID == record.ascendantID,
-           existing.generation == observation.generation {
+           existing.generation == observation.generation, existing.selection.withLock({ $0.current != nil }) {
             return existing.selection.withLock { selection in
                 selection.select(observation, notice: notice)
                 return selection.current?.options
@@ -222,6 +232,12 @@ final class ACPConfigObservation {
 
     func receive(_ notice: SessionConfigNotice, from source: String) async {
         let target = notice.target
+        // Invalidate even an ordered reply that has yet to reach stdout.
+        // Only an explicit open or resume can select a new binding.
+        if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
+           binding.providerID == source.lowercased(), binding.generation != notice.generation {
+            binding.selection.withLock { $0.current = nil }
+        }
         if let pending = opening[target.timelineID], pending.phase == .reading, pending.providerID == source.lowercased(),
            pending.runtimeID == target.runtimeID {
             if pending.latest?.generation != notice.generation || notice.revision > (pending.latest?.revision ?? 0) {
