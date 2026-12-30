@@ -428,6 +428,8 @@ public actor NetworkCatalog {
                       entry.objectType != GnosticObjectType.workspaceTool else { return nil }
                 return id
             }
+            // Renewed rows keep their live generations. Fence older replies for unseen rows.
+            recordWorkspaceLoss(nil, providerID: source)
             withdrawObjects(stale, from: source)
             return
         }
@@ -562,7 +564,11 @@ public actor NetworkCatalog {
     /// no identity record for it gets no other signal.
     private func expireObjects(_ objectIDs: [UUID], of providerID: String) {
         let expiredIDs = Set(objectIDs.filter { records[$0]?[providerID] != nil })
-        guard !expiredIDs.isEmpty else { return }
+        guard !expiredIDs.isEmpty else {
+            // Expiry can precede the first Resolve without proving provider loss.
+            withdrawObjects(objectIDs, from: providerID)
+            return
+        }
         // A queried tool has no lease, so it is no sign of life.
         let hasOtherEntries = records.contains { objectID, providers in
             guard let entry = providers[providerID]?.entry else { return false }

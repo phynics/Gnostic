@@ -468,6 +468,60 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.object(id: id, providerID: owner) != nil)
     }
 
+    @Test("An unseen Zenoh lease expiry blocks only that Workspace without evicting its provider")
+    func expiryBeforeFirstWorkspaceAdvertisement() async {
+        let catalog = NetworkCatalog()
+        let id = UUID(), sibling = UUID()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let delayed = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}",
+            object: nil, objects: [workspace(id).object, workspace(sibling).object]
+        )
+        let seen = await changes(in: catalog) {
+            await catalog.ingestLeaseExpiry(.init(sourceId: owner, objectIds: [id.uuidString]))
+        }
+        #expect(seen.isEmpty)
+        await catalog.ingestResolutionResponse(delayed, startedAt: start, trackZenohPresence: true)
+        #expect(await catalog.object(id: id, providerID: owner) == nil)
+        #expect(await catalog.object(id: sibling, providerID: owner) != nil)
+
+        await catalog.ingestLeaseExpiry(.init(
+            sourceId: owner, objectIds: (0..<513).map { _ in UUID().uuidString }
+        ))
+        // One live Workspace retains its advertisement generation and tool epoch.
+        #expect(await catalog.retainedWorkspaceGenerationCount <= 256 + 2)
+        await catalog.ingestResolutionResponse(delayed, startedAt: start, trackZenohPresence: true)
+        #expect(await catalog.object(id: id, providerID: owner) == nil)
+        await resolve(workspace(id), in: catalog)
+        #expect(await catalog.object(id: id, providerID: owner) != nil)
+    }
+
+    @Test("Zenoh identity expiry preserves a renewed Workspace and fences unseen rows of that provider")
+    func identityExpiryWithRenewedWorkspace() async throws {
+        let catalog = NetworkCatalog()
+        let id = UUID(), renewed = UUID()
+        let other = UUID().uuidString.lowercased()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        await catalog.ingestLeasedAdvertisement(workspace(renewed))
+        let epoch = try #require(await catalog.workspaceToolCatalogGenerations(id: renewed)[owner])
+        let seen = await changes(in: catalog) {
+            await catalog.ingestLeaseExpiry(.init(sourceId: owner, objectIds: [owner]), preserving: [renewed])
+        }
+        #expect(seen.isEmpty)
+        #expect(await catalog.workspaceToolCatalogGenerations(id: renewed)[owner] == epoch)
+
+        for provider in [owner, other] {
+            await catalog.ingestResolutionResponse(.init(
+                eventType: "RSV", sourceId: provider, correlationId: nil, payload: "{}",
+                object: workspace(id).object, objects: nil
+            ), startedAt: start, trackZenohPresence: true)
+        }
+        #expect(await catalog.object(id: id, providerID: owner) == nil)
+        #expect(await catalog.object(id: id, providerID: other) != nil)
+        await resolve(workspace(id), in: catalog)
+        #expect(await catalog.object(id: id, providerID: owner) != nil)
+    }
+
     @Test("Unseen Workspace and provider losses share bounded history")
     func unseenWorkspaceLossChurn() async {
         let catalog = NetworkCatalog()
