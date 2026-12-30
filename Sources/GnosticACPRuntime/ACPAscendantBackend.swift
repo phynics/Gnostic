@@ -1846,12 +1846,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private func recordRawSessionUpdate(
         sessionID: String, update: ReceivedACPUpdate, turn: ACPActiveTurn?
     ) async throws -> Bool {
-        let configPosition: UInt64?
-        if case .configOptionUpdate? = update.update {
-            configPosition = configOrder.notification()
-        } else {
-            configPosition = nil
-        }
+        let configPosition = update.isConfigurationUpdate ? configOrder.notification() : nil
         guard timelineJournalRecorder != nil || configPosition != nil else { return true }
         if bindingTimelineIDsBySessionID[sessionID] != nil ||
             (timelineIDsBySessionID[sessionID] == nil && pendingSessionCreations > 0) {
@@ -1899,7 +1894,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         var recorder = timelineJournalRecorder
         var snapshot: ACPSessionConfiguration?
-        if case let .configOptionUpdate(config)? = update.update {
+        if update.isConfigurationUpdate {
             // Before a reply the reader must keep going so the request can
             // complete. After receipt, wait for that reply's durable transition
             // even if the request task has yet to resume on the main actor.
@@ -1911,13 +1906,23 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 #endif
                 }
             }
-            let checked = configuration(config.configOptions, for: timelineID, at: configPosition ?? 0, meta: config.meta)
+            let checked: ACPSessionConfiguration
+            let options: [ACPValue]?
+            if case let .configOptionUpdate(config)? = update.update {
+                options = config.configOptions
+                checked = configuration(config.configOptions, for: timelineID, at: configPosition ?? 0, meta: config.meta)
+            } else {
+                // A malformed replacement is not an omission. The old choices
+                // must stay unavailable until the Runtime confirms a refresh.
+                options = nil
+                checked = ACPSessionConfiguration(uncertainAt: configPosition ?? 0)
+            }
             if let resume = resumingOptions[timelineID] {
                 // The single reader commits this frame before it can read
                 // the reply. A refusal leaves the prior choices intact.
                 recorder = recorder?.withSessionOptions(.pendingResume)
                 resume.snapshot = checked
-                resume.values = checked.needsRefresh ? nil : TimelineJournalSessionProjection.values(in: config.configOptions)
+                resume.values = checked.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
             } else if configPosition == nil || sessionIDs[timelineID] != sessionID {
                 recorder = recorder?.withSessionOptions(.superseded)
             } else {
@@ -2094,9 +2099,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionProjectKinds[timelineID] = project.kind
         sessionStartedAt[timelineID] = Date()
         activeSessionIDs.insert(timelineID)
-        unusedSessionTimelineIDs.insert(timelineID)
         do {
             try persistSessionMap()
+            unusedSessionTimelineIDs.insert(timelineID)
         } catch {
             // Do not retain an unrecorded Session mapping. The remote ACP
             // session may remain until process cleanup, but this Timeline will

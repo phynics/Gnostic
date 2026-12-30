@@ -48,14 +48,21 @@ public struct ReceivedACPUpdate: Codable, Sendable, Equatable {
         }
     }
 
+    /// The discriminator still withdraws earlier choices when the body
+    /// cannot be projected. Keep the original frame as the only raw record.
+    package let isConfigurationUpdate: Bool
+
     /// Wraps an update that exists only in its typed form.
     public init(_ update: ACPSessionUpdate) {
         storage = .typed(update)
+        isConfigurationUpdate = update.updateKind == "config_option_update"
     }
 
     /// Wraps the exact text of a received `session/update` line.
     public init(frame: String) {
-        storage = .frame(frame, update: Self.projection(of: frame))
+        let envelope = Self.decodeFrame(frame)
+        storage = .frame(frame, update: envelope?.params?.update)
+        isConfigurationUpdate = envelope?.isConfigurationUpdate == true
     }
 
     public init(from decoder: Decoder) throws {
@@ -76,21 +83,30 @@ public struct ReceivedACPUpdate: Codable, Sendable, Equatable {
     }
 
     /// Decodes the frame's `params.update` strictly, as the Runtime transport always has.
-    private static func projection(of frame: String) -> ACPSessionUpdate? {
+    private static func decodeFrame(_ frame: String) -> Envelope? {
         // The frame text keeps a leading byte order mark. The decoder does not need it.
         var bytes = Data(frame.utf8)
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bytes = Data(bytes.dropFirst(3)) }
-        return try? JSONDecoder().decode(Envelope.self, from: bytes).params?.update
+        return try? JSONDecoder().decode(Envelope.self, from: bytes)
     }
 
     private struct Envelope: Decodable {
         let params: ACPSessionNotification?
+        let isConfigurationUpdate: Bool
 
-        private enum CodingKeys: String, CodingKey { case params }
+        private enum CodingKeys: String, CodingKey { case params, update, sessionUpdate }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             params = try? container.decode(ACPSessionNotification.self, forKey: .params)
+            if let params {
+                isConfigurationUpdate = params.update.updateKind == "config_option_update"
+            } else {
+                let fields = try? container.nestedContainer(keyedBy: CodingKeys.self, forKey: .params)
+                let body = try? fields?.nestedContainer(keyedBy: CodingKeys.self, forKey: .update)
+                let kind = try? body?.decode(String.self, forKey: .sessionUpdate)
+                isConfigurationUpdate = kind == "config_option_update"
+            }
         }
     }
 }

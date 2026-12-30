@@ -121,30 +121,31 @@ struct ACPSessionConfiguration {
             options = .failure(.unavailable)
             return
         }
-        guard Self.validOptions(values) else {
+        let projected = values.map(GnosticJSONValue.init(acp:))
+        guard Self.validOptions(projected) else {
             self.generation = UUID()
             options = .failure(.outcomeUnknown)
             return
         }
         self.generation = generation
         self.meta = meta?.mapValues(GnosticJSONValue.init(acp:))
-        options = .success(values.map(GnosticJSONValue.init(acp:)))
+        options = .success(projected)
     }
 
     /// Check required fields from the pinned v2 schema without reconstructing
     /// the payload. Future and custom variants only share the common fields.
-    private static func validOptions(_ values: [ACPValue]) -> Bool {
-        var ids = Set<String>()
+    private static func validOptions(_ values: [GnosticJSONValue]) -> Bool {
+        var ids = Set<[UInt8]>()
         for entry in values {
-            guard case let .object(option) = entry,
-                  case let .string(id)? = option["configId"], ids.insert(id).inserted,
+            guard case let .dictionary(option) = entry,
+                  case let .string(id)? = option["configId"], ids.insert(Array(id.utf8)).inserted,
                   case .string? = option["name"], case let .string(type)? = option["type"] else { return false }
             switch type {
             case "boolean":
-                guard case .bool? = option["currentValue"] else { return false }
+                guard case .boolean? = option["currentValue"] else { return false }
             case "select":
                 guard case .string? = option["currentValue"], case let .array(items)? = option["options"],
-                      items.allSatisfy(validChoice) || items.allSatisfy(validGroup) else { return false }
+                      selectValues(in: items) != nil else { return false }
             default:
                 continue
             }
@@ -152,16 +153,27 @@ struct ACPSessionConfiguration {
         return true
     }
 
-    private static func validChoice(_ entry: ACPValue) -> Bool {
-        guard case let .object(fields) = entry,
-              case .string? = fields["name"], case .string? = fields["value"] else { return false }
-        return true
-    }
-
-    private static func validGroup(_ entry: ACPValue) -> Bool {
-        guard case let .object(fields) = entry, case .string? = fields["groupId"],
-              case .string? = fields["name"], case let .array(items)? = fields["options"] else { return false }
-        return items.allSatisfy(validChoice)
+    /// Resolve the whole list as flat or grouped, in the same order for
+    /// validation and dispatch. Extension fields cannot add a second set of choices.
+    private static func selectValues(in items: [GnosticJSONValue]) -> [String]? {
+        func flat(_ entries: [GnosticJSONValue]) -> [String]? {
+            var values: [String] = []
+            for entry in entries {
+                guard case let .dictionary(fields) = entry, case .string? = fields["name"],
+                      case let .string(value)? = fields["value"] else { return nil }
+                values.append(value)
+            }
+            return values
+        }
+        if let values = flat(items) { return values }
+        var values: [String] = []
+        for item in items {
+            guard case let .dictionary(group) = item, case .string? = group["groupId"],
+                  case .string? = group["name"], case let .array(entries)? = group["options"],
+                  let choices = flat(entries) else { return nil }
+            values += choices
+        }
+        return values
     }
 
     /// A matching open, resume or setter reply confirms the already checked update.
@@ -187,24 +199,15 @@ struct ACPSessionConfiguration {
             type = "boolean"
         case let (.string("select")?, .string(value)):
             guard case let .array(choices)? = option["options"],
-                  choices.contains(where: { Self.includes(value, in: $0) }) else { throw SessionConfigError.invalidOption }
+                  let advertised = Self.selectValues(in: choices),
+                  advertised.contains(where: { $0.utf8.elementsEqual(value.utf8) }) else {
+                throw SessionConfigError.invalidOption
+            }
             type = "id"
         default:
             throw SessionConfigError.invalidOption
         }
         return ACPSetConfigRequest(sessionId: sessionID, configId: change.configId, type: type, value: change.value)
-    }
-
-    private static func includes(_ value: String, in choice: GnosticJSONValue) -> Bool {
-        func matches(_ entry: GnosticJSONValue) -> Bool {
-            guard case let .dictionary(fields) = entry, case let .string(id)? = fields["value"] else { return false }
-            return id.utf8.elementsEqual(value.utf8)
-        }
-        if case let .dictionary(group) = choice, case .string? = group["groupId"],
-           case let .array(entries)? = group["options"] {
-            return entries.contains(where: matches)
-        }
-        return matches(choice)
     }
 }
 

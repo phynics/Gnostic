@@ -2,6 +2,7 @@
 
 import Foundation
 @testable import GnosticACPRuntime
+import GnosticACPWire
 @_spi(RuntimeHost) import GnosticCore
 @testable import GnosticCore
 import GnosticProtocol
@@ -295,10 +296,108 @@ extension ACPAscendantBackendTests {
         }
     }
 
-#if DEBUG
-    @Test("a pending configuration update fences dispatch before publication", arguments: [false, true])
     @MainActor
-    func configRecheckPendingPublication(prompt: Bool) async throws {
+    private func withAdvertisedOptions(
+        _ options: String, _ body: (ToolRefreshFixture, SessionConfigObservation, URL) async throws -> Void
+    ) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let frames = home.url.appendingPathComponent("frames")
+        let wire = home.url.appendingPathComponent("wire")
+        let frame = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"__SESSION__","update":"#
+            + #"{"sessionUpdate":"config_option_update","configOptions":\#(options)}}}"#
+        try Data(frame.utf8).write(to: frames)
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_RAW_FRAMES_FILE": frames.path,
+            "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
+        ]) { fixture in
+            try await fixture.turn("[fixture:raw-frames]")
+            let live = try await fixture.backend.sessionConfig(timelineID: fixture.timelineID, change: nil)
+            try await body(fixture, live, wire)
+        }
+    }
+
+    @Test("group fields on a flat choice cannot authorize a nested value", arguments: ["deep", "compact"])
+    @MainActor
+    func configRecheckFlatChoice(_ value: String) async throws {
+        let options = #"[{"configId":"model-choice","name":"Model","type":"select","currentValue":"deep","options":["#
+            + #"{"name":"Deep","value":"deep","groupId":"extra","options":[{"value":"compact"}]}]}]"#
+        try await withAdvertisedOptions(options) { fixture, live, wire in
+            let change = SessionConfigChange(configId: "model-choice", value: .string(value), generation: live.generation)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: fixture.timelineID, change: change)
+                #expect(value == "deep")
+            } catch SessionConfigError.invalidOption {
+                #expect(value == "compact")
+            }
+            let setters = wireEvents(wire).filter { $0 == "set_config_option" }
+            #expect(setters.count == (value == "deep" ? 1 : 0))
+        }
+    }
+
+    @Test("byte-distinct config IDs authorize separate choices even when canonically equivalent")
+    @MainActor
+    func configRecheckByteDistinctIDs() async throws {
+        let composed = "\u{e9}", decomposed = "e\u{301}"
+        func option(_ id: String, _ value: String) -> String {
+            #"{"configId":"\#(id)","name":"Mode","type":"select","currentValue":"\#(value)","options":[{"name":"Mode","value":"\#(value)"}]}"#
+        }
+        let options = "[\(option(composed, "one")),\(option(decomposed, "two"))]"
+        try await withAdvertisedOptions(options) { fixture, live, wire in
+            let ids = live.options?.compactMap { option -> [UInt8]? in
+                guard case let .dictionary(fields) = option, case let .string(id)? = fields["configId"] else { return nil }
+                return Array(id.utf8)
+            }
+            try #require(ids == [Array(composed.utf8), Array(decomposed.utf8)])
+            for (id, own, other) in [(composed, "one", "two"), (decomposed, "two", "one")] {
+                let wrong = SessionConfigChange(configId: id, value: .string(other), generation: live.generation)
+                do {
+                    _ = try await fixture.backend.sessionConfig(timelineID: fixture.timelineID, change: wrong)
+                    Issue.record("Accepted the other config ID’s choice")
+                } catch SessionConfigError.invalidOption {}
+                // The fixture only implements its built-in IDs. A Runtime refusal proves dispatch.
+                let change = SessionConfigChange(configId: id, value: .string(own), generation: live.generation)
+                do {
+                    _ = try await fixture.backend.sessionConfig(timelineID: fixture.timelineID, change: change)
+                    Issue.record("The fixture accepted an unknown ID")
+                } catch let SessionConfigError.rejected(code) {
+                    #expect(code == ACPv2Protocol.ErrorCode.invalidParams)
+                }
+            }
+            #expect(wireEvents(wire).filter { $0 == "set_config_option" }.count == 2)
+        }
+    }
+
+    @Test("an unreadable configuration during a Turn retires the choices live and after recovery")
+    @MainActor
+    func configRecheckUnreadableUpdate() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let frames = home.url.appendingPathComponent("frames")
+        let frame = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"__SESSION__","update":"#
+            + #"{"sessionUpdate":"config_option_update","configOptions":[],"_meta":[]}}}"#
+        try Data(frame.utf8).write(to: frames)
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_RAW_FRAMES_FILE": frames.path,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let journal = try await fixture.journals.journal(for: id)
+            try #require(await journal.timelineProjection()?.latestSession?.effectiveOptions != nil)
+            try await fixture.turn("[fixture:raw-frames]")
+            #expect(!first.isCurrent())
+            let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
+            for reader in [journal, reopened] {
+                let latest = try #require(await reader.timelineProjection()?.latestSession)
+                #expect(latest.effectiveOptions == nil)
+            }
+        }
+    }
+
+#if DEBUG
+    @Test("a pending configuration update fences dispatch before publication", arguments: [false, true], [false, true])
+    @MainActor
+    func configRecheckPendingPublication(prompt: Bool, malformed: Bool) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let trigger = home.url.appendingPathComponent("update")
@@ -307,7 +406,8 @@ extension ACPAscendantBackendTests {
             "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
             "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
         ]
-        if prompt { environment["GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = trigger.path }
+        if malformed { environment["GNOSTIC_ACP_FIXTURE_BAD_CONFIG_META"] = "1" }
+        else if prompt { environment["GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE"] = trigger.path }
         else { environment["GNOSTIC_ACP_FIXTURE_EMPTY_UPDATE"] = "1" }
         try await withToolRefresh(.replace, environment: environment) { fixture in
             let id = fixture.timelineID
@@ -357,7 +457,12 @@ extension ACPAscendantBackendTests {
             let end = ContinuousClock.now + .seconds(8)
             while !barrier.published && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
             #expect(barrier.published)
-            #expect(first.isCurrent() == !prompt)
+            #expect(first.isCurrent() == (!prompt && !malformed))
+            if malformed {
+                let journal = try await fixture.journals.journal(for: id)
+                let latest = try #require(await journal.timelineProjection()?.latestSession)
+                #expect(latest.effectiveOptions == nil)
+            }
         }
     }
 

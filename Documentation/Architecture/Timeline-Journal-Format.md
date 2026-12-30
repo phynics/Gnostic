@@ -166,6 +166,11 @@ after checking the size and scanning the option definitions and update
 metadata for known launch and gateway credentials. The Session projection
 uses the frame's current values only with this marker. A missing marker
 clears the projected choices, including on replay of older records.
+The discriminator still identifies a configuration update when its payload
+cannot be decoded. Such a frame clears prior choices without exposing new ones.
+Two byte-distinct option IDs can compare equal as Swift strings. The Runtime
+adapter distinguishes them by their UTF-8 bytes and omits the ambiguous map
+from the Session projection.
 
 During resume, `sessionOptions: pendingResume` preserves the raw frame
 without replacing the last confirmed choices. A successful transition

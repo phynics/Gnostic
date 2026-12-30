@@ -97,14 +97,12 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                             // The journal keeps the text of the line. A frame with a usable
                             // sessionId is journaled even when its update does not decode.
                             if let sessionID = Self.sessionID(in: notification.params) {
-                                let update = ReceivedACPUpdate(frame: line)
-                                if case .configOptionUpdate? = update.update {
-                                    self?.beginConfigurationUpdate(sessionID)
-                                    try await onSessionUpdate(sessionID, update, lines.completedWrites)
-                                    self?.endConfigurationUpdate()
-                                } else {
-                                    try await onSessionUpdate(sessionID, update, lines.completedWrites)
-                                }
+                                // Fence as soon as the envelope identifies a replacement,
+                                // before projecting its possibly malformed payload.
+                                let changing = Self.changesConfiguration(notification.params)
+                                if changing { self?.beginConfigurationUpdate(sessionID) }
+                                try await onSessionUpdate(sessionID, ReceivedACPUpdate(frame: line), lines.completedWrites)
+                                if changing { self?.endConfigurationUpdate() }
                             } else {
                                 onDiagnostic("Ignored a session/update without a usable sessionId; it cannot belong to a Timeline.")
                             }
@@ -145,6 +143,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
               case let .string(sessionID)? = fields["sessionId"],
               !sessionID.isEmpty else { return nil }
         return sessionID
+    }
+
+    private static func changesConfiguration(_ params: ACPValue?) -> Bool {
+        guard case let .object(fields)? = params, case let .object(update)? = fields["update"] else { return false }
+        return update["sessionUpdate"] == .string("config_option_update")
     }
 
     private func beginConfigurationUpdate(_ sessionID: String) {

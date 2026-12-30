@@ -280,21 +280,23 @@ struct TimelineJournalFields: Sendable {
             )
             latestSession?.effectiveOptions = effective
         case let .rawACPUpdate(id, _, update) where latestSession?.sessionID == id && latestSession?.state != .lost:
-            if case let .configOptionUpdate(config)? = update.update,
-               record.sessionOptions != .pendingResume, record.sessionOptions != .superseded {
-                latestSession?.effectiveOptions = record.sessionOptions == .verified
-                    ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
-            }
+            applyConfiguration(update, from: record)
         case let .acpUpdate(id, update) where latestSession?.sessionID == id && latestSession?.state != .lost:
-            if case let .configOptionUpdate(config)? = update.update,
-               record.sessionOptions != .pendingResume, record.sessionOptions != .superseded {
-                latestSession?.effectiveOptions = record.sessionOptions == .verified
-                    ? TimelineJournalSessionProjection.values(in: config.configOptions) : nil
-            }
+            applyConfiguration(update.receivedUpdate, from: record)
         default:
             break
         }
         updatedAt = record.timestamp
+    }
+
+    private mutating func applyConfiguration(_ update: ReceivedACPUpdate, from record: TimelineJournalRecord) {
+        guard record.sessionOptions != .pendingResume, record.sessionOptions != .superseded,
+              update.isConfigurationUpdate else { return }
+        if record.sessionOptions == .verified, case let .configOptionUpdate(config)? = update.update {
+            latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
+        } else {
+            latestSession?.effectiveOptions = nil
+        }
     }
 
     func projection(of timelineID: UUID) -> TimelineJournalTimelineProjection? {

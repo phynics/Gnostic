@@ -183,6 +183,14 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         session.model = "deep";
         session.effort = "high";
         await saveSessions();
+        if (process.env.GNOSTIC_ACP_FIXTURE_BAD_CONFIG_META === "1") {
+          // Bypass SDK validation to exercise an identifiable but undecodable update.
+          process.stdout.write(JSON.stringify({
+            jsonrpc: "2.0", method: "session/update",
+            params: { sessionId, update: { sessionUpdate: "config_option_update", configOptions: [], _meta: [] } },
+          }) + "\n");
+          return;
+        }
         await client.notify(acp.methods.client.session.update, {
           sessionId, update: {
             sessionUpdate: "config_option_update", _meta: { origin: "idle" },
