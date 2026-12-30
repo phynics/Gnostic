@@ -1222,7 +1222,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let setup = Task {
             // Before a waiting operation continues, so that it finds no entry.
             defer { sessionSetups.removeValue(forKey: timelineID) }
-            return try await operation()
+            let previousGateway = workspaceGateways[timelineID]
+            do {
+                return try await operation()
+            } catch {
+                // A refresh can reuse an existing gateway, and a later write can
+                // fail after a new Session has already taken ownership.
+                if let gateway = workspaceGateways[timelineID], gateway !== previousGateway,
+                   !activeSessionIDs.contains(timelineID) {
+                    workspaceGateways.removeValue(forKey: timelineID)
+                    gateway.beginStopping()
+                    await gateway.stop()
+                }
+                throw error
+            }
         }
         sessionSetups[timelineID] = Task { _ = await setup.result }
         return try await setup.value
