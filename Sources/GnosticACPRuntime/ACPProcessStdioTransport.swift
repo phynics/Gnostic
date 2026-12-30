@@ -14,6 +14,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let sendContinuation: AsyncStream<ACPJSONRPCMessage>.Continuation
     private let input: FileHandle
     private let output: FileHandle
+    private let checkPrompt: @MainActor @Sendable (String) throws -> Void
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
     private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
@@ -28,6 +29,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     init(
         input: FileHandle,
         output: FileHandle,
+        checkPrompt: @escaping @MainActor @Sendable (String) throws -> Void = { _ in },
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
         onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
@@ -36,6 +38,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     ) {
         self.input = input
         self.output = output
+        self.checkPrompt = checkPrompt
         self.onPromptWritten = onPromptWritten
         self.onResponse = onResponse
         self.onSessionUpdate = onSessionUpdate
@@ -128,6 +131,21 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     }
 
     func send(_ message: ACPJSONRPCMessage) async throws {
+        if case let .request(request) = message, request.method == ACPv2Protocol.AgentMethod.sessionPrompt,
+           let id = Self.sessionID(in: request.params) {
+            // Once queued, a prompt may execute. Keep the admission check
+            // and the handoff together, without holding the transport lock
+            // while consulting the backend.
+            try await MainActor.run {
+                try checkPrompt(id)
+                try enqueue(message)
+            }
+        } else {
+            try enqueue(message)
+        }
+    }
+
+    private func enqueue(_ message: ACPJSONRPCMessage) throws {
         try withLock {
             guard started, !closed else { throw ACPTransportError.transportClosed }
             sendContinuation.yield(message)

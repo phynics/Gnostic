@@ -799,6 +799,52 @@ struct ACPSessionConfigTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+    func configRecheckDuplicateRetirement(duplicateFirst: Bool) async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, _ in }
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            let a = UUID(), b = UUID(), c = UUID()
+            @MainActor func retire(_ generation: UUID) throws {
+                let retirement = try JSONDecoder().decode(SessionConfigNotice.self, from: Data("""
+                {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
+                 "protocolMajor":3,"generation":"\(generation)","snapshot":"\(UUID())","revision":2,"retired":true}
+                """.utf8))
+                observer.receive(retirement, from: "owner")
+            }
+            func options(_ generation: UUID) -> SessionConfigObservation {
+                .init(generation: generation, revision: 1, options: [.string("model")])
+            }
+            observer.bind(record, providerID: "owner", observation: options(a))
+            observer.bind(record, providerID: "owner", observation: options(b))
+            try observer.beginOpening(target, providerID: "owner")
+            // Ignoring a duplicate must not let a late reply rebind A.
+            do {
+                _ = try await observer.opened(record, providerID: "owner", observation: options(a), resuming: true)
+                Issue.record("A reply from a known retired generation became current")
+            } catch JSONRPCMethodError.invalidState {}
+            observer.endOpening(record.timelineID)
+            try observer.beginOpening(target, providerID: "owner")
+            try retire(duplicateFirst ? a : b)
+            try retire(duplicateFirst ? b : a)
+            _ = try await observer.opened(record, providerID: "owner", observation: options(c), resuming: true)
+            observer.endOpening(record.timelineID)
+            #expect(try observer.promptGeneration(for: record) == c)
+
+            // Two genuinely new retirements still leave a read uncertain.
+            try observer.beginOpening(target, providerID: "owner")
+            defer { observer.endOpening(record.timelineID) }
+            try retire(c)
+            try retire(UUID())
+            do {
+                _ = try await observer.opened(record, providerID: "owner", observation: options(UUID()), resuming: true)
+                Issue.record("A resume ignored two distinct new retirements")
+            } catch JSONRPCMethodError.invalidState {}
+        }
+    }
+
     @Test(.timeLimit(.minutes(2)))
     func configRecheckRestartedEditor() async throws {
         let sent = FileManager.default.temporaryDirectory.appendingPathComponent("restart-prompt-\(UUID())")

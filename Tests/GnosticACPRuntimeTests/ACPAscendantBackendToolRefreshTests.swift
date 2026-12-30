@@ -295,6 +295,54 @@ extension ACPAscendantBackendTests {
         }
     }
 
+#if DEBUG
+    @Test("configuration retirement during first use prevents dispatch and restores the unused marker")
+    @MainActor
+    func configRecheckRetirementBeforeDispatch() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let trigger = home.url.appendingPathComponent("retire")
+        let sent = home.url.appendingPathComponent("prompts")
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE": trigger.path,
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path, "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": sent.path,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let journal = try await fixture.journals.journal(for: id)
+            fixture.backend.testBeforePrompt = {
+                let marked = try #require(await journal.timelineProjection()?.latestSession)
+                try #require(!marked.isUnused)
+                try Data().write(to: trigger)
+                let deadline = ContinuousClock.now + .seconds(8)
+                while first.isCurrent() && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                try #require(!first.isCurrent())
+            }
+            var request = AscendantBackendTurnRequest(timelineID: id, message: "stale", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = first.generation
+            do {
+                _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+                Issue.record("Prompt dispatched after the configuration retired")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionRefreshRequired")
+            }
+            #expect(!FileManager.default.fileExists(atPath: sent.path))
+            let restored = try #require(await journal.timelineProjection()?.latestSession)
+            #expect(restored.isUnused)
+            #expect(restored.effectiveOptions == nil)
+            fixture.backend.testBeforePrompt = nil
+            try FileManager.default.removeItem(at: trigger)
+            let refreshed = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            request = .init(timelineID: id, message: "fresh", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = refreshed.generation
+            _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+            #expect(try String(contentsOf: sent, encoding: .utf8).split(separator: "\n").count == 1)
+        }
+    }
+#endif
+
     @Test("an oversized live update retires paged choices and refuses stale prompts until refresh", arguments: [false, true])
     @MainActor
     func configRecheckOversizedUpdate(duringSetter: Bool) async throws {

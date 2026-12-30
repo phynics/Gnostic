@@ -216,6 +216,13 @@ final class ACPConfigObservation {
            notice.revision > current.revision || (notice.revision == current.revision && current.meta == nil) {
             current = try await client.sessionConfig(notice.target, providerID: providerID, notice: notice)
         }
+        let key = Retirement(
+            target: .init(timelineID: record.timelineID, runtimeID: record.ascendantID),
+            provider: providerID.lowercased(), generation: current.generation
+        )
+        guard !retirements.contains(key) else {
+            throw JSONRPCMethodError.invalidState("The Session changed while reading its options. Resume to refresh.")
+        }
         try opening[record.timelineID]?.validate(current)
         if resuming || record.pendingOpen == true {
             // Complete all page reads before reopening a closed record. Another
@@ -294,6 +301,9 @@ final class ACPConfigObservation {
     func receive(_ notice: SessionConfigNotice, from source: String) -> Binding? {
         let target = notice.target
         let key = Retirement(target: target, provider: source.lowercased(), generation: notice.generation)
+        // A duplicate retirement cannot count as another change while
+        // the editor is resuming a later generation.
+        guard !retirements.contains(key) else { return nil }
         if notice.retired == true {
             if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
                binding.providerID == key.provider {
@@ -312,7 +322,6 @@ final class ACPConfigObservation {
             }
             return nil
         }
-        guard !retirements.contains(key) else { return nil }
         // Invalidate even an ordered reply that has yet to reach stdout.
         // Only an explicit open or resume can select a new binding.
         if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,

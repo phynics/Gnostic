@@ -675,6 +675,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
+    private func checkGeneration(_ expected: UUID?, for timelineID: UUID) throws {
+        if let expected, sessionConfigurations[timelineID]?.generation != expected {
+            throw AscendantBackendError.terminal(.init(
+                code: "acpSessionRefreshRequired",
+                message: "The Session changed. Resume and check its options before prompting."
+            ))
+        }
+    }
+
     private func performTurn(
         _ request: AscendantBackendTurnRequest,
         updates: any AscendantBackendUpdateSink
@@ -702,27 +711,21 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
                 // Check under the same setup lock that admits the Turn.
                 // A rediscovered Node must not substitute a new Session.
-                @MainActor func checkGeneration() throws {
-                    if let expected = request.expectedSessionGeneration,
-                       sessionConfigurations[request.timelineID]?.generation != expected {
-                        throw AscendantBackendError.terminal(.init(
-                            code: "acpSessionRefreshRequired",
-                            message: "The Session changed. Resume and check its options before prompting."
-                        ))
-                    }
-                }
-                try checkGeneration()
+                try checkGeneration(request.expectedSessionGeneration, for: request.timelineID)
                 let sessionID = try await requireSession(
                     for: request.timelineID, connection: connection, existingOnly: request.expectedSessionGeneration != nil
                 )
-                try checkGeneration()
+                try checkGeneration(request.expectedSessionGeneration, for: request.timelineID)
                 guard !isShuttingDown else {
                     throw AscendantBackendError.lifecycleUnusable(.init(
                         code: "acpBackendShuttingDown",
                         message: "The ACP backend is shutting down."
                     ))
                 }
-                let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
+                let activeTurn = ACPActiveTurn(
+                    clientTurnID: request.clientTurnID ?? "", sessionID: sessionID,
+                    expectedSessionGeneration: request.expectedSessionGeneration
+                )
                 activeTurn.workspaceGateway = workspaceGateways[request.timelineID]
                 activeTurns[request.timelineID] = activeTurn
                 return activeTurn
@@ -1175,6 +1178,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let processTransport = ACPProcessStdioTransport(
                 input: output.fileHandleForReading,
                 output: input.fileHandleForWriting,
+                checkPrompt: { [weak self] id in
+                    // First use and protocol dispatch both suspend. Recheck
+                    // in the same actor turn that queues the prompt.
+                    guard let self, let timelineID = timelineIDsBySessionID[id],
+                          let turn = activeTurns[timelineID], turn.sessionID == id else {
+                        throw AscendantBackendError.cancelled
+                    }
+                    try checkGeneration(turn.expectedSessionGeneration, for: timelineID)
+                },
                 onPromptWritten: { [updateRouter] id, requestID, sequence in
                     updateRouter.promptWritten(sessionID: id, requestID: requestID, sequence: sequence)
                 },
@@ -2859,6 +2871,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 private final class ACPActiveTurn {
     let clientTurnID: String
     let sessionID: String
+    let expectedSessionGeneration: UUID?
     private var timelineUpdateSequence = 0
     // Pending frames can include another idle after the one that ended live forwarding.
     var journaledIdle = false
@@ -2886,9 +2899,10 @@ private final class ACPActiveTurn {
     private var lastPermissionTask: Task<Void, Never>?
     weak var workspaceGateway: WorkspaceMCPGateway?
 
-    init(clientTurnID: String, sessionID: String) {
+    init(clientTurnID: String, sessionID: String, expectedSessionGeneration: UUID?) {
         self.clientTurnID = clientTurnID
         self.sessionID = sessionID
+        self.expectedSessionGeneration = expectedSessionGeneration
     }
 
     /// Records that the prompt request is on the wire. Returns whether a cancel
