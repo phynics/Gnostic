@@ -226,9 +226,11 @@ refuses, the backend opens a new Session and records no loss. It logs a warning,
 and the Timeline diagnostics report the replacement. If a native Turn
 times out resuming an unused Session without prior configuration evidence
 or a provisional update, the Node clears the hold. Only that Turn fails.
-A later Turn can try again. All other unused Session resumes retain the
-hold on timeout. A Project
-change also replaces an unused Session without a `lost` record. A used Session
+A later Turn can try again unless a configuration frame arrives on the
+same connection first. In that case the Node restores the resume hold
+and records any readable frame as `pendingResume`. All other unused
+Session resumes retain the hold on timeout. A Project change also
+replaces an unused Session without a `lost` record. A used Session
 whose resume fails becomes `ambiguous` and blocks its own Timeline only. A
 Session that `session/list` omits is not a proof of loss: the next Turn tries to
 resume the Session. The backend logs a warning if the Session is used and not

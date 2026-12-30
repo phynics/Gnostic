@@ -161,6 +161,11 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       await client.notify(acp.methods.client.session.update, {
         sessionId: previous, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
       });
+      if (replacement === "discardAndRefuse") {
+        const nested = "[".repeat(512) + "]".repeat(512);
+        process.stdout.write(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":${JSON.stringify(previous)},"update":{"sessionUpdate":"config_option_update","configOptions":${nested}}}}\n`);
+        throw new Error("Replacement refused after discarded update");
+      }
       if (replacement === "refuse") throw new Error("Replacement refused");
     }
     const refuse = process.env.GNOSTIC_ACP_FIXTURE_REFUSE_NEW_FILE;

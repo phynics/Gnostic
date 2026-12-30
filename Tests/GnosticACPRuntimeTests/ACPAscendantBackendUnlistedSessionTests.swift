@@ -354,7 +354,7 @@ extension ACPAscendantBackendTests {
     }
 
     @Test("a native resume of a configured unused Session cannot be repeated by editor recovery",
-          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume"])
+          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume", "lateResume"])
     @MainActor
     func configRecheckNativeResumeTimeout(_ source: String) async throws {
         let home = try makeTemporaryStateHome()
@@ -366,7 +366,8 @@ extension ACPAscendantBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(source)
         let trigger = home.url.appendingPathComponent("large")
         let live = source == "oversizedLive" || source == "discardedLive"
-        if live || source == "earlyResume" {
+        let late = source == "lateResume"
+        if live || source == "earlyResume" || late {
             settings["env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS"] = .string("1")
         }
         if live {
@@ -388,7 +389,7 @@ extension ACPAscendantBackendTests {
             while !received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             try #require(received)
             try FileManager.default.removeItem(at: trigger)
-        } else if source == "earlyResume" {
+        } else if source == "earlyResume" || late {
             try #require(original.options == nil)
         } else if source != "open" {
             _ = try await editor.sessionConfig(
@@ -419,7 +420,16 @@ extension ACPAscendantBackendTests {
             )
             Issue.record("An uncertain resume admitted a native prompt")
         } catch let AscendantBackendError.terminal(failure) {
-            #expect(failure.code == "acpSessionResumeUnknown")
+            #expect(failure.code == (late ? "acpSessionResumeTimedOut" : "acpSessionResumeUnknown"))
+        }
+        if late {
+            var published = false
+            native.sessionConfigUpdated = { _, value in published = value.isCurrent() }
+            let binding = try #require(native.sessionBinding(for: timeline.id))
+            let update = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
+            try await native.receiveSessionUpdate(sessionID: binding.sessionID, update: update, through: 0)
+            #expect(!published)
+            #expect(try await journaled.projection(timeline.id).pendingSessionSetup == .resume)
         }
         await native.shutdown()
         let recovered = JournaledBackend(directory: home.url, runtimeID: journaled.runtimeID)

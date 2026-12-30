@@ -244,6 +244,31 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("a discarded update before replacement refusal invalidates choices across restart")
+    @MainActor
+    func configRecheckDiscardedBeforeRefusal() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_REPLACING": "discardAndRefuse",
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            try #require(initial.options != nil)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+                Issue.record("The Runtime refused replacement")
+            } catch SessionConfigError.openRefused {}
+            #expect(!initial.isCurrent())
+            let journal = try await fixture.journals.journal(for: id)
+            let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
+            let projection = try #require(await reopened.timelineProjection())
+            #expect(projection.pendingSessionSetup == nil)
+            let session = try #require(projection.latestSession)
+            #expect(session.hasConfigurationEvidence)
+            #expect(session.effectiveOptions == nil)
+        }
+    }
+
     @Test("an unconfirmed replacement cannot publish a reused ID’s provisional choices")
     @MainActor
     func configRecheckUnknownReplacement() async throws {
@@ -252,7 +277,8 @@ extension ACPAscendantBackendTests {
             "GNOSTIC_ACP_FIXTURE_REPLACING": "unconfirmed",
         ]) { fixture in
             let id = fixture.timelineID
-            _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            // Keep the same validator as the provider's cached pages.
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
             let oldID = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
             var notices: [UUID] = []
             fixture.backend.sessionConfigUpdated = { _, update in
@@ -260,6 +286,7 @@ extension ACPAscendantBackendTests {
             }
             try await fixture.backend.attachWorkspace(fixture.reference, to: id)
             await #expect(throws: (any Error).self) { try await fixture.backend.sessionConfig(timelineID: id, change: nil) }
+            #expect(!initial.isCurrent())
             // A later frame is just as ambiguous as the queued one.
             let late = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
             try await fixture.backend.receiveSessionUpdate(sessionID: oldID, update: late, through: 0)

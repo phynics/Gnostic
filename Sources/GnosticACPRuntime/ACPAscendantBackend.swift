@@ -95,6 +95,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // A no-choice Session can keep prompting with its old tools after a
     // timeout. Its connection can still deliver unconfirmed option frames.
     private var unconfirmedToolRefreshes: Set<UUID> = []
+    // A timeout without choices can be retried only until this connection
+    // supplies the first evidence that the resume carried configuration.
+    private var retryableUnusedResumes: Set<UUID> = []
     // A resume may report options before its reply. Keep only the latest
     // checked snapshot until the Runtime confirms this particular resume.
     private final class ResumeOptions {
@@ -626,6 +629,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private func removeSessionBinding(for timelineID: UUID, keepJournalRoute: Bool = false) {
         observedUnusedOptions.remove(timelineID)
         unconfirmedToolRefreshes.remove(timelineID)
+        retryableUnusedResumes.remove(timelineID)
         retireConfiguration(for: timelineID)
         guard let id = sessionIDs.removeValue(forKey: timelineID), !keepJournalRoute,
               timelineIDsBySessionID[id.sessionKey] == timelineID else { return }
@@ -1126,6 +1130,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionConfigurations.removeAll()
         observedUnusedOptions.removeAll()
         unconfirmedToolRefreshes.removeAll()
+        retryableUnusedResumes.removeAll()
     }
 
     private var workingDirectory: String {
@@ -1458,7 +1463,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let generation = configuration.generation
         value.isCurrent = { [weak self] in
             guard let self, lifecycleFailure == nil, !isShuttingDown else { return false }
-            return sessionConfigurations[timelineID]?.generation == generation
+            return pendingConfigSetups[timelineID] != .open && sessionConfigurations[timelineID]?.generation == generation
         }
         return value
     }
@@ -1574,9 +1579,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     private func resumeSession(
         _ request: ACPResumeSessionRequest, for timelineID: UUID, using connection: ACPProtocolLayer,
-        configuring: Bool = false, attempt: ResumeOptions = ResumeOptions()
+        configuring: Bool = false, allowUnusedRetry: Bool = false
     ) async throws {
+        let retrying = retryableUnusedResumes.contains(timelineID)
         if configuring { try await markConfigSetup(.resume, for: timelineID) }
+        // A late notification can withdraw the retry while the hold syncs.
+        if retrying, retryableUnusedResumes.remove(timelineID) == nil { throw Self.resumeUnknown }
+        let attempt = ResumeOptions()
         resumingOptions[timelineID] = attempt
         defer {
             resumingOptions[timelineID] = nil
@@ -1587,6 +1596,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
             )
             try await confirmConfiguration(response.configOptions, for: timelineID, at: position)
+        } catch ACPTransportError.timeout where allowUnusedRetry {
+            // Keep routing updates into this attempt through both journal
+            // awaits. A notification during the clear restores the hold.
+            let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
+            guard attempt.snapshot == nil, timeline?.latestSession?.hasConfigurationEvidence != true else {
+                throw Self.resumeUnknown
+            }
+            try await markConfigSetup(nil, for: timelineID)
+            guard attempt.snapshot == nil else {
+                try await markConfigSetup(.resume, for: timelineID)
+                throw Self.resumeUnknown
+            }
+            retryableUnusedResumes.insert(timelineID)
+            throw ACPTransportError.timeout
         } catch {
             if Self.isRefusal(error) {
                 if configuring { try await markConfigSetup(nil, for: timelineID) }
@@ -1694,23 +1717,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         if sessionCapabilities?.supportsResume == true {
             // The first evidence of choices can arrive during this resume.
             // Record the hold before dispatch, even for a native prompt.
-            let attempt = ResumeOptions()
             do {
                 try await resumeSession(ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-                ), for: timelineID, using: connection, configuring: true, attempt: attempt)
+                ), for: timelineID, using: connection, configuring: true, allowUnusedRetry: !configuring)
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
             } catch ACPTransportError.timeout {
                 if configuring { throw SessionConfigError.outcomeUnknown }
-                let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
-                guard attempt.snapshot == nil, timeline?.latestSession?.hasConfigurationEvidence != true else {
-                    throw Self.resumeUnknown
-                }
-                // Only a native resume with no prior or provisional choices
-                // keeps the unused-Session timeout exception.
-                try await markConfigSetup(nil, for: timelineID)
                 throw AscendantBackendError.terminal(.init(
                     code: "acpSessionResumeTimedOut",
                     message: "The ACP Runtime did not answer the request to resume the Session in time. Send the Turn again."
@@ -1977,6 +1992,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 options = nil
                 checked = ACPSessionConfiguration(uncertainAt: configPosition ?? 0)
             }
+            if sessionIDs[timelineID]?.sessionKey == key, retryableUnusedResumes.remove(timelineID) != nil {
+                // Block another setup before suspending to make the hold
+                // durable. Even a discarded frame ends the retry exception.
+                pendingConfigSetups[timelineID] = .resume
+                try await timelineJournalRecorder?.recordSessionSetup(.resume, for: timelineID)
+            }
             let resume = resumingOptions[timelineID]
             if resume != nil || pendingConfigSetups[timelineID] == .resume || unconfirmedToolRefreshes.contains(timelineID) {
                 // A notification cannot confirm resume, even if it arrives
@@ -2082,6 +2103,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         pendingSessionCreations += 1
         defer {
             if let previousKey {
+                if pendingConfigSetups[timelineID] == .open { retireConfiguration(for: timelineID) }
                 bindingTimelineIDsBySessionID.removeValue(forKey: previousKey)
                 pendingSessionUpdates.removeValue(forKey: previousKey)
             }
@@ -2099,13 +2121,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 for: timelineID, using: connection
             )
         } catch {
+            let refused = Self.isRefusal(error)
+            let held = protectOpen && pendingConfigSetups[timelineID] == .open
+            // A definitive refusal restores the old binding. Clear the
+            // hold before draining so a discarded frame can invalidate
+            // its choices durably, in order with the other queued frames.
+            if held && refused { try await markConfigSetup(nil, for: timelineID) }
             if let replacing {
-                try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: Self.isRefusal(error))
+                try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: refused)
             }
-            if protectOpen, pendingConfigSetups[timelineID] != nil {
+            if held {
                 // A lost answer can leave a Runtime using this folder.
-                guard Self.isRefusal(error) else { throw error }
-                try await markConfigSetup(nil, for: timelineID)
+                guard refused else { throw error }
                 if project.isManagedScratch { try? projectResolver.discard(project) }
                 if configuring { throw SessionConfigError.openRefused }
                 throw error
