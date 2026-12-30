@@ -38,6 +38,24 @@ struct ACPSessionConfigurationTests {
         }
     }
 
+    @Test("an equivalent spelling of an opaque choice cannot inherit metadata")
+    func configRecheckMetadataIdentity() {
+        func options(_ value: String) -> [ACPValue] {
+            [.object([
+                "configId": .string("model"), "type": .string("select"), "name": .string("Model"),
+                "currentValue": .string(value),
+                "options": .array([.object(["name": .string("Name"), "value": .string(value)])]),
+            ])]
+        }
+        let early = ACPSessionConfiguration(options("e\u{301}"), position: 1, meta: ["origin": .string("initial")])
+        var changed = ACPSessionConfiguration(options("é"), position: 2, generation: early.generation)
+        changed.preserveMetadata(from: early)
+        #expect(changed.meta == nil)
+        var matching = ACPSessionConfiguration(options("e\u{301}"), position: 3, generation: early.generation)
+        matching.preserveMetadata(from: early)
+        #expect(matching.meta?["origin"] == .string("initial"))
+    }
+
     @Test("The Session limit covers the encoded array including JSON escaping")
     func encodedOptionsLimit() throws {
         func extensionOption(_ text: String) -> ACPValue {
@@ -80,6 +98,14 @@ struct ACPSessionConfigurationTests {
             let snapshot = ACPSessionConfiguration([future, invalid], position: 2, generation: original.generation)
             #expect(snapshot.generation != original.generation)
             #expect(snapshot.needsRefresh)
+        }
+    }
+
+    @Test("A peer request with a result field cannot answer a host configuration request")
+    func configRecheckMixedEnvelope() {
+        let frame = #"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","result":{}}"#
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ACPJSONRPCMessage.self, from: Data(frame.utf8))
         }
     }
 

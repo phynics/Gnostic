@@ -19,7 +19,8 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
 
     /// Whether the prompt depends on the observed configuration.
     private let checkPrompt: @MainActor @Sendable (String) throws -> Bool
-    private let checkSetter: @MainActor @Sendable (String, ACPRequestId) throws -> Void
+    private let checkSetter: @MainActor @Sendable (String, ACPRequestId) throws -> TimelineJournal.WriteAdmission?
+    private let onDiscardedResponse: @Sendable (ACPRequestId) -> Bool
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
     private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
@@ -39,7 +40,8 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         input: FileHandle,
         output: FileHandle,
         checkPrompt: @escaping @MainActor @Sendable (String) throws -> Bool = { _ in false },
-        checkSetter: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> Void = { _, _ in },
+        checkSetter: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> TimelineJournal.WriteAdmission? = { _, _ in nil },
+        onDiscardedResponse: @escaping @Sendable (ACPRequestId) -> Bool = { _ in false },
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
         onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
@@ -51,6 +53,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         self.output = output
         self.checkPrompt = checkPrompt
         self.checkSetter = checkSetter
+        self.onDiscardedResponse = onDiscardedResponse
         self.onPromptWritten = onPromptWritten
         self.onResponse = onResponse
         self.onSessionUpdate = onSessionUpdate
@@ -71,7 +74,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             BrokenPipeSignal.disable(onWriteEnd: output.fileDescriptor)
             let readerTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stdout")
-            ) { [weak self, messageContinuation, onResponse, onSessionUpdate, onSkippedConfiguration, onDiagnostic] in
+            ) { [weak self, messageContinuation, onDiscardedResponse, onResponse, onSessionUpdate, onSkippedConfiguration, onDiagnostic] in
                 defer {
                     readPipe.close()
                     messageContinuation.finish()
@@ -92,7 +95,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                         // A byte order mark stays in the frame text, but the decoder does not need it.
                         let decodable = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(bytes.dropFirst(3)) : bytes
                         guard safe, let message = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: decodable) else {
-                            if let id = Self.skippedConfigurationSession(in: decodable) {
+                            // Retain only the order of an identifiable configuration
+                            // reply. Never interpret the discarded body as a result.
+                            if let id = Self.skippedResponseID(in: decodable), onDiscardedResponse(id) {
+                                messageContinuation.yield(.response(.init(id: id, result: nil)))
+                            } else if let id = Self.skippedConfigurationSession(in: decodable) {
                                 self?.beginConfigurationUpdate(id)
                                 try await onSkippedConfiguration(id)
                                 self?.endConfigurationUpdate()
@@ -160,6 +167,15 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         return update["sessionUpdate"] == .string("config_option_update")
     }
 
+    private static func skippedResponseID(in bytes: Data) -> ACPRequestId? {
+        guard !bytes.contains(0) else { return nil }
+        let outer = JSONNesting.outerFields(in: bytes, through: 1)
+        guard JSONNesting.isSafeToDecode(outer),
+              case let .response(response)? = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: outer)
+        else { return nil }
+        return response.id
+    }
+
     /// Inspect only the three routing levels. The discarded body may nest
     /// arbitrarily or contain numbers that ACPValue cannot represent.
     private static func skippedConfigurationSession(in bytes: Data) -> String? {
@@ -202,8 +218,10 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                 if request.method == ACPv2Protocol.AgentMethod.sessionPrompt {
                     let configured = try checkPrompt(id)
                     try enqueue(message, unlessUpdating: configured ? id : nil)
+                } else if let admission = try checkSetter(id, request.id) {
+                    let sent = try admission.ifWritable { try enqueue(message, unlessUpdating: id) }
+                    guard sent else { throw ConfigurationPending() }
                 } else {
-                    try checkSetter(id, request.id)
                     try enqueue(message, unlessUpdating: id)
                 }
             }

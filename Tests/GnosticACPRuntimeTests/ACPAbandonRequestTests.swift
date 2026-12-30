@@ -24,6 +24,10 @@ struct ACPAbandonRequestTests {
         func send(_ message: ACPJSONRPCMessage) async throws {}
         func close() async { continuation.finish() }
 
+        func refuse(_ id: ACPRequestId) {
+            continuation.yield(.response(.init(id: id, error: .init(code: -32602, message: "unrelated"))))
+        }
+
         /// Delivers the Runtime's answer to a request.
         func respond(to id: ACPRequestId) {
             continuation.yield(.response(ACPJSONRPCResponse(id: id, result: .object([:]))))
@@ -52,6 +56,20 @@ struct ACPAbandonRequestTests {
         var iterator = sent.makeAsyncIterator()
         let id = await iterator.next() ?? .null
         return (id, outcome)
+    }
+
+    @Test("a string ID cannot refuse a numeric request with the same digits")
+    func configRecheckTypedID() async throws {
+        let transport = LoopbackTransport()
+        let layer = ACPProtocolLayer(transport: transport)
+        try await layer.start()
+        let request = await sendPendingRequest(on: layer)
+        transport.refuse(.string(try #require(request.id.stringValue)))
+        transport.respond(to: request.id)
+        if case .failure = await request.outcome.value {
+            Issue.record("An unrelated refusal consumed the pending request")
+        }
+        await layer.close()
     }
 
     @Test("it reports true and ends the wait with the given error while the request waits")

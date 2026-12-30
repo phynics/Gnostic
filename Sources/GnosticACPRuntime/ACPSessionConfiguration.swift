@@ -10,33 +10,37 @@ import Synchronization
 /// after a response can lose a race to the next notification. Stamp both at
 /// receipt. Only requests in a Timeline's serialized Session setup need a slot.
 final class ACPConfigOrder: Sendable {
+    struct Setter: Sendable {
+        let change: SessionConfigChange
+        let admission: TimelineJournal.WriteAdmission?
+    }
+
     private struct State {
         var position: UInt64 = 0
-        var requests: [String: (timelineID: UUID, change: SessionConfigChange?)] = [:]
+        var requests: [ACPRequestId: (timelineID: UUID, setter: Setter?)] = [:]
         var responses: [UUID: UInt64] = [:]
     }
     private let state = Mutex(State())
 
-    func begin(_ id: ACPRequestId, for timelineID: UUID, change: SessionConfigChange? = nil) {
-        guard let key = id.stringValue else { return }
-        state.withLock { $0.requests[key] = (timelineID, change) }
+    func begin(_ id: ACPRequestId, for timelineID: UUID, setter: Setter? = nil) {
+        state.withLock { $0.requests[id] = (timelineID, setter) }
     }
 
     /// Only the pending request that validated this change may queue it.
-    func change(for id: ACPRequestId, on timelineID: UUID) -> SessionConfigChange? {
-        guard let key = id.stringValue else { return nil }
-        return state.withLock { order in
-            guard let pending = order.requests[key], pending.timelineID == timelineID else { return nil }
-            return pending.change
+    func setter(for id: ACPRequestId, on timelineID: UUID) -> Setter? {
+        state.withLock { order in
+            guard let pending = order.requests[id], pending.timelineID == timelineID else { return nil }
+            return pending.setter
         }
     }
 
-    func received(_ id: ACPRequestId) {
-        guard let key = id.stringValue else { return }
+    @discardableResult
+    func received(_ id: ACPRequestId) -> Bool {
         state.withLock { order in
-            guard let timelineID = order.requests.removeValue(forKey: key)?.timelineID else { return }
+            guard let pending = order.requests.removeValue(forKey: id) else { return false }
             order.position += 1
-            order.responses[timelineID] = order.position
+            order.responses[pending.timelineID] = order.position
+            return true
         }
     }
 
@@ -179,9 +183,14 @@ struct ACPSessionConfiguration {
     /// A matching open, resume or setter reply confirms the already checked update.
     /// Keep the reply's later position and the update's metadata.
     mutating func preserveMetadata(from update: Self) {
-        guard update.generation == generation, case let .success(previous) = update.options,
-              case let .success(current) = options, previous == current else { return }
-        meta = update.meta
+        guard let meta = update.meta, update.generation == generation,
+              case let .success(previous) = update.options, case let .success(current) = options else { return }
+        // Swift equality folds canonically equivalent opaque IDs. Compare
+        // UTF-8 spellings while allowing object members to be reordered.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let bytes = try? encoder.encode(previous), bytes == (try? encoder.encode(current)) else { return }
+        self.meta = meta
     }
 
     func request(sessionID: String, change: SessionConfigChange) throws -> ACPSetConfigRequest {

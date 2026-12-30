@@ -7,7 +7,7 @@ import Foundation
 public actor ACPProtocolLayer {
     private let transport: any ACPTransport
     private let defaultTimeoutSeconds: Double
-    private var pendingRequests: [String: CheckedContinuation<ACPJSONRPCResponse, any Error>] = [:]
+    private var pendingRequests: [ACPRequestId: CheckedContinuation<ACPJSONRPCResponse, any Error>] = [:]
     private var requestHandlers: [String: @Sendable (ACPJSONRPCRequest) async throws -> ACPJSONRPCResponse] = [:]
     private var notificationHandlers: [String: [@Sendable (ACPJSONRPCNotification) async -> Void]] = [:]
     private var nextRequestID: Int64 = 1
@@ -104,7 +104,6 @@ public actor ACPProtocolLayer {
         guard !isClosed else { throw ACPTransportError.transportClosed }
         let reqID = nextRequestID
         nextRequestID += 1
-        let strID = String(reqID)
 
         let paramsData = try JSONEncoder().encode(params)
         let paramsValue = try JSONDecoder().decode(ACPValue.self, from: paramsData)
@@ -117,12 +116,12 @@ public actor ACPProtocolLayer {
             group.addTask { [self] in
                 try await withCheckedThrowingContinuation { continuation in
                     Task { [self] in
-                        guard await self.registerPendingRequest(id: strID, continuation: continuation) else { return }
+                        guard await self.registerPendingRequest(id: request.id, continuation: continuation) else { return }
                         do {
                             try await self.transport.send(.request(request))
                             await didSend?(request.id)
                         } catch {
-                            await self.cancelPendingRequest(id: strID, error: error)
+                            await self.cancelPendingRequest(id: request.id, error: error)
                         }
                     }
                 }
@@ -130,7 +129,7 @@ public actor ACPProtocolLayer {
             if effectiveTimeout > 0 {
                 group.addTask { [self] in
                     try await Task.sleep(nanoseconds: UInt64(effectiveTimeout * 1_000_000_000))
-                    await self.cancelPendingRequest(id: strID, error: ACPTransportError.timeout)
+                    await self.cancelPendingRequest(id: request.id, error: ACPTransportError.timeout)
                     throw ACPTransportError.timeout
                 }
             }
@@ -152,7 +151,7 @@ public actor ACPProtocolLayer {
         return try JSONDecoder().decode(Resp.self, from: resultData)
     }
 
-    private func registerPendingRequest(id: String, continuation: CheckedContinuation<ACPJSONRPCResponse, any Error>) -> Bool {
+    private func registerPendingRequest(id: ACPRequestId, continuation: CheckedContinuation<ACPJSONRPCResponse, any Error>) -> Bool {
         guard !isClosed else {
             continuation.resume(throwing: ACPTransportError.transportClosed)
             return false
@@ -162,7 +161,7 @@ public actor ACPProtocolLayer {
     }
 
     @discardableResult
-    private func cancelPendingRequest(id: String, error: any Error) -> Bool {
+    private func cancelPendingRequest(id: ACPRequestId, error: any Error) -> Bool {
         guard let continuation = pendingRequests.removeValue(forKey: id) else { return false }
         continuation.resume(throwing: error)
         return true
@@ -175,8 +174,7 @@ public actor ACPProtocolLayer {
     /// not delivered.
     @discardableResult
     package func abandonRequest(id: ACPRequestId, error: any Error) -> Bool {
-        guard let key = id.stringValue else { return false }
-        return cancelPendingRequest(id: key, error: error)
+        cancelPendingRequest(id: id, error: error)
     }
 
     public func request<Req: Encodable, Resp: Decodable>(
@@ -244,7 +242,7 @@ public actor ACPProtocolLayer {
     private func handleIncomingMessage(_ message: ACPJSONRPCMessage) async {
         switch message {
         case let .response(resp):
-            guard let strID = resp.id.stringValue, let continuation = pendingRequests.removeValue(forKey: strID) else {
+            guard let continuation = pendingRequests.removeValue(forKey: resp.id) else {
                 return
             }
             continuation.resume(returning: resp)

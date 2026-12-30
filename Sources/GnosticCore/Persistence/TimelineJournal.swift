@@ -3,6 +3,7 @@
 import Foundation
 import GnosticACPWire
 import GnosticProtocol
+import Synchronization
 
 /// One Gnostic-owned or ACP event in a Timeline's authoritative journal.
 ///
@@ -326,7 +327,28 @@ public actor TimelineJournal {
 
     private let log: AppendOnlyEventLog<TimelineJournalRecord>
     private var index: TimelineJournalIndex
-    private var availability: TimelineJournalAvailability
+    /// Order a synchronous queue handoff against quarantine. Callers must
+    /// never wait for a write or perform I/O while holding this lock.
+    package final class WriteAdmission: Sendable {
+        fileprivate let state: Mutex<TimelineJournalAvailability>
+
+        fileprivate init(_ availability: TimelineJournalAvailability) {
+            state = Mutex(availability)
+        }
+
+        package var isWritable: Bool { state.withLock { $0 == .writable } }
+
+        package func ifWritable(_ enqueue: () throws -> Void) rethrows -> Bool {
+            try state.withLock { status in
+                guard case .writable = status else { return false }
+                try enqueue()
+                return true
+            }
+        }
+    }
+
+    fileprivate let admission: WriteAdmission
+    private var availability: TimelineJournalAvailability { admission.state.withLock { $0 } }
     private let onQuarantine: @Sendable (TimelineJournalDiagnostic) -> Void
     private let onFailedRead: @Sendable (_ reason: String) -> Void
     /// Whether a read found a committed record damaged since the journal opened.
@@ -420,7 +442,7 @@ public actor TimelineJournal {
         self.fileURL = fileURL
         self.log = log
         self.index = index
-        self.availability = availability
+        self.admission = WriteAdmission(availability)
         self.onQuarantine = onQuarantine
         self.onFailedRead = onFailedRead ?? { reason in
             ServeLogging.warn(
@@ -531,7 +553,7 @@ public actor TimelineJournal {
                 validThroughSequence: last.sequence,
                 reason: "append failed: \(reason)"
             )
-            availability = .quarantined(diagnostic)
+            admission.state.withLock { $0 = .quarantined(diagnostic) }
             onQuarantine(diagnostic)
             throw TimelineJournalError.writeFailed(reason)
         }
@@ -1074,6 +1096,10 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
     /// Reads desired placement and Session state from the authoritative journal.
     public func timelineProjection(for timelineID: UUID) async throws -> TimelineJournalTimelineProjection? {
         try await journals.timelineProjection(for: timelineID)
+    }
+
+    package func writeAdmission(for timelineID: UUID) async throws -> TimelineJournal.WriteAdmission {
+        try await journals.journal(for: timelineID).admission
     }
 
     /// Whether the Timeline's journal is read-only, so that it takes no Session.

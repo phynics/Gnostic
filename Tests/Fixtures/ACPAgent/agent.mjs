@@ -307,6 +307,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         },
       });
       if (earlyChoice === "refuse") throw new Error("Fixture refused refresh");
+      if (earlyChoice === "timeout") await new Promise((resolve) => setTimeout(resolve, 30_000).unref());
     }
     const updateOnly = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_RESUME_UPDATE_ONLY;
     if (configurable && updateOnly) {
@@ -1139,7 +1140,11 @@ if (configurable) {
       await new Promise(() => {});
     }
     const result = sessionConfig(session);
-    if (process.env.GNOSTIC_ACP_FIXTURE_CONFIG_AFTER_REPLY === "1") {
+    const afterReply = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_AFTER_REPLY;
+    if (afterReply === "1" || afterReply === "overdeep") {
+      if (afterReply === "overdeep") {
+        result.extra = Array.from({ length: 130 }).reduce(value => [value], 0);
+      }
       session.effort = "high";
       await saveSessions();
       const frames = [

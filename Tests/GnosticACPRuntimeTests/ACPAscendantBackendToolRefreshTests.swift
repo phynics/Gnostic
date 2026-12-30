@@ -638,6 +638,42 @@ extension ACPAscendantBackendTests {
     }
 #endif
 
+    @Test("a discarded setter reply cannot erase the next confirmed update")
+    @MainActor
+    func configRecheckOverdeepReplyOrder() async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_AFTER_REPLY": "overdeep",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
+            var latest: SessionConfigObservation?
+            fixture.backend.sessionConfigUpdated = { _, update in
+                if update.meta?["origin"] == .string("after-reply") { latest = update }
+            }
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+                Issue.record("An unreadable response confirmed the change")
+            } catch SessionConfigError.outcomeUnknown {}
+            let deadline = ContinuousClock.now + .seconds(5)
+            while latest == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            let update = try #require(latest)
+            #expect(update.isCurrent())
+            #expect(update.generation != first.generation)
+            let journal = try await fixture.journals.journal(for: id)
+            let copy = fixture.directory.appendingPathComponent("after-reply")
+            try FileManager.default.copyItem(at: await journal.fileURL, to: copy)
+            let reopened = try TimelineJournal(fileURL: copy, timelineID: id)
+            for reader in [journal, reopened] {
+                let session = try #require(await reader.timelineProjection()?.latestSession)
+                #expect(session.effectiveOptions?["effort-choice"] == .string("high"))
+            }
+            let live = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(live.revision == update.revision)
+            #expect(live.meta?["origin"] == .string("after-reply"))
+        }
+    }
+
     @Test("an uncertain setter retires pages and prompt admission until a checked refresh",
           arguments: ["once", "null-entry", "both"])
     @MainActor
@@ -833,6 +869,53 @@ extension ACPAscendantBackendTests {
             let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
             let recovered = await reopened.timelineProjection()?.latestSession
             #expect(recovered?.effectiveOptions == projection.latestSession?.effectiveOptions)
+        }
+    }
+
+    @Test("a Workspace refresh that times out after changed choices retires the generation before prompting")
+    @MainActor
+    func configRecheckToolRefreshTimeout() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let wire = home.url.appendingPathComponent("wire")
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME": "timeout",
+            "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
+        ], protocolTimeoutSeconds: 4) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let journal = try await fixture.journals.journal(for: id)
+            let session = try #require(await journal.timelineProjection()?.latestSession)
+            try #require(session.effectiveOptions?["model-choice"] == .string("compact"))
+            var notices: [SessionConfigObservation] = []
+            fixture.backend.sessionConfigUpdated = { _, update in notices.append(update) }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            var request = AscendantBackendTurnRequest(timelineID: id, message: "stale", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = initial.generation
+            do {
+                _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+                Issue.record("A prompt ran under unconfirmed choices after a Workspace refresh")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionRefreshRequired")
+            }
+            #expect(try fixture.resumeCount() == 1)
+            #expect(!FileManager.default.fileExists(atPath: wire.path))
+            #expect(!initial.isCurrent())
+            #expect(notices.count == 1)
+            #expect(notices.allSatisfy { $0.generation == initial.generation && !$0.isCurrent() && $0.options == nil })
+            let records = try await journal.replay()
+            #expect(records.contains { record in
+                guard case let .rawACPUpdate(source, nil, update) = record.payload, source == session.sessionID,
+                      case let .configOptionUpdate(config)? = update.update else { return false }
+                return TimelineJournalSessionProjection.values(in: config.configOptions)?["model-choice"] == .string("deep")
+            })
+            let copy = fixture.directory.appendingPathComponent("timeout-reopened")
+            try FileManager.default.copyItem(at: await journal.fileURL, to: copy)
+            let reopened = try TimelineJournal(fileURL: copy, timelineID: id)
+            for reader in [journal, reopened] {
+                let latest = try #require(await reader.timelineProjection()?.latestSession)
+                #expect(latest.effectiveOptions == nil)
+            }
         }
     }
 

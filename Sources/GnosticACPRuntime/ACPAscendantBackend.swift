@@ -1211,16 +1211,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     guard let self, !isShuttingDown, lifecycleFailure == nil,
                           let timelineID = timelineIDsBySessionID[id.sessionKey], sessionIDs[timelineID]?.sessionKey == id.sessionKey,
                           timelineRegistry.contains(id: timelineID), activeSessionIDs.contains(timelineID),
-                          let change = configOrder.change(for: requestID, on: timelineID),
+                          let setter = configOrder.setter(for: requestID, on: timelineID),
                           let configuration = sessionConfigurations[timelineID] else {
                         throw SetterRefusal(reason: .unavailable)
                     }
                     do {
-                        _ = try configuration.request(sessionID: id, change: change)
+                        _ = try configuration.request(sessionID: id, change: setter.change)
+                        return setter.admission
                     } catch let reason as SessionConfigError {
                         throw SetterRefusal(reason: reason)
                     }
                 },
+                onDiscardedResponse: { [configOrder] in configOrder.received($0) },
                 onPromptWritten: { [updateRouter] id, requestID, sequence in
                     updateRouter.promptWritten(sessionID: id, requestID: requestID, sequence: sequence)
                 },
@@ -1360,9 +1362,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if let change {
                     // Check before selecting the current options. A notification
                     // can arrive while we await the journal's status.
-                    if try await timelineJournalRecorder?.isQuarantined(timelineID) == true {
-                        throw SessionConfigError.unavailable
-                    }
+                    let admission = try await timelineJournalRecorder?.writeAdmission(for: timelineID)
+                    if admission?.isWritable == false { throw SessionConfigError.unavailable }
                     guard activeTurns[timelineID] == nil else { throw SessionConfigError.busy }
                     guard !isShuttingDown, lifecycleFailure == nil,
                           activeSessionIDs.contains(timelineID), let sessionID = sessionIDs[timelineID],
@@ -1374,7 +1375,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     defer { finishConfigurationRequest(for: timelineID) }
                     do {
                         let (response, position): (ACPSetConfigResponse, UInt64) = try await configurationRequest(
-                            ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection, change: change
+                            ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection,
+                            setter: .init(change: change, admission: admission)
                         )
                         try await confirmConfiguration(
                             response.configOptions, for: timelineID, at: position, setterAfter: configuration.position
@@ -1387,25 +1389,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         // A Runtime can echo even a freshly issued gateway token.
                         throw SessionConfigError.rejected(code: code)
                     } catch {
-                        // A reply can fail after the Runtime applied the
-                        // choice. Fence old pages and prompts, but let a
-                        // checked update after that reply restore options.
-                        let position = configOrder.responsePosition(for: timelineID) ?? configOrder.notification()
-                        acceptConfiguration(.init(uncertainAt: position), for: timelineID)
-                        // Keep following updates behind this invalidation
-                        // until the journal also retires the old choices.
-                        do {
-                            try await timelineJournalRecorder?.discardSessionOptions(
-                                timelineID: timelineID, sessionID: sessionID
-                            )
-                        } catch {
-                            // Quarantine can prevent this write too. It cannot
-                            // turn an unconfirmed setter into an agent failure.
-                            diagnosticOutput.warn(
-                                "Could not record unavailable Session choices for Timeline \(timelineID.uuidString).",
-                                component: "acp.backend"
-                            )
-                        }
+                        await invalidateUnconfirmedOptions(for: timelineID, sessionID: sessionID)
                         throw SessionConfigError.outcomeUnknown
                     }
                 } else if !activeSessionIDs.contains(timelineID) {
@@ -1540,17 +1524,35 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     private func configurationRequest<Request: Encodable & Sendable, Response: Decodable & Sendable>(
         _ method: String, _ request: Request, for timelineID: UUID, using connection: ACPProtocolLayer,
-        change: SessionConfigChange? = nil
+        setter: ACPConfigOrder.Setter? = nil
     ) async throws -> (Response, UInt64) {
         let response: Response = try await connection.sendOrderedRequest(
             method: method, params: request,
-            willSend: { [configOrder] in configOrder.begin($0, for: timelineID, change: change) }
+            willSend: { [configOrder] in configOrder.begin($0, for: timelineID, setter: setter) }
         )
 #if DEBUG
         try await testAfterConfigResponse?()
 #endif
         guard let position = configOrder.responsePosition(for: timelineID) else { throw SessionConfigError.outcomeUnknown }
         return (response, position)
+    }
+
+    /// Invalidate before releasing the next update waiting behind this reply.
+    private func invalidateUnconfirmedOptions(for timelineID: UUID, sessionID: String) async {
+        let position = configOrder.responsePosition(for: timelineID) ?? configOrder.notification()
+        acceptConfiguration(.init(uncertainAt: position), for: timelineID)
+        do {
+            try await timelineJournalRecorder?.discardSessionOptions(
+                timelineID: timelineID, sessionID: sessionID
+            )
+        } catch {
+            // Quarantine can prevent this write too. It cannot
+            // make an uncertain operation a definite refusal.
+            diagnosticOutput.warn(
+                "Could not record unavailable Session choices for Timeline \(timelineID.uuidString).",
+                component: "acp.backend"
+            )
+        }
     }
 
     private func finishConfigurationRequest(for timelineID: UUID) {
@@ -1563,18 +1565,26 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         configuring: Bool = false
     ) async throws {
         if configuring { try await markConfigSetup(.resume, for: timelineID) }
+        resumingOptions[timelineID] = ResumeOptions()
+        defer {
+            resumingOptions[timelineID] = nil
+            finishConfigurationRequest(for: timelineID)
+        }
         do {
-            resumingOptions[timelineID] = ResumeOptions()
-            defer {
-                resumingOptions[timelineID] = nil
-                finishConfigurationRequest(for: timelineID)
-            }
             let (response, position): (ACPResumeSessionResponse, UInt64) = try await configurationRequest(
                 ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
             )
             try await confirmConfiguration(response.configOptions, for: timelineID, at: position)
         } catch {
-            if configuring, Self.isRefusal(error) { try await markConfigSetup(nil, for: timelineID) }
+            if Self.isRefusal(error) {
+                if configuring { try await markConfigSetup(nil, for: timelineID) }
+            } else if activeSessionIDs.contains(timelineID),
+                      resumingOptions[timelineID]?.snapshot != nil || (try? sessionConfigurations[timelineID]?.options.get()) != nil {
+                // A timed-out refresh can have changed the Runtime even if
+                // no response arrived. Retire the editor's generation before
+                // a fallback with the old Workspace tools can admit a prompt.
+                await invalidateUnconfirmedOptions(for: timelineID, sessionID: request.sessionId)
+            }
             throw error
         }
     }
@@ -1803,8 +1813,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             warnToolsNotTaken(timelineID, reason: "code \(error.toJSONRPCError().code)")
             return sessionID
         } catch ACPTransportError.timeout where !runtimeNeedsCloseToReplaceServers {
-            // Only a resume of the active Session gets here, and its late answer
-            // changes nothing. A late `session/new` would leave an unknown Session.
+            // Only a resume of the active Session gets here. The caller
+            // rechecks any configured generation before prompting.
             warnToolsNotTaken(timelineID, reason: "timeout")
             return sessionID
         } catch {
@@ -3089,7 +3099,7 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
 
     private struct Route {
         let turn: ACPActiveTurn
-        var promptWrite: (key: String, sequence: UInt64)?
+        var promptWrite: (key: ACPRequestId, sequence: UInt64)?
         let continuation: AsyncStream<Delivery>.Continuation
         enum State { case pending, answered, idleBeforeResponse }
         var state = State.pending
@@ -3108,8 +3118,7 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
     }
 
     func promptWritten(sessionID: String, requestID: ACPRequestId, sequence: UInt64) {
-        guard let key = requestID.stringValue else { return }
-        lock.withLock { routes[sessionID.sessionKey]?.promptWrite = (key, sequence) }
+        lock.withLock { routes[sessionID.sessionKey]?.promptWrite = (requestID, sequence) }
     }
 
     func turn(sessionID: String, through writes: UInt64) -> ACPActiveTurn? {
@@ -3124,9 +3133,8 @@ private final class ACPUpdateRouter: @unchecked Sendable { // SAFETY: All access
     /// window even when that task has not yet resumed.
     @MainActor
     func received(_ response: ACPJSONRPCResponse, through writes: UInt64) {
-        guard let key = response.id.stringValue else { return }
         let refused: ACPActiveTurn? = lock.withLock {
-            guard let (sessionKey, route) = routes.first(where: { $0.value.promptWrite?.key == key }),
+            guard let (sessionKey, route) = routes.first(where: { $0.value.promptWrite?.key == response.id }),
                   let sent = route.promptWrite, sent.sequence <= writes, route.state != .answered else { return nil }
             if response.error != nil || route.state == .idleBeforeResponse {
                 routes.removeValue(forKey: sessionKey)?.continuation.finish()

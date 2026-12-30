@@ -141,12 +141,18 @@ public enum ACPJSONRPCMessage: Codable, Sendable, Equatable {
         let idPresent = container.contains(.id)
         let hasResult = container.contains(.result)
         let hasError = container.contains(.error)
-        if idPresent && (hasResult || hasError || !container.contains(.method)) {
+        if container.contains(.method), hasResult || hasError {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: container.codingPath,
+                debugDescription: "A request or notification cannot also be a response."
+            ))
+        }
+        if idPresent && !container.contains(.method) {
             let id = try container.decode(ACPRequestId.self, forKey: .id)
             // Preserve the position of even a malformed reply. A missing
             // result and error mean unknown outcome, never a refusal. A
             // valid explicit null result decodes as ACPValue.null.
-            let valid = !container.contains(.method) && hasResult != hasError
+            let valid = hasResult != hasError
                 && (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0"
             if valid, hasError, let error = try? container.decode(ACPJSONRPCError.self, forKey: .error) {
                 self = .response(ACPJSONRPCResponse(id: id, error: error))

@@ -752,6 +752,39 @@ extension ACPAscendantBackendTests {
     @Test("a known quarantine prevents a setter and a later write failure leaves its outcome unknown", arguments: [true, false])
     @MainActor
     func configRecoverySetterQuarantine(_ quarantinedBeforeSend: Bool) async throws {
+        try await checkSetterQuarantine(quarantinedBeforeSend: quarantinedBeforeSend) { _, journal in
+            if quarantinedBeforeSend { try await Self.failRename(journal) }
+        }
+    }
+
+#if DEBUG
+    @Test("a failed rename after the setter's initial journal check prevents dispatch")
+    @MainActor
+    func configRecoverySetterQuarantineBeforeDispatch() async throws {
+        var renameFailed = false
+        try await checkSetterQuarantine(quarantinedBeforeSend: true) { instance, journal in
+            instance.testBeforeConfigDispatch = {
+                try #require(await journal.status() == .writable)
+                try await Self.failRename(journal)
+                renameFailed = true
+            }
+        }
+        #expect(renameFailed)
+    }
+#endif
+
+    private static func failRename(_ journal: TimelineJournal) async throws {
+        do {
+            try await journal.append(.timelineRenamed(title: "Force quarantine"))
+            Issue.record("The journal accepted a write to a directory")
+        } catch TimelineJournalError.writeFailed {}
+        try #require(await journal.status() != .writable)
+    }
+
+    @MainActor
+    private func checkSetterQuarantine(
+        quarantinedBeforeSend: Bool, prepare: @MainActor (ACPAscendantBackend, TimelineJournal) async throws -> Void
+    ) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let timeline = NodeManifest.Timeline(id: UUID(), title: "Read only")
@@ -767,12 +800,7 @@ extension ACPAscendantBackendTests {
         let file = await journal.fileURL
         try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("saved"))
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
-        if quarantinedBeforeSend {
-            do {
-                try await journal.append(.timelineRenamed(title: "Force quarantine"))
-                Issue.record("The journal accepted a write to a directory")
-            } catch TimelineJournalError.writeFailed {}
-        }
+        try await prepare(instance, journal)
         do {
             _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
             Issue.record("The change succeeded without a writable journal")
