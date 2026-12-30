@@ -1394,9 +1394,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         acceptConfiguration(.init(uncertainAt: position), for: timelineID)
                         // Keep following updates behind this invalidation
                         // until the journal also retires the old choices.
-                        try await timelineJournalRecorder?.discardSessionOptions(
-                            timelineID: timelineID, sessionID: sessionID
-                        )
+                        do {
+                            try await timelineJournalRecorder?.discardSessionOptions(
+                                timelineID: timelineID, sessionID: sessionID
+                            )
+                        } catch {
+                            // Quarantine can prevent this write too. It cannot
+                            // turn an unconfirmed setter into an agent failure.
+                            diagnosticOutput.warn(
+                                "Could not record unavailable Session choices for Timeline \(timelineID.uuidString).",
+                                component: "acp.backend"
+                            )
+                        }
                         throw SessionConfigError.outcomeUnknown
                     }
                 } else if !activeSessionIDs.contains(timelineID) {
