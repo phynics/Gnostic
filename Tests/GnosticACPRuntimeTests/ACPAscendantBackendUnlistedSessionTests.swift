@@ -352,6 +352,48 @@ extension ACPAscendantBackendTests {
         #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
     }
 
+    @Test("a native resume of a configured unused Session cannot be repeated by editor recovery")
+    @MainActor
+    func configRecheckNativeResumeTimeout() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Configured")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        let editor = try await start(journaled, settings: settings, timelines: [timeline])
+        let original = try await editor.sessionConfig(timelineID: timeline.id, change: nil)
+        _ = try await editor.sessionConfig(
+            timelineID: timeline.id,
+            change: .init(configId: "model-choice", value: .string("deep"), generation: original.generation)
+        )
+        await editor.shutdown()
+        let slow = home.url.appendingPathComponent("slow")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
+        let native = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        do {
+            _ = try await native.runTurn(
+                .init(timelineID: timeline.id, message: "hello", clientTurnID: "native"), updates: RecordingUpdateSink()
+            )
+            Issue.record("An uncertain resume admitted a native prompt")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.code == "acpSessionResumeUnknown")
+        }
+        await native.shutdown()
+        let projection = try await journaled.projection(timeline.id)
+        #expect(projection.pendingSessionSetup == .resume)
+        #expect(projection.latestSession?.effectiveOptions == nil)
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        do {
+            _ = try await restarted.sessionConfig(timelineID: timeline.id, change: nil, existingOnly: true)
+            Issue.record("Editor recovery repeated the native resume")
+        } catch SessionConfigError.outcomeUnknown {}
+        await restarted.shutdown()
+        #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
+    }
+
     @Test("a choice for the former Project cannot configure its replacement", arguments: [false, true])
     @MainActor
     func configRecoveryReplacement(_ reuseID: Bool) async throws {

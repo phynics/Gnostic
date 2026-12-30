@@ -77,6 +77,13 @@ struct ACPSessionConfiguration {
         SessionConfigObservation(generation: generation, revision: position, options: try options.get(), meta: meta)
     }
 
+    /// Omission and an explicit empty list both offer no choices.
+    /// A rejected snapshot is uncertain, not empty.
+    var hasNoOptions: Bool {
+        guard case let .success(values) = options else { return false }
+        return values?.isEmpty != false
+    }
+
     var needsRefresh: Bool {
         if case .failure = options { return true }
         return false

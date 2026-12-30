@@ -951,6 +951,56 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("a no-choice Workspace timeout permits old tools but cannot publish late choices", arguments: ["omit", "empty"])
+    @MainActor
+    func configRecheckNoOptionsTimeout(_ opening: String) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let trigger = home.url.appendingPathComponent("first-update")
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_OPEN_OPTIONS": opening,
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": "resume", "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS": "30000",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": home.url.appendingPathComponent("slow").path,
+        ], protocolTimeoutSeconds: 4) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            try #require(initial.options?.isEmpty != false)
+            var notices: [SessionConfigObservation] = []
+            fixture.backend.sessionConfigUpdated = { _, update in notices.append(update) }
+            let journal = try await fixture.journals.journal(for: id)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            try await fixture.turn()
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(5)
+            var observed = false
+            while !observed, ContinuousClock.now < deadline {
+                for record in try await journal.replay() {
+                    guard case let .rawACPUpdate(_, nil, update) = record.payload,
+                          case let .configOptionUpdate(config)? = update.update,
+                          config.meta?["origin"] == .string("idle") else { continue }
+                    #expect(record.sessionOptions == .pendingResume)
+                    observed = true
+                }
+                if !observed { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            try #require(observed)
+            let observation = try await fixture.backend.sessionConfig(timelineID: id, change: nil, existingOnly: true)
+            #expect(observation.options == initial.options)
+            #expect(notices.isEmpty)
+            try await fixture.turn()
+            #expect(try fixture.offers().map(\.tools) == [[], []])
+            #expect(try fixture.resumeCount() == 1)
+            let copy = fixture.directory.appendingPathComponent("late-reopened")
+            try FileManager.default.copyItem(at: await journal.fileURL, to: copy)
+            let reopened = try TimelineJournal(fileURL: copy, timelineID: id)
+            for reader in [journal, reopened] {
+                let projection = try #require(await reader.timelineProjection())
+                #expect(projection.latestSession?.effectiveOptions?.isEmpty != false)
+            }
+        }
+    }
+
     @Test("an uncertain tool refresh also retires options after closing a stored Session")
     @MainActor
     func configRecheckClosedToolRefreshTimeout() async throws {

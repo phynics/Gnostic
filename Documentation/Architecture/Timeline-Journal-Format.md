@@ -135,15 +135,19 @@ mostly control characters.
 
 Before an early configuration open, the Node syncs a `sessionSetup` event
 with `pending` set to `open`. The Node records a `resume` hold before
-resuming an unused Session for configuration, refreshing uncertain
-options or resuming to refresh Workspace tools. While the hold remains,
+resuming an unused Session for configuration or for a native Turn
+when the journal retains choices. The Node also records the hold before
+refreshing uncertain options or resuming to refresh Workspace tools. While the hold remains,
 live and reconstructed projections hide the last effective options.
 Even after a timeout, an option notification carries `pendingResume` and
 cannot confirm the request. A confirmed refusal clears `pending` and
 restores the previous choices. A Session transition or Project change
 also clears the hold. A restart retains an unresolved hold.
-An active Session with no options and no provisional changes can
-clear the hold after a tool refresh timeout and keep the old tools.
+When a Runtime omitted the options or returned an empty list and sent
+no provisional change, an active Session can keep the old tools after a
+refresh timeout. The Node clears the hold for prompting. It skips further
+tool refreshes on this binding for the rest of the Runtime connection and
+records late options as `pendingResume` without applying them.
 Startup, configuration requests and Turns cannot
 repeat an unresolved open or resume. The Node rejects prompts on that binding.
 The existing ambiguous-state rule applies to a used Session's native resume.
@@ -203,8 +207,10 @@ field counts as used, which includes every record of an older journal.
 
 After a restart, the backend tries to resume an unused Session. If the Runtime
 refuses, the backend opens a new Session and records no loss. It logs a warning,
-and the Timeline diagnostics report the replacement. If the Runtime does
-not answer in time, only that Turn fails, and the next one tries again. A Project
+and the Timeline diagnostics report the replacement. If a native Turn
+times out resuming an unused Session without recorded choices, only that
+Turn fails. A later Turn can try again. A configuration resume or a native
+resume with recorded choices retains the hold on timeout. A Project
 change also replaces an unused Session without a `lost` record. A used Session
 whose resume fails becomes `ambiguous` and blocks its own Timeline only. A
 Session that `session/list` omits is not a proof of loss: the next Turn tries to

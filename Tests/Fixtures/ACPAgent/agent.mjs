@@ -214,6 +214,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       });
     }
     if (process.env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS === "1") return { sessionId };
+    // Some Runtimes first advertise options through an idle notification.
+    const opening = process.env.GNOSTIC_ACP_FIXTURE_OPEN_OPTIONS;
+    if (opening === "omit") return { sessionId };
+    if (opening === "empty") return { sessionId, configOptions: [] };
     return { sessionId, ...sessionConfig(session) };
   })
   .onRequest(acp.methods.agent.session.list, async ({ params }) => {

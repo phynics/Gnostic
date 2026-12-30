@@ -92,6 +92,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // Only an editor that has read choices needs a chance to configure a
     // replacement before the first prompt. Native Turns keep lazy refresh.
     private var observedUnusedOptions: Set<UUID> = []
+    // A no-choice Session can keep prompting with its old tools after a
+    // timeout. Its connection can still deliver unconfirmed option frames.
+    private var unconfirmedToolRefreshes: Set<UUID> = []
     // A resume may report options before its reply. Keep only the latest
     // checked snapshot until the Runtime confirms this particular resume.
     private final class ResumeOptions {
@@ -622,6 +625,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // its updates must go through the opening queue like any other new ID.
     private func removeSessionBinding(for timelineID: UUID, keepJournalRoute: Bool = false) {
         observedUnusedOptions.remove(timelineID)
+        unconfirmedToolRefreshes.remove(timelineID)
         retireConfiguration(for: timelineID)
         guard let id = sessionIDs.removeValue(forKey: timelineID), !keepJournalRoute,
               timelineIDsBySessionID[id.sessionKey] == timelineID else { return }
@@ -1121,6 +1125,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         activeSessionIDs.removeAll()
         sessionConfigurations.removeAll()
         observedUnusedOptions.removeAll()
+        unconfirmedToolRefreshes.removeAll()
     }
 
     private var workingDirectory: String {
@@ -1586,7 +1591,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if Self.isRefusal(error) {
                 if configuring { try await markConfigSetup(nil, for: timelineID) }
             } else if activeSessionIDs.contains(timelineID),
-                      resumingOptions[timelineID]?.snapshot != nil || (try? sessionConfigurations[timelineID]?.options.get()) != nil {
+                      resumingOptions[timelineID]?.snapshot != nil || sessionConfigurations[timelineID]?.hasNoOptions == false {
                 // A timed-out refresh can have changed the Runtime even if
                 // no response arrived. Retire the editor's generation before
                 // a fallback with the old Workspace tools can admit a prompt.
@@ -1687,15 +1692,26 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         configuring: Bool, existingOnly: Bool
     ) async throws -> String {
         if sessionCapabilities?.supportsResume == true {
+            // A native first prompt can be the first use after an editor
+            // configured this Session and the Node restarted. Its resume
+            // has the same recovery rules as an editor request.
+            let protectResume: Bool
+            if configuring {
+                protectResume = true
+            } else {
+                let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
+                protectResume = timeline?.latestSession?.effectiveOptions?.isEmpty == false
+            }
             do {
                 try await resumeSession(ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-                ), for: timelineID, using: connection, configuring: configuring)
+                ), for: timelineID, using: connection, configuring: protectResume)
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
             } catch ACPTransportError.timeout {
                 if configuring { throw SessionConfigError.outcomeUnknown }
+                if protectResume { throw Self.resumeUnknown }
                 // Only this Turn fails. A late answer changes nothing, because the
                 // Session has no context, and the next Turn sends the request again.
                 throw AscendantBackendError.terminal(.init(
@@ -1763,7 +1779,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         for timelineID: UUID, sessionID: String, project: ResolvedProject, connection: ACPProtocolLayer,
         configuring: Bool, existingOnly: Bool
     ) async throws -> String {
-        guard sessionCapabilities?.supportsResume == true,
+        guard sessionCapabilities?.supportsResume == true, !unconfirmedToolRefreshes.contains(timelineID),
               let gateway = workspaceGateways[timelineID], await gateway.offerChangedTools() else { return sessionID }
         let close = ACPCloseSessionRequest(sessionId: sessionID)
         do {
@@ -1818,9 +1834,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch ACPTransportError.timeout where !runtimeNeedsCloseToReplaceServers {
             // Keep the old tools only when this Session has no choices.
             // A provisional update also makes the options uncertain.
-            guard case .success(nil)? = sessionConfigurations[timelineID]?.options else {
-                throw Self.resumeUnknown
-            }
+            guard sessionConfigurations[timelineID]?.hasNoOptions == true else { throw Self.resumeUnknown }
+            // Keep late choices provisional for this binding. Clearing the
+            // durable hold allows old-tool prompts, not another refresh.
+            unconfirmedToolRefreshes.insert(timelineID)
             try await markConfigSetup(nil, for: timelineID)
             warnToolsNotTaken(timelineID, reason: "timeout")
             return sessionID
@@ -1963,7 +1980,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 checked = ACPSessionConfiguration(uncertainAt: configPosition ?? 0)
             }
             let resume = resumingOptions[timelineID]
-            if resume != nil || pendingConfigSetups[timelineID] == .resume {
+            if resume != nil || pendingConfigSetups[timelineID] == .resume || unconfirmedToolRefreshes.contains(timelineID) {
                 // A notification cannot confirm resume, even if it arrives
                 // after the request timed out. Only the reply can publish it.
                 recorder = recorder?.withSessionOptions(.pendingResume)
