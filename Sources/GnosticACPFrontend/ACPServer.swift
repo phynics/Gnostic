@@ -81,6 +81,7 @@ public struct ACPServer: Sendable {
                     }
                     await session.receive(data)
                     if await session.currentState() == .stopped {
+                        await requestBroker.finish()
                         await session.finish()
                         await client.stop()
                         return

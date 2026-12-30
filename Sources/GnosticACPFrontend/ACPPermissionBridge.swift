@@ -88,7 +88,8 @@ enum ACPPermissionBridge {
         }
         defer { expiry.cancel() }
         do {
-            return try await request.value
+            // A stopping session cancels the prompt, which must not wait for the client.
+            return try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
         } catch is CancellationError {
             // Only the bound withdraws quietly. A session close still ends the prompt.
             expiry.cancel()
