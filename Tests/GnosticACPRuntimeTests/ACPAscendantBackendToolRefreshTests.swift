@@ -200,6 +200,49 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("an oversized replacement retires the old configuration even without publishable options")
+    @MainActor
+    func configRecheckOversizedReplacement() async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("oversize-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: trigger) }
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE": trigger.path,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            var notices: [SessionConfigObservation] = []
+            fixture.backend.sessionConfigUpdated = { _, update in notices.append(update) }
+            try Data().write(to: trigger)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+                Issue.record("Accepted oversized options")
+            } catch SessionConfigError.tooLarge {}
+            #expect(!initial.isCurrent())
+            #expect(notices.contains { $0.generation == initial.generation && $0.options == nil && !$0.isCurrent() })
+        }
+    }
+
+    @Test("a setter reply confirming a preceding update retains its metadata")
+    @MainActor
+    func configRecheckSetterMetadata() async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_SET_META": "1",
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            var notice: SessionConfigObservation?
+            fixture.backend.sessionConfigUpdated = { _, update in notice = update }
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: initial.generation)
+            let reply = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+            let update = try #require(notice)
+            try #require(update.meta?["origin"] == .string("setter"))
+            #expect(reply.revision > update.revision)
+            #expect(reply.options == update.options)
+            #expect(reply.meta == update.meta)
+        }
+    }
+
     @Test("a resume confirming the same options preserves the early update metadata")
     @MainActor
     func configRecoveryMatchingResume() async throws {

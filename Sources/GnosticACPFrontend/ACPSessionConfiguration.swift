@@ -51,7 +51,9 @@ final class ACPConfigObservation {
             guard let current, current.generation == observation.generation,
                   observation.revision >= current.revision else { return }
             if observation.revision > current.revision {
-                delivery = .none
+                let alreadyDelivered = !notice && delivery == .sent && current.meta != nil
+                    && current.meta == observation.meta && current.options == observation.options
+                delivery = alreadyDelivered ? .sent : .none
                 self.current = observation
             } else if current.meta == nil, observation.meta != nil {
                 self.current = observation
@@ -92,12 +94,16 @@ final class ACPConfigObservation {
         let providerID: String
         let runtimeID: UUID
         var latest: SessionConfigNotice?
+        var retired: UUID?
         enum Phase { case reading, bound, cancelled }
         var phase = Phase.reading
 
         func validate(_ current: SessionConfigObservation) throws {
             guard phase != .cancelled else {
                 throw JSONRPCMethodError.invalidState("The Session was closed while reading its options.")
+            }
+            if retired == current.generation {
+                throw JSONRPCMethodError.invalidState("The Session changed while reading its options. Resume to refresh.")
             }
             if let latest, latest.generation != current.generation || latest.revision > current.revision {
                 throw JSONRPCMethodError.invalidState("The Session options changed while reading them. Resume to refresh.")
@@ -139,7 +145,12 @@ final class ACPConfigObservation {
     }
 
     func promptGeneration(for record: ACPSessionRecord) throws -> UUID? {
-        guard let binding = bindings[record.timelineID], binding.sessionID == record.id else { return nil }
+        guard let binding = bindings[record.timelineID], binding.sessionID == record.id else {
+            guard record.requiresConfigResume != true else {
+                throw JSONRPCMethodError.invalidState("Resume this Session to check its options before prompting.")
+            }
+            return nil
+        }
         return try binding.selection.withLock { selection in
             guard let current = selection.current else {
                 throw JSONRPCMethodError.invalidState("The Session changed. Resume to refresh its options.")
@@ -172,7 +183,7 @@ final class ACPConfigObservation {
         if resuming || record.pendingOpen == true {
             // Complete all page reads before reopening a closed record. Another
             // window may have closed it while those reads were in progress.
-            try await registry.confirmBinding(record)
+            try await registry.confirmBinding(record, hasOptions: current.options?.isEmpty == false)
             try opening[record.timelineID]?.validate(current)
         }
         let buffered = opening[record.timelineID]?.latest
@@ -215,7 +226,11 @@ final class ACPConfigObservation {
         return .ordered { [publish] send in
             try binding.selection.withLock { selection in
                 guard let current = selection.current else {
-                    throw JSONRPCMethodError.invalidState("The Session changed. Resume to refresh its options.")
+                    let message = "The Session changed. Resume to refresh its options."
+                    if opening && fields["sessionId"] != nil {
+                        throw JSONRPCMethodError.recoverSession(binding.sessionID, message)
+                    }
+                    throw JSONRPCMethodError.invalidState(message)
                 }
                 var result = fields
                 result["configOptions"] = current.options.map(GnosticJSONValue.array)
@@ -232,6 +247,22 @@ final class ACPConfigObservation {
 
     func receive(_ notice: SessionConfigNotice, from source: String) async {
         let target = notice.target
+        if notice.retired == true {
+            if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
+               binding.providerID == source.lowercased(), binding.generation == notice.generation {
+                binding.selection.withLock { $0.current = nil }
+            }
+            if var pending = opening[target.timelineID], pending.phase == .reading,
+               pending.runtimeID == target.runtimeID, pending.providerID == source.lowercased() {
+                // One retirement can accompany a successful replacement.
+                // Multiple changes leave the read uncertain.
+                if let prior = pending.retired, prior != notice.generation { pending.phase = .cancelled }
+                pending.retired = notice.generation
+                if pending.latest?.generation == notice.generation { pending.latest = nil }
+                opening[target.timelineID] = pending
+            }
+            return
+        }
         // Invalidate even an ordered reply that has yet to reach stdout.
         // Only an explicit open or resume can select a new binding.
         if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
@@ -251,8 +282,9 @@ final class ACPConfigObservation {
         guard let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
               binding.providerID == source.lowercased(), binding.selection.withLock({ $0.accepts(notice) }),
               let observation = try? await client.sessionConfig(target, providerID: source, notice: notice),
-              observation.options != nil, let record = try? await registry.record(id: binding.sessionID),
-              record.closedAt == nil, record.timelineID == target.timelineID, record.ascendantID == target.runtimeID,
+              let options = observation.options,
+              let record = try? await registry.recordForUpdate(id: binding.sessionID, hasOptions: !options.isEmpty),
+              record.timelineID == target.timelineID, record.ascendantID == target.runtimeID,
               bindings[target.timelineID] === binding else { return }
         binding.selection.withLock { selection in
             guard selection.accepts(notice) else { return }

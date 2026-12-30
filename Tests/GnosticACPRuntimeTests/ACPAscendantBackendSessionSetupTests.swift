@@ -264,6 +264,22 @@ extension ACPAscendantBackendTests {
         await instance.shutdown()
     }
 
+    @Test("a Project change announces configuration retirement before the next Session opens")
+    @MainActor
+    func configRecheckProjectChange() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(extra: ["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": .string("1")])
+        defer { await instance.shutdown() }
+        let initial = try await instance.sessionConfig(timelineID: runtime.first.id, change: nil)
+        var notices: [SessionConfigObservation] = []
+        instance.sessionConfigUpdated = { _, update in notices.append(update) }
+        try await instance.setProject(.local(runtime.project.path), for: runtime.first.id)
+        #expect(!initial.isCurrent())
+        #expect(notices.contains { $0.generation == initial.generation && $0.options == nil && !$0.isCurrent() })
+    }
+
     @Test("a Project change unblocks a Timeline whose Session is ambiguous")
     @MainActor
     func projectChangeClearsAmbiguousSession() async throws {

@@ -620,6 +620,106 @@ struct ACPSessionConfigTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(2)))
+    func configRecheckRestartedEditor() async throws {
+        let sent = FileManager.default.temporaryDirectory.appendingPathComponent("restart-prompt-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: sent) }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_TOOLS_ONCE": "codex",
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": sent.path,
+        ]) { harness in
+            let changed = try await set("model-choice", to: "deep", on: harness)
+            try checkOptions(changed.result, model: "deep", effort: "low")
+            try await harness.restartNode()
+            let editor = try await harness.openSecondConnection(restarted: true)
+            await editor.wire.markBoundary()
+            let first = await editor.prompt("No silent replacement")
+            let refusal = try #require(await editor.wire.response(id: first, timeout: .seconds(30)))
+            #expect(refusal.error?.message.lowercased().contains("resume") == true)
+            let notices = await editor.wire.notificationsAfterBoundary()
+            #expect(!notices.contains { $0.contains("No silent replacement") || $0.contains(#""state":"running""#) })
+            #expect(!FileManager.default.fileExists(atPath: sent.path))
+            let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+            let id = await editor.send("session/resume", params)
+            let refreshed = try #require(await editor.wire.response(id: id, timeout: .seconds(30)))
+            try checkOptions(refreshed.result, model: "compact", effort: "low")
+            let next = await editor.prompt("After explicit resume")
+            let answer = try #require(await editor.wire.response(id: next, timeout: .seconds(30)))
+            #expect(answer.error == nil)
+            #expect(try String(contentsOf: sent, encoding: .utf8).split(separator: "\n").count == 1)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func configRecheckCompletedReplay() async throws {
+        let sent = FileManager.default.temporaryDirectory.appendingPathComponent("replay-prompt-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: sent) }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": sent.path,
+        ]) { harness in
+            let first = await harness.prompt("Already answered", clientTurnID: "completed")
+            let answer = try #require(await harness.wire.response(id: first, timeout: .seconds(30)))
+            try #require(answer.error == nil)
+            let fresh = try await harness.openSecondConnection(restarted: true)
+            let retry = await fresh.send("session/prompt", #"""
+            {"sessionId":"\#(harness.sessionID)","prompt":[{"type":"text","text":"Already answered"}],"_meta":{"\#(ACPProtocol.turnIDMetadataKey)":"completed"}}
+            """#)
+            let replay = try #require(await fresh.wire.response(id: retry, timeout: .seconds(30)))
+            #expect(replay.error == nil)
+            #expect(replay.result == answer.result)
+            #expect(try String(contentsOf: sent, encoding: .utf8).split(separator: "\n").count == 1)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func configRecheckNewReplyRecovery() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            var record = try #require(await registry.record(id: harness.sessionID))
+            record.pendingOpen = true
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, _ in }
+            let old = SessionConfigObservation(generation: UUID(), revision: 1, options: [])
+            observer.bind(record, providerID: "owner", observation: old)
+            let reply = try observer.reply(for: record, fields: ["sessionId": .string(record.id)], opening: true)
+            guard case let .ordered(write) = reply else { throw CancellationError() }
+            observer.bind(record, providerID: "owner", observation: .init(generation: UUID(), revision: 1, options: []))
+            do {
+                try write { _ in Issue.record("Sent a retired Session") }
+                Issue.record("A late failure must return the recovery ID")
+            } catch let JSONRPCMethodError.recoverSession(id, _) {
+                #expect(id == record.id)
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func configRecheckRetirement() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, _ in }
+            let old = SessionConfigObservation(generation: UUID(), revision: 10, options: [.string("old")])
+            observer.bind(record, providerID: "owner", observation: old)
+            let reply = try observer.reply(for: record, fields: [:], opening: true)
+            guard case let .ordered(write) = reply else { throw CancellationError() }
+            let retirement = try JSONDecoder().decode(SessionConfigNotice.self, from: Data("""
+            {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
+             "protocolMajor":3,"generation":"\(old.generation)","snapshot":"\(UUID())","revision":10,"retired":true}
+            """.utf8))
+            await observer.receive(retirement, from: "owner")
+            do {
+                try write { _ in Issue.record("Retired choices reached stdout") }
+                Issue.record("An editor must discard a retired generation")
+            } catch JSONRPCMethodError.invalidState {}
+            let next = SessionConfigObservation(generation: UUID(), revision: 1, options: [.string("new")])
+            observer.bind(record, providerID: "owner", observation: next)
+            await observer.receive(retirement, from: "owner")
+            #expect(try observer.promptGeneration(for: record) == next.generation)
+        }
+    }
+
     private func withHarness(
         environment: [String: String],
         _ body: @MainActor (ACPFrontendHarness) async throws -> Void

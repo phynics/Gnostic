@@ -112,7 +112,7 @@ struct ACPSessionConfiguration {
         options = .success(values.map(GnosticJSONValue.init(acp:)))
     }
 
-    /// A matching resume reply confirms the already checked update.
+    /// A matching resume or setter reply confirms the already checked update.
     /// Keep the reply's later position and the update's metadata.
     mutating func preserveMetadata(from update: Self) {
         guard update.generation == generation, case let .success(previous) = update.options,

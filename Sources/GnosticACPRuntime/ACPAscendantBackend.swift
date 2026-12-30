@@ -542,8 +542,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         try await timelineJournalRecorder?.appendProjectChange(timelineID: timelineID, project: nextProject)
         let oldCWD = sessionCwds[timelineID]
         let oldKind = sessionProjectKinds[timelineID]
+        let previous = sessionIDs[timelineID]
+        removeSessionBinding(for: timelineID)
         var oldSessionClosed = false
-        if let sessionID = sessionIDs[timelineID],
+        if let sessionID = previous,
            let connection,
            sessionCapabilities?.supportsClose == true {
             do {
@@ -553,8 +555,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         let gateway = workspaceGateways.removeValue(forKey: timelineID)
         defer { await gateway?.stop() }
-        removeSessionBinding(for: timelineID)
-        sessionConfigurations.removeValue(forKey: timelineID)
         pendingConfigSetups[timelineID] = nil
         sessionCwds.removeValue(forKey: timelineID)
         sessionProjectKinds.removeValue(forKey: timelineID)
@@ -606,6 +606,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // its updates must go through the opening queue like any other new ID.
     private func removeSessionBinding(for timelineID: UUID) {
         observedUnusedOptions.remove(timelineID)
+        if let old = sessionConfigurations.removeValue(forKey: timelineID) {
+            // Retire the old generation independently of the next open.
+            // A Project change may have no successor, or its options may
+            // be too large or unsafe to publish.
+            var retirement = SessionConfigObservation(generation: old.generation, revision: old.position, options: nil)
+            retirement.isCurrent = { false }
+            sessionConfigUpdated?(timelineID, retirement)
+        }
         guard let id = sessionIDs.removeValue(forKey: timelineID),
               timelineIDsBySessionID[id] == timelineID else { return }
         timelineIDsBySessionID.removeValue(forKey: id)
@@ -622,7 +630,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             } catch { /* Closing a removed Timeline is best effort, not a backend health failure. */ }
         }
         removeSessionBinding(for: id)
-        sessionConfigurations.removeValue(forKey: id)
         pendingConfigSetups[id] = nil
         let cwd = sessionCwds.removeValue(forKey: id)
         let kind = sessionProjectKinds.removeValue(forKey: id)
@@ -1306,7 +1313,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         let (response, position): (ACPSetConfigResponse, UInt64) = try await configurationRequest(
                             ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection
                         )
-                        try await confirmConfiguration(response.configOptions, for: timelineID, at: position)
+                        try await confirmConfiguration(
+                            response.configOptions, for: timelineID, at: position, setterAfter: configuration.position
+                        )
                     } catch let ACPError.custom(code, _, _) {
                         // A Runtime can echo even a freshly issued gateway token.
                         throw SessionConfigError.rejected(code: code)
@@ -1388,7 +1397,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
     }
 
-    private func confirmConfiguration(_ options: [ACPValue]?, for timelineID: UUID, at position: UInt64) async throws {
+    private func confirmConfiguration(
+        _ options: [ACPValue]?, for timelineID: UUID, at position: UInt64, setterAfter: UInt64? = nil
+    ) async throws {
         guard let id = sessionIDs[timelineID], let cwd = sessionCwds[timelineID] else { throw SessionConfigError.unavailable }
         let resume = resumingOptions[timelineID]
         let early = options == nil ? resume?.snapshot : nil
@@ -1398,6 +1409,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             options, for: timelineID, at: position, generation: resume?.snapshot?.generation
         )
         if let update = resume?.snapshot, options != nil {
+            confirmed.preserveMetadata(from: update)
+        } else if let setterAfter, let update = sessionConfigurations[timelineID],
+                  update.position > setterAfter, update.position < position {
+            // The setter reply can beat the notification pages to stdout.
+            // Carry only matching metadata observed during this request.
             confirmed.preserveMetadata(from: update)
         }
         let supplied = options != nil || early != nil
@@ -2001,7 +2017,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // session may remain until process cleanup, but this Timeline will
             // not falsely resume it after a restart.
             removeSessionBinding(for: timelineID)
-            sessionConfigurations.removeValue(forKey: timelineID)
             sessionStates.removeValue(forKey: timelineID)
             sessionCwds.removeValue(forKey: timelineID)
             sessionProjectKinds.removeValue(forKey: timelineID)
@@ -2010,7 +2025,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if project.isManagedScratch { try? projectResolver.discard(project) }
             throw error
         }
-        sessionConfigurations.removeValue(forKey: timelineID)
         if !updateOnly {
             acceptConfiguration(opening, for: timelineID, publish: replacing != nil)
         }
@@ -2095,7 +2109,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let cwd = sessionCwds.removeValue(forKey: timelineID)
         let kind = sessionProjectKinds.removeValue(forKey: timelineID)
         removeSessionBinding(for: timelineID)
-        sessionConfigurations.removeValue(forKey: timelineID)
         sessionStartedAt.removeValue(forKey: timelineID)
         activeSessionIDs.remove(timelineID)
         if sessionClosed, let cwd, kind == .scratch {

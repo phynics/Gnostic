@@ -87,6 +87,7 @@ package struct SessionConfigNotice: Codable, Sendable, Equatable {
     package let target: SessionConfigTarget
     package let snapshot: UUID
     package let revision: UInt64
+    package var retired: Bool?
 }
 
 package struct SessionConfigPage: Codable, Sendable {
@@ -161,8 +162,19 @@ package final class SessionConfigProvider {
     }
 
     private func publish(_ options: SessionConfigObservation, for target: SessionConfigTarget) {
-        guard let manager, let snapshot = try? snapshot(options, for: target, live: true),
-              let data = try? GnosticWirePayload.encode(snapshot.notice, context: "session.config update"),
+        guard let manager else { return }
+        let notice: SessionConfigNotice
+        if options.isCurrent() {
+            guard let snapshot = try? snapshot(options, for: target, live: true) else { return }
+            notice = snapshot.notice
+        } else {
+            // No snapshot is retained or fetched for a retirement.
+            notice = SessionConfigNotice(
+                generation: options.generation, protocolMajor: GnosticProtocol.currentMajor,
+                target: target, snapshot: UUID(), revision: options.revision, retired: true
+            )
+        }
+        guard let data = try? GnosticWirePayload.encode(notice, context: "session.config update"),
               let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let event = try? ChannelEvent.with(
                   object: CoatyObject(coreType: .coatyObject, objectType: CoatyObject.objectType,

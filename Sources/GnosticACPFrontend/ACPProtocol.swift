@@ -121,6 +121,9 @@ struct ACPSessionRecord: Codable, Sendable, Identifiable {
     var orphaned: Bool?
     // A reservation permits recovery of a confirmed Runtime binding only.
     var pendingOpen: Bool?
+    // Once choices have reached any editor, a fresh connection must
+    // observe the Session before it can submit new work.
+    var requiresConfigResume: Bool?
 
     var endedWithoutClose: Bool {
         guard let closedAt else { return false }

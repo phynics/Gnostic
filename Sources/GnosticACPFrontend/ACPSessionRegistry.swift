@@ -64,6 +64,20 @@ public actor ACPSessionRegistry {
         try withRegistry { $0[id] }
     }
 
+    /// Runtime choices can first arrive after the opening reply. Mark
+    /// that transition under the same lock as a concurrent close.
+    func recordForUpdate(id: String, hasOptions: Bool) throws -> ACPSessionRecord? {
+        try withRegistry { records in
+            guard var record = records[id], record.closedAt == nil else { return nil }
+            if hasOptions && record.requiresConfigResume != true {
+                record.requiresConfigResume = true
+                records[id] = record
+                try persist(records)
+            }
+            return record
+        }
+    }
+
     func list(cwd: String?) throws -> [ACPSessionRecord] {
         try withRegistry { records in
             records.values
@@ -94,7 +108,7 @@ public actor ACPSessionRegistry {
 
     /// Only a confirmed explicit resume can undo a client close. Re-read
     /// under the file lock so a close or reconciliation during the RPC wins.
-    func confirmBinding(_ expected: ACPSessionRecord) throws {
+    func confirmBinding(_ expected: ACPSessionRecord, hasOptions: Bool = false) throws {
         try withRegistry { records in
             guard var record = records[expected.id], record.timelineID == expected.timelineID,
                   record.ascendantID == expected.ascendantID, record.closedAt == expected.closedAt,
@@ -104,6 +118,7 @@ public actor ACPSessionRegistry {
             record.closedAt = nil
             record.orphaned = nil
             record.pendingOpen = nil
+            if hasOptions { record.requiresConfigResume = true }
             record.updatedAt = Date()
             records[record.id] = record
             try persist(records)

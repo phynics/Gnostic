@@ -491,6 +491,9 @@ final class ACPDispatcher: Sendable {
             )
         } catch {
             if case RemoteTurnClientError.timelineBusy = error { throw error }
+            // A local Session precondition can fail before the Turn call.
+            // No user message or running state was accepted in that case.
+            if !announced, case JSONRPCMethodError.invalidState = error { throw error }
             announce()
             if cancelledSessions.contains(input.sessionID) {
                 publishState(sessionID: record.id, state: "idle", stopReason: "cancelled", turnID: turnID)

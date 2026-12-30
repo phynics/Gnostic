@@ -1137,6 +1137,14 @@ if (configurable) {
       // Leave the raw update as the last observation, including on restart.
       throw acp.RequestError.invalidParams({}, "Fixture rejected choice");
     }
+    if (process.env.GNOSTIC_ACP_FIXTURE_SET_META === "1") {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", method: "session/update", params: {
+          sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...result, _meta: { origin: "setter" } },
+        },
+      }) + "\n");
+      return result;
+    }
     if (process.env.GNOSTIC_ACP_FIXTURE_REPLY_ONLY === "1") return result;
     await client.notify(acp.methods.client.session.update, {
       sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...result },
