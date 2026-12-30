@@ -354,7 +354,7 @@ extension ACPAscendantBackendTests {
     }
 
     @Test("a native resume of a configured unused Session cannot be repeated by editor recovery",
-          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume", "lateResume", "retryGap", "clearGap"])
+          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume", "lateResume", "retryGap", "clearGap", "duringClear", "lateReply"])
     @MainActor
     func configRecheckNativeResumeTimeout(_ source: String) async throws {
         let home = try makeTemporaryStateHome()
@@ -366,7 +366,7 @@ extension ACPAscendantBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(source)
         let trigger = home.url.appendingPathComponent("large")
         let live = source == "oversizedLive" || source == "discardedLive"
-        let late = ["lateResume", "retryGap", "clearGap"].contains(source)
+        let late = ["lateResume", "retryGap", "clearGap", "duringClear", "lateReply"].contains(source)
         if live || source == "earlyResume" || late {
             settings["env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS"] = .string("1")
         }
@@ -413,6 +413,7 @@ extension ACPAscendantBackendTests {
             settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(home.url.appendingPathComponent("delay").path)
             settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
         }
+        if source == "lateReply" { settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("2600") }
         let native = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
         let binding = try #require(native.sessionBinding(for: timeline.id))
         let update = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
@@ -420,13 +421,24 @@ extension ACPAscendantBackendTests {
             try await native?.receiveSessionUpdate(sessionID: binding.sessionID, update: update, through: 0)
         }
         if source == "clearGap" { native.testBeforeResumeClear = advertise }
+        var arrived = false
+        var delivery: Task<Void, Error>?
+        if source == "duringClear" {
+            native.testProvisionalReceived = { arrived = true }
+            native.testDuringSetupClear = {
+                delivery = Task { try await advertise() }
+                let deadline = ContinuousClock.now + .seconds(5)
+                while !arrived && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+                try #require(arrived)
+            }
+        }
         do {
             _ = try await native.runTurn(
                 .init(timelineID: timeline.id, message: "hello", clientTurnID: "native"), updates: RecordingUpdateSink()
             )
             Issue.record("An uncertain resume admitted a native prompt")
         } catch let AscendantBackendError.terminal(failure) {
-            #expect(failure.code == (late && source != "clearGap" ? "acpSessionResumeTimedOut" : "acpSessionResumeUnknown"))
+            #expect(failure.code == (late && source != "clearGap" && source != "duringClear" ? "acpSessionResumeTimedOut" : "acpSessionResumeUnknown"))
         }
         if late {
             var published = false
@@ -436,12 +448,19 @@ extension ACPAscendantBackendTests {
                 await #expect(throws: (any Error).self) {
                     try await native.sessionConfig(timelineID: timeline.id, change: nil, existingOnly: true)
                 }
-            } else if source == "clearGap" {
+            } else if source == "lateReply" {
+                native.testReplyReceived = { arrived = true }
+                let deadline = ContinuousClock.now + .seconds(5)
+                while !arrived && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(arrived)
+            } else if source == "clearGap" || source == "duringClear" {
+                try await delivery?.value
                 let journal = try await journaled.store.journal(for: timeline.id)
                 var fields = TimelineJournalFields()
                 var sawProvisional = false
                 for record in try await journal.replay() {
                     fields.add(record)
+                    if source == "duringClear" { #expect(record.payload != .sessionSetup(pending: nil)) }
                     if record.sessionOptions == .pendingResume { sawProvisional = true }
                     if sawProvisional { #expect(fields.projection(of: timeline.id)?.pendingSessionSetup == .resume) }
                 }

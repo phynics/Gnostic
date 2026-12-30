@@ -484,6 +484,12 @@ public actor TimelineJournal {
         index.fields.projection(of: timelineID)
     }
 
+    fileprivate func clearSessionSetup(ifCurrent: @Sendable () -> Bool) throws -> Bool {
+        guard ifCurrent() else { return false }
+        try append(.sessionSetup(pending: nil))
+        return true
+    }
+
     /// The reader discarded the frame, so there is no ACP payload to store.
     /// Read and copy the binding in this actor turn to preserve concurrent use
     /// markers. A Session transition must never clear an unresolved setup.
@@ -1057,6 +1063,15 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
     package func recordSessionSetup(_ pending: TimelineJournalSessionSetup?, for timelineID: UUID) async throws {
         let journal = try await journals.journal(for: timelineID)
         try await journal.append(.sessionSetup(pending: pending))
+    }
+
+    /// Admit the clear on the journal actor, immediately before append.
+    /// A reader that won admission first keeps the existing hold intact.
+    package func clearSessionSetup(
+        for timelineID: UUID, ifCurrent: @Sendable () -> Bool
+    ) async throws -> Bool {
+        let journal = try await journals.journal(for: timelineID)
+        return try await journal.clearSessionSetup(ifCurrent: ifCurrent)
     }
 
     /// Commits one Session transition to its owning Timeline journal.

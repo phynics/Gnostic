@@ -19,11 +19,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
 
     /// Whether the prompt depends on the observed configuration.
     private let checkPrompt: @MainActor @Sendable (String) throws -> Bool
-    private let checkResume: @MainActor @Sendable (String, ACPRequestId) throws -> Bool
+    private let checkResume: @MainActor @Sendable (String, ACPRequestId) throws -> ACPRequestId?
     private let checkSetter: @MainActor @Sendable (String, ACPRequestId) throws -> TimelineJournal.WriteAdmission?
-    private let onDiscardedResponse: @Sendable (ACPRequestId) -> Bool
+    private let onDiscardedResponse: @Sendable (ACPRequestId) async throws -> Bool
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
-    private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
+    private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async throws -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
     private let onSkippedConfiguration: @Sendable (String) async throws -> Void
     private let onFailure: @Sendable () -> Void
@@ -32,6 +32,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     // One serial reader handles the frame through journal commit and publication.
     // The lock orders that interval against queue admission for the same Session.
     private var pendingConfigSessionID: String?
+    private var pendingConfigReply: ACPRequestId?
+
+    private func receivingReply(_ id: ACPRequestId?) {
+        withLock { pendingConfigReply = id }
+    }
     private var started = false
     private var closed = false
     private var reader: Task<Void, Never>?
@@ -41,11 +46,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         input: FileHandle,
         output: FileHandle,
         checkPrompt: @escaping @MainActor @Sendable (String) throws -> Bool = { _ in false },
-        checkResume: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> Bool = { _, _ in false },
+        checkResume: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> ACPRequestId? = { _, _ in nil },
         checkSetter: @escaping @MainActor @Sendable (String, ACPRequestId) throws -> TimelineJournal.WriteAdmission? = { _, _ in nil },
-        onDiscardedResponse: @escaping @Sendable (ACPRequestId) -> Bool = { _ in false },
+        onDiscardedResponse: @escaping @Sendable (ACPRequestId) async throws -> Bool = { _ in false },
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
-        onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
+        onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async throws -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
         onSkippedConfiguration: @escaping @Sendable (String) async throws -> Void = { _ in },
         onFailure: @escaping @Sendable () -> Void,
@@ -101,8 +106,12 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                             // Retain only the order of an identifiable configuration
                             // reply. Never interpret the discarded body as a result.
                             switch Self.discardedEnvelope(in: decodable) {
-                            case let .response(response) where onDiscardedResponse(response.id):
-                                messageContinuation.yield(.response(.init(id: response.id, result: nil)))
+                            case let .response(response):
+                                self?.receivingReply(response.id)
+                                if try await onDiscardedResponse(response.id) {
+                                    messageContinuation.yield(.response(.init(id: response.id, result: nil)))
+                                }
+                                self?.receivingReply(nil)
                             case let .notification(notification) where notification.method == ACPv2Protocol.ClientMethod.sessionUpdate:
                                 guard let id = Self.skippedConfigurationSession(in: decodable) else { continue }
                                 self?.beginConfigurationUpdate(id)
@@ -115,7 +124,9 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                         }
                         if case let .response(response) = message {
                             // A later frame must not overtake its response while the caller resumes.
-                            await onResponse(response, lines.completedWrites)
+                            if response.carriesResumeOptions { self?.receivingReply(response.id) }
+                            try await onResponse(response, lines.completedWrites)
+                            self?.receivingReply(nil)
                         } else if case .notification(let notification) = message,
                            notification.method == ACPv2Protocol.ClientMethod.sessionUpdate {
                             // The journal keeps the text of the line. A frame with a usable
@@ -225,7 +236,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                     try enqueue(message, unlessUpdating: configured ? id : nil)
                 } else if request.method == ACPv2Protocol.AgentMethod.sessionResume {
                     let retry = try checkResume(id, request.id)
-                    try enqueue(message, unlessUpdating: retry ? id : nil)
+                    try enqueue(message, unlessUpdating: retry != nil ? id : nil, retrying: retry)
                 } else if let admission = try checkSetter(id, request.id) {
                     let sent = try admission.ifWritable { try enqueue(message, unlessUpdating: id) }
                     guard sent else { throw ConfigurationPending() }
@@ -238,9 +249,10 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         }
     }
 
-    private func enqueue(_ message: ACPJSONRPCMessage, unlessUpdating sessionID: String? = nil) throws {
+    private func enqueue(_ message: ACPJSONRPCMessage, unlessUpdating sessionID: String? = nil, retrying: ACPRequestId? = nil) throws {
         try withLock {
             guard started, !closed else { throw ACPTransportError.transportClosed }
+            if let retrying, pendingConfigReply == retrying { throw ConfigurationPending() }
             if let sessionID, pendingConfigSessionID?.utf8.elementsEqual(sessionID.utf8) == true {
                 throw ConfigurationPending()
             }
@@ -316,5 +328,12 @@ private struct ACPLineReader {
     private static func text(of data: Data) -> String? {
         guard String(data: data, encoding: .utf8) != nil else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension ACPJSONRPCResponse {
+    var carriesResumeOptions: Bool {
+        guard case let .object(fields)? = result else { return false }
+        return fields["configOptions"] != nil
     }
 }

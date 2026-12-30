@@ -6,6 +6,29 @@ import GnosticCore
 import GnosticProtocol
 import Synchronization
 
+/// The journal and the single Runtime reader order a clear without
+/// holding a lock over disk I/O. Later frames wait for the committed clear.
+final class ACPSetupClear: Sendable {
+    private enum State { case pending, interrupted, admitted }
+    private let state = Mutex(State.pending)
+
+    func admit() -> Bool {
+        state.withLock { value in
+            guard value == .pending else { return false }
+            value = .admitted
+            return true
+        }
+    }
+
+    func interrupt() -> Bool {
+        state.withLock { value in
+            guard value != .admitted else { return false }
+            value = .interrupted
+            return true
+        }
+    }
+}
+
 /// The transport reads responses and updates in order, but a caller resuming
 /// after a response can lose a race to the next notification. Stamp both at
 /// receipt. Only requests in a Timeline's serialized Session setup need a slot.

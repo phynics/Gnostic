@@ -231,11 +231,14 @@ refuses, the backend opens a new Session and records no loss. It logs a warning,
 and the Timeline diagnostics report the replacement. If a native Turn
 times out resuming an unused Session without prior configuration evidence
 or a provisional update, the Node clears the hold. Only that Turn fails.
-A later Turn can try again unless a configuration frame arrives on the
-same connection first. In that case the Node restores the resume hold
-and records any readable frame as `pendingResume`. The reader and
-timeout handler order their writes so no committed provisional frame
-becomes eligible for retry. The stdio queue checks retry eligibility
+A later Turn can try again unless a configuration update or a late
+resume reply with options arrives on the same connection first. The Node
+correlates the reply by request ID even after the waiter expires. It
+restores the hold and records readable updates as `pendingResume`.
+The journal checks for intervening frames immediately before admitting a
+clear. A frame that wins this check preserves the hold. A later frame
+waits for the clear to finish. The same ordering keeps a refused
+replacement blocked until its queued updates have drained. The stdio queue checks retry eligibility
 again at admission. All other unused
 Session resumes retain the hold on timeout. A Project change also
 replaces an unused Session without a `lost` record. A used Session

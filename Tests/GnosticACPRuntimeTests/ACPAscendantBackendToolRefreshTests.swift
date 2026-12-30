@@ -282,6 +282,46 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("a discarded frame during refusal clear fences the first readable journal prefix")
+    @MainActor
+    func configRecheckDuringRefusalClear() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_REPLACING": "refuse",
+        ]) { fixture in
+            let id = fixture.timelineID
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let prior = try #require(fixture.backend.sessionBinding(for: id)?.sessionID)
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            var discarded = false
+            var published = false
+            let backend = fixture.backend
+            backend.testDuringSetupClear = { [weak backend] in
+                guard !discarded else { return }
+                discarded = true
+                try await backend?.testDiscardConfiguration(prior)
+            }
+            backend.sessionConfigUpdated = { _, update in published = published || update.isCurrent() }
+            do {
+                _ = try await backend.sessionConfig(timelineID: id, change: nil)
+                Issue.record("The Runtime refused replacement")
+            } catch SessionConfigError.openRefused {}
+            #expect(discarded)
+            #expect(!initial.isCurrent())
+            #expect(!published)
+            let journal = try await fixture.journals.journal(for: id)
+            var fields = TimelineJournalFields()
+            var held = false
+            for record in try await journal.replay() {
+                fields.add(record)
+                if record.payload == .sessionSetup(pending: .open) { held = true }
+                if held && record.payload == .sessionSetup(pending: nil) {
+                    #expect(fields.projection(of: id)?.latestSession?.effectiveOptions == nil)
+                }
+            }
+            #expect(await journal.timelineProjection()?.pendingSessionSetup == nil)
+        }
+    }
+
     @Test("an unconfirmed replacement cannot publish a reused ID’s provisional choices")
     @MainActor
     func configRecheckUnknownReplacement() async throws {
