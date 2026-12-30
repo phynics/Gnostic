@@ -120,6 +120,7 @@ public struct CLIConfigurationStore: Sendable {
             .appendingPathComponent("gnostic-config-preview-\(UUID.makeVersion4().uuidString)", isDirectory: true)
         guard mkdir(directory.path, 0o700) == 0 else { throw CLIConfigurationError.writeFailed(directory) }
         do {
+            guard chmod(directory.path, 0o700) == 0 else { throw CLIConfigurationError.writeFailed(directory) }
             if FileManager.default.fileExists(atPath: path().path) {
                 let destination = directory.appendingPathComponent(Self.defaultFileName)
                 try Self.writePrivate(Data(contentsOf: path()), to: destination)
@@ -270,12 +271,13 @@ public struct CLIConfigurationStore: Sendable {
         }
     }
 
-    /// Set permissions at creation, before the file holds any manifest bytes.
+    /// Create privately and restore any owner bits masked by umask before writing.
     private static func writePrivate(_ data: Data, to file: URL) throws {
         let fd = open(file.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
+            guard fchmod(fd, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             try handle.write(contentsOf: data)
             try handle.synchronize()
             try handle.close()

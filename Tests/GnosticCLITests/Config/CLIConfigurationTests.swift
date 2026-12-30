@@ -3,6 +3,11 @@
 import Foundation
 import GnosticCore
 import Testing
+#if os(Linux)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 @testable import GnosticCLI
 
@@ -35,6 +40,42 @@ struct CLIConfigurationTests {
         #expect(try mode(source.path()) == 0o644)
         preview.discard()
         #expect(!manager.fileExists(atPath: preview.store.baseDirectory.path))
+    }
+
+    @Test("A restrictive umask leaves a replaced manifest readable and private")
+    func restrictiveUmaskReplacement() async throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let source = store(folder: folder)
+        // Create the manifest and its writable lock before restricting the child process.
+        try source.initializeManifest()
+
+        _ = try await #require(processExitsWith: .success) { [directory = folder.url as URL] in
+            _ = umask(0o400)
+            let writer = CLIConfigurationStore(baseDirectory: directory, environment: [:])
+            try writer.setValue("new.example", for: .mqttHost)
+        }
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: source.path().path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        #expect(try source.loadManifest().broker.host == "new.example")
+    }
+
+    @Test("A restrictive umask leaves a private preview directory traversable before copying")
+    func restrictiveUmaskPreview() async throws {
+        _ = try await #require(processExitsWith: .success) {
+            let folder = try TemporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder.url) }
+            let source = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
+            let manifest = try source.initializeManifest()
+
+            _ = umask(0o100)
+            let preview = try source.previewManifest()
+            defer { preview.discard() }
+            let attributes = try FileManager.default.attributesOfItem(atPath: preview.store.baseDirectory.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o700)
+            #expect(try preview.store.loadManifest() == manifest)
+        }
     }
 
     private func writeEmptyCredential(to url: URL) throws -> Data {
