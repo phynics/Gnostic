@@ -66,8 +66,14 @@ public struct CLIConfigurationStore: Sendable {
         guard FileManager.default.fileExists(atPath: path().path) else {
             throw CLIConfigurationError.missingFile(path())
         }
-        return try ManifestStoreLock.withLock(at: path()) {
-            guard let manifest = try loadManifestUnlocked() else { throw CLIConfigurationError.missingFile(path()) }
+        // Atomic replacement gives readers a complete snapshot. Only a
+        // normalization write needs the lock, and must re-read under it.
+        guard let snapshot = try readSnapshot() else { throw CLIConfigurationError.missingFile(path()) }
+        guard snapshot.needsNormalization else { return snapshot.manifest }
+        return try ManifestStoreLock.withLock(at: path(), readOnly: { snapshot.manifest }) {
+            guard let manifest = try loadManifestUnlocked(allowReadOnly: true) else {
+                throw CLIConfigurationError.missingFile(path())
+            }
             return manifest
         }
     }
@@ -112,11 +118,12 @@ public struct CLIConfigurationStore: Sendable {
     public func previewManifest() throws -> ManifestPreview {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("gnostic-config-preview-\(UUID.makeVersion4().uuidString)", isDirectory: true)
+        guard mkdir(directory.path, 0o700) == 0 else { throw CLIConfigurationError.writeFailed(directory) }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard chmod(directory.path, 0o700) == 0 else { throw CLIConfigurationError.writeFailed(directory) }
             if FileManager.default.fileExists(atPath: path().path) {
                 let destination = directory.appendingPathComponent(Self.defaultFileName)
-                try FileManager.default.copyItem(at: path(), to: destination)
+                try Self.writePrivate(Data(contentsOf: path()), to: destination)
             }
             return ManifestPreview(
                 store: CLIConfigurationStore(baseDirectory: directory, environment: environment),
@@ -128,7 +135,7 @@ public struct CLIConfigurationStore: Sendable {
         }
     }
 
-    /// Mutates the manifest under the same lock used for reads and atomically replaces the file.
+    /// Mutates the manifest under the writer lock and atomically replaces the file.
     @discardableResult
     public func mutateManifest(_ mutation: (inout NodeManifest) throws -> Void) throws -> NodeManifest {
         try ManifestStoreLock.withLock(at: path()) {
@@ -191,7 +198,15 @@ public struct CLIConfigurationStore: Sendable {
         manifest.redactedDescription()
     }
 
-    private func loadManifestUnlocked() throws -> NodeManifest? {
+    private func loadManifestUnlocked(allowReadOnly: Bool = false) throws -> NodeManifest? {
+        guard let snapshot = try readSnapshot() else { return nil }
+        if snapshot.needsNormalization {
+            try writeManifestUnlocked(snapshot.manifest, allowReadOnly: allowReadOnly)
+        }
+        return snapshot.manifest
+    }
+
+    private func readSnapshot() throws -> (manifest: NodeManifest, needsNormalization: Bool)? {
         let url = path()
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
 
@@ -205,10 +220,7 @@ public struct CLIConfigurationStore: Sendable {
             let manifest = try JSONDecoder().decode(NodeManifest.self, from: data)
             let canonical = manifest.normalized()
             try canonical.validate()
-            if canonical != manifest {
-                try writeManifestUnlocked(canonical)
-            }
-            return canonical
+            return (canonical, canonical != manifest)
         } catch let error as NodeManifestError {
             throw CLIConfigurationError.invalidManifest(error, url)
         } catch {
@@ -232,28 +244,47 @@ public struct CLIConfigurationStore: Sendable {
         )
     }
 
-    private func writeManifestUnlocked(_ manifest: NodeManifest) throws {
+    private func writeManifestUnlocked(_ manifest: NodeManifest, allowReadOnly: Bool = false) throws {
         let url = path()
         do {
             let directory = url.deletingLastPathComponent()
-            let directoryExisted = FileManager.default.fileExists(atPath: directory.path)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            if !directoryExisted {
-                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-            }
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(manifest)
             let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID.makeVersion4().uuidString).tmp")
-            try data.write(to: temporary)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            try Self.writePrivate(data, to: temporary)
             guard rename(temporary.path, url.path) == 0 else {
+                let code = errno
                 try? FileManager.default.removeItem(at: temporary)
-                throw CLIConfigurationError.writeFailed(url)
+                // Linux rejects replacement of a bind mount even with a writable parent.
+                if allowReadOnly && code == EBUSY { return }
+                throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
             }
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch let error as POSIXError where allowReadOnly && [.EROFS, .EACCES, .EPERM].contains(error.code) {
+            // The locked snapshot is already normalized and validated.
+            return
         } catch {
             throw CLIConfigurationError.writeFailed(url)
+        }
+    }
+
+    /// Create privately and restore any owner bits masked by umask before writing.
+    private static func writePrivate(_ data: Data, to file: URL) throws {
+        let fd = open(file.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            guard fchmod(fd, 0o600) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: file)
+            throw error
         }
     }
 
@@ -298,18 +329,23 @@ public struct ManifestPreview: Sendable {
 }
 
 enum ManifestStoreLock {
-    static func withLock<T>(at file: URL, _ operation: () throws -> T) throws -> T {
+    static func withLock<T>(
+        at file: URL, readOnly: (() -> T)? = nil, _ operation: () throws -> T
+    ) throws -> T {
         let directory = file.deletingLastPathComponent()
-        let directoryExisted = FileManager.default.fileExists(atPath: directory.path)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if !directoryExisted {
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        }
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
         let lockURL = directory.appendingPathComponent(".\(file.lastPathComponent).lock")
-        let descriptor = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
-        guard descriptor >= 0 else { throw CLIConfigurationError.writeFailed(lockURL) }
+        let descriptor = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else {
+            if let readOnly, errno == EROFS || errno == EACCES { return readOnly() }
+            throw CLIConfigurationError.writeFailed(lockURL)
+        }
         defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX) == 0 else { throw CLIConfigurationError.writeFailed(lockURL) }
+        while flock(descriptor, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw CLIConfigurationError.writeFailed(lockURL) }
+        }
         defer { _ = flock(descriptor, LOCK_UN) }
         return try operation()
     }
