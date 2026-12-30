@@ -17,6 +17,142 @@ struct TurnCommitSeamTests {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
+    @Test("A failed completion releases capacity and never replays an uncommitted result", arguments: [false, true])
+    func failedSettlementReleasesCapacity(streamedTerminal: Bool) async throws {
+        let directory = makeDirectory("turn-failed-settlement-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let timelineID = UUID(), runtimeID = UUID()
+        let request = TurnRequest(message: "once", timelineID: timelineID, clientTurnID: "blocked")
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let store = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        try await store.enableDurability(at: eventLog)
+        let coordinator = AscendantTurnCoordinator(ledger: store)
+        let file = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        let saved = directory.appendingPathComponent("saved")
+        let unavailable = TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")
+
+        await #expect(throws: unavailable) {
+            _ = try await coordinator.execute(request, ascendantID: runtimeID) {
+                try await store.append(timelineID: timelineID, clientTurnID: "blocked", kind: "assistant_text", text: "partial")
+                if streamedTerminal {
+                    try await store.append(timelineID: timelineID, clientTurnID: "blocked", kind: "completion", terminal: true)
+                }
+                // Break only the completion write, after admission and Runtime work.
+                try FileManager.default.moveItem(at: file, to: saved)
+                try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+                return "answer"
+            }
+        }
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: saved, to: file)
+        let log = try AppendOnlyEventLog<TurnEventRecord>(fileURL: eventLog).scan()
+        for record in log.records {
+            switch record.payload.event {
+            case .outcome: Issue.record("A failed settlement left an outcome in the Turn log.")
+            case .update(let update): #expect(!update.terminal)
+            case .checkpoint(let snapshot): #expect(snapshot.outcome == nil && !snapshot.terminal)
+            default: break
+            }
+        }
+
+        func checkUnsettled(_ ledger: AscendantTurnUpdateStore, _ turns: AscendantTurnCoordinator) async throws {
+            await #expect(throws: unavailable) {
+                try await ledger.append(timelineID: timelineID, clientTurnID: "blocked", kind: "completion", terminal: true)
+            }
+            for cursor in [0, 1] {
+                await #expect(throws: unavailable) {
+                    _ = try await ledger.replay(timelineID: timelineID, clientTurnID: "blocked", afterSequence: cursor)
+                }
+            }
+            await #expect(throws: TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "blocked")) {
+                _ = try await turns.execute(request, ascendantID: runtimeID) {
+                    Issue.record("An admitted prompt ran twice.")
+                    return "duplicate"
+                }
+            }
+            let conflict = try await ledger.replay(timelineID: timelineID, clientTurnID: "blocked", message: "different")
+            #expect(conflict.conflict)
+        }
+
+        try await checkUnsettled(store, coordinator)
+        let next = TurnRequest(message: "next", timelineID: UUID(), clientTurnID: "next")
+        #expect(try await coordinator.execute(next, ascendantID: runtimeID) { "healthy" }.text == "healthy")
+        try await checkUnsettled(store, coordinator)
+
+        await store.finish()
+        var terminals: [TurnUpdate] = []
+        for await event in await store.events() where event.timelineID == timelineID && event.update.terminal {
+            terminals.append(event.update)
+        }
+        #expect(terminals.map(\.sequence) == [TurnUpdate.observationLostSequence])
+        #expect(terminals.first?.reasonCode == unavailable.reasonCode)
+        #expect(terminals.first?.retryable == false)
+
+        let records = try await journals.journal(for: timelineID).replay()
+        #expect(!records.contains { if case .turnCompleted = $0.payload { true } else { false } })
+        for recoverLog in [true, false] {
+            let restarted = AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+            if recoverLog { try await restarted.enableDurability(at: eventLog) }
+            try await checkUnsettled(restarted, AscendantTurnCoordinator(ledger: restarted))
+        }
+    }
+
+    @Test("A recovered Runtime completion cannot settle an admission missing its Timeline outcome")
+    func recoveredTerminalWithoutSettlement() async throws {
+        let directory = makeDirectory("turn-recovered-terminal-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let timelineID = UUID()
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let writer = AscendantTurnUpdateStore(timelineJournals: journals)
+        let id = try await writer.validatedClientTurnID("interrupted")
+        _ = try await writer.admit(timelineID: timelineID, clientTurnID: id, message: "once")
+
+        // Older writers could persist a Runtime terminal before settlement.
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let log = AscendantTurnUpdateStore()
+        try await log.enableDurability(at: eventLog)
+        try await log.start(timelineID: timelineID, clientTurnID: "interrupted", message: "once")
+        try await log.append(timelineID: timelineID, clientTurnID: "interrupted", kind: "completion", terminal: true)
+
+        let recovered = TimelineJournalStore(directoryURL: directory)
+        let store = AscendantTurnUpdateStore(timelineJournals: recovered)
+        try await store.enableDurability(at: eventLog)
+        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "interrupted")) {
+            _ = try await store.replay(timelineID: timelineID, clientTurnID: "interrupted")
+        }
+        let missing = try await store.replay(timelineID: UUID(), clientTurnID: "unknown")
+        #expect(missing.updates.isEmpty && !missing.terminal)
+        #expect(try await recovered.timelineIDs() == [timelineID])
+    }
+
+    @Test("A Runtime terminal becomes visible only when the Timeline commits it")
+    func durableTerminalWaitsForSettlement() async throws {
+        let directory = makeDirectory("turn-terminal-settlement-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let store = AscendantTurnUpdateStore(timelineJournals: journals)
+        let coordinator = AscendantTurnCoordinator(ledger: store)
+        let timelineID = UUID()
+        let request = TurnRequest(message: "once", timelineID: timelineID, clientTurnID: "bound")
+        let id = try await store.validatedClientTurnID("bound")
+        _ = try await coordinator.execute(request, ascendantID: UUID()) {
+            await store.bindMessageID(timelineID: timelineID, clientTurnID: id, messageID: "message")
+            try await store.append(
+                timelineID: timelineID, clientTurnID: "bound", kind: "completion", terminal: true,
+                reasonCode: TurnTerminalOutcome.endedUnspecified.rawValue
+            )
+            #expect(await store.hasBoundCompletion(timelineID: timelineID, clientTurnID: id))
+            let pending = try await store.replay(timelineID: timelineID, clientTurnID: "bound")
+            #expect(!pending.terminal && pending.updates.isEmpty)
+            return ""
+        }
+        let replay = try await store.replay(timelineID: timelineID, clientTurnID: "bound")
+        #expect(replay.updates.filter(\.terminal).map(\.reasonCode) == [TurnTerminalOutcome.endedUnspecified.rawValue])
+        let last = try await journals.journal(for: timelineID).replay().last
+        #expect(last?.payload == .turnCompleted(clientTurnID: "bound", outcome: .endedUnspecified, messageID: "message"))
+    }
+
     @Test("a late terminal update cannot replace a committed Turn outcome, in process or after a restart")
     func lateTerminalUpdateKeepsTheCommittedOutcome() async throws {
         let directory = makeDirectory("turn-late-terminal-tests")
@@ -105,7 +241,9 @@ struct TurnCommitSeamTests {
             let request = TurnRequest(message: "lost", timelineID: timelineID, clientTurnID: clientTurnID)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    _ = try await restartedStore.replay(timelineID: timelineID, clientTurnID: clientTurnID)
+                    await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: clientTurnID)) {
+                        _ = try await restartedStore.replay(timelineID: timelineID, clientTurnID: clientTurnID)
+                    }
                 }
                 for _ in 0..<3 {
                     group.addTask {

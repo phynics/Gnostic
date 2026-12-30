@@ -107,7 +107,13 @@ public actor AscendantTurnUpdateStore {
         var messageDigest: String?
         /// True when the entry was rebuilt from the journal rather than admitted here.
         var recovered: Bool = false
+        /// Only a Timeline admission has a coordinator that commits its result.
+        /// Standalone update producers use start/finish directly.
+        var admittedToTimeline = false
         var outcome: RetainedOutcome? = nil
+        /// A Runtime terminal is evidence for settlement. Publish it only
+        /// after the owning Timeline commits the outcome.
+        var pendingTerminal: TurnUpdate?
     }
 
     private let maxEvents: Int
@@ -478,6 +484,7 @@ public actor AscendantTurnUpdateStore {
             reservingAdmissions.remove(key)
             do {
                 try insert(key: key, timelineID: timelineID, messageDigest: digest, recovered: false)
+                entries[key]?.admittedToTimeline = true
             } catch {
                 // The Timeline journal holds the admission, but this Turn never
                 // starts and its prompt is never sent (#840). If this write fails
@@ -518,7 +525,7 @@ public actor AscendantTurnUpdateStore {
     /// record carries it. An identifier for a Turn that already ended is ignored.
     internal func bindMessageID(timelineID: UUID, clientTurnID: ValidatedClientTurnID, messageID: String) {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
-        guard entries[key]?.outcome == nil else { return }
+        guard entries[key]?.finished == false, entries[key]?.outcome == nil else { return }
         boundMessageIDs[key] = messageID
     }
 
@@ -526,7 +533,8 @@ public actor AscendantTurnUpdateStore {
     /// if another Timeline retired the backend while updates were draining.
     func hasBoundCompletion(timelineID: UUID, clientTurnID: ValidatedClientTurnID) -> Bool {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
-        guard boundMessageIDs[key] != nil, let last = entries[key]?.updates.last else { return false }
+        guard boundMessageIDs[key] != nil, let entry = entries[key],
+              let last = entry.pendingTerminal ?? entry.updates.last else { return false }
         return last.terminal && last.updateKind == .completion
     }
 
@@ -535,31 +543,47 @@ public actor AscendantTurnUpdateStore {
     /// a restarted node answers the same identity from it.
     ///
     /// This is the one ledger call the runtime makes to terminalize a Turn. It
-    /// derives the terminal update the wire adapter used to write from its catch
-    /// arms. The append is idempotent because ``append`` returns the retained
-    /// terminal update once an entry holds one, so a terminal the backend already
-    /// emitted is never duplicated.
+    /// publishes the Runtime terminal once, or derives one from the outcome.
     internal func recordOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
         outcome: TurnLedgerOutcome
     ) async throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
-        guard entries[key]?.outcome == nil,
+        guard entries[key]?.finished == false, entries[key]?.outcome == nil,
               persistingOutcomes.insert(key).inserted else { return }
         defer {
             persistingOutcomes.remove(key)
             boundMessageIDs.removeValue(forKey: key)
         }
         if let timelineJournals {
-            let journal = try await timelineJournals.journal(for: timelineID)
-            try await journal.append(.turnCompleted(
-                clientTurnID: clientTurnID.rawValue,
-                outcome: Self.timelineOutcome(outcome, endedUnspecified: endedUnspecified(key)),
-                messageID: boundMessageIDs[key]
-            ))
+            do {
+                let journal = try await timelineJournals.journal(for: timelineID)
+                try await journal.append(.turnCompleted(
+                    clientTurnID: clientTurnID.rawValue,
+                    outcome: Self.timelineOutcome(outcome, endedUnspecified: endedUnspecified(key)),
+                    messageID: boundMessageIDs[key]
+                ))
+            } catch {
+                // Release the slot without inventing a durable outcome. The
+                // admission still prevents dispatch after eviction or restart.
+                entries[key]?.pendingTerminal = nil
+                entries[key]?.finished = true
+                evictIfNeeded()
+                let failure = TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: key.clientTurnID)
+                eventContinuation.yield(Event(
+                    timelineID: timelineID, clientTurnID: key.clientTurnID,
+                    update: TurnUpdate(
+                        sequence: TurnUpdate.observationLostSequence, kind: .error, terminal: true,
+                        reasonCode: failure.reasonCode, statusCode: failure.statusCode, retryable: failure.retryable
+                    )
+                ))
+                throw failure
+            }
         }
         guard var entry = entries[key], entry.outcome == nil else { return }
+        let pending = entry.pendingTerminal
+        entry.pendingTerminal = nil
         entry.outcome = .live(Self.retainedOutcome(outcome))
         entry.terminal = true
         entries[key] = entry
@@ -571,7 +595,11 @@ public actor AscendantTurnUpdateStore {
             clientTurnID: key.clientTurnID,
             event: .outcome(Self.journalOutcome(outcome))
         ))
-        appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+        if let pending, case .succeeded = outcome {
+            try? publish(pending, for: key, entry: &entry)
+        } else {
+            appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+        }
         // Only a finished entry can be evicted. Before its last update that
         // would open a second entry, which nothing ever finishes.
         entries[key]?.finished = true
@@ -599,7 +627,8 @@ public actor AscendantTurnUpdateStore {
     /// Whether the Runtime ended the Turn with an idle update that carried no stop
     /// reason. The backend marks that on the Turn's terminal completion update.
     private func endedUnspecified(_ key: Key) -> Bool {
-        guard let terminal = entries[key]?.updates.last(where: \.terminal) else { return false }
+        guard let entry = entries[key],
+              let terminal = entry.pendingTerminal ?? entry.updates.last(where: \.terminal) else { return false }
         return terminal.kind == TurnUpdateKind.completion.rawValue
             && terminal.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
     }
@@ -738,9 +767,9 @@ public actor AscendantTurnUpdateStore {
         )
         switch entry.outcome {
         case nil:
-            // A recovered start without an outcome may have lost the prompt
-            // response with the process. It never dispatches again.
-            return entry.recovered ? .replay(.failed(insertionUnknown)) : .inFlight
+            // An interrupted Turn and a failed completion write both leave
+            // an admission without a committed outcome.
+            return entry.recovered || entry.finished ? .replay(.failed(insertionUnknown)) : .inFlight
         case let .live(outcome)?:
             return .replay(outcome)
         case let .recovered(journaled)?:
@@ -887,6 +916,11 @@ public actor AscendantTurnUpdateStore {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard !reservingAdmissions.contains(key) else { throw Error.capacityExceeded }
         if entries[key] == nil {
+            // Durable producers open their entry before dispatch. A late
+            // update cannot reopen an evicted admission as a new live Turn.
+            guard timelineJournals == nil else {
+                throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: key.clientTurnID)
+            }
             let reserved = reservingAdmissions.count
             guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
             evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
@@ -897,6 +931,10 @@ public actor AscendantTurnUpdateStore {
             updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: identityDigests[key] != nil,
             compacted: false, messageDigest: nil
         )
+        if let pending = entry.pendingTerminal { return pending }
+        if entry.finished, entry.outcome == nil, timelineJournals != nil, entry.admittedToTimeline || entry.recovered {
+            throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: key.clientTurnID)
+        }
         if entry.terminal, let terminalUpdate = entry.updates.last(where: \.terminal) {
             return terminalUpdate
         }
@@ -916,18 +954,28 @@ public actor AscendantTurnUpdateStore {
             ),
             maxBytes: limit
         )
+        if terminal, entry.admittedToTimeline, entry.outcome == nil {
+            entries[key]?.pendingTerminal = update
+            return update
+        }
+        try publish(update, for: key, entry: &entry)
+        return update
+    }
+
+    private func publish(_ update: TurnUpdate, for key: Key, entry: inout Entry) throws {
         apply(update, into: &entry)
         entries[key] = entry
         touch(key)
         evictIfNeeded()
-        eventContinuation.yield(Event(protocolMajor: protocolMajor, timelineID: timelineID, clientTurnID: clientTurnID.rawValue, update: update))
+        eventContinuation.yield(Event(
+            protocolMajor: update.protocolMajor, timelineID: key.timelineID, clientTurnID: key.clientTurnID, update: update
+        ))
         try journalRecord(TurnEventRecord(
-            protocolMajor: protocolMajor,
-            timelineID: timelineID,
-            clientTurnID: clientTurnID.rawValue,
+            protocolMajor: update.protocolMajor,
+            timelineID: key.timelineID,
+            clientTurnID: key.clientTurnID,
             event: .update(update.forTurnLog)
         ))
-        return update
     }
 
     /// Applies one bounded update to an entry and compacts if needed.
@@ -1033,9 +1081,45 @@ public actor AscendantTurnUpdateStore {
         evictIfNeeded()
     }
 
-    public func replay(timelineID: UUID, clientTurnID: String, message: String? = nil, afterSequence: Int = 0) throws -> TurnReplay {
+    /// An admitted Turn with no committed outcome after its task ends has
+    /// no authoritative terminal to replay, even if an old log includes one.
+    public func replay(
+        timelineID: UUID, clientTurnID: String, message: String? = nil, afterSequence: Int = 0
+    ) async throws -> TurnReplay {
         let validated = try validatedClientTurnID(clientTurnID)
+        let key = Key(timelineID: timelineID, clientTurnID: validated.rawValue)
+        if let timelineJournals, needsAdmissionLookup(key) {
+            // The bounded log can lose even the digest. An empty page would
+            // leave a consumer waiting forever for an interrupted admission.
+            let prior: TimelineJournal.PriorAdmission?
+            do {
+                prior = try await timelineJournals.admissionForReplay(timelineID: timelineID, clientTurnID: key.clientTurnID)
+            } catch {
+                throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: key.clientTurnID)
+            }
+            // Admission may have started while we were reading the journal.
+            if let prior, needsAdmissionLookup(key) {
+                if let message, prior.digest != Self.messageDigest(message) {
+                    return TurnReplay(updates: [], compacted: false, terminal: true, conflict: true)
+                }
+                if prior.outcome == nil {
+                    throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: key.clientTurnID)
+                }
+            }
+        }
+        if let entry = entries[key], entry.admittedToTimeline, entry.finished, entry.outcome == nil {
+            if let message, entry.messageDigest != Self.messageDigest(message) {
+                return TurnReplay(updates: [], compacted: false, terminal: true, conflict: true)
+            }
+            throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: key.clientTurnID)
+        }
         return replay(timelineID: timelineID, clientTurnID: validated, message: message, afterSequence: afterSequence)
+    }
+
+    private func needsAdmissionLookup(_ key: Key) -> Bool {
+        guard let entry = entries[key] else { return !reservingAdmissions.contains(key) }
+        // An older log may have a Runtime terminal without a committed outcome.
+        return entry.recovered && entry.outcome == nil
     }
 
     internal func replay(timelineID: UUID, clientTurnID: ValidatedClientTurnID, message: String? = nil, afterSequence: Int = 0) -> TurnReplay {

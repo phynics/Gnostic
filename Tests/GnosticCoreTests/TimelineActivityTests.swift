@@ -131,7 +131,9 @@ struct TimelineActivityTests {
             }
         }
         if resolution == .failedWrite {
-            await #expect(throws: TimelineJournalError.self) { _ = try await turn.value }
+            await #expect(throws: TurnError.replayUnavailable(timelineID: id, clientTurnID: "first")) {
+                _ = try await turn.value
+            }
             #expect(await activity() == nil)
         } else {
             _ = try await turn.value

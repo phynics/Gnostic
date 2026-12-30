@@ -764,6 +764,15 @@ public actor TimelineJournalStore {
         return journal
     }
 
+    /// A replay miss must never create a Timeline for an arbitrary caller ID.
+    func admissionForReplay(timelineID: UUID, clientTurnID: String) async throws -> TimelineJournal.PriorAdmission? {
+        if journals[timelineID] == nil {
+            let file = Self.fileURL(for: timelineID, in: directoryURL)
+            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        }
+        return try await journal(for: timelineID).admission(of: clientTurnID).prior
+    }
+
     /// Listing must never create a journal or start a replay epoch.
     func confirmsIdle(for timelineID: UUID) async -> Bool {
         await journals[timelineID]?.confirmsIdle == true
