@@ -15,6 +15,42 @@ struct CLIConfigurationTests {
         )
     }
 
+    @Test("A dry run keeps a readable source private and leaves the original permissions alone")
+    func privatePreview() throws {
+        let folder = try TemporaryFolder()
+        let source = store(folder: folder)
+        let manifest = try source.initializeManifest()
+        let manager = FileManager.default
+        func mode(_ url: URL) throws -> Int {
+            let attributes = try manager.attributesOfItem(atPath: url.path)
+            return try #require(attributes[.posixPermissions] as? Int)
+        }
+        #expect(try mode(source.path()) == 0o600)
+        try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: source.path().path)
+        let preview = try source.previewManifest()
+        defer { preview.discard() }
+        #expect(try mode(preview.store.baseDirectory) == 0o700)
+        #expect(try mode(preview.store.path()) == 0o600)
+        #expect(try preview.store.loadManifest() == manifest)
+        #expect(try mode(source.path()) == 0o644)
+        preview.discard()
+        #expect(!manager.fileExists(atPath: preview.store.baseDirectory.path))
+    }
+
+    @Test("A read-only configuration needs no adjacent lock file")
+    func readOnlyManifest() throws {
+        let folder = try TemporaryFolder()
+        let source = store(folder: folder)
+        let manifest = try source.initializeManifest()
+        let manager = FileManager.default
+        let lock = folder.url.appendingPathComponent(".config.json.lock")
+        try manager.removeItem(at: lock)
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.url.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.url.path) }
+        #expect(try source.loadManifest() == manifest)
+        #expect(!manager.fileExists(atPath: lock.path))
+    }
+
     @Test("Node labels are optional and bounded by escaped JSON content")
     func nodeLabelConfiguration() throws {
         let folder = try TemporaryFolder()
