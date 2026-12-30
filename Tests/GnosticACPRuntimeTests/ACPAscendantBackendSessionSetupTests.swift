@@ -270,12 +270,24 @@ extension ACPAscendantBackendTests {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let runtime = try SlowRuntime(self, stateHome.url)
-        let instance = try await runtime.start(extra: ["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": .string("1")])
+        let instance = try await runtime.start(extra: [
+            "env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": .string("1"),
+            "env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_CLOSE": .string("1"),
+        ])
         defer { await instance.shutdown() }
         let initial = try await instance.sessionConfig(timelineID: runtime.first.id, change: nil)
         var notices: [SessionConfigObservation] = []
         instance.sessionConfigUpdated = { _, update in notices.append(update) }
+        let oldID = try #require(instance.sessionBinding(for: runtime.first.id)?.sessionID)
         try await instance.setProject(.local(runtime.project.path), for: runtime.first.id)
+        let journal = try await runtime.store.journal(for: runtime.first.id)
+        let closingFrames = try await journal.replay().filter {
+            if case let .rawACPUpdate(source, _, update) = $0.payload,
+               source == oldID, case .configOptionUpdate? = update.update { return true }
+            return false
+        }
+        #expect(closingFrames.count == 1)
+        #expect(notices.count == 1)
         #expect(!initial.isCurrent())
         #expect(notices.contains { $0.generation == initial.generation && $0.options == nil && !$0.isCurrent() })
     }

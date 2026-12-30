@@ -34,10 +34,12 @@ final class ACPConfigObservation {
 
         var current: SessionConfigObservation?
         var active = false
+        private(set) var hasOfferedOptions: Bool
         private var delivery = Delivery.none
 
         init(_ observation: SessionConfigObservation, notice: Bool) {
             current = observation
+            hasOfferedOptions = observation.options?.isEmpty == false
             if notice || observation.meta != nil { delivery = .pending }
         }
 
@@ -51,6 +53,7 @@ final class ACPConfigObservation {
             guard let current, current.generation == observation.generation,
                   observation.revision >= current.revision else { return }
             if observation.revision > current.revision {
+                if observation.options?.isEmpty == false { hasOfferedOptions = true }
                 let alreadyDelivered = !notice && delivery == .sent && current.meta != nil
                     && current.meta == observation.meta && current.options == observation.options
                 delivery = alreadyDelivered ? .sent : .none
@@ -112,6 +115,7 @@ final class ACPConfigObservation {
     }
     private var opening: [UUID: Opening] = [:]
     private var observer: Task<Void, Never>?
+    private var pageReader: Task<Void, Never>?
 
     init(client: RemoteTurnClient, registry: ACPSessionRegistry, publish: @escaping @Sendable (String, GnosticJSONValue) -> Void) {
         self.client = client
@@ -119,15 +123,31 @@ final class ACPConfigObservation {
         self.publish = publish
     }
 
-    deinit { observer?.cancel() }
+    deinit {
+        observer?.cancel()
+        pageReader?.cancel()
+    }
 
     func start() async throws {
         let updates = try await client.sessionConfigNotices()
         observer?.cancel()
+        pageReader?.cancel()
+        // Process invalidations on receipt. A single bounded reader fetches
+        // snapshots, so a slow page cannot block another Session's retirement.
+        let pages = AsyncStream<(Binding, SessionConfigNotice)>.makeStream(bufferingPolicy: .bufferingNewest(64))
         observer = Task { [weak self] in
+            defer { pages.continuation.finish() }
             for await (source, notice) in updates {
                 guard !Task.isCancelled else { return }
-                await self?.receive(notice, from: source)
+                if let binding = self?.receive(notice, from: source) {
+                    pages.continuation.yield((binding, notice))
+                }
+            }
+        }
+        pageReader = Task { [weak self] in
+            for await (binding, notice) in pages.stream {
+                guard !Task.isCancelled else { return }
+                await self?.read(notice, for: binding)
             }
         }
     }
@@ -152,10 +172,12 @@ final class ACPConfigObservation {
             return nil
         }
         return try binding.selection.withLock { selection in
-            guard let current = selection.current else {
+            guard selection.current != nil else {
                 throw JSONRPCMethodError.invalidState("The Session changed. Resume to refresh its options.")
             }
-            return current.options?.isEmpty == false ? binding.generation : nil
+            // An empty list withdraws choices, not the Session identity
+            // under which the editor selected its current configuration.
+            return selection.hasOfferedOptions || record.requiresConfigResume == true ? binding.generation : nil
         }
     }
 
@@ -245,7 +267,8 @@ final class ACPConfigObservation {
         }
     }
 
-    func receive(_ notice: SessionConfigNotice, from source: String) async {
+    @discardableResult
+    func receive(_ notice: SessionConfigNotice, from source: String) -> Binding? {
         let target = notice.target
         if notice.retired == true {
             if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
@@ -261,7 +284,7 @@ final class ACPConfigObservation {
                 if pending.latest?.generation == notice.generation { pending.latest = nil }
                 opening[target.timelineID] = pending
             }
-            return
+            return nil
         }
         // Invalidate even an ordered reply that has yet to reach stdout.
         // Only an explicit open or resume can select a new binding.
@@ -277,11 +300,17 @@ final class ACPConfigObservation {
             // Keep the established subscription live during a refresh. If
             // the refresh fails, its buffered notice would otherwise be lost.
             guard let existing = bindings[target.timelineID],
-                  existing.selection.withLock({ $0.active }) else { return }
+                  existing.selection.withLock({ $0.active }) else { return nil }
         }
         guard let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
-              binding.providerID == source.lowercased(), binding.selection.withLock({ $0.accepts(notice) }),
-              let observation = try? await client.sessionConfig(target, providerID: source, notice: notice),
+              binding.providerID == source.lowercased(), binding.selection.withLock({ $0.accepts(notice) }) else { return nil }
+        return binding
+    }
+
+    private func read(_ notice: SessionConfigNotice, for binding: Binding) async {
+        let target = notice.target
+        guard bindings[target.timelineID] === binding, binding.selection.withLock({ $0.accepts(notice) }),
+              let observation = try? await client.sessionConfig(target, providerID: binding.providerID, notice: notice),
               let options = observation.options,
               let record = try? await registry.recordForUpdate(id: binding.sessionID, hasOptions: !options.isEmpty),
               record.timelineID == target.timelineID, record.ascendantID == target.runtimeID,

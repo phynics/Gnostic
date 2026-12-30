@@ -184,7 +184,10 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         session.effort = "high";
         await saveSessions();
         await client.notify(acp.methods.client.session.update, {
-          sessionId, update: { sessionUpdate: "config_option_update", _meta: { origin: "idle" }, ...sessionConfig(session) },
+          sessionId, update: {
+            sessionUpdate: "config_option_update", _meta: { origin: "idle" },
+            ...(process.env.GNOSTIC_ACP_FIXTURE_EMPTY_UPDATE === "1" ? { configOptions: [] } : sessionConfig(session)),
+          },
         });
       }, 10);
       timer.unref();
@@ -311,6 +314,13 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
     // Like codex-acp, the fixture forgets the active Session even if the close then fails.
     activeSessions.delete(params.sessionId);
+    if (process.env.GNOSTIC_ACP_FIXTURE_CONFIG_ON_CLOSE === "1") {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", method: "session/update", params: {
+          sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig({ model: "deep" }) },
+        },
+      }) + "\n");
+    }
     if (params.sessionId === floodedSession) process.stdout.write(ownUpdate(floodedSession));
     if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE === "1") process.exit(19);
     if (process.env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR === "1") {

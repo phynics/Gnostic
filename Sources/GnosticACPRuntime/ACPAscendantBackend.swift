@@ -542,8 +542,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         try await timelineJournalRecorder?.appendProjectChange(timelineID: timelineID, project: nextProject)
         let oldCWD = sessionCwds[timelineID]
         let oldKind = sessionProjectKinds[timelineID]
+        // The Project transition retires editor choices immediately. The
+        // Runtime can still emit final frames before its close reply.
         let previous = sessionIDs[timelineID]
-        removeSessionBinding(for: timelineID)
+        removeSessionBinding(for: timelineID, keepJournalRoute: true)
         var oldSessionClosed = false
         if let sessionID = previous,
            let connection,
@@ -552,6 +554,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 _ = try await connection.closeSession(request: ACPCloseSessionRequest(sessionId: sessionID))
                 oldSessionClosed = true
             } catch { /* A Project transition must not depend on best-effort close. */ }
+        }
+        if let previous, timelineIDsBySessionID[previous] == timelineID {
+            timelineIDsBySessionID.removeValue(forKey: previous)
         }
         let gateway = workspaceGateways.removeValue(forKey: timelineID)
         defer { await gateway?.stop() }
@@ -604,7 +609,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     // A replacement can reuse a retired opaque ID. Until it is bound,
     // its updates must go through the opening queue like any other new ID.
-    private func removeSessionBinding(for timelineID: UUID) {
+    private func removeSessionBinding(for timelineID: UUID, keepJournalRoute: Bool = false) {
         observedUnusedOptions.remove(timelineID)
         if let old = sessionConfigurations.removeValue(forKey: timelineID) {
             // Retire the old generation independently of the next open.
@@ -614,7 +619,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             retirement.isCurrent = { false }
             sessionConfigUpdated?(timelineID, retirement)
         }
-        guard let id = sessionIDs.removeValue(forKey: timelineID),
+        guard let id = sessionIDs.removeValue(forKey: timelineID), !keepJournalRoute,
               timelineIDsBySessionID[id] == timelineID else { return }
         timelineIDsBySessionID.removeValue(forKey: id)
     }
@@ -1844,7 +1849,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 recorder = recorder?.withSessionOptions(.pendingResume)
                 resume.snapshot = checked
                 resume.values = checked.needsRefresh ? nil : TimelineJournalSessionProjection.values(in: config.configOptions)
-            } else if configPosition == nil {
+            } else if configPosition == nil || sessionIDs[timelineID] != sessionID {
                 recorder = recorder?.withSessionOptions(.superseded)
             } else {
                 if !checked.needsRefresh { recorder = recorder?.withSessionOptions(.verified) }

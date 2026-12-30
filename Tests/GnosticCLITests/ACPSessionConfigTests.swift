@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
 @testable import GnosticACPFrontend
 import GnosticCore
@@ -509,7 +510,7 @@ struct ACPSessionConfigTests {
             {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
              "protocolMajor":3,"generation":"\(UUID())","snapshot":"\(UUID())","revision":1}
             """.utf8))
-            await observer.receive(notice, from: "owner")
+            observer.receive(notice, from: "owner")
             do {
                 _ = try await observer.opened(record, providerID: "owner", observation: old, resuming: true)
                 Issue.record("A notice from the replacement did not invalidate the old Session pages")
@@ -571,17 +572,35 @@ struct ACPSessionConfigTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2)))
-    func configuredPromptAfterRestartRequiresResume() async throws {
+    @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+    func configuredPromptAfterRestartRequiresResume(emptyUpdate: Bool) async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("empty-options-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: trigger) }
         let sent = FileManager.default.temporaryDirectory.appendingPathComponent("first-prompt-\(UUID())")
         defer { try? FileManager.default.removeItem(at: sent) }
         try await withHarness(environment: [
             "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
             "GNOSTIC_ACP_FIXTURE_TOOLS_ONCE": "codex",
             "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": sent.path,
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
+            "GNOSTIC_ACP_FIXTURE_EMPTY_UPDATE": "1",
         ]) { harness in
             let changed = try await set("model-choice", to: "deep", on: harness)
             try checkOptions(changed.result, model: "deep", effort: "low")
+            if emptyUpdate {
+                await harness.wire.markBoundary()
+                try Data().write(to: trigger)
+                let deadline = ContinuousClock.now + .seconds(8)
+                var emptied = false
+                repeat {
+                    try await Task.sleep(for: .milliseconds(20))
+                    emptied = await harness.wire.notificationsAfterBoundary().contains {
+                        $0.contains("config_option_update") && $0.contains(#""configOptions":[]"#)
+                    }
+                } while !emptied && ContinuousClock.now < deadline
+                try #require(emptied)
+                try FileManager.default.removeItem(at: trigger)
+            }
             try await harness.restartNode()
             let first = await harness.prompt("Must not use defaults")
             let refusal = try #require(await harness.wire.response(id: first, timeout: .seconds(30)))
@@ -612,7 +631,7 @@ struct ACPSessionConfigTests {
             {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
              "protocolMajor":3,"generation":"\(UUID())","snapshot":"\(UUID())","revision":1}
             """.utf8))
-            await observer.receive(notice, from: "owner")
+            observer.receive(notice, from: "owner")
             do {
                 try write { _ in Issue.record("Retired options reached the editor") }
                 Issue.record("A replacement must invalidate the pending reply")
@@ -708,16 +727,84 @@ struct ACPSessionConfigTests {
             {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
              "protocolMajor":3,"generation":"\(old.generation)","snapshot":"\(UUID())","revision":10,"retired":true}
             """.utf8))
-            await observer.receive(retirement, from: "owner")
+            observer.receive(retirement, from: "owner")
             do {
                 try write { _ in Issue.record("Retired choices reached stdout") }
                 Issue.record("An editor must discard a retired generation")
             } catch JSONRPCMethodError.invalidState {}
             let next = SessionConfigObservation(generation: UUID(), revision: 1, options: [.string("new")])
             observer.bind(record, providerID: "owner", observation: next)
-            await observer.receive(retirement, from: "owner")
+            observer.receive(retirement, from: "owner")
             #expect(try observer.promptGeneration(for: record) == next.generation)
         }
+    }
+
+    @Test("a stalled page for another Session cannot delay a retirement", .timeLimit(.minutes(1)))
+    func retirementDuringPageFetch() async throws {
+        let namespace = "retirement-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(namespace)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let provider = try TestBroker.makeManager(name: "config-provider", namespace: namespace)
+        let started = Mutex(false)
+        let gate = AsyncStream<Void>.makeStream()
+        let calls = try await provider.registerCallHandler(
+            operation: SessionConfigProvider.operation, context: provider.identity
+        ) { _ in
+            started.withLock { $0 = true }
+            for await _ in gate.stream { break }
+            return .failure(code: 503, message: "page unavailable")
+        }
+        try await provider.startAndWaitUntilReady()
+        defer { calls.cancel(); provider.stop() }
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport)
+        try await client.connect()
+        defer { await client.stop() }
+        defer { gate.continuation.finish() }
+        let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("sessions.json"))
+        let observer = ACPConfigObservation(client: client, registry: registry) { _, _ in }
+        let source = provider.identity.objectId.string
+        let runtimeID = UUID()
+        func bind(_ name: String) async throws -> (ACPSessionRecord, UUID) {
+            let record = try await registry.create(
+                profileFingerprint: namespace, ascendantID: runtimeID, timelineID: UUID(), cwd: scratch.path, title: name
+            )
+            let generation = UUID()
+            observer.bind(record, providerID: source, observation: .init(generation: generation, revision: 1, options: [.string(name)]))
+            return (record, generation)
+        }
+        func publish(_ record: ACPSessionRecord, generation: UUID, retired: Bool) throws {
+            let fields: [String: Any] = [
+                "target": ["timelineID": record.timelineID.uuidString, "runtimeID": runtimeID.uuidString],
+                "protocolMajor": GnosticProtocol.currentMajor, "generation": generation.uuidString,
+                "snapshot": UUID().uuidString, "revision": 2, "retired": retired,
+            ]
+            provider.publishChannel(try ChannelEvent.with(
+                object: CoatyObject(coreType: .coatyObject, objectType: CoatyObject.objectType,
+                                    objectId: CoatyUUID(), name: "Options"),
+                channelId: SessionConfigProvider.updates, privateData: fields
+            ))
+        }
+        let (queued, old) = try await bind("queued")
+        let (busy, active) = try await bind("blocked")
+        let reply = try observer.reply(for: queued, fields: [:], opening: false)
+        guard case let .ordered(write) = reply else { throw CancellationError() }
+        try await observer.start()
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            try publish(busy, generation: active, retired: false)
+            try await Task.sleep(for: .milliseconds(100))
+        } while !started.withLock({ $0 }) && ContinuousClock.now < deadline
+        try #require(started.withLock { $0 })
+        try publish(queued, generation: old, retired: true)
+        let limit = ContinuousClock.now + .seconds(2)
+        while (try? observer.promptGeneration(for: queued)) != nil && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        do {
+            try write { _ in Issue.record("Retired choices reached stdout during the other page fetch") }
+            Issue.record("Expected a retirement error before releasing the page")
+        } catch JSONRPCMethodError.invalidState {}
     }
 
     private func withHarness(
