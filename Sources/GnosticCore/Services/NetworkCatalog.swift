@@ -118,6 +118,7 @@ public actor NetworkCatalog {
     private var workspaceGeneration: UInt64 = 0
     private var workspaceAdvertisementGenerations: [WorkspaceKey: UInt64] = [:]
     private var withdrawnWorkspaces: [WorkspaceKey: UInt64] = [:]
+    private var workspaceProviderLosses: [String: UInt64] = [:]
     private var oldestSafeSweep: UInt64 = 0
     private var workspaceToolOwners: [UUID: (workspaceID: UUID, providerID: String, toolID: String)] = [:]
     private struct EvictionObserver {
@@ -224,8 +225,13 @@ public actor NetworkCatalog {
             forgetWorkspace(objectID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
         }
-        if snapshot.objectType == GnosticObjectType.workspace, isLiveAdvertisement {
-            advanceWorkspaceAdvertisementGeneration(workspaceID: objectID, providerID: providerID)
+        if snapshot.objectType == GnosticObjectType.workspace {
+            let key = WorkspaceKey(id: objectID, provider: providerID.lowercased())
+            // Resolve retains the cutoff for a live record across history compaction.
+            // Only a live advertisement supersedes other in-flight replies.
+            if isLiveAdvertisement { workspaceGeneration += 1 }
+            workspaceAdvertisementGenerations[key] = isLiveAdvertisement ? workspaceGeneration : workspaceCutoff(for: key)
+            withdrawnWorkspaces[key] = nil
         }
         if observation.tracksLease, let existing = records[objectID]?[providerID]?.entry,
            existing.objectType == snapshot.objectType, existing.name == snapshot.name,
@@ -323,15 +329,15 @@ public actor NetworkCatalog {
 
     var retainedWorkspaceGenerationCount: Int {
         workspaceToolCatalogEpochs.values.reduce(0) { $0 + $1.count }
-            + workspaceAdvertisementGenerations.count + withdrawnWorkspaces.count
+            + workspaceAdvertisementGenerations.count + withdrawnWorkspaces.count + workspaceProviderLosses.count
     }
 
     func workspaceAdvertisementSnapshot() -> DiscoverySnapshot {
         DiscoverySnapshot(transportLoss: lastTransportLoss, generation: workspaceGeneration)
     }
 
-    /// Ingests Resolve snapshots unless a live Workspace advertisement from
-    /// that provider arrived after the correlated sweep started.
+    /// A live advertisement, withdrawal or provider loss takes precedence
+    /// over a Workspace reply from an earlier sweep.
     func ingestResolutionResponse(
         _ event: ResponseEventSnapshot,
         startedAt snapshot: DiscoverySnapshot,
@@ -347,8 +353,7 @@ public actor NetworkCatalog {
             if object.objectType == GnosticObjectType.workspace,
                let workspaceID = UUID(uuidString: object.objectId) {
                 let key = WorkspaceKey(id: workspaceID, provider: providerKey)
-                let changed = workspaceAdvertisementGenerations[key] ?? withdrawnWorkspaces[key] ?? oldestSafeSweep
-                guard changed <= snapshot.generation else { continue }
+                guard workspaceCutoff(for: key) <= snapshot.generation else { continue }
             }
             let observation: PresenceObservation = trackZenohPresence ? .provisional(receivedAt: .now) : .untracked
             ingestAdvertisement(
@@ -441,7 +446,10 @@ public actor NetworkCatalog {
     private func withdrawObjects(_ objectIDs: [UUID], from providerID: String) {
         for objectID in objectIDs {
             let wasOwned = records[objectID]?[providerID] != nil
-            if records[objectID]?[providerID]?.entry.objectType == GnosticObjectType.workspace {
+            if !wasOwned {
+                // A withdrawal can overtake the first Resolve. It carries no object type.
+                recordWorkspaceLoss(objectID, providerID: providerID)
+            } else if records[objectID]?[providerID]?.entry.objectType == GnosticObjectType.workspace {
                 forgetWorkspace(objectID, providerID: providerID)
                 removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
                 completeWorkspaceToolCatalogs[objectID]?.remove(providerID)
@@ -521,6 +529,7 @@ public actor NetworkCatalog {
         case let .leasesExpired(providerID, objectIDs):
             expireObjects(objectIDs, of: providerID)
         case let .providerIdentityLost(providerID):
+            recordWorkspaceLoss(nil, providerID: providerID)
             if providersLostByExpiry.removeValue(forKey: providerID) == nil { evictProvider(providerID) }
         case let .provisionalDeadline(now):
             expireProvisionalRecords(at: now)
@@ -534,6 +543,7 @@ public actor NetworkCatalog {
             workspaceToolCatalogEpochs.removeAll()
             workspaceAdvertisementGenerations.removeAll()
             withdrawnWorkspaces.removeAll()
+            workspaceProviderLosses.removeAll()
         }
     }
 
@@ -566,6 +576,7 @@ public actor NetworkCatalog {
     }
 
     private func expireProvider(_ providerID: String) {
+        recordWorkspaceLoss(nil, providerID: providerID)
         evictProvider(providerID)
         let now = SuspendingClock.now
         providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= Self.lease }
@@ -653,11 +664,9 @@ public actor NetworkCatalog {
         workspaceToolCatalogEpochs[workspaceID, default: [:]][key] = workspaceGeneration
     }
 
-    private func advanceWorkspaceAdvertisementGeneration(workspaceID: UUID, providerID: String) {
-        let key = WorkspaceKey(id: workspaceID, provider: providerID.lowercased())
-        workspaceGeneration += 1
-        withdrawnWorkspaces[key] = nil
-        workspaceAdvertisementGenerations[key] = workspaceGeneration
+    private func workspaceCutoff(for key: WorkspaceKey) -> UInt64 {
+        workspaceAdvertisementGenerations[key]
+            ?? max(withdrawnWorkspaces[key] ?? oldestSafeSweep, workspaceProviderLosses[key.provider] ?? 0)
     }
 
     private func forgetWorkspace(_ id: UUID, providerID: String) {
@@ -665,14 +674,29 @@ public actor NetworkCatalog {
         workspaceToolCatalogEpochs[id]?[key.provider] = nil
         if workspaceToolCatalogEpochs[id]?.isEmpty == true { workspaceToolCatalogEpochs[id] = nil }
         workspaceAdvertisementGenerations[key] = nil
-        // A sweep started before a withdrawal must not resurrect the provider.
-        // After discarding old withdrawals, require newer sweeps for unknown keys.
-        if withdrawnWorkspaces.count >= 256 {
-            oldestSafeSweep = workspaceGeneration
-            withdrawnWorkspaces.removeAll(keepingCapacity: true)
-        }
+        recordWorkspaceLoss(id, providerID: providerID)
+    }
+
+    private func recordWorkspaceLoss(_ id: UUID?, providerID: String) {
+        let provider = providerID.lowercased()
         workspaceGeneration += 1
-        withdrawnWorkspaces[key] = workspaceGeneration
+        if let id {
+            withdrawnWorkspaces[WorkspaceKey(id: id, provider: provider)] = workspaceGeneration
+        } else {
+            workspaceProviderLosses[provider] = workspaceGeneration
+        }
+        // Compact by provider first so one provider's churn cannot invalidate
+        // discovery for other providers. Only distinct providers can exhaust that bound.
+        let limit = 256
+        guard withdrawnWorkspaces.count + workspaceProviderLosses.count > limit else { return }
+        for (key, generation) in withdrawnWorkspaces {
+            workspaceProviderLosses[key.provider] = max(workspaceProviderLosses[key.provider] ?? 0, generation)
+        }
+        withdrawnWorkspaces.removeAll(keepingCapacity: true)
+        if workspaceProviderLosses.count > limit {
+            oldestSafeSweep = workspaceGeneration
+            workspaceProviderLosses.removeAll(keepingCapacity: true)
+        }
     }
 
     private func removeWorkspaceToolPages(workspaceID: UUID, providerID: String) {
