@@ -434,6 +434,42 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().map(\.objectID) == [timelineID])
     }
 
+    @Test("Workspace churn releases generations without letting a late response restore a withdrawn provider")
+    func generationChurn() async throws {
+        let catalog = NetworkCatalog()
+        func workspace(_ id: UUID) -> AdvertiseEventSnapshot {
+            .init(sourceId: owner, object: .init(
+                objectId: id.uuidString, coreType: .coatyObject, objectType: GnosticObjectType.workspace,
+                name: "Workspace", payload: #"{"protocolMajor":3,"uri":"workspace://fixture"}"#
+            ))
+        }
+        let first = UUID()
+        let before = await catalog.workspaceAdvertisementSnapshot()
+        await catalog.ingestLeasedAdvertisement(workspace(first))
+        let old = try #require(await catalog.workspaceToolCatalogGenerations(id: first)[owner])
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [first.uuidString]))
+        let reply = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}",
+            object: workspace(first).object, objects: nil
+        )
+        await catalog.ingestResolutionResponse(reply, startedAt: before)
+        #expect(await catalog.networkObjects().isEmpty)
+        for _ in 0..<512 {
+            let id = UUID()
+            await catalog.ingestLeasedAdvertisement(workspace(id))
+            await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [id.uuidString]))
+        }
+        await catalog.ingestResolutionResponse(reply, startedAt: before)
+        #expect(await catalog.networkObjects().isEmpty)
+        #expect(await catalog.retainedWorkspaceGenerationCount <= 256)
+        await resolve(workspace(first), in: catalog)
+        #expect(await catalog.networkObjects().count == 1)
+        #expect(!(await catalog.markWorkspaceToolCatalogComplete(id: first, providerID: owner, generation: old)))
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [owner]))
+        await catalog.invalidateRemotePresence()
+        #expect(await catalog.retainedWorkspaceGenerationCount == 0)
+    }
+
     @Test func anUnchangedZenohResolvePreservesTheWorkspaceToolGeneration() async throws {
         let catalog = NetworkCatalog()
         let workspaceID = UUID()
