@@ -580,6 +580,32 @@ struct ACPSessionConfigTests {
         }
     }
 
+    @Test("Ordered setter replies deduplicate only byte-identical metadata and options")
+    func configRecheckEditorMetadataIdentity() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let notices = Mutex<[GnosticJSONValue]>([])
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, params in
+                notices.withLock { $0.append(params) }
+            }
+            let generation = UUID()
+            let decomposed = "e\u{301}"
+            for (index, pair) in [(decomposed, decomposed), ("é", decomposed), ("é", "é"), ("é", "é")].enumerated() {
+                let value = SessionConfigObservation(
+                    generation: generation, revision: UInt64(index + 1),
+                    options: [.dictionary(["configId": .string(pair.0)])], meta: ["origin": .string(pair.1)]
+                )
+                observer.bind(record, providerID: "owner", observation: value)
+                let response = try observer.reply(for: record, fields: [:], opening: index == 0)
+                guard case let .ordered(write) = response else { throw CancellationError() }
+                try write { _ in }
+            }
+            let frames = notices.withLock { $0 }
+            #expect(frames.count == 3)
+        }
+    }
+
     @Test
     func delayedConfigPageCannotRollBackAnObservedChange() async throws {
         try await withHarness(environment: [:]) { harness in

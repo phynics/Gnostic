@@ -305,6 +305,10 @@ struct TimelineJournalFields: Sendable {
 
     func projection(of timelineID: UUID) -> TimelineJournalTimelineProjection? {
         guard let title, let createdAt, let updatedAt else { return nil }
+        // Preserve the previous values internally so a confirmed refusal
+        // can restore them. They are not current while resume is unresolved.
+        var visibleSession = latestSession
+        if pendingSessionSetup == .resume { visibleSession?.effectiveOptions = nil }
         var timeline = TimelineJournalTimelineProjection(
             timelineID: timelineID,
             title: title,
@@ -312,7 +316,7 @@ struct TimelineJournalFields: Sendable {
             attachments: attachmentOrder.compactMap { attachments[$0] },
             createdAt: createdAt,
             updatedAt: updatedAt,
-            latestSession: latestSession,
+            latestSession: visibleSession,
             project: project,
             hasLostSession: hasLostSession,
             hasAbandonedSession: hasAbandonedSession,

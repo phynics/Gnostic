@@ -878,7 +878,9 @@ extension ACPAscendantBackendTests {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let wire = home.url.appendingPathComponent("wire")
+        let trigger = home.url.appendingPathComponent("late-update")
         try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path,
             "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME": "timeout",
             "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": wire.path,
         ], protocolTimeoutSeconds: 4) { fixture in
@@ -896,7 +898,7 @@ extension ACPAscendantBackendTests {
                 _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
                 Issue.record("A prompt ran under unconfirmed choices after a Workspace refresh")
             } catch let AscendantBackendError.terminal(failure) {
-                #expect(failure.code == "acpSessionRefreshRequired")
+                #expect(failure.code == "acpSessionResumeUnknown")
             }
             #expect(try fixture.resumeCount() == 1)
             #expect(!FileManager.default.fileExists(atPath: wire.path))
@@ -909,13 +911,75 @@ extension ACPAscendantBackendTests {
                       case let .configOptionUpdate(config)? = update.update else { return false }
                 return TimelineJournalSessionProjection.values(in: config.configOptions)?["model-choice"] == .string("deep")
             })
+            // A late notification cannot confirm the resume request.
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(5)
+            var observed = false
+            while !observed, ContinuousClock.now < deadline {
+                for record in try await journal.replay() {
+                    guard case let .rawACPUpdate(source, nil, update) = record.payload, source == session.sessionID,
+                          case let .configOptionUpdate(config)? = update.update,
+                          config.meta?["origin"] == .string("idle") else { continue }
+                    #expect(record.sessionOptions == .pendingResume)
+                    observed = true
+                }
+                if !observed { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            try #require(observed)
+            #expect(notices.count == 1)
             let copy = fixture.directory.appendingPathComponent("timeout-reopened")
             try FileManager.default.copyItem(at: await journal.fileURL, to: copy)
             let reopened = try TimelineJournal(fileURL: copy, timelineID: id)
             for reader in [journal, reopened] {
-                let latest = try #require(await reader.timelineProjection()?.latestSession)
+                let timeline = try #require(await reader.timelineProjection())
+                #expect(timeline.pendingSessionSetup == .resume)
+                let latest = try #require(timeline.latestSession)
                 #expect(latest.effectiveOptions == nil)
             }
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil, existingOnly: true)
+                Issue.record("Editor recovery repeated an uncertain Workspace resume")
+            } catch SessionConfigError.outcomeUnknown {}
+            do {
+                try await fixture.turn()
+                Issue.record("A native prompt bypassed the uncertain Workspace resume")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionResumeUnknown")
+            }
+            #expect(try fixture.resumeCount() == 1)
+            #expect(!FileManager.default.fileExists(atPath: wire.path))
+        }
+    }
+
+    @Test("an uncertain tool refresh also retires options after closing a stored Session")
+    @MainActor
+    func configRecheckClosedToolRefreshTimeout() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_CONFIG_EARLY_RESUME": "timeout",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            let id = fixture.timelineID
+            try await fixture.turn()
+            let initial = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            try #require(initial.isCurrent())
+            try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            do {
+                try await fixture.turn()
+                Issue.record("The Runtime stayed in use after an unconfirmed resume")
+            } catch let AscendantBackendError.lifecycleUnusable(failure) {
+                #expect(failure.code == "acpTransportUnusable")
+            }
+            #expect(!initial.isCurrent())
+            let timeline = try #require(try await fixture.journals.timelineProjection(for: id))
+            #expect(timeline.pendingSessionSetup == .resume)
+            #expect(timeline.latestSession?.effectiveOptions == nil)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: nil, existingOnly: true)
+                Issue.record("Recovery repeated the resume after close")
+            } catch let AscendantBackendError.lifecycleUnusable(failure) {
+                #expect(failure.code == "acpTransportUnusable")
+            }
+            #expect(try fixture.resumeCount() == 1)
+            #expect(try fixture.offers().count == 1)
         }
     }
 

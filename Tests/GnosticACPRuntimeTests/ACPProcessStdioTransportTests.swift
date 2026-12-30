@@ -137,6 +137,33 @@ struct ACPProcessStdioTransportTests {
         #expect(failures.count == 1, "Only the Runtime's exit fails the transport.")
     }
 
+    @Test("Discarded mixed envelopes cannot withdraw a valid option generation")
+    func configRecheckMixedNotification() async throws {
+        let pipes = RuntimePipes()
+        let skipped = Counter()
+        let delivered = Counter()
+        let transport = ACPProcessStdioTransport(
+            input: pipes.stdout.fileHandleForReading, output: pipes.stdin.fileHandleForWriting,
+            onSessionUpdate: { _, _, _ in delivered.increment() },
+            onSkippedConfiguration: { _ in skipped.increment() }, onFailure: {}
+        )
+        try await transport.start()
+        let prefix = #"{"jsonrpc":"2.0","method":"session/update","#
+        let params = #""params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[]}}}"#
+        for member in [#""result":null,"#, #""error":{},"#, #""error":null,"#] {
+            try pipes.runtimeWrites(prefix + member + params + "\n")
+        }
+        // The fallback must still withdraw a genuine replacement with an unreadable body.
+        let depth = JSONNesting.maximumDecodedDepth + 1
+        let nested = String(repeating: "[", count: depth) + String(repeating: "]", count: depth)
+        try pipes.runtimeWrites(prefix + params.replacingOccurrences(of: "[]", with: nested) + "\n")
+        try pipes.stdout.fileHandleForWriting.close()
+        for await _ in transport.messages {}
+        await transport.close()
+        #expect(delivered.count == 0)
+        #expect(skipped.count == 1)
+    }
+
     @Test("a message nested past the bound is diagnosed and skipped, and one at the bound is handed over whole")
     @MainActor
     func deepMessagesAreBoundedBeforeDecoding() async throws {

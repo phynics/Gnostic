@@ -97,12 +97,16 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                         guard safe, let message = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: decodable) else {
                             // Retain only the order of an identifiable configuration
                             // reply. Never interpret the discarded body as a result.
-                            if let id = Self.skippedResponseID(in: decodable), onDiscardedResponse(id) {
-                                messageContinuation.yield(.response(.init(id: id, result: nil)))
-                            } else if let id = Self.skippedConfigurationSession(in: decodable) {
+                            switch Self.discardedEnvelope(in: decodable) {
+                            case let .response(response) where onDiscardedResponse(response.id):
+                                messageContinuation.yield(.response(.init(id: response.id, result: nil)))
+                            case let .notification(notification) where notification.method == ACPv2Protocol.ClientMethod.sessionUpdate:
+                                guard let id = Self.skippedConfigurationSession(in: decodable) else { continue }
                                 self?.beginConfigurationUpdate(id)
                                 try await onSkippedConfiguration(id)
                                 self?.endConfigurationUpdate()
+                            default:
+                                break
                             }
                             continue
                         }
@@ -167,13 +171,13 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         return update["sessionUpdate"] == .string("config_option_update")
     }
 
-    private static func skippedResponseID(in bytes: Data) -> ACPRequestId? {
+    /// Use the wire decoder's envelope rules even when the body was
+    /// discarded. A mixed response and notification has no routing effect.
+    private static func discardedEnvelope(in bytes: Data) -> ACPJSONRPCMessage? {
         guard !bytes.contains(0) else { return nil }
         let outer = JSONNesting.outerFields(in: bytes, through: 1)
-        guard JSONNesting.isSafeToDecode(outer),
-              case let .response(response)? = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: outer)
-        else { return nil }
-        return response.id
+        guard JSONNesting.isSafeToDecode(outer) else { return nil }
+        return try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: outer)
     }
 
     /// Inspect only the three routing levels. The discarded body may nest
@@ -185,15 +189,11 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                 let sessionId: String
                 let update: Update
             }
-            let id: ACPRequestId?
-            let method: String
             let params: Params
         }
-        guard !bytes.contains(0) else { return nil }
         let outer = JSONNesting.outerFields(in: bytes, through: 3)
         guard JSONNesting.isSafeToDecode(outer),
               let frame = try? JSONDecoder().decode(Envelope.self, from: outer),
-              frame.id == nil, frame.method == ACPv2Protocol.ClientMethod.sessionUpdate,
               frame.params.update.sessionUpdate == "config_option_update",
               !frame.params.sessionId.isEmpty else { return nil }
         return frame.params.sessionId

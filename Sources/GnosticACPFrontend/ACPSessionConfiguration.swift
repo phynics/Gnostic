@@ -55,13 +55,26 @@ final class ACPConfigObservation {
             if observation.revision > current.revision {
                 if observation.options?.isEmpty == false { hasOfferedOptions = true }
                 let alreadyDelivered = !notice && delivery == .sent && current.meta != nil
-                    && current.meta == observation.meta && current.options == observation.options
+                    && Self.samePayload(current, observation)
                 delivery = alreadyDelivered ? .sent : .none
                 self.current = observation
             } else if current.meta == nil, observation.meta != nil {
                 self.current = observation
             }
             if delivery == .none && (notice || observation.meta != nil) { delivery = .pending }
+        }
+
+        // Swift string equality normalizes distinct opaque IDs. Only
+        // suppress a notice if options and metadata match on the wire.
+        private static func samePayload(_ lhs: SessionConfigObservation, _ rhs: SessionConfigObservation) -> Bool {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            func bytes(_ observation: SessionConfigObservation) -> Data? {
+                guard let options = observation.options, let meta = observation.meta else { return nil }
+                return try? encoder.encode([GnosticJSONValue.array(options), .dictionary(meta)])
+            }
+            guard let previous = bytes(lhs) else { return false }
+            return previous == bytes(rhs)
         }
 
         mutating func takeUpdate() -> SessionConfigObservation? {

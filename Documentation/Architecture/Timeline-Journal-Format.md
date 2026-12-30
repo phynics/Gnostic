@@ -134,12 +134,18 @@ of N bytes takes more than N bytes of journal, up to six times N when it is
 mostly control characters.
 
 Before an early configuration open, the Node syncs a `sessionSetup` event
-with `pending` set to `open`. A `resume` hold covers a configuration resume
-of an unused Session and a refresh of an active Session whose options
-are uncertain. A confirmed refusal clears `pending`. A Session transition or
-Project change also clears the hold. A restart retains an unresolved hold.
-While the hold remains, startup, configuration requests and Turns cannot
-repeat the open or resume. The Node rejects prompts on that binding.
+with `pending` set to `open`. The Node records a `resume` hold before
+resuming an unused Session for configuration, refreshing uncertain
+options or resuming to refresh Workspace tools. While the hold remains,
+live and reconstructed projections hide the last effective options.
+Even after a timeout, an option notification carries `pendingResume` and
+cannot confirm the request. A confirmed refusal clears `pending` and
+restores the previous choices. A Session transition or Project change
+also clears the hold. A restart retains an unresolved hold.
+An active Session with no options and no provisional changes can
+clear the hold after a tool refresh timeout and keep the old tools.
+Startup, configuration requests and Turns cannot
+repeat an unresolved open or resume. The Node rejects prompts on that binding.
 The existing ambiguous-state rule applies to a used Session's native resume.
 
 A successful `session/new` records `sessionOptions: newSession` on the

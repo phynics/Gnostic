@@ -693,7 +693,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         ))
     }
 
+    private static var resumeUnknown: AscendantBackendError {
+        .terminal(.init(
+            code: "acpSessionResumeUnknown", message: "The Runtime did not confirm resumption of the Session."
+        ))
+    }
+
     private func checkGeneration(_ expected: UUID?, for timelineID: UUID) throws {
+        if pendingConfigSetups[timelineID] == .resume { throw Self.resumeUnknown }
         if let expected, sessionConfigurations[timelineID]?.generation != expected {
             throw Self.refreshRequired
         }
@@ -1602,11 +1609,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         // The Turn path shares the configuration hold. Otherwise a prompt
         // after restart could repeat a resume whose reply never arrived.
-        if pendingConfigSetups[timelineID] == .resume {
-            throw AscendantBackendError.terminal(.init(
-                code: "acpSessionResumeUnknown", message: "The Runtime did not confirm resumption of the Session."
-            ))
-        }
+        if pendingConfigSetups[timelineID] == .resume { throw Self.resumeUnknown }
         if sessionStates[timelineID] == .ambiguous {
             throw AscendantBackendError.terminal(.init(
                 code: "acpSessionRecoveryAmbiguous",
@@ -1752,8 +1755,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     /// Makes the Runtime connect to the Workspace gateway again when the tools
     /// changed after it listed them. Many Runtimes list tools only then.
     ///
-    /// The journal keeps the Session `live` meanwhile. No prompt is in flight, so
-    /// after an interruption the normal recovery can resume the Session again.
+    /// The Session stays live. A durable resume hold prevents recovery
+    /// from repeating a request while its outcome is unknown.
     ///
     /// - Returns: The active Session to prompt.
     private func refreshTools(
@@ -1805,7 +1808,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             }
             try await resumeSession(ACPResumeSessionRequest(
                 sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-            ), for: timelineID, using: connection)
+            ), for: timelineID, using: connection, configuring: true)
             activeSessionIDs.insert(timelineID)
             return sessionID
         } catch let error as ACPError where activeSessionIDs.contains(timelineID) {
@@ -1813,8 +1816,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             warnToolsNotTaken(timelineID, reason: "code \(error.toJSONRPCError().code)")
             return sessionID
         } catch ACPTransportError.timeout where !runtimeNeedsCloseToReplaceServers {
-            // Only a resume of the active Session gets here. The caller
-            // rechecks any configured generation before prompting.
+            // Keep the old tools only when this Session has no choices.
+            // A provisional update also makes the options uncertain.
+            guard case .success(nil)? = sessionConfigurations[timelineID]?.options else {
+                throw Self.resumeUnknown
+            }
+            try await markConfigSetup(nil, for: timelineID)
             warnToolsNotTaken(timelineID, reason: "timeout")
             return sessionID
         } catch {
@@ -1955,12 +1962,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 options = nil
                 checked = ACPSessionConfiguration(uncertainAt: configPosition ?? 0)
             }
-            if let resume = resumingOptions[timelineID] {
-                // The single reader commits this frame before it can read
-                // the reply. A refusal leaves the prior choices intact.
+            let resume = resumingOptions[timelineID]
+            if resume != nil || pendingConfigSetups[timelineID] == .resume {
+                // A notification cannot confirm resume, even if it arrives
+                // after the request timed out. Only the reply can publish it.
                 recorder = recorder?.withSessionOptions(.pendingResume)
-                resume.snapshot = checked
-                resume.values = checked.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
+                resume?.snapshot = checked
+                resume?.values = checked.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
             } else if configPosition == nil || sessionIDs[timelineID]?.sessionKey != key {
                 recorder = recorder?.withSessionOptions(.superseded)
             } else {
