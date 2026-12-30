@@ -185,9 +185,9 @@ public final class NodeTransport {
                         title: request.title, ascendantID: selectedID, project: request.project
                     )
                 },
-                list: { [weak self] in
+                listCandidates: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
-                    return try await operations.listTimelines()
+                    return try await operations.listTimelines(activityFor: request)
                 },
                 update: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }

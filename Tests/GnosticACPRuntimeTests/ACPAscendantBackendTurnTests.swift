@@ -613,6 +613,206 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("Runtime loss withdraws Workspace approval before the owning Turn settles", .timeLimit(.minutes(1)))
+    @MainActor
+    func workspaceApprovalAtRuntimeLoss() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let id = UUID(), sibling = UUID(), workspaceID = UUID(), runtimeID = UUID()
+        let updates = AscendantTurnUpdateStore()
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let workspace = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://approval", status: .available,
+            tools: [.init(id: "search", name: "Search", description: "Search", requiresPermission: true)]
+        ))
+        let instance = try backend(
+            settings: fixtureSettings(stateHome: home.url, mcpGateway: true),
+            timelines: [
+                .init(id: id, title: "Calling", attachments: [.local(workspaceID)]),
+                .init(id: sibling, title: "Exiting"),
+            ],
+            ascendantID: runtimeID, permission: permissions, workspace: workspace, promptTimeoutSeconds: 15
+        )
+        defer { await instance.shutdown() }
+        _ = try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "asking"), ascendantID: runtimeID) {
+            let call = Task {
+                try await instance.runTurn(
+                    .init(timelineID: id, message: "[fixture:workspace-tool]", clientTurnID: "asking"),
+                    updates: RecordingUpdateSink()
+                )
+            }
+            defer { call.cancel() }
+            let limit = ContinuousClock.now + .seconds(10)
+            while await permissions.pendingCount == 0 && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            do {
+                _ = try await instance.runTurn(
+                    .init(timelineID: sibling, message: "[fixture:exit-after-insertion]", clientTurnID: "exits"),
+                    updates: RecordingUpdateSink()
+                )
+                Issue.record("The sibling survived Runtime exit")
+            } catch AscendantBackendError.lifecycleUnusable {}
+            if case .success = await call.result { Issue.record("The interrupted Workspace call succeeded") }
+            // Keep the outer Turn admitted until these reads complete. The
+            // gateway is still allocated and shutdown has not started.
+            #expect(!Task.isCancelled)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(!(await permissions.hasAnswerableRequest(timelineID: id, clientTurnID: "asking")))
+            return "settled"
+        }
+        #expect(workspace.invocations.isEmpty)
+    }
+
+    enum ApprovalFence: CaseIterable, Sendable {
+        case cancellation, siblingTimeout, terminalIdle, refusal
+    }
+
+    @Test("a late Workspace answer cannot run a tool after cancellation, Runtime failure, refusal or idle",
+          .timeLimit(.minutes(1)), arguments: ApprovalFence.allCases)
+    @MainActor
+    func workspaceApprovalAtFence(fence: ApprovalFence) async throws {
+        let timeout = fence == .siblingTimeout
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let id = UUID(), sibling = UUID(), probe = UUID(), workspaceID = UUID()
+        let updates = AscendantTurnUpdateStore()
+        let turns = AscendantTurnCoordinator(ledger: updates)
+        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let workspace = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://approval", status: .available,
+            tools: [.init(id: "search", name: "Search", description: "Search", requiresPermission: true)]
+        ))
+        let refuse = home.url.appendingPathComponent("refuse")
+        var settings = try fixtureSettings(stateHome: home.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_REFUSE_PROMPT_FILE"] = .string(refuse.path)
+        let instance = try backend(
+            settings: settings,
+            timelines: [
+                .init(id: id, title: "Calling", attachments: [.local(workspaceID)]),
+                .init(id: sibling, title: "Blocked"), .init(id: probe, title: "Probe"),
+            ],
+            permission: permissions, workspace: workspace, promptTimeoutSeconds: timeout ? 3 : 15
+        )
+        let sink = BlockedSink()
+        defer {
+            await sink.resume()
+            await instance.shutdown()
+        }
+        var blocked: Task<TurnResult, any Error>?
+        var afterTimeout: ContinuousClock.Instant?
+        if timeout {
+            blocked = coordinatedTurn(
+                turns, backend: instance, timelineID: sibling,
+                message: "[fixture:as-received] [fixture:ignore-cancel]", clientTurnID: "blocked", updates: sink
+            )
+            try await sink.waitUntilBlocked()
+            afterTimeout = .now + .milliseconds(3200)
+            // Keep the Workspace prompt's own insertion deadline later than the sibling's idle deadline.
+            try await Task.sleep(for: .seconds(1))
+        }
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        var routed = false
+        if fence == .refusal {
+            instance.testRefusalRouted = {
+                routed = true
+                for await _ in release.stream {}
+            }
+        }
+        let message = switch fence {
+        case .refusal: "[fixture:workspace-tool] [fixture:refuse-while-asking]"
+        case .terminalIdle: "[fixture:workspace-tool-rejected]"
+        default: "[fixture:workspace-tool]"
+        }
+        let destination: any AscendantBackendUpdateSink = fence == .terminalIdle ? sink : RecordingUpdateSink()
+        let call = coordinatedTurn(
+            turns, backend: instance, timelineID: id,
+            message: message,
+            clientTurnID: "asking", updates: destination
+        )
+        defer { call.cancel() }
+        func pendingID(for turnID: String) async throws -> String {
+            let limit = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < limit {
+                let replay = try await updates.replay(timelineID: id, clientTurnID: turnID)
+                if let pending = replay.updates.compactMap({ $0.permissionState?.correlationID }).first {
+                    return pending
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            throw CancellationError()
+        }
+        let pending = try await pendingID(for: "asking")
+        try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+        if fence == .terminalIdle {
+            // Replay the transport callback while the HTTP request is awaiting
+            // permission. The fixture can only answer the prompt after the call.
+            let sessionID = try #require(instance.sessionBinding(for: id)?.sessionID)
+            let text = ReceivedACPUpdate(frame: #"""
+                {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(sessionID)",
+                 "update":{"sessionUpdate":"agent_message_chunk","messageId":"first","content":{"type":"text","text":"confirmed"}}}}
+                """#)
+            let idle = ReceivedACPUpdate(frame: #"""
+                {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(sessionID)",
+                 "update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}
+                """#)
+            try await instance.receiveSessionUpdate(sessionID: sessionID, update: text, through: .max)
+            try await sink.waitUntilBlocked(expectInsertion: false)
+            try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: 0)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: .max)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+        } else if fence == .refusal {
+            try Data().write(to: refuse)
+            for _ in 0..<500 where !routed { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(routed)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+        } else if let afterTimeout {
+            try await Task.sleep(until: afterTimeout, clock: .continuous)
+            let failure = await nextTurnError(turns, backend: instance, timelineID: probe)
+            try #require(failure?.reasonCode == "backendLifecycleUnusable")
+        } else {
+            try #require(await turns.cancelTurn(timelineID: id, clientTurnID: "asking"))
+        }
+        #expect(await turns.activity(for: id, permissions: permissions, journals: nil) != .waiting)
+        #expect(!(await permissions.hasAnswerableRequest(timelineID: id, clientTurnID: "asking")))
+        let accepted = await permissions.respond(
+            correlationID: pending, timelineID: id, clientTurnID: "asking", approved: true
+        )
+        #expect(!accepted)
+        release.continuation.finish()
+        await sink.resume()
+        if let blocked { _ = await settle(blocked) }
+        let result = await settle(call)
+        #expect(workspace.invocations.isEmpty)
+        if fence == .terminalIdle { #expect(try result?.get().text == "confirmed") }
+        if fence == .refusal {
+            guard case .failure(let error as TurnError)? = result else {
+                Issue.record("Expected a refused prompt")
+                return
+            }
+            #expect(error.reasonCode == "acpAgentFailure")
+        }
+        if !timeout {
+            // Scoped cancellation must leave the gateway usable by the next Turn.
+            let next = coordinatedTurn(
+                turns, backend: instance, timelineID: id, message: "[fixture:workspace-tool]", clientTurnID: "next"
+            )
+            defer { next.cancel() }
+            let fresh = try await pendingID(for: "next")
+            try #require(fresh != pending)
+            #expect(await permissions.respond(
+                correlationID: fresh, timelineID: id, clientTurnID: "next", approved: true
+            ))
+            let outcome = await settle(next)
+            _ = try #require(try outcome?.get())
+            #expect(workspace.invocations.count == 1)
+        }
+    }
+
     enum SiblingState: CaseIterable, Sendable {
         case waiting, completed, refused, waitingAtCollision
     }
@@ -704,6 +904,12 @@ extension ACPAscendantBackendTests {
         #expect(failure?.reasonCode == "backendLifecycleUnusable")
         await sink.resume()
         let outcome = await settle(sibling)
+        let statuses = try await runtime.listTimelines()
+        let row = try #require(statuses.first { $0.timelineID == first })
+        switch state {
+        case .waiting, .waitingAtCollision: #expect(row.activity == nil)
+        case .completed, .refused: #expect(row.activity == .idle)
+        }
         await runtime.shutdown()
         if state == .refused {
             if case let .failure(error)? = outcome {

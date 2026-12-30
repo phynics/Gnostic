@@ -415,7 +415,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           : listed.tools[0];
         assert(invocationTool, `tools/list must include the configured permission tool ${requiredToolSuffix}`);
         const expectsRejection = promptText.includes("[fixture:workspace-tool-rejected]");
-        const result = await mcp(
+        const invocation = mcp(
           3,
           "tools/call",
           {
@@ -424,6 +424,17 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           },
           expectsRejection,
         );
+        if (promptText.includes("[fixture:refuse-while-asking]")) {
+          // Let the test release the prompt refusal only once the HTTP
+          // request has reached the Node's permission coordinator.
+          void invocation.catch(() => {});
+          const deadline = Date.now() + 10_000;
+          while (!existsSync(process.env.GNOSTIC_ACP_FIXTURE_REFUSE_PROMPT_FILE) && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          throw new Error("Fixture refused pending prompt");
+        }
+        const result = await invocation;
         if (expectsRejection) {
           assert.equal(result.error.code, -32003, "the owner must reject the revoked Workspace invocation");
           sessions.get(params.sessionId).workspaceCallOutcome = `workspace call rejected (${result.error.code})`;

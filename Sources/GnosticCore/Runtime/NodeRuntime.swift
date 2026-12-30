@@ -524,7 +524,21 @@ public final class NodeRuntime {
     }
 
     public func listTimelines() async throws -> [TimelineStatus] {
-        try await timelineService.list()
+        try await listTimelines(activityFor: nil)
+    }
+
+    func listTimelines(activityFor request: TimelineListRequest?) async throws -> [TimelineStatus] {
+        var statuses = try await timelineService.list()
+        // The provider needs the full count for nextOffset. Only these rows
+        // can appear on the page once it applies the encoded byte limit.
+        let limit = request.map { min($0.limit, GnosticWirePayload.maximumListItems) } ?? statuses.count
+        for index in statuses.indices.dropFirst(request?.offset ?? 0).prefix(limit) {
+            try Task.checkCancellation()
+            statuses[index].activity = await turnCoordinator.activity(
+                for: statuses[index].timelineID, permissions: permissionCoordinator, journals: timelineJournals
+            )
+        }
+        return statuses
     }
 
     public func timelineStatus(for timelineID: UUID) async throws -> TimelineStatus {

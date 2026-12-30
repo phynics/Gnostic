@@ -3,6 +3,7 @@
 import Foundation
 import GnosticProtocol
 import Logging
+import Synchronization
 
 public enum AscendantTurnPermissionContext {
     public struct Value: Sendable {
@@ -19,7 +20,17 @@ public enum AscendantTurnPermissionContext {
 }
 
 public actor AscendantPermissionCoordinator {
+    /// A Runtime can withdraw a permission without cancelling the Turn.
+    /// Cancellation must be visible before the actor resumes for cleanup.
+    private final class RequestLifetime: Sendable {
+        private let withdrawn = Atomic<Bool>(false)
+
+        var isWithdrawn: Bool { withdrawn.load(ordering: .acquiring) }
+        func withdraw() { withdrawn.store(true, ordering: .releasing) }
+    }
+
     private struct Pending {
+        let lifetime: RequestLifetime
         let request: BackendPermissionRequest
         let clientTurnID: AscendantTurnUpdateStore.ValidatedClientTurnID
         /// Whether the request opened the Turn's entry in the update store. The
@@ -52,6 +63,14 @@ public actor AscendantPermissionCoordinator {
 
     public var pendingCount: Int { pending.count }
 
+    /// A decision removes the request before any journal or update write.
+    func hasAnswerableRequest(timelineID: UUID, clientTurnID: String) -> Bool {
+        acceptingResponses && pending.values.contains {
+            $0.request.timelineID == timelineID && $0.request.clientTurnID == clientTurnID
+                && !$0.lifetime.isWithdrawn
+        }
+    }
+
     /// Puts one permission request to the client and awaits its decision.
     ///
     /// - Parameter request: The correlated request to mediate.
@@ -79,29 +98,35 @@ public actor AscendantPermissionCoordinator {
             if ownsEntry { await updates.finish(timelineID: request.timelineID, clientTurnID: clientTurnID) }
             return .unavailable(reason: "duplicateCorrelationID")
         }
-        let (decisions, continuation) = AsyncStream<AscendantPermissionDecision>.makeStream()
-        pending[request.correlationID] = Pending(
-            request: request, clientTurnID: clientTurnID, ownsEntry: ownsEntry, continuation: continuation
-        )
-        await append(request, clientTurnID: clientTurnID, status: .pending)
-        let bound = unansweredBound
+        let lifetime = RequestLifetime()
         let correlationID = request.correlationID
-        let expiry = Task { [weak self] in
-            try await Task.sleep(for: bound)
-            await self?.expire(correlationID: correlationID)
-        }
-        defer { expiry.cancel() }
         return await withTaskCancellationHandler {
+            let (decisions, continuation) = AsyncStream<AscendantPermissionDecision>.makeStream()
+            pending[correlationID] = Pending(
+                lifetime: lifetime, request: request, clientTurnID: clientTurnID,
+                ownsEntry: ownsEntry, continuation: continuation
+            )
+            await append(request, clientTurnID: clientTurnID, status: .pending)
+            let bound = unansweredBound
+            let expiry = Task { [weak self] in
+                try await Task.sleep(for: bound)
+                await self?.expire(correlationID: correlationID, lifetime: lifetime)
+            }
+            defer { expiry.cancel() }
             var iterator = decisions.makeAsyncIterator()
-            return await iterator.next() ?? .unavailable(reason: "decisionStreamEnded")
+            if let decision = await iterator.next() { return decision }
+            await expire(correlationID: correlationID, lifetime: lifetime, reason: "turnCancelled")
+            return .unavailable(reason: "decisionStreamEnded")
         } onCancel: {
-            // A cancelled caller stops listening, so nothing else would clear this request.
-            Task { await self.expire(correlationID: correlationID, reason: "turnCancelled") }
+            lifetime.withdraw()
         }
     }
 
-    private func expire(correlationID: String, reason: String = "permissionUnanswered") async {
-        guard let value = pending.removeValue(forKey: correlationID) else { return }
+    private func expire(
+        correlationID: String, lifetime: RequestLifetime, reason: String = "permissionUnanswered"
+    ) async {
+        guard let value = pending[correlationID], value.lifetime === lifetime else { return }
+        pending[correlationID] = nil
         logger.warning("permission request ended without a decision: \(reason)")
         await resolveUnavailable(value, reason: reason, status: .unavailable)
     }
@@ -127,7 +152,7 @@ public actor AscendantPermissionCoordinator {
             logger.warning("permission response rejected: invalid client turn ID")
             return false
         }
-        guard let value = pending[correlationID],
+        guard let value = pending[correlationID], !value.lifetime.isWithdrawn,
               value.request.timelineID == timelineID,
               value.request.clientTurnID == responseClientTurnID.rawValue else { return false }
         pending[correlationID] = nil

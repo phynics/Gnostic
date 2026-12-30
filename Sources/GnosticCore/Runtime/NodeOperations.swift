@@ -45,10 +45,11 @@ protocol NodeOperations: AnyObject, Sendable {
     /// Lists the folders in which a client may choose a Project.
     func projectRoots(for ascendantID: UUID) async throws -> [String]
 
-    /// Lists every Timeline the Node knows.
+    /// Lists every Timeline in UUID order, reading activity only for rows
+    /// eligible for the requested page. A nil request reads all activity.
     ///
     /// - Returns: The status of every known Timeline.
-    func listTimelines() async throws -> [TimelineStatus]
+    func listTimelines(activityFor request: TimelineListRequest?) async throws -> [TimelineStatus]
 
     /// Renames one Timeline.
     ///

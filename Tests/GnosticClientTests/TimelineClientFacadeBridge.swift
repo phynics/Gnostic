@@ -27,6 +27,7 @@ enum TimelineClientFacadeBridge {
         var update: Outcome = .accept
         /// Timelines that the Node has but does not advertise.
         var unadvertisedTimelineIDs: [UUID] = []
+        var waitingTimelineID: UUID?
         /// Whether the Node repeats the first page of its list for ever.
         var listStandsStill = false
     }
@@ -75,7 +76,9 @@ enum TimelineClientFacadeBridge {
             },
             list: {
                 ([timelineID] + options.unadvertisedTimelineIDs).map {
-                    TimelineStatus(timelineID: $0, title: "Listed", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID)
+                    var row = TimelineStatus(timelineID: $0, title: "Listed", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID)
+                    if $0 == options.waitingTimelineID { row.activity = .waiting }
+                    return row
                 }
             },
             update: { request in
