@@ -229,6 +229,10 @@ struct TimelineJournalFields: Sendable {
             updatedAt = record.timestamp
         case let .sessionSetup(pending):
             pendingSessionSetup = pending
+            if pending == .open, record.sessionOptions == .unavailable {
+                latestSession?.effectiveOptions = nil
+                latestSession?.hasConfigurationEvidence = true
+            }
         case let .projectChanged(nextProject):
             pendingSessionSetup = nil
             project = nextProject
@@ -316,9 +320,9 @@ struct TimelineJournalFields: Sendable {
     func projection(of timelineID: UUID) -> TimelineJournalTimelineProjection? {
         guard let title, let createdAt, let updatedAt else { return nil }
         // Preserve the previous values internally so a confirmed refusal
-        // can restore them. They are not current while resume is unresolved.
+        // can restore them. They are not current while setup is unresolved.
         var visibleSession = latestSession
-        if pendingSessionSetup == .resume { visibleSession?.effectiveOptions = nil }
+        if pendingSessionSetup != nil { visibleSession?.effectiveOptions = nil }
         var timeline = TimelineJournalTimelineProjection(
             timelineID: timelineID,
             title: title,

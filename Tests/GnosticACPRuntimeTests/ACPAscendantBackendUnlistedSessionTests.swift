@@ -354,7 +354,7 @@ extension ACPAscendantBackendTests {
     }
 
     @Test("a native resume of a configured unused Session cannot be repeated by editor recovery",
-          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume", "lateResume"])
+          arguments: ["ordinary", "setter", "open", "oversizedLive", "discardedLive", "earlyResume", "lateResume", "retryGap", "clearGap"])
     @MainActor
     func configRecheckNativeResumeTimeout(_ source: String) async throws {
         let home = try makeTemporaryStateHome()
@@ -366,7 +366,7 @@ extension ACPAscendantBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(source)
         let trigger = home.url.appendingPathComponent("large")
         let live = source == "oversizedLive" || source == "discardedLive"
-        let late = source == "lateResume"
+        let late = ["lateResume", "retryGap", "clearGap"].contains(source)
         if live || source == "earlyResume" || late {
             settings["env.GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS"] = .string("1")
         }
@@ -414,20 +414,41 @@ extension ACPAscendantBackendTests {
             settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("30000")
         }
         let native = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        let binding = try #require(native.sessionBinding(for: timeline.id))
+        let update = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
+        let advertise: @MainActor () async throws -> Void = { [weak native] in
+            try await native?.receiveSessionUpdate(sessionID: binding.sessionID, update: update, through: 0)
+        }
+        if source == "clearGap" { native.testBeforeResumeClear = advertise }
         do {
             _ = try await native.runTurn(
                 .init(timelineID: timeline.id, message: "hello", clientTurnID: "native"), updates: RecordingUpdateSink()
             )
             Issue.record("An uncertain resume admitted a native prompt")
         } catch let AscendantBackendError.terminal(failure) {
-            #expect(failure.code == (late ? "acpSessionResumeTimedOut" : "acpSessionResumeUnknown"))
+            #expect(failure.code == (late && source != "clearGap" ? "acpSessionResumeTimedOut" : "acpSessionResumeUnknown"))
         }
         if late {
             var published = false
             native.sessionConfigUpdated = { _, value in published = value.isCurrent() }
-            let binding = try #require(native.sessionBinding(for: timeline.id))
-            let update = ReceivedACPUpdate(.configOptionUpdate(.init(configOptions: [])))
-            try await native.receiveSessionUpdate(sessionID: binding.sessionID, update: update, through: 0)
+            if source == "retryGap" {
+                native.testBeforeConfigDispatch = advertise
+                await #expect(throws: (any Error).self) {
+                    try await native.sessionConfig(timelineID: timeline.id, change: nil, existingOnly: true)
+                }
+            } else if source == "clearGap" {
+                let journal = try await journaled.store.journal(for: timeline.id)
+                var fields = TimelineJournalFields()
+                var sawProvisional = false
+                for record in try await journal.replay() {
+                    fields.add(record)
+                    if record.sessionOptions == .pendingResume { sawProvisional = true }
+                    if sawProvisional { #expect(fields.projection(of: timeline.id)?.pendingSessionSetup == .resume) }
+                }
+                #expect(sawProvisional)
+            } else {
+                try await advertise()
+            }
             #expect(!published)
             #expect(try await journaled.projection(timeline.id).pendingSessionSetup == .resume)
         }

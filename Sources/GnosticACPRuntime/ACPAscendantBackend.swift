@@ -101,6 +101,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // A resume may report options before its reply. Keep only the latest
     // checked snapshot until the Runtime confirms this particular resume.
     private final class ResumeOptions {
+        var retry = false
+        var clearing: Task<Void, Error>?
         var snapshot: ACPSessionConfiguration?
         var values: [String: GnosticJSONValue]?
     }
@@ -152,6 +154,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     var testConfigUpdatePending: (@MainActor () -> Void)?
     var testBeforeConfigPublication: (@MainActor () async throws -> Void)?
     var testRefusalRouted: (@MainActor () async -> Void)?
+    var testBeforeResumeClear: (@MainActor () async throws -> Void)?
     var testBeforeConfigDispatch: (@MainActor () async throws -> Void)?
     var testBeforePrompt: (@MainActor () async throws -> Void)?
     var testAfterPromptResponse: (@MainActor () async throws -> Void)?
@@ -1222,6 +1225,20 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     try checkGeneration(turn.expectedSessionGeneration, for: timelineID)
                     return turn.expectedSessionGeneration != nil
                 },
+                checkResume: { [weak self] id, requestID in
+                    guard let self, !isShuttingDown, lifecycleFailure == nil,
+                          let timelineID = timelineIDsBySessionID[id.sessionKey],
+                          sessionIDs[timelineID]?.sessionKey == id.sessionKey,
+                          configOrder.isPending(requestID, on: timelineID),
+                          let attempt = resumingOptions[timelineID] else { throw Self.resumeUnknown }
+                    guard attempt.retry else { return false }
+                    // The reader can learn about the original attempt after
+                    // retry selection. Consume eligibility only at enqueue.
+                    guard attempt.snapshot == nil, retryableUnusedResumes.remove(timelineID) != nil else {
+                        throw Self.resumeUnknown
+                    }
+                    return true
+                },
                 checkSetter: { [weak self] id, requestID in
                     // Live updates can change the available choices even
                     // while this setter owns the Session setup lock.
@@ -1463,7 +1480,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let generation = configuration.generation
         value.isCurrent = { [weak self] in
             guard let self, lifecycleFailure == nil, !isShuttingDown else { return false }
-            return pendingConfigSetups[timelineID] != .open && sessionConfigurations[timelineID]?.generation == generation
+            return pendingConfigSetups[timelineID] == nil && sessionConfigurations[timelineID]?.generation == generation
         }
         return value
     }
@@ -1583,15 +1600,17 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ) async throws {
         let retrying = retryableUnusedResumes.contains(timelineID)
         if configuring { try await markConfigSetup(.resume, for: timelineID) }
-        // A late notification can withdraw the retry while the hold syncs.
-        if retrying, retryableUnusedResumes.remove(timelineID) == nil { throw Self.resumeUnknown }
         let attempt = ResumeOptions()
+        attempt.retry = retrying
         resumingOptions[timelineID] = attempt
         defer {
             resumingOptions[timelineID] = nil
             finishConfigurationRequest(for: timelineID)
         }
         do {
+#if DEBUG
+            if retrying { try await testBeforeConfigDispatch?() }
+#endif
             let (response, position): (ACPResumeSessionResponse, UInt64) = try await configurationRequest(
                 ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
             )
@@ -1603,12 +1622,24 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             guard attempt.snapshot == nil, timeline?.latestSession?.hasConfigurationEvidence != true else {
                 throw Self.resumeUnknown
             }
-            try await markConfigSetup(nil, for: timelineID)
-            guard attempt.snapshot == nil else {
-                try await markConfigSetup(.resume, for: timelineID)
-                throw Self.resumeUnknown
+#if DEBUG
+            try await testBeforeResumeClear?()
+#endif
+            // Serialize the clear with the reader. A frame already
+            // recorded prevents the clear. A frame arriving during sync
+            // cannot commit before the resume hold is durable again.
+            let clear = Task { @MainActor [self] in
+                guard attempt.snapshot == nil else { return }
+                try await markConfigSetup(nil, for: timelineID)
+                if attempt.snapshot == nil {
+                    retryableUnusedResumes.insert(timelineID)
+                } else {
+                    try await markConfigSetup(.resume, for: timelineID)
+                }
             }
-            retryableUnusedResumes.insert(timelineID)
+            attempt.clearing = clear
+            try await clear.value
+            guard retryableUnusedResumes.contains(timelineID) else { throw Self.resumeUnknown }
             throw ACPTransportError.timeout
         } catch {
             if Self.isRefusal(error) {
@@ -2005,6 +2036,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 recorder = recorder?.withSessionOptions(.pendingResume)
                 resume?.snapshot = checked
                 resume?.values = checked.needsRefresh ? nil : options.flatMap(TimelineJournalSessionProjection.values(in:))
+                try await resume?.clearing?.value
             } else if configPosition == nil || sessionIDs[timelineID]?.sessionKey != key
                         || (pendingConfigSetups[timelineID] == .open && !confirmedPriorBinding) {
                 // An unconfirmed replacement could have reused the old ID.
@@ -2019,7 +2051,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // No safe ACP event exists. Only a current, non-provisional
             // replacement can withdraw the committed Session choices.
             if snapshot != nil {
-                try await recorder?.discardSessionOptions(timelineID: timelineID, sessionID: sessionID)
+                try await recorder?.discardSessionOptions(
+                    timelineID: timelineID, sessionID: sessionID, confirmedPriorBinding: confirmedPriorBinding
+                )
             }
         } else if let update, let timelineJournalRecorder = recorder, let activeTurn = turn, activeTurns[timelineID] === activeTurn {
             let terminalOutcome: TurnTerminalOutcome?
@@ -2055,7 +2089,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             testConfigUpdatePending?()
             try await testBeforeConfigPublication?()
 #endif
-            acceptConfiguration(snapshot, for: timelineID, publish: true)
+            acceptConfiguration(snapshot, for: timelineID, publish: pendingConfigSetups[timelineID] == nil)
         }
         return true
     }
@@ -2123,12 +2157,21 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             let refused = Self.isRefusal(error)
             let held = protectOpen && pendingConfigSetups[timelineID] == .open
-            // A definitive refusal restores the old binding. Clear the
-            // hold before draining so a discarded frame can invalidate
-            // its choices durably, in order with the other queued frames.
-            if held && refused { try await markConfigSetup(nil, for: timelineID) }
+            let previousPosition = sessionConfigurations[timelineID]?.position
             if let replacing {
-                try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: refused)
+                try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: refused, keepQueue: held && refused)
+            }
+            if held && refused {
+                // A crash during the refusal drain must retain the hold.
+                // Only publish the final choices after the clear is durable.
+                try await markConfigSetup(nil, for: timelineID)
+                if let replacing {
+                    if let current = sessionConfigurations[timelineID], current.position != previousPosition,
+                       let restored = try? observation(of: current, for: timelineID) {
+                        sessionConfigUpdated?(timelineID, restored)
+                    }
+                    try await drainReplacementUpdates(for: replacing, confirmedPriorBinding: true)
+                }
             }
             if held {
                 // A lost answer can leave a Runtime using this folder.
@@ -2247,7 +2290,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // Until session/new replies we cannot tell whether the old ID will
     // be reused. On refusal or a distinct new ID the queued frames still
     // belong to the established Session. Drain in receive order.
-    private func drainReplacementUpdates(for sessionID: String, confirmedPriorBinding: Bool) async throws {
+    private func drainReplacementUpdates(
+        for sessionID: String, confirmedPriorBinding: Bool, keepQueue: Bool = false
+    ) async throws {
         let key = sessionID.sessionKey
         while let queued = pendingSessionUpdates.removeValue(forKey: key) {
             for entry in queued {
@@ -2257,7 +2302,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 )
             }
         }
-        bindingTimelineIDsBySessionID.removeValue(forKey: key)
+        if !keepQueue { bindingTimelineIDsBySessionID.removeValue(forKey: key) }
     }
 
     private func mcpServers(for timelineID: UUID) throws -> [ACPMcpServer] {

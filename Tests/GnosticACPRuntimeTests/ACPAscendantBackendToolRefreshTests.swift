@@ -260,6 +260,19 @@ extension ACPAscendantBackendTests {
             } catch SessionConfigError.openRefused {}
             #expect(!initial.isCurrent())
             let journal = try await fixture.journals.journal(for: id)
+            // Reconstruct every crash prefix, including the readable
+            // frame that arrived before the discarded one.
+            var fields = TimelineJournalFields()
+            var draining = false
+            for record in try await journal.replay() {
+                fields.add(record)
+                if record.payload == .sessionSetup(pending: .open) { draining = true }
+                if draining, case .rawACPUpdate = record.payload {
+                    let prefix = try #require(fields.projection(of: id))
+                    #expect(prefix.pendingSessionSetup == .open)
+                    #expect(prefix.latestSession?.effectiveOptions == nil)
+                }
+            }
             let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
             let projection = try #require(await reopened.timelineProjection())
             #expect(projection.pendingSessionSetup == nil)
@@ -957,7 +970,14 @@ extension ACPAscendantBackendTests {
             var notices: [SessionConfigObservation] = []
             fixture.backend.sessionConfigUpdated = { _, observation in notices.append(observation) }
             try await fixture.backend.attachWorkspace(fixture.reference, to: id)
+            var checked = false
+            fixture.backend.testAfterConfigResponse = {
+                checked = true
+                #expect(!initial.isCurrent())
+            }
             try await fixture.turn()
+            if response == "confirm" { #expect(checked) }
+            if response == "refuse" { #expect(initial.isCurrent()) }
             try #require(try fixture.resumeCount() == 1)
             let live = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
             let projection = try #require(try await fixture.journals.timelineProjection(for: id))

@@ -143,11 +143,16 @@ limit. Superseded updates do not count.
 Before a `session/new` that replaces an existing binding, the Node syncs
 an `open` hold. This also covers Workspace changes on native Turns.
 The Node records a resume hold before refreshing uncertain options or
-resuming to refresh Workspace tools. While a resume hold remains,
-live and reconstructed projections hide the last effective options.
+resuming to refresh Workspace tools. Both the open and resume holds
+hide prior choices from live and reconstructed projections and block
+reads of cached pages. When the Runtime refuses a replacement, the Node
+drains buffered updates for the prior binding before clearing the hold.
+During that drain a discarded update records the existing
+`sessionSetup(pending: open)` with `sessionOptions: unavailable`. This
+invalidates prior choices without releasing the hold.
 Even after a timeout, an option notification carries `pendingResume` and
-cannot confirm the request. A confirmed refusal clears `pending` and
-restores the previous choices. A Session transition or Project change
+cannot confirm the request. A confirmed resume refusal clears `pending`
+and restores the previous choices. A Session transition or Project change
 also clears the hold. A restart retains an unresolved hold.
 When a Runtime omitted the options or returned an empty list and sent
 no provisional change, an active Session can keep the old tools after a
@@ -228,7 +233,10 @@ times out resuming an unused Session without prior configuration evidence
 or a provisional update, the Node clears the hold. Only that Turn fails.
 A later Turn can try again unless a configuration frame arrives on the
 same connection first. In that case the Node restores the resume hold
-and records any readable frame as `pendingResume`. All other unused
+and records any readable frame as `pendingResume`. The reader and
+timeout handler order their writes so no committed provisional frame
+becomes eligible for retry. The stdio queue checks retry eligibility
+again at admission. All other unused
 Session resumes retain the hold on timeout. A Project change also
 replaces an unused Session without a `lost` record. A used Session
 whose resume fails becomes `ambiguous` and blocks its own Timeline only. A

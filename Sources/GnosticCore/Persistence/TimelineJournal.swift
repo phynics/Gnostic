@@ -487,10 +487,17 @@ public actor TimelineJournal {
     /// The reader discarded the frame, so there is no ACP payload to store.
     /// Read and copy the binding in this actor turn to preserve concurrent use
     /// markers. A Session transition must never clear an unresolved setup.
-    fileprivate func discardSessionOptions(sessionID: String) throws {
-        guard let timeline = timelineProjection(), timeline.pendingSessionSetup == nil,
+    fileprivate func discardSessionOptions(sessionID: String, confirmedPriorBinding: Bool) throws {
+        guard let timeline = timelineProjection(),
               let session = timeline.latestSession, session.state != .lost,
-              session.sessionID.utf8.elementsEqual(sessionID.utf8),
+              session.sessionID.utf8.elementsEqual(sessionID.utf8) else { return }
+        if confirmedPriorBinding, timeline.pendingSessionSetup == .open {
+            // Invalidate the prior values without declaring setup complete.
+            // A crash before the last queued frame must leave the hold intact.
+            try append(.sessionSetup(pending: .open), causalSpanID: nil, sessionOptions: .unavailable)
+            return
+        }
+        guard timeline.pendingSessionSetup == nil,
               session.effectiveOptions != nil || !session.hasConfigurationEvidence else { return }
         try append(.sessionTransition(
             sessionID: session.sessionID, runtimeInstanceID: session.runtimeInstanceID, state: session.state,
@@ -1093,8 +1100,10 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         )
     }
 
-    package func discardSessionOptions(timelineID: UUID, sessionID: String) async throws {
-        try await journals.journal(for: timelineID).discardSessionOptions(sessionID: sessionID)
+    package func discardSessionOptions(timelineID: UUID, sessionID: String, confirmedPriorBinding: Bool = false) async throws {
+        try await journals.journal(for: timelineID).discardSessionOptions(
+            sessionID: sessionID, confirmedPriorBinding: confirmedPriorBinding
+        )
     }
 
     /// Reads desired placement and Session state from the authoritative journal.

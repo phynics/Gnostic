@@ -26,6 +26,10 @@ final class ACPConfigOrder: Sendable {
         state.withLock { $0.requests[id] = (timelineID, setter) }
     }
 
+    func isPending(_ id: ACPRequestId, on timelineID: UUID) -> Bool {
+        state.withLock { $0.requests[id]?.timelineID == timelineID }
+    }
+
     /// Only the pending request that validated this change may queue it.
     func setter(for id: ACPRequestId, on timelineID: UUID) -> Setter? {
         state.withLock { order in
