@@ -251,6 +251,78 @@ struct AscendantTurnUpdateStoreJournalTests {
         #expect(actual.terminal == expected.terminal)
     }
 
+    @Test("an oversized retained ledger batches checkpoint rewrites and recovers the tail")
+    func oversizedCheckpointWork() async throws {
+        let url = makeURL()
+        let log = AppendOnlyEventLog<TurnEventRecord>(fileURL: url)
+        let writer = AscendantTurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
+        try await writer.enableDurability(at: url)
+        // Checkpoints of these active Turns cost more than their start records.
+        let timelines = (0..<16).map { _ in UUID() }
+        for id in timelines {
+            try await writer.start(timelineID: id, clientTurnID: "active", message: "hello")
+        }
+        let initialBytes = try fileSize(url)
+        #expect(initialBytes > 1_024)
+        let startBuilds = await writer.checkpointBuildCount
+        #expect(startBuilds > 0)
+        #expect(startBuilds <= 8)
+        let timelineID = timelines[0]
+        var rewrites = 0
+        var peakBytes = initialBytes
+        for _ in 0..<64 {
+            try await writer.append(timelineID: timelineID, clientTurnID: "active", kind: "assistant_text", text: "x")
+            // Only a rewrite replaces the just-appended update with a checkpoint.
+            if case .checkpoint = try log.scan().records.last?.payload.event { rewrites += 1 }
+            peakBytes = max(peakBytes, try fileSize(url))
+        }
+        let updateBuilds = await writer.checkpointBuildCount - startBuilds
+        #expect(rewrites > 0)
+        #expect(rewrites <= 16)
+        #expect(updateBuilds <= 16)
+        #expect(peakBytes <= 2 * initialBytes)
+
+        let expected = try await writer.replay(timelineID: timelineID, clientTurnID: "active")
+        let reader = AscendantTurnUpdateStore(maxEvents: 2, maxJournalBytes: 0)
+        try await reader.enableDurability(at: url)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "active") == expected)
+        let key = try await reader.validatedClientTurnID("active")
+        #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "different") == .conflict)
+        #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "hello") ==
+            .replay(.failed(.insertionUnknown(timelineID: timelineID, clientTurnID: "active"))))
+    }
+
+    @Test("disabled compaction and a failed rewrite leave a recoverable append log")
+    func checkpointRewriteFailure() async throws {
+        let url = makeURL()
+        // The log name fits the filesystem's 255-byte limit, but the temporary
+        // sibling with its UUID suffix cannot be created during replacement.
+        let longURL = url.deletingLastPathComponent().appendingPathComponent(String(repeating: "a", count: 230))
+        let timelineID = UUID()
+        let writer = AscendantTurnUpdateStore(maxEvents: 2, maxJournalBytes: 0)
+        try await writer.enableDurability(at: longURL)
+        try await writer.start(timelineID: timelineID, clientTurnID: "turn", message: "hello")
+        for _ in 0..<32 {
+            try await writer.append(timelineID: timelineID, clientTurnID: "turn", kind: "assistant_text", text: "x")
+        }
+        let log = AppendOnlyEventLog<TurnEventRecord>(fileURL: longURL)
+        #expect(await writer.checkpointBuildCount == 0)
+        #expect(try log.scan().records.count == 33)
+        let expected = try await writer.replay(timelineID: timelineID, clientTurnID: "turn")
+        let reader = AscendantTurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
+        try await reader.enableDurability(at: longURL)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "turn") == expected)
+        try await reader.start(timelineID: UUID(), clientTurnID: "another")
+        #expect(await reader.checkpointBuildCount == 1)
+        #expect(try log.scan().records.count == 34)
+
+        try FileManager.default.moveItem(at: longURL, to: url)
+        let recovered = AscendantTurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
+        try await recovered.enableDurability(at: url)
+        #expect(try fileSize(url) <= 1_024)
+        #expect(try await recovered.replay(timelineID: timelineID, clientTurnID: "turn") == expected)
+    }
+
     @Test("compaction preserves the message digest for conflict detection")
     func compactionKeepsMessageDigest() async throws {
         let url = makeURL()
