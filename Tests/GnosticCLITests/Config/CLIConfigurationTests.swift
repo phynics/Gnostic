@@ -55,6 +55,29 @@ struct CLIConfigurationTests {
         #expect(report.issues.first?.reasonCode == "invalidNodeLabel")
     }
 
+    @Test("The permission timeout is optional, and only 1 to 3600 seconds are valid")
+    func permissionTimeoutConfiguration() throws {
+        let folder = try TemporaryFolder()
+        let store = self.store(folder: folder)
+        var manifest = try store.initializeManifest()
+        #expect(try !String(contentsOf: store.path(), encoding: .utf8).contains("permissionTimeoutSeconds"))
+        #expect(try store.loadManifest().compileLaunchPlan().node.permissionTimeoutSeconds == nil)
+        for seconds in [1, 3_600] {
+            try store.mutateManifest { $0.node.permissionTimeoutSeconds = seconds }
+            #expect(try store.loadManifest().compileLaunchPlan().node.permissionTimeoutSeconds == seconds)
+        }
+        var output = ""
+        try ConfigCommandLogic.show(store: store) { output = $0 }
+        #expect(output.contains("node.permissionTimeoutSeconds = 3600"))
+        for seconds in [-1, 0, 3_601] {
+            manifest.node.permissionTimeoutSeconds = seconds
+            try JSONEncoder().encode(manifest).write(to: store.path())
+            let issue = ConfigConsoleLogic.validationReport(store: store).issues.first
+            #expect(issue?.path == "node.permissionTimeoutSeconds")
+            #expect(issue?.reasonCode == "invalidPermissionTimeout")
+        }
+    }
+
     @Test("an empty store reports defaults")
     func emptyStoreReportsDefaults() throws {
         let folder = try TemporaryFolder()

@@ -78,6 +78,9 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         public var kind: String
         public var approvalMode: String
         public var logLevel: String
+        /// How long the Node waits for an answer to a permission request, from 1
+        /// to 3,600 seconds. The default is 120 seconds.
+        public var permissionTimeoutSeconds: Int?
 
         public init(id: UUID, kind: String = "node", approvalMode: String = "auto", logLevel: String = "info") {
             self.id = id; self.kind = kind; self.approvalMode = approvalMode; self.logLevel = logLevel
@@ -264,6 +267,7 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         guard broker.port >= 1, broker.port <= 65_535, !broker.host.isEmpty, !broker.namespace.isEmpty else { throw NodeManifestError.invalidBroker }
         guard node.kind == "node" else { throw NodeManifestError.invalidKind(kind: node.kind, objectID: node.id) }
         if let label = node.label, !NodeDiagnostics.isValidLabel(label) { throw NodeManifestError.invalidNodeLabel }
+        if let seconds = node.permissionTimeoutSeconds, !(1...3_600).contains(seconds) { throw NodeManifestError.invalidPermissionTimeout(seconds) }
         guard ["auto", "deny"].contains(node.approvalMode), ["trace", "debug", "info", "warning", "error"].contains(node.logLevel) else { throw NodeManifestError.invalidNodeSettings }
         var ids = Set<UUID>(); for id in allIDs { guard id.isVersion4 && id.isRFC4122Variant else { throw NodeManifestError.invalidUUID(id) }; guard ids.insert(id).inserted else { throw NodeManifestError.duplicateID(id) } }
         for ascendant in ascendants {

@@ -40,7 +40,8 @@ final class ACPFrontendHarness {
         environment extra: [String: String] = [:],
         promptTimeout: Duration? = nil,
         omitClientMCPServers: Bool = false,
-        allowClientProject: Bool = false
+        allowClientProject: Bool = false,
+        permissionTimeoutSeconds: Int? = nil
     ) async throws -> ACPFrontendHarness? {
         let fixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
         let scratch = FileManager.default.temporaryDirectory
@@ -62,9 +63,11 @@ final class ACPFrontendHarness {
             configuration.settings["projectRoots"] = .string(String(decoding: try JSONEncoder().encode([scratch.path]), as: UTF8.self))
         }
         let configuredTimelineID = UUID()
+        var node = NodeManifest.Node(id: UUID())
+        node.permissionTimeoutSeconds = permissionTimeoutSeconds
         let manifest = NodeManifest(
             broker: .test(namespace: namespace),
-            node: .init(id: UUID()),
+            node: node,
             ascendants: [.init(
                 id: runtimeID, name: "Frontend fixture", defaultTimelineID: configuredTimelineID, backend: configuration
             )],
@@ -98,18 +101,22 @@ final class ACPFrontendHarness {
         try await client.connect()
         let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
         let wire = ACPWireCapture()
+        let requestBroker = ACPClientRequestBroker(output: { data in wire.record(frame: data) })
         let dispatcher = ACPDispatcher(
             client: client,
             registry: registry,
             requestedRuntimeID: runtimeID,
             omitClientMCPServers: omitClientMCPServers,
             publish: { method, params in wire.record(notification: method, params: params) },
-            requestPermission: { _ in throw CancellationError() }
+            requestPermission: { params in
+                try await requestBroker.request(method: "session/request_permission", params: params)
+            }
         )
         let session = JSONRPCSession(
             handler: { request in try await dispatcher.handle(request) },
             output: { data in wire.record(frame: data) },
-            initialize: { try await dispatcher.initialize() }
+            initialize: { try await dispatcher.initialize() },
+            response: { response in await requestBroker.receive(response) }
         )
         func send(_ id: Int, _ method: String, _ params: String) async {
             await session.receive(Data(
@@ -321,6 +328,14 @@ final class ACPFrontendHarness {
         return id
     }
 
+    /// Answers a request that the frontend sent to the client.
+    ///
+    /// - Parameter outcome: The `result` or `error` member of the response.
+    func answer(_ id: JSONRPCIdentifier, _ outcome: String) async throws {
+        let id = String(decoding: try JSONEncoder().encode(id), as: UTF8.self)
+        await session.receive(Data(#"{"jsonrpc":"2.0","id":\#(id),\#(outcome)}"#.utf8 + [0x0A]))
+    }
+
     /// Sends a notification: a message without an ID, which gets no answer.
     func notify(_ method: String, _ params: String) async {
         await session.receive(Data(#"{"jsonrpc":"2.0","method":"\#(method)","params":\#(params)}"#.utf8 + [0x0A]))
@@ -388,6 +403,19 @@ final class ACPWireCapture: @unchecked Sendable { // SAFETY: `lock` guards every
     func notificationsAfterBoundary() async -> [String] {
         try? await Task.sleep(for: .milliseconds(300))
         return locked { Array(notifications.dropFirst(boundary)) }
+    }
+
+    /// The first request or notification for `method` that was sent as a frame.
+    func request(method: String, timeout: Duration) async -> JSONRPCRequest? {
+        let deadline = ContinuousClock.now + timeout
+        repeat {
+            for text in locked({ notifications }) {
+                if let request = try? JSONDecoder().decode(JSONRPCRequest.self, from: Data(text.utf8)),
+                   request.method == method { return request }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        return nil
     }
 
     func response(id: Int, timeout: Duration) async -> JSONRPCResponse? {

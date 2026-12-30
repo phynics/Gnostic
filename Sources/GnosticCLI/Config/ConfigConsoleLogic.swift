@@ -113,6 +113,9 @@ public enum ConfigConsoleLogic {
         case .invalidNodeLabel:
             path = "node.label"
             hint = "Set a short, single-line display label or remove `node.label`."
+        case .invalidPermissionTimeout:
+            path = "node.permissionTimeoutSeconds"
+            hint = "Set a whole number from 1 to 3600, or remove the key to use 120."
         case .invalidNodeSettings:
             path = "node"
             hint = "Set `node.approvalMode` to auto or deny, and `node.logLevel` to trace, debug, info, warning, or error."
