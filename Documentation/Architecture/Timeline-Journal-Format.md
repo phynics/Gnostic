@@ -136,8 +136,11 @@ mostly control characters.
 Before an early configuration open, the Node syncs a `sessionSetup` event
 with `pending` set to `open`. The Node records a `resume` hold before
 resuming an unused Session for configuration or for a native Turn
-when the journal retains choices. The Node also records the hold before
-refreshing uncertain options or resuming to refresh Workspace tools. While the hold remains,
+when the journal shows that the Session had configuration choices.
+If the Runtime refuses that resume or lacks resume support, the Node
+syncs an `open` hold before requesting a replacement. The Node also
+records the resume hold before refreshing uncertain options or resuming
+to refresh Workspace tools. While the hold remains,
 live and reconstructed projections hide the last effective options.
 Even after a timeout, an option notification carries `pendingResume` and
 cannot confirm the request. A confirmed refusal clears `pending` and
@@ -153,9 +156,16 @@ repeat an unresolved open or resume. The Node rejects prompts on that binding.
 The existing ambiguous-state rule applies to a used Session's native resume.
 
 A successful `session/new` records `sessionOptions: newSession` on the
-binding transition. That record starts a fresh Session even when the
-Runtime reuses an opaque ID. It commits the reply's effective choices
-with the binding. A raw option update received before the reply carries
+binding transition, or `newSessionOptionsUnavailable` when it cannot
+project the supplied options. Either value starts a fresh Session even
+when the Runtime reuses an opaque ID. The Node commits any effective
+choices with the binding. Replay remembers whether the Session has had
+choices even after they change or become unavailable. This includes
+byte-distinct option IDs that compare equal as Swift dictionary keys.
+The evidence protects setup without retaining those values or authorizing
+a setter. A replacement starts with its own evidence.
+
+A raw option update received before the reply carries
 `sessionOptions: superseded` if the reply supplied choices. Replay retains
 the frame without applying it, even if the log ends at that frame.
 

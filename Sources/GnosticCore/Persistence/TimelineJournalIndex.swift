@@ -252,6 +252,8 @@ struct TimelineJournalFields: Sendable {
         case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, operatorAbandoned, options):
             pendingSessionSetup = nil
             var effective = options
+            var hasConfiguration = options?.isEmpty == false || record.sessionOptions == .unavailable
+                || record.sessionOptions == .newSessionOptionsUnavailable
             if state == .lost {
                 if operatorAbandoned == true { hasAbandonedSession = true }
                 else { hasLostSession = true }
@@ -261,10 +263,12 @@ struct TimelineJournalFields: Sendable {
             }
             let startedAt: Date
             // A replacement may reuse the opaque ID of a retired Session.
-            if record.sessionOptions != .newSession, let previousSession = latestSession,
+            if record.sessionOptions != .newSession, record.sessionOptions != .newSessionOptionsUnavailable,
+               let previousSession = latestSession,
                previousSession.runtimeInstanceID == runtimeID, previousSession.state != .lost,
                previousSession.sessionID.utf8.elementsEqual(sessionID.utf8) {
                 startedAt = previousSession.startedAt
+                hasConfiguration = hasConfiguration || previousSession.hasConfigurationEvidence
                 effective = record.sessionOptions == .unavailable ? nil : (options ?? previousSession.effectiveOptions)
             } else {
                 if latestSession?.isUnused == true || projectChangeRetiredUnusedSession { hasReplacedUnusedSession = true }
@@ -279,6 +283,7 @@ struct TimelineJournalFields: Sendable {
                 startedAt: startedAt,
                 isUnused: unused == true
             )
+            latestSession?.hasConfigurationEvidence = hasConfiguration
             latestSession?.effectiveOptions = effective
         case let .rawACPUpdate(id, _, update):
             applyConfiguration(update, sessionID: id, from: record)
@@ -297,6 +302,7 @@ struct TimelineJournalFields: Sendable {
         // Older queues could drain a frame under a canonically equivalent ID.
         if let source = update.frameSessionID, !source.utf8.elementsEqual(sessionID.utf8) { return }
         if record.sessionOptions == .verified, case let .configOptionUpdate(config)? = update.update {
+            if !config.configOptions.isEmpty { latestSession?.hasConfigurationEvidence = true }
             latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
         } else {
             latestSession?.effectiveOptions = nil

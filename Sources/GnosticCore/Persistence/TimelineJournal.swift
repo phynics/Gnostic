@@ -94,6 +94,7 @@ public enum TimelineJournalSessionState: String, Codable, Sendable, Equatable {
 /// How the Session projection should treat choices in this single record.
 package enum SessionOptionDisposition: String, Codable, Sendable {
     case newSession
+    case newSessionOptionsUnavailable
     case verified
     case superseded
     case pendingResume
@@ -151,6 +152,8 @@ public struct TimelineJournalSessionProjection: Sendable, Equatable {
     public let startedAt: Date
     /// Whether the journal proves that the Session accepted no prompt.
     public let isUnused: Bool
+    /// Remains true for this binding even if later choices cannot be projected.
+    package internal(set) var hasConfigurationEvidence = false
     /// Last observed option IDs and values. Never used to configure a Runtime.
     public internal(set) var effectiveOptions: [String: GnosticJSONValue]?
 

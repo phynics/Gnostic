@@ -1691,27 +1691,26 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         _ sessionID: String, for timelineID: UUID, project: ResolvedProject, connection: ACPProtocolLayer,
         configuring: Bool, existingOnly: Bool
     ) async throws -> String {
+        // A first native prompt can resume or replace a Session configured by
+        // an editor. Neither operation is safe to repeat after a lost reply.
+        let protectSetup: Bool
+        if configuring {
+            protectSetup = true
+        } else {
+            let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
+            protectSetup = timeline?.latestSession?.hasConfigurationEvidence == true
+        }
         if sessionCapabilities?.supportsResume == true {
-            // A native first prompt can be the first use after an editor
-            // configured this Session and the Node restarted. Its resume
-            // has the same recovery rules as an editor request.
-            let protectResume: Bool
-            if configuring {
-                protectResume = true
-            } else {
-                let timeline = try await timelineJournalRecorder?.timelineProjection(for: timelineID)
-                protectResume = timeline?.latestSession?.effectiveOptions?.isEmpty == false
-            }
             do {
                 try await resumeSession(ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-                ), for: timelineID, using: connection, configuring: protectResume)
+                ), for: timelineID, using: connection, configuring: protectSetup)
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
             } catch ACPTransportError.timeout {
                 if configuring { throw SessionConfigError.outcomeUnknown }
-                if protectResume { throw Self.resumeUnknown }
+                if protectSetup { throw Self.resumeUnknown }
                 // Only this Turn fails. A late answer changes nothing, because the
                 // Session has no context, and the next Turn sends the request again.
                 throw AscendantBackendError.terminal(.init(
@@ -1730,7 +1729,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         guard !existingOnly else { throw SessionConfigError.unavailable }
         // Without a scratch root, a failure here does not discard the Timeline's folder.
         return try await createSession(
-            for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection, configuring: configuring
+            for: timelineID, project: ResolvedProject(kind: project.kind, cwd: project.cwd), using: connection, configuring: protectSetup
         )
     }
 
@@ -2140,7 +2139,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(key) else {
                 throw TimelineJournalError.invalidPayload("Too many ACP updates arrived before a Session binding")
             }
-            try await timelineJournalRecorder?.withSessionOptions(.newSession).appendSessionTransition(
+            let values = opening.needsRefresh ? nil : response.configOptions.flatMap(TimelineJournalSessionProjection.values(in:))
+            // A valid reply may contain distinct UTF-8 IDs that a Swift
+            // dictionary would merge. Preserve the evidence without the values.
+            let disposition: SessionOptionDisposition = response.configOptions != nil && values == nil
+                ? .newSessionOptionsUnavailable : .newSession
+            try await timelineJournalRecorder?.withSessionOptions(disposition).appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: response.sessionId,
                 runtimeInstanceID: identity.id,
@@ -2148,8 +2152,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 projectKind: project.kind,
                 cwd: project.cwd,
                 unused: true,
-                effectiveOptions: !opening.needsRefresh
-                    ? response.configOptions.flatMap(TimelineJournalSessionProjection.values(in:)) : nil
+                effectiveOptions: values
             )
             pendingConfigSetups[timelineID] = nil
         } catch {

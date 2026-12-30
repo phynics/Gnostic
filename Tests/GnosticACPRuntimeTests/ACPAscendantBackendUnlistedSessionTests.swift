@@ -352,22 +352,30 @@ extension ACPAscendantBackendTests {
         #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
     }
 
-    @Test("a native resume of a configured unused Session cannot be repeated by editor recovery")
+    @Test("a native resume of a configured unused Session cannot be repeated by editor recovery",
+          arguments: ["ordinary", "setter", "open"])
     @MainActor
-    func configRecheckNativeResumeTimeout() async throws {
+    func configRecheckNativeResumeTimeout(_ distinctIDs: String) async throws {
         let home = try makeTemporaryStateHome()
         defer { home.cleanup() }
         let timeline = NodeManifest.Timeline(id: UUID(), title: "Configured")
         let journaled = JournaledBackend(directory: home.url)
         var settings = try fixtureSettings(stateHome: home.url)
         settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS"] = .string(distinctIDs)
         let editor = try await start(journaled, settings: settings, timelines: [timeline])
         let original = try await editor.sessionConfig(timelineID: timeline.id, change: nil)
-        _ = try await editor.sessionConfig(
-            timelineID: timeline.id,
-            change: .init(configId: "model-choice", value: .string("deep"), generation: original.generation)
-        )
+        if distinctIDs != "open" {
+            _ = try await editor.sessionConfig(
+                timelineID: timeline.id,
+                change: .init(configId: "model-choice", value: .string("deep"), generation: original.generation)
+            )
+        }
         await editor.shutdown()
+        if distinctIDs != "ordinary" {
+            let configured = try await journaled.projection(timeline.id)
+            #expect(configured.latestSession?.effectiveOptions == nil)
+        }
         let slow = home.url.appendingPathComponent("slow")
         settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("resume")
         settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
@@ -392,6 +400,43 @@ extension ACPAscendantBackendTests {
         } catch SessionConfigError.outcomeUnknown {}
         await restarted.shutdown()
         #expect(try String(contentsOf: slow, encoding: .utf8).split(separator: "\n").count == 1)
+    }
+
+    @Test("a native replacement of a configured Session cannot reopen after losing the reply")
+    @MainActor
+    func configRecheckLostReplacement() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timeline = NodeManifest.Timeline(id: UUID(), title: "Lost replacement")
+        let journaled = JournaledBackend(directory: home.url)
+        var settings = try fixtureSettings(stateHome: home.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS"] = .string("1")
+        let editor = try await start(journaled, settings: settings, timelines: [timeline])
+        _ = try await editor.sessionConfig(timelineID: timeline.id, change: nil)
+        await editor.shutdown()
+
+        let opened = home.url.appendingPathComponent("replacement")
+        settings["env.GNOSTIC_ACP_FIXTURE_REJECT_RESUME"] = .string("1")
+        settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(opened.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN"] = .string("1")
+        let native = try await start(journaled, settings: settings, timelines: [timeline], protocolTimeoutSeconds: 2)
+        await #expect(throws: (any Error).self) {
+            try await native.runTurn(
+                .init(timelineID: timeline.id, message: "hello", clientTurnID: "native"), updates: RecordingUpdateSink()
+            )
+        }
+        await native.shutdown()
+        let projection = try await journaled.projection(timeline.id)
+        #expect(projection.pendingSessionSetup == .open)
+
+        settings["env.GNOSTIC_ACP_FIXTURE_MALFORMED_OPEN"] = nil
+        let restarted = try await start(journaled, settings: settings, timelines: [timeline])
+        do {
+            _ = try await restarted.sessionConfig(timelineID: timeline.id, change: nil)
+            Issue.record("Editor recovery reopened the replacement")
+        } catch SessionConfigError.outcomeUnknown {}
+        await restarted.shutdown()
+        #expect(try String(contentsOf: opened, encoding: .utf8).split(separator: "\n").count == 1)
     }
 
     @Test("a choice for the former Project cannot configure its replacement", arguments: [false, true])

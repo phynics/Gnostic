@@ -38,6 +38,11 @@ function sessionConfig(session) {
   if (!configurable) return {};
   const model = session.model ?? "compact";
   const efforts = model === "deep" ? ["low", "high"] : ["low"];
+  // Separate UTF-8 IDs that Swift dictionary keys treat as equal.
+  const distinct = process.env.GNOSTIC_ACP_FIXTURE_DISTINCT_IDS;
+  const extras = distinct === "open" || (distinct === "setter" && model === "deep")
+    ? ["\u00e9", "e\u0301"].map(configId => ({ configId, name: "Extra", type: "boolean", currentValue: true }))
+    : [];
   return {
     configOptions: [
       {
@@ -53,6 +58,7 @@ function sessionConfig(session) {
       {
         configId: "auto-summary", name: "Auto summary", type: "boolean", currentValue: session.autoSummary ?? false,
       },
+      ...extras,
     ],
   };
 }
