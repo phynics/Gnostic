@@ -185,11 +185,30 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
         guard length > 0 else { return 0 }
         try handle.seek(toOffset: length - 1)
         guard try handle.read(upToCount: 1) != Data([0x0A]) else { return length }
-        try handle.seek(toOffset: 0)
-        let data = try handle.readToEnd() ?? Data()
-        let end = UInt64(data.lastIndex(of: 0x0A).map { $0 + 1 } ?? 0)
-        try handle.truncate(atOffset: end)
-        return end
+        // Search backwards without reading the complete journal into memory.
+        var upper = length
+        while upper > 0 {
+            let count = Int(min(upper, UInt64(Self.chunkBytes)))
+            let lower = upper - UInt64(count)
+            try handle.seek(toOffset: lower)
+            var bytes = Data()
+            while bytes.count < count {
+                guard let chunk = try handle.read(upToCount: count - bytes.count), !chunk.isEmpty else {
+                    throw EventLogError.changedByAnotherWriter(
+                        expectedByteCount: length, actualByteCount: lower + UInt64(bytes.count)
+                    )
+                }
+                bytes.append(chunk)
+            }
+            if let newline = bytes.lastIndex(of: 0x0A) {
+                let end = lower + UInt64(newline + 1)
+                try handle.truncate(atOffset: end)
+                return end
+            }
+            upper = lower
+        }
+        try handle.truncate(atOffset: 0)
+        return 0
     }
 
     /// The current size of the log file in bytes, or zero when it does not exist.
@@ -209,11 +228,6 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// next ``append(_:)`` resumes after the replacement.
     public func replaceAll(with payloads: [Payload]) throws {
         try createFileIfNeeded()
-        var data = Data()
-        for payload in payloads {
-            data.append(try encodedFrame(payload, at: Date()))
-        }
-
         let temporaryURL = fileURL
             .deletingLastPathComponent()
             .appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
@@ -228,7 +242,20 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
 
         let handle = try FileHandle(forWritingTo: temporaryURL)
         do {
-            try handle.write(contentsOf: data)
+            var buffer = Data()
+            for payload in payloads {
+                let frame = try encodedFrame(payload, at: Date())
+                if !buffer.isEmpty, buffer.count + frame.count > Self.chunkBytes {
+                    try handle.write(contentsOf: buffer)
+                    buffer.removeAll(keepingCapacity: true)
+                }
+                if frame.count >= Self.chunkBytes {
+                    try handle.write(contentsOf: frame)
+                } else {
+                    buffer.append(frame)
+                }
+            }
+            if !buffer.isEmpty { try handle.write(contentsOf: buffer) }
             if synchronizeEachAppend {
                 try handle.synchronize()
             }

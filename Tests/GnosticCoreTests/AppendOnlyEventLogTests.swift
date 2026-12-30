@@ -19,6 +19,77 @@ struct AppendOnlyEventLogTests {
             .appendingPathComponent("events.jsonl")
     }
 
+    @Test("A failed replacement leaves the original file and no partial checkpoint")
+    func checkpointFailure() throws {
+        let url = makeURL()
+        let directory = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = AppendOnlyEventLog<Double>(fileURL: url)
+        try log.append(42)
+        let previous = try Data(contentsOf: url)
+        #expect(throws: EncodingError.self) {
+            try log.replaceAll(with: Array(repeating: 1.0, count: 8192) + [.nan])
+        }
+        #expect(try Data(contentsOf: url) == previous)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [url.lastPathComponent])
+    }
+
+    #if os(Linux)
+    /// An isolated process keeps earlier tests' allocator high-water marks out of this measurement.
+    private static func peakKiB() throws -> Int {
+        let status = try String(contentsOfFile: "/proc/self/status", encoding: .utf8)
+        guard let row = status.split(separator: "\n").first(where: { $0.hasPrefix("VmHWM:") }),
+              let size = Int(row.split(whereSeparator: \.isWhitespace)[1]) else { throw CocoaError(.fileReadCorruptFile) }
+        return size
+    }
+
+    @Test("A checkpoint and a torn final line use less temporary memory than the whole log")
+    func boundedLogMemory() async throws {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            let url = AppendOnlyEventLogTests().makeURL()
+            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            let log = AppendOnlyEventLog<Record>(fileURL: url, synchronizeEachAppend: false)
+            let record = Record(id: 1, message: String(repeating: "x", count: 65_536))
+            try log.replaceAll(with: [record])
+            let before = try Self.peakKiB()
+            try log.replaceAll(with: Array(repeating: record, count: 256))
+            let checkpoint = try Self.peakKiB()
+            let file = try FileHandle(forWritingTo: url)
+            let end = try file.seekToEnd()
+            try file.write(contentsOf: Data("torn".utf8))
+            try file.close()
+            try log.append(record)
+            let repaired = try Self.peakKiB()
+            let values = "\(before) \(checkpoint) \(repaired) \(end)\n"
+            try FileHandle.standardOutput.write(contentsOf: Data(values.utf8))
+        }
+        let output = try #require(result?.standardOutputContent)
+        let values = String(decoding: output, as: UTF8.self).split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        try #require(values.count == 4)
+        print("Peak KiB before, checkpoint, repair and file bytes: \(values)")
+        #expect(values[3] > 16 * 1024 * 1024)
+        #expect(values[1] - values[0] < 8192)
+        #expect(values[2] - values[0] < 8192)
+    }
+    #endif
+
+    @Test("A partial line can span many read chunks", arguments: [true, false])
+    func multiChunkTail(_ hasPriorRecord: Bool) throws {
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let log = AppendOnlyEventLog<Record>(fileURL: url)
+        let first = Record(id: 1, message: "first")
+        let next = Record(id: 2, message: "after")
+        if hasPriorRecord { try log.append(first) }
+        else { try log.replaceAll(with: []) }
+        let file = try FileHandle(forWritingTo: url)
+        try file.seekToEnd()
+        try file.write(contentsOf: Data(repeating: 65, count: 700_000))
+        try file.close()
+        try log.append(next)
+        #expect(try log.recover().map(\.payload) == (hasPriorRecord ? [first, next] : [next]))
+    }
+
     @Test("records survive a round trip through the file")
     func roundTrip() throws {
         let url = makeURL()
