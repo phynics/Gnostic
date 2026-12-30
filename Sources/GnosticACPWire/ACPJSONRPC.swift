@@ -139,9 +139,22 @@ public enum ACPJSONRPCMessage: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let idPresent = container.contains(.id)
-        let method = try container.decodeIfPresent(String.self, forKey: .method)
-
-        if let method {
+        let hasResult = container.contains(.result)
+        let hasError = container.contains(.error)
+        if idPresent && (hasResult || hasError || !container.contains(.method)) {
+            let id = try container.decode(ACPRequestId.self, forKey: .id)
+            // Preserve the position of even a malformed reply. A missing
+            // result and error mean unknown outcome, never a refusal. A
+            // valid explicit null result decodes as ACPValue.null.
+            let valid = !container.contains(.method) && hasResult != hasError
+                && (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0"
+            if valid, hasError, let error = try? container.decode(ACPJSONRPCError.self, forKey: .error) {
+                self = .response(ACPJSONRPCResponse(id: id, error: error))
+            } else {
+                let result = valid && hasResult ? try? container.decode(ACPValue.self, forKey: .result) : nil
+                self = .response(ACPJSONRPCResponse(id: id, result: result))
+            }
+        } else if let method = try container.decodeIfPresent(String.self, forKey: .method) {
             if idPresent {
                 let id = try container.decode(ACPRequestId.self, forKey: .id)
                 let params = try container.decodeIfPresent(ACPValue.self, forKey: .params)
@@ -149,15 +162,6 @@ public enum ACPJSONRPCMessage: Codable, Sendable, Equatable {
             } else {
                 let params = try container.decodeIfPresent(ACPValue.self, forKey: .params)
                 self = .notification(ACPJSONRPCNotification(method: method, params: params))
-            }
-        } else if idPresent {
-            let id = try container.decode(ACPRequestId.self, forKey: .id)
-            let result = try container.decodeIfPresent(ACPValue.self, forKey: .result)
-            let error = try container.decodeIfPresent(ACPJSONRPCError.self, forKey: .error)
-            if let error {
-                self = .response(ACPJSONRPCResponse(id: id, error: error))
-            } else {
-                self = .response(ACPJSONRPCResponse(id: id, result: result))
             }
         } else {
             throw DecodingError.dataCorrupted(

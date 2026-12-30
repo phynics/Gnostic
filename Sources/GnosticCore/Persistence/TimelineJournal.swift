@@ -459,6 +459,19 @@ public actor TimelineJournal {
         index.fields.projection(of: timelineID)
     }
 
+    /// The reader discarded the frame, so there is no ACP payload to store.
+    /// Read and copy the binding in this actor turn to preserve concurrent use
+    /// markers. A Session transition must never clear an unresolved setup.
+    fileprivate func discardSessionOptions(sessionID: String) throws {
+        guard let timeline = timelineProjection(), timeline.pendingSessionSetup == nil,
+              let session = timeline.latestSession, session.state != .lost,
+              session.sessionID.utf8.elementsEqual(sessionID.utf8), session.effectiveOptions != nil else { return }
+        try append(.sessionTransition(
+            sessionID: session.sessionID, runtimeInstanceID: session.runtimeInstanceID, state: session.state,
+            projectKind: session.projectKind, cwd: session.cwd, unused: session.isUnused ? true : nil
+        ), causalSpanID: nil, sessionOptions: .unavailable)
+    }
+
     /// The title and the attachments the Timeline was created with, or `nil`
     /// before its creation record.
     func creation() -> (title: String, attachments: [TimelineJournalWorkspaceAttachment])? {
@@ -1052,6 +1065,10 @@ public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Senda
         try await journal.recordPermissionDecision(
             correlationID: correlationID, clientTurnID: clientTurnID, decision: decision, approved: approved
         )
+    }
+
+    package func discardSessionOptions(timelineID: UUID, sessionID: String) async throws {
+        try await journals.journal(for: timelineID).discardSessionOptions(sessionID: sessionID)
     }
 
     /// Reads desired placement and Session state from the authoritative journal.

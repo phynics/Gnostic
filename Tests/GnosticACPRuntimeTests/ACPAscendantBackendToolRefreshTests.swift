@@ -137,6 +137,49 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("only the exact Runtime Session ID can change the active Turn’s choices", arguments: [false, true])
+    @MainActor
+    func configByteExactSessionRouting(matching: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let frames = home.url.appendingPathComponent("frames")
+        let bound = "s-\u{e9}", source = matching ? bound : "s-e\u{301}"
+        let frame = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(source)","update":"#
+            + #"{"sessionUpdate":"config_option_update","configOptions":[]}}}"#
+        try Data(frame.utf8).write(to: frames)
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_RAW_FRAMES_FILE": frames.path,
+        ]) { fixture in
+            // Resume a known ID so the real stdio reader sees both spellings.
+            let id = fixture.timelineID
+            let state = fixture.directory.appendingPathComponent("agent-sessions.json")
+            try JSONEncoder().encode([bound: ["cwd": fixture.directory.path, "title": "Bound"]]).write(to: state)
+            try await TimelineJournalRecorder(journals: fixture.journals).appendSessionTransition(
+                timelineID: id, sessionID: bound, runtimeInstanceID: fixture.backend.identity.id,
+                state: .live, projectKind: .scratch, cwd: fixture.directory.path
+            )
+            _ = try await fixture.backend.operatedTimelines()
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil, existingOnly: true)
+            try #require(first.options?.isEmpty == false)
+            try await fixture.turn("[fixture:raw-frames]")
+            let live = try await fixture.backend.sessionConfig(timelineID: id, change: nil, existingOnly: true)
+            #expect(live.options == (matching ? [] : first.options))
+            let journal = try await fixture.journals.journal(for: id)
+            let records = try await journal.replay()
+            let recorded = records.contains { record in
+                switch record.payload {
+                case let .acpUpdate(_, update): update.receivedUpdate.frame == frame
+                case let .rawACPUpdate(_, _, update): update.frame == frame
+                default: false
+                }
+            }
+            #expect(recorded == matching)
+            let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: id)
+            let session = try #require(await reopened.timelineProjection()?.latestSession)
+            #expect(session.effectiveOptions?["model-choice"] == (matching ? nil : .string("compact")))
+        }
+    }
+
     @Test("an editor must refresh a configured unused Session before prompting its replacement")
     @MainActor
     func configRecoveryBeforeToolReplacement() async throws {
@@ -368,6 +411,49 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("a skipped configuration frame retires earlier choices without journaling the payload", arguments: [false, true])
+    @MainActor
+    func configRecheckSkippedUpdate(overdeep: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let frames = home.url.appendingPathComponent("frames")
+        // Neither a nesting limit nor a number outside ACPValue's range may
+        // hide the discriminator or the Session ID after the unreadable value.
+        let payload = overdeep
+            ? String(repeating: "[", count: 100_000) + String(repeating: "]", count: 100_000)
+            : "[1e9999]"
+        let frame = #"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"configOptions":"#
+            + payload + #","marker":"skipped-config-body","sessionUpdate":"config\u005foption_update"},"sessionId":"__SESSION__"}}"#
+        try Data(frame.utf8).write(to: frames)
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_RAW_FRAMES_FILE": frames.path,
+        ]) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let journal = try await fixture.journals.journal(for: id)
+            try #require(await journal.timelineProjection()?.latestSession?.effectiveOptions != nil)
+            // The fixture sends idle after the raw line on the same pipe.
+            try await fixture.turn("[fixture:raw-frames]")
+            #expect(!first.isCurrent())
+            let file = await journal.fileURL
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains("skipped-config-body"))
+            let checkpoint = home.url.appendingPathComponent("after-skip")
+            try FileManager.default.copyItem(at: file, to: checkpoint)
+            let reopened = try TimelineJournal(fileURL: checkpoint, timelineID: id)
+            for reader in [journal, reopened] {
+                let latest = try #require(await reader.timelineProjection()?.latestSession)
+                #expect(latest.effectiveOptions == nil)
+                #expect(!latest.isUnused)
+            }
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
+            do {
+                _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+                Issue.record("The setter used choices from before the skipped update")
+            } catch SessionConfigError.unavailable {}
+        }
+    }
+
     @Test("an unreadable configuration during a Turn retires the choices live and after recovery")
     @MainActor
     func configRecheckUnreadableUpdate() async throws {
@@ -553,7 +639,7 @@ extension ACPAscendantBackendTests {
 #endif
 
     @Test("an uncertain setter retires pages and prompt admission until a checked refresh",
-          arguments: ["once", "null-entry"])
+          arguments: ["once", "null-entry", "both"])
     @MainActor
     func configRecheckUncertainSetter(_ malformed: String) async throws {
         let home = try makeTemporaryStateHome()
@@ -565,6 +651,8 @@ extension ACPAscendantBackendTests {
         ]) { fixture in
             let id = fixture.timelineID
             let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            let journal = try await fixture.journals.journal(for: id)
+            try #require(await journal.timelineProjection()?.latestSession?.effectiveOptions != nil)
             var notices: [SessionConfigObservation] = []
             fixture.backend.sessionConfigUpdated = { _, notice in notices.append(notice) }
             let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
@@ -572,6 +660,14 @@ extension ACPAscendantBackendTests {
                 _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
                 Issue.record("Malformed setter response confirmed the change")
             } catch SessionConfigError.outcomeUnknown {}
+            // Reopen a copy so the active journal keeps its writer epoch.
+            let checkpoint = home.url.appendingPathComponent("before-refresh")
+            try FileManager.default.copyItem(at: await journal.fileURL, to: checkpoint)
+            let reopened = try TimelineJournal(fileURL: checkpoint, timelineID: id)
+            for reader in [journal, reopened] {
+                let latest = try #require(await reader.timelineProjection()?.latestSession)
+                #expect(latest.effectiveOptions == nil)
+            }
             #expect(!first.isCurrent())
             #expect(notices.count == 1)
             #expect(notices.allSatisfy { $0.generation == first.generation && !$0.isCurrent() && $0.options == nil })

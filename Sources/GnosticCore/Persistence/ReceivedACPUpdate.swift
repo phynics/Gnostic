@@ -52,9 +52,13 @@ public struct ReceivedACPUpdate: Codable, Sendable, Equatable {
     /// cannot be projected. Keep the original frame as the only raw record.
     package let isConfigurationUpdate: Bool
 
+    /// The original source of a frame, independent of the journal's routing label.
+    let frameSessionID: String?
+
     /// Wraps an update that exists only in its typed form.
     public init(_ update: ACPSessionUpdate) {
         storage = .typed(update)
+        frameSessionID = nil
         isConfigurationUpdate = update.updateKind == "config_option_update"
     }
 
@@ -62,6 +66,7 @@ public struct ReceivedACPUpdate: Codable, Sendable, Equatable {
     public init(frame: String) {
         let envelope = Self.decodeFrame(frame)
         storage = .frame(frame, update: envelope?.params?.update)
+        frameSessionID = envelope?.sessionID
         isConfigurationUpdate = envelope?.isConfigurationUpdate == true
     }
 
@@ -92,17 +97,20 @@ public struct ReceivedACPUpdate: Codable, Sendable, Equatable {
 
     private struct Envelope: Decodable {
         let params: ACPSessionNotification?
+        let sessionID: String?
         let isConfigurationUpdate: Bool
 
-        private enum CodingKeys: String, CodingKey { case params, update, sessionUpdate }
+        private enum CodingKeys: String, CodingKey { case params, sessionId, update, sessionUpdate }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             params = try? container.decode(ACPSessionNotification.self, forKey: .params)
             if let params {
+                sessionID = params.sessionId
                 isConfigurationUpdate = params.update.updateKind == "config_option_update"
             } else {
                 let fields = try? container.nestedContainer(keyedBy: CodingKeys.self, forKey: .params)
+                sessionID = try? fields?.decode(String.self, forKey: .sessionId)
                 let body = try? fields?.nestedContainer(keyedBy: CodingKeys.self, forKey: .update)
                 let kind = try? body?.decode(String.self, forKey: .sessionUpdate)
                 isConfigurationUpdate = kind == "config_option_update"

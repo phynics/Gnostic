@@ -25,11 +25,38 @@ enum JSONNesting {
     /// not check that the text is valid JSON, and an unmatched closing bracket
     /// does not lower the depth below zero.
     static func deepest(in bytes: some Sequence<UInt8>, stoppingAbove limit: Int = .max) -> Int {
-        var depth = 0
+        var scan = Scan()
         var deepest = 0
-        var insideString = false
-        var escaped = false
         for byte in bytes {
+            scan.consume(byte)
+            if scan.depth > deepest {
+                deepest = scan.depth
+                if deepest > limit { return deepest }
+            }
+        }
+        return deepest
+    }
+
+    /// Keep the outer fields and empty any deeper containers. Only for
+    /// identifying a discarded message, never for delivering its contents.
+    static func outerFields(in bytes: Data, through limit: Int) -> Data {
+        var scan = Scan()
+        var result = Data()
+        for byte in bytes {
+            let before = scan.depth
+            scan.consume(byte)
+            // Keep both delimiters of a container just beyond the limit.
+            if before <= limit || scan.depth <= limit { result.append(byte) }
+        }
+        return result
+    }
+
+    private struct Scan {
+        var depth = 0
+        private var insideString = false
+        private var escaped = false
+
+        mutating func consume(_ byte: UInt8) {
             if insideString {
                 if escaped {
                     escaped = false
@@ -38,24 +65,19 @@ enum JSONNesting {
                 } else if byte == UInt8(ascii: "\"") {
                     insideString = false
                 }
-                continue
+                return
             }
             switch byte {
             case UInt8(ascii: "\""):
                 insideString = true
             case UInt8(ascii: "["), UInt8(ascii: "{"):
                 depth += 1
-                if depth > deepest {
-                    deepest = depth
-                    if deepest > limit { return deepest }
-                }
             case UInt8(ascii: "]"), UInt8(ascii: "}"):
                 depth = max(0, depth - 1)
             default:
                 break
             }
         }
-        return deepest
     }
 
     /// Whether a recursive decoder can safely read `bytes`.

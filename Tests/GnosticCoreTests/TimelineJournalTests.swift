@@ -33,6 +33,47 @@ struct TimelineJournalTests {
         #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(sessionID)","update":\#(update)}}"#
     }
 
+    @Test("journal choices require the exact Runtime Session ID in the record and frame",
+          arguments: ["idle", "turn", "queued", "replacement"])
+    func configByteExactSessionReplay(_ source: String) async throws {
+        let timelineID = UUID(), runtimeID = UUID()
+        let bound = "s-\u{e9}", other = "s-e\u{301}"
+        let store = TimelineJournalStore(directoryURL: makeURL().deletingLastPathComponent())
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "Bound", runtimeInstanceID: runtimeID, attachments: [])
+        let recorder = TimelineJournalRecorder(journals: store)
+        try await recorder.appendSessionTransition(
+            timelineID: timelineID, sessionID: bound, runtimeInstanceID: runtimeID, state: .live,
+            projectKind: .scratch, cwd: "/tmp", effectiveOptions: ["model": .string("own")]
+        )
+        let checked = recorder.withSessionOptions(.verified)
+        let update = ReceivedACPUpdate(frame: Self.frame(
+            #"{"sessionUpdate":"config_option_update","configOptions":[{"configId":"model","currentValue":"foreign"}]}"#,
+            sessionID: other
+        ))
+        switch source {
+        case "replacement":
+            try await recorder.appendSessionTransition(
+                timelineID: timelineID, sessionID: other, runtimeInstanceID: runtimeID,
+                state: .live, projectKind: .scratch, cwd: "/tmp"
+            )
+        case "turn":
+            try await checked.appendTurnUpdate(sessionID: other, update: .init(
+                timelineID: timelineID, clientTurnID: "turn", sequence: 1, receivedUpdate: update
+            ))
+        default:
+            // Earlier queue drains could label a foreign frame with the binding’s ID.
+            try await checked.appendRawACPUpdate(
+                timelineID: timelineID, sessionID: source == "queued" ? bound : other, clientTurnID: nil, receivedUpdate: update
+            )
+        }
+        let journal = try await store.journal(for: timelineID)
+        let reopened = try TimelineJournal(fileURL: await journal.fileURL, timelineID: timelineID)
+        for reader in [journal, reopened] {
+            let session = try #require(await reader.timelineProjection()?.latestSession)
+            #expect(session.effectiveOptions?["model"] == (source == "replacement" ? nil : .string("own")))
+        }
+    }
+
     @Test("a received frame is stored as its text and read back unchanged after a restart, in both ACP payload kinds")
     func receivedFramesSurviveRestart() async throws {
         let timelineID = UUID()

@@ -1122,6 +1122,12 @@ if (configurable) {
         sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
       });
     }
+    if (malformed === "both") {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", id: requestId, result: sessionConfig(session), error: { code: -32602, message: "refused" },
+      }) + "\n");
+      await new Promise(() => {});
+    }
     if (malformed === "null-entry") {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: { configOptions: [null] } }) + "\n");
       await new Promise(() => {});

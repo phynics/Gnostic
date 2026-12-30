@@ -155,6 +155,11 @@ the map must fit 65,536 encoded bytes. The Node omits the map when the choices
 are ambiguous, unsupported or contain a known launch or gateway credential.
 If a reply supplies options that cannot be projected, the Session transition
 carries `sessionOptions: unavailable` and clears the previous choices.
+An uncertain setter or a discarded configuration update with a readable
+Session ID and discriminator also clears any effective choices with this
+transition. The journal preserves the binding and usage state and stores
+no discarded payload. Both routing and replay compare the UTF-8 bytes of
+Runtime Session IDs, including the original frame ID when present.
 Omitting options on an ordinary transition preserves the last known choices.
 A reply supplies no raw update. The Node commits a reply's choices before
 a later `config_option_update` for that Session. Only the Runtime supplies

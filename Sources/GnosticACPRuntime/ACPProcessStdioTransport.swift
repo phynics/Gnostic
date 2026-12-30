@@ -23,6 +23,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
     private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
+    private let onSkippedConfiguration: @Sendable (String) async throws -> Void
     private let onFailure: @Sendable () -> Void
     private let onDiagnostic: @Sendable (String) -> Void
     private let lock = NSLock()
@@ -42,6 +43,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
         onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
+        onSkippedConfiguration: @escaping @Sendable (String) async throws -> Void = { _ in },
         onFailure: @escaping @Sendable () -> Void,
         onDiagnostic: @escaping @Sendable (String) -> Void = { ServeLogging.warn($0, component: "acp.transport") }
     ) {
@@ -52,6 +54,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         self.onPromptWritten = onPromptWritten
         self.onResponse = onResponse
         self.onSessionUpdate = onSessionUpdate
+        self.onSkippedConfiguration = onSkippedConfiguration
         self.onFailure = onFailure
         self.onDiagnostic = onDiagnostic
         (messages, messageContinuation) = AsyncStream.makeStream()
@@ -68,7 +71,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
             BrokenPipeSignal.disable(onWriteEnd: output.fileDescriptor)
             let readerTask = Task.detached(
                 executorPreference: BlockingIOTaskExecutor(label: "me.atkn.gnostic.acp.stdout")
-            ) { [weak self, messageContinuation, onResponse, onSessionUpdate, onDiagnostic] in
+            ) { [weak self, messageContinuation, onResponse, onSessionUpdate, onSkippedConfiguration, onDiagnostic] in
                 defer {
                     readPipe.close()
                     messageContinuation.finish()
@@ -82,13 +85,20 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                         }
                         // The text is a Runtime's. Check it before anything recursive decodes it.
                         let bytes = Data(line.utf8)
-                        guard JSONNesting.isSafeToDecode(bytes) else {
+                        let safe = JSONNesting.isSafeToDecode(bytes)
+                        if !safe {
                             onDiagnostic("Ignored a message that has a NUL byte or nests deeper than \(JSONNesting.maximumDecodedDepth) levels.")
-                            continue
                         }
                         // A byte order mark stays in the frame text, but the decoder does not need it.
                         let decodable = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(bytes.dropFirst(3)) : bytes
-                        guard let message = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: decodable) else { continue }
+                        guard safe, let message = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: decodable) else {
+                            if let id = Self.skippedConfigurationSession(in: decodable) {
+                                self?.beginConfigurationUpdate(id)
+                                try await onSkippedConfiguration(id)
+                                self?.endConfigurationUpdate()
+                            }
+                            continue
+                        }
                         if case let .response(response) = message {
                             // A later frame must not overtake its response while the caller resumes.
                             await onResponse(response, lines.completedWrites)
@@ -150,6 +160,29 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         return update["sessionUpdate"] == .string("config_option_update")
     }
 
+    /// Inspect only the three routing levels. The discarded body may nest
+    /// arbitrarily or contain numbers that ACPValue cannot represent.
+    private static func skippedConfigurationSession(in bytes: Data) -> String? {
+        struct Envelope: Decodable {
+            struct Params: Decodable {
+                struct Update: Decodable { let sessionUpdate: String }
+                let sessionId: String
+                let update: Update
+            }
+            let id: ACPRequestId?
+            let method: String
+            let params: Params
+        }
+        guard !bytes.contains(0) else { return nil }
+        let outer = JSONNesting.outerFields(in: bytes, through: 3)
+        guard JSONNesting.isSafeToDecode(outer),
+              let frame = try? JSONDecoder().decode(Envelope.self, from: outer),
+              frame.id == nil, frame.method == ACPv2Protocol.ClientMethod.sessionUpdate,
+              frame.params.update.sessionUpdate == "config_option_update",
+              !frame.params.sessionId.isEmpty else { return nil }
+        return frame.params.sessionId
+    }
+
     private func beginConfigurationUpdate(_ sessionID: String) {
         withLock { pendingConfigSessionID = sessionID }
     }
@@ -182,7 +215,9 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private func enqueue(_ message: ACPJSONRPCMessage, unlessUpdating sessionID: String? = nil) throws {
         try withLock {
             guard started, !closed else { throw ACPTransportError.transportClosed }
-            if let sessionID, pendingConfigSessionID == sessionID { throw ConfigurationPending() }
+            if let sessionID, pendingConfigSessionID?.utf8.elementsEqual(sessionID.utf8) == true {
+                throw ConfigurationPending()
+            }
             sendContinuation.yield(message)
         }
     }

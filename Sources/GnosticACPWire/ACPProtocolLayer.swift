@@ -139,16 +139,13 @@ public actor ACPProtocolLayer {
             return first
         }
 
+        guard response.id == request.id else { throw ACPTransportError.responseMismatch }
         if let error = response.error {
             throw ACPError.custom(code: error.code, message: error.message, data: error.data)
         }
-
+        guard let result = response.result else { throw ACPTransportError.unexpectedMessage }
         if Resp.self == ACPEmptyResponse.self {
             return ACPEmptyResponse() as! Resp
-        }
-
-        guard let result = response.result else {
-            throw ACPError.internalError("Missing result in response for method '\(method)'")
         }
 
         let resultData = try JSONEncoder().encode(result)

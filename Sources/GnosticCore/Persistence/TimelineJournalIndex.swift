@@ -262,7 +262,8 @@ struct TimelineJournalFields: Sendable {
             let startedAt: Date
             // A replacement may reuse the opaque ID of a retired Session.
             if record.sessionOptions != .newSession, let previousSession = latestSession,
-               previousSession.sessionID == sessionID, previousSession.state != .lost {
+               previousSession.runtimeInstanceID == runtimeID, previousSession.state != .lost,
+               previousSession.sessionID.utf8.elementsEqual(sessionID.utf8) {
                 startedAt = previousSession.startedAt
                 effective = record.sessionOptions == .unavailable ? nil : (options ?? previousSession.effectiveOptions)
             } else {
@@ -279,19 +280,22 @@ struct TimelineJournalFields: Sendable {
                 isUnused: unused == true
             )
             latestSession?.effectiveOptions = effective
-        case let .rawACPUpdate(id, _, update) where latestSession?.sessionID == id && latestSession?.state != .lost:
-            applyConfiguration(update, from: record)
-        case let .acpUpdate(id, update) where latestSession?.sessionID == id && latestSession?.state != .lost:
-            applyConfiguration(update.receivedUpdate, from: record)
+        case let .rawACPUpdate(id, _, update):
+            applyConfiguration(update, sessionID: id, from: record)
+        case let .acpUpdate(id, update):
+            applyConfiguration(update.receivedUpdate, sessionID: id, from: record)
         default:
             break
         }
         updatedAt = record.timestamp
     }
 
-    private mutating func applyConfiguration(_ update: ReceivedACPUpdate, from record: TimelineJournalRecord) {
+    private mutating func applyConfiguration(_ update: ReceivedACPUpdate, sessionID: String, from record: TimelineJournalRecord) {
         guard record.sessionOptions != .pendingResume, record.sessionOptions != .superseded,
-              update.isConfigurationUpdate else { return }
+              update.isConfigurationUpdate, let session = latestSession, session.state != .lost,
+              session.sessionID.utf8.elementsEqual(sessionID.utf8) else { return }
+        // Older queues could drain a frame under a canonically equivalent ID.
+        if let source = update.frameSessionID, !source.utf8.elementsEqual(sessionID.utf8) { return }
         if record.sessionOptions == .verified, case let .configOptionUpdate(config)? = update.update {
             latestSession?.effectiveOptions = TimelineJournalSessionProjection.values(in: config.configOptions)
         } else {
