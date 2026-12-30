@@ -611,6 +611,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     // its updates must go through the opening queue like any other new ID.
     private func removeSessionBinding(for timelineID: UUID, keepJournalRoute: Bool = false) {
         observedUnusedOptions.remove(timelineID)
+        retireConfiguration(for: timelineID)
+        guard let id = sessionIDs.removeValue(forKey: timelineID), !keepJournalRoute,
+              timelineIDsBySessionID[id] == timelineID else { return }
+        timelineIDsBySessionID.removeValue(forKey: id)
+    }
+
+    private func retireConfiguration(for timelineID: UUID) {
         if let old = sessionConfigurations.removeValue(forKey: timelineID) {
             // Retire the old generation independently of the next open.
             // A Project change may have no successor, or its options may
@@ -619,9 +626,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             retirement.isCurrent = { false }
             sessionConfigUpdated?(timelineID, retirement)
         }
-        guard let id = sessionIDs.removeValue(forKey: timelineID), !keepJournalRoute,
-              timelineIDsBySessionID[id] == timelineID else { return }
-        timelineIDsBySessionID.removeValue(forKey: id)
     }
 
     private func retireRemovedTimeline(id: UUID) async {
@@ -1331,7 +1335,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                             // A later notification may already be waiting behind
                             // the response that failed to decode or commit.
                             uncertainAt: configOrder.responsePosition(for: timelineID) ?? configOrder.notification(),
-                            generation: configuration.generation
+                            // An intervening update may already have retired
+                            // the generation used to dispatch this setter.
+                            generation: sessionConfigurations[timelineID]?.generation ?? configuration.generation
                         )
                         throw SessionConfigError.outcomeUnknown
                     }
@@ -1398,6 +1404,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         _ configuration: ACPSessionConfiguration, for timelineID: UUID, publish: Bool = false
     ) {
         guard !isShuttingDown, configuration.position > (sessionConfigurations[timelineID]?.position ?? 0) else { return }
+        // Rejected payloads carry no publishable choices. Invalidate pages
+        // and queued editor replies without retiring the Runtime Session.
+        if configuration.needsRefresh { retireConfiguration(for: timelineID) }
         sessionConfigurations[timelineID] = configuration
         if publish, let value = try? observation(of: configuration, for: timelineID) {
             sessionConfigUpdated?(timelineID, value)

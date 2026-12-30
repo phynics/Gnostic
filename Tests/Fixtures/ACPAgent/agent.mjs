@@ -1108,7 +1108,13 @@ if (configurable) {
       throw acp.RequestError.invalidParams({ details: "unavailable choice" }, credential ?? "Fixture rejected choice");
     }
     await saveSessions();
-    if (malformedOnce || process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
+    const malformed = process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE;
+    if (malformed === "after-update") {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
+      });
+    }
+    if (malformedOnce || malformed === "1" || malformed === "after-update") {
       malformedOnce = false;
       // Apply the change but omit the required response field to simulate an uncertain result.
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");

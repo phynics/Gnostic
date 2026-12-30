@@ -663,6 +663,143 @@ struct ACPSessionConfigTests {
     }
 
     @Test(.timeLimit(.minutes(2)))
+    func configRecheckRetiredPages() async throws {
+        let flag = FileManager.default.temporaryDirectory.appendingPathComponent("unavailable-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: flag) }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE": flag.path,
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": flag.path,
+        ]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let notices = try await harness.client.sessionConfigNotices()
+            let received = Mutex<[(String, SessionConfigNotice)]>([])
+            let reader = Task {
+                for await (source, notice) in notices where notice.target.timelineID == record.timelineID {
+                    received.withLock { $0.append((source, notice)) }
+                }
+            }
+            defer { reader.cancel() }
+            let changed = try await set("model-choice", to: "deep", on: harness)
+            try checkOptions(changed.result, model: "deep", effort: "low")
+            let deadline = ContinuousClock.now + .seconds(8)
+            while received.withLock({ $0.isEmpty }) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let (provider, first) = try #require(received.withLock { $0.first })
+            let snapshot = try await harness.client.sessionConfig(first.target, providerID: provider, notice: first)
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, _ in }
+            observer.bind(record, providerID: provider, observation: snapshot)
+            let reply = try observer.reply(for: record, fields: [:], opening: false)
+            guard case let .ordered(write) = reply else { throw CancellationError() }
+            try Data().write(to: flag)
+            let limit = ContinuousClock.now + .seconds(8)
+            while received.withLock({ $0.count < 2 }) && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let (source, last) = try #require(received.withLock { $0.last })
+            try #require(last.retired == true && last.generation == snapshot.generation)
+            observer.receive(last, from: source)
+            do {
+                try write { _ in Issue.record("Stale choices reached stdout") }
+                Issue.record("Expected retirement before delivery")
+            } catch JSONRPCMethodError.invalidState {}
+            do {
+                _ = try await harness.client.sessionConfig(first.target, providerID: provider, notice: first)
+                Issue.record("Retired pages remained readable")
+            } catch JSONRPCMethodError.invalidState {}
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func configRecheckSetterFirstChoices() async throws {
+        let trigger = FileManager.default.temporaryDirectory.appendingPathComponent("first-choices-\(UUID())")
+        let sent = FileManager.default.temporaryDirectory.appendingPathComponent("setter-prompt-\(UUID())")
+        defer {
+            try? FileManager.default.removeItem(at: trigger)
+            try? FileManager.default.removeItem(at: sent)
+        }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_OMIT_OPEN_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER": trigger.path, "GNOSTIC_ACP_FIXTURE_TOOLS_ONCE": "codex",
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": sent.path,
+        ]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            // Drive the dispatcher without starting its live reader. The Node
+            // sees the update, but only a setter reply reaches this editor.
+            let dispatcher = ACPDispatcher(
+                client: harness.client, registry: registry, requestedRuntimeID: nil,
+                publish: { _, _ in }, requestPermission: { _ in throw CancellationError() }
+            )
+            let open = try await dispatcher.handle(.init(id: .number(1), method: "session/new", params: .dictionary([
+                "cwd": .string(harness.scratch.path), "mcpServers": .array([]),
+            ])))
+            guard case let .ordered(write) = open else { throw CancellationError() }
+            try write { _ in }
+            let record = try #require(await registry.list(cwd: nil).first { $0.id != harness.sessionID })
+            try #require(record.requiresConfigResume != true)
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            let provider = try await harness.client.selectRuntime(id: record.ascendantID)
+            try Data().write(to: trigger)
+            let deadline = ContinuousClock.now + .seconds(8)
+            var ready = false
+            repeat {
+                try await Task.sleep(for: .milliseconds(50))
+                let current = try await harness.client.sessionConfig(target, providerID: provider.providerID, existingOnly: true)
+                ready = current.options?.isEmpty == false
+            } while !ready && ContinuousClock.now < deadline
+            try #require(ready)
+            try FileManager.default.removeItem(at: trigger)
+            let reply = try await dispatcher.handle(.init(id: .number(2), method: "session/set_config_option", params: .dictionary([
+                "sessionId": .string(record.id), "configId": .string("model-choice"), "type": .string("id"), "value": .string("deep"),
+            ])))
+            guard case let .ordered(deliver) = reply else { throw CancellationError() }
+            let response = Mutex<GnosticJSONValue?>(nil)
+            try deliver { value in response.withLock { $0 = value } }
+            try checkOptions(response.withLock { $0 }, model: "deep", effort: "low")
+            #expect(try await registry.record(id: record.id)?.requiresConfigResume == true)
+            try await harness.restartNode()
+            let editor = try await harness.openSecondConnection(restarted: true)
+            let params = #"{"sessionId":"\#(record.id)","prompt":[{"type":"text","text":"stale"}]}"#
+            let id = await editor.send("session/prompt", params)
+            let refusal = try #require(await editor.wire.response(id: id, timeout: .seconds(30)))
+            #expect(refusal.error?.message.lowercased().contains("resume") == true)
+            #expect(!FileManager.default.fileExists(atPath: sent.path))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func configRecheckDelayedPriorNotice() async throws {
+        try await withHarness(environment: [:]) { harness in
+            let registry = ACPSessionRegistry(url: harness.scratch.appendingPathComponent("acp-sessions.json"))
+            let record = try #require(await registry.record(id: harness.sessionID))
+            let observer = ACPConfigObservation(client: harness.client, registry: registry) { _, _ in }
+            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
+            let old = SessionConfigObservation(generation: UUID(), revision: 5, options: [.string("old")])
+            observer.bind(record, providerID: "owner", observation: old)
+            let fresh = SessionConfigObservation(generation: UUID(), revision: 1, options: [.string("fresh")])
+            try observer.beginOpening(target, providerID: "owner")
+            _ = try await observer.opened(record, providerID: "owner", observation: fresh, resuming: true)
+            observer.endOpening(record.timelineID)
+            let reply = try observer.reply(for: record, fields: [:], opening: true)
+            guard case let .ordered(write) = reply else { throw CancellationError() }
+            try write { _ in }
+            func notice(_ generation: UUID) throws -> SessionConfigNotice {
+                try JSONDecoder().decode(SessionConfigNotice.self, from: Data("""
+                {"target":{"timelineID":"\(record.timelineID)","runtimeID":"\(record.ascendantID)"},
+                 "protocolMajor":3,"generation":"\(generation)","snapshot":"\(UUID())","revision":6}
+                """.utf8))
+            }
+            observer.receive(try notice(old.generation), from: "owner")
+            #expect(try observer.promptGeneration(for: record) == fresh.generation)
+            #expect(try observer.receive(notice(fresh.generation), from: "owner") != nil)
+            observer.receive(try notice(UUID()), from: "owner")
+            #expect(throws: JSONRPCMethodError.self) { _ = try observer.promptGeneration(for: record) }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
     func configRecheckRestartedEditor() async throws {
         let sent = FileManager.default.temporaryDirectory.appendingPathComponent("restart-prompt-\(UUID())")
         defer { try? FileManager.default.removeItem(at: sent) }

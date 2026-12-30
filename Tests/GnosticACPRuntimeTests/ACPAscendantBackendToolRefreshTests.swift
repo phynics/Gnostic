@@ -295,6 +295,64 @@ extension ACPAscendantBackendTests {
         }
     }
 
+    @Test("an oversized live update retires paged choices and refuses stale prompts until refresh", arguments: [false, true])
+    @MainActor
+    func configRecheckOversizedUpdate(duringSetter: Bool) async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let trigger = home.url.appendingPathComponent("oversize")
+        var environment = [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_LARGE_CONFIG_FILE": trigger.path,
+        ]
+        if duringSetter { environment["GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE"] = "after-update" }
+        else { environment["GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER"] = trigger.path }
+        try await withToolRefresh(.replace, environment: environment) { fixture in
+            let id = fixture.timelineID
+            let first = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            try #require(try JSONEncoder().encode(first.options).count > SessionConfigPage.pageBytes)
+            var notices: [SessionConfigObservation] = []
+            fixture.backend.sessionConfigUpdated = { _, update in notices.append(update) }
+            var received = false
+            fixture.backend.testConfigUpdatePending = { received = true }
+            try Data().write(to: trigger)
+            if duringSetter {
+                let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: first.generation)
+                do {
+                    _ = try await fixture.backend.sessionConfig(timelineID: id, change: change)
+                    Issue.record("Malformed reply confirmed a selection")
+                } catch SessionConfigError.outcomeUnknown {}
+            }
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !received && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            try #require(received)
+            #expect(!first.isCurrent())
+            #expect(notices.count == 1)
+            #expect(notices.allSatisfy { $0.generation == first.generation && !$0.isCurrent() && $0.options == nil && $0.meta == nil })
+            let journal = try await fixture.journals.journal(for: id)
+            let latest = try #require(await journal.timelineProjection()?.latestSession)
+            #expect(latest.effectiveOptions == nil)
+            var request = AscendantBackendTurnRequest(timelineID: id, message: "stale", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = first.generation
+            do {
+                _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+                Issue.record("The Runtime received a prompt under stale choices")
+            } catch let AscendantBackendError.terminal(failure) {
+                #expect(failure.code == "acpSessionRefreshRequired")
+            }
+            #expect(try fixture.offers().isEmpty)
+            try FileManager.default.removeItem(at: trigger)
+            let fresh = try await fixture.backend.sessionConfig(timelineID: id, change: nil)
+            #expect(fresh.generation != first.generation)
+            #expect(!first.isCurrent())
+            #expect(fresh.isCurrent())
+            #expect(fresh.options != first.options)
+            request = .init(timelineID: id, message: "fresh", clientTurnID: UUID().uuidString)
+            request.expectedSessionGeneration = fresh.generation
+            _ = try await fixture.backend.runTurn(request, updates: RecordingUpdateSink())
+            #expect(try fixture.offers().count == 1)
+        }
+    }
+
     @Test("an oversized replacement retires the old configuration even without publishable options")
     @MainActor
     func configRecheckOversizedReplacement() async throws {

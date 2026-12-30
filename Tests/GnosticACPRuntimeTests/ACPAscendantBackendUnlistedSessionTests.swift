@@ -651,7 +651,12 @@ extension ACPAscendantBackendTests {
         _ = try await instance.operatedTimelines()
         let original = try await instance.sessionConfig(timelineID: timeline.id, change: nil)
         let change = SessionConfigChange(configId: "model-choice", value: .string("deep"), generation: original.generation)
-        instance.sessionConfigUpdated = { _, _ in Issue.record("Delivered an unsafe configuration notice") }
+        var retirements = 0
+        instance.sessionConfigUpdated = { _, update in
+            #expect(update.options == nil && update.meta == nil)
+            #expect(update.generation == original.generation && !update.isCurrent())
+            retirements += 1
+        }
         let isReply = echo == "reply" || echo == "gateway"
         do {
             _ = try await instance.sessionConfig(timelineID: timeline.id, change: change)
@@ -668,6 +673,8 @@ extension ACPAscendantBackendTests {
             guard case let .rawACPUpdate(_, _, raw) = record.payload else { return nil }
             return raw.frame
         }
+        #expect(retirements == 1)
+        #expect(!original.isCurrent())
         if isReply {
             #expect(frames.isEmpty)
             let recorded = records.contains { record in

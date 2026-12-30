@@ -93,6 +93,21 @@ final class ACPConfigObservation {
     private let registry: ACPSessionRegistry
     private let publish: @Sendable (String, GnosticJSONValue) -> Void
     private var bindings: [UUID: Binding] = [:]
+    // Replies and notices travel independently. Remember proven retirements
+    // within a bounded window. An unfamiliar generation still fails closed.
+    private struct Retirement: Equatable {
+        let target: SessionConfigTarget
+        let provider: String
+        let generation: UUID
+    }
+    private var retirements: [Retirement] = []
+
+    private func remember(_ retirement: Retirement) {
+        guard !retirements.contains(retirement) else { return }
+        if retirements.count == 64 { retirements.removeFirst() }
+        retirements.append(retirement)
+    }
+
     private struct Opening {
         let providerID: String
         let runtimeID: UUID
@@ -229,7 +244,15 @@ final class ACPConfigObservation {
                 return selection.current?.options
             }
         }
-        bindings[record.timelineID]?.selection.withLock { $0.current = nil }
+        if let previous = bindings[record.timelineID] {
+            previous.selection.withLock { $0.current = nil }
+            if previous.generation != observation.generation {
+                remember(Retirement(
+                    target: .init(timelineID: record.timelineID, runtimeID: previous.runtimeID),
+                    provider: previous.providerID, generation: previous.generation
+                ))
+            }
+        }
         bindings[record.timelineID] = Binding(record, providerID: provider, observation: observation, notice: notice)
         return observation.options
     }
@@ -270,13 +293,16 @@ final class ACPConfigObservation {
     @discardableResult
     func receive(_ notice: SessionConfigNotice, from source: String) -> Binding? {
         let target = notice.target
+        let key = Retirement(target: target, provider: source.lowercased(), generation: notice.generation)
         if notice.retired == true {
             if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,
-               binding.providerID == source.lowercased(), binding.generation == notice.generation {
-                binding.selection.withLock { $0.current = nil }
+               binding.providerID == key.provider {
+                remember(key)
+                if binding.generation == notice.generation { binding.selection.withLock { $0.current = nil } }
             }
             if var pending = opening[target.timelineID], pending.phase == .reading,
                pending.runtimeID == target.runtimeID, pending.providerID == source.lowercased() {
+                remember(key)
                 // One retirement can accompany a successful replacement.
                 // Multiple changes leave the read uncertain.
                 if let prior = pending.retired, prior != notice.generation { pending.phase = .cancelled }
@@ -286,6 +312,7 @@ final class ACPConfigObservation {
             }
             return nil
         }
+        guard !retirements.contains(key) else { return nil }
         // Invalidate even an ordered reply that has yet to reach stdout.
         // Only an explicit open or resume can select a new binding.
         if let binding = bindings[target.timelineID], binding.runtimeID == target.runtimeID,

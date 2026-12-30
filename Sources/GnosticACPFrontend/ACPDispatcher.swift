@@ -244,8 +244,10 @@ final class ACPDispatcher: Sendable {
             SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
             providerID: providerID, change: change
         )
+        // A setter reply can deliver the first choices before the live
+        // reader catches up. Persist the restart guard before exposing them.
         guard observation.generation == binding.generation,
-              let latest = try await registry.record(id: record.id), latest.closedAt == nil,
+              let latest = try await registry.recordForUpdate(id: record.id, hasOptions: observation.options?.isEmpty == false),
               try configObservation.activeBinding(for: latest, providerID: providerID) === binding,
               configObservation.bind(record, providerID: providerID, observation: observation) != nil else {
             throw JSONRPCMethodError.invalidState("The Runtime did not confirm the option change. Resume to refresh.")

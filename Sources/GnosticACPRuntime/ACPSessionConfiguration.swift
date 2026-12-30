@@ -79,9 +79,9 @@ struct ACPSessionConfiguration {
         _ values: [ACPValue]?, position: UInt64, generation: UUID = UUID(),
         meta: [String: ACPValue]? = nil, containsCredential: (String) -> Bool = { _ in false }
     ) {
-        self.generation = generation
         self.position = position
         guard let values else {
+            self.generation = generation
             options = .success(nil)
             return
         }
@@ -91,6 +91,9 @@ struct ACPSessionConfiguration {
             .array(values)
         }
         guard let encoded = try? JSONEncoder().encode(payload), encoded.count <= SessionConfigPage.maximumBytes else {
+            // Old page and prompt preconditions must stay invalid even
+            // after an explicit refresh of the same Runtime Session.
+            self.generation = UUID()
             options = .failure(.tooLarge)
             return
         }
@@ -105,9 +108,11 @@ struct ACPSessionConfiguration {
             }
         }
         guard !hasCredential(payload) else {
+            self.generation = UUID()
             options = .failure(.unavailable)
             return
         }
+        self.generation = generation
         self.meta = meta?.mapValues(GnosticJSONValue.init(acp:))
         options = .success(values.map(GnosticJSONValue.init(acp:)))
     }
