@@ -812,20 +812,40 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(count == 0, "The client should see EOF without a reply.")
     }
 
+    @Test("Unsupported or ambiguous request framing never invokes a tool", arguments: [
+        "Transfer-Encoding: chunked", "tRaNsFeR-EnCoDiNg: gzip", "Content-Length: 0",
+    ])
     @MainActor
-    private func sendToolCall(to client: Int32, fixture: Fixture) throws {
+    func ambiguousFraming(_ extraHeader: String) async throws {
+        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: false)])
+        defer { await fixture.gateway.stop() }
+        let client = try openIdleConnection(to: fixture.endpoint)
+        defer { close(client) }
+        try sendToolCall(to: client, fixture: fixture, extraHeaders: [extraHeader])
+        var reply = Data()
+        try await waitForSocketTestCondition {
+            var bytes = [UInt8](repeating: 0, count: 512)
+            let count = recv(client, &bytes, bytes.count, Int32(MSG_DONTWAIT))
+            if count > 0 { reply.append(contentsOf: bytes.prefix(count)) }
+            return reply.contains(10) || count == 0
+        }
+        #expect(String(decoding: reply, as: UTF8.self).hasPrefix("HTTP/1.1 400 "))
+        #expect(fixture.service.invocations.isEmpty)
+    }
+
+    @MainActor
+    private func sendToolCall(to client: Int32, fixture: Fixture, extraHeaders: [String] = []) throws {
         let body = try JSONEncoder().encode(ACPJSONRPCRequest(
             id: .string("held"), method: "tools/call", params: .object(["name": .string(fixture.toolName)])
         ))
-        let headers = [
-            "POST /mcp HTTP/1.1",
+        let headers = (["POST /mcp HTTP/1.1"] + extraHeaders + [
             "Content-Type: application/json",
             "Accept: application/json, text/event-stream",
             "Authorization: \(fixture.authorization)",
             "MCP-Protocol-Version: 2025-06-18",
             "Content-Length: \(body.count)",
             "", "",
-        ].joined(separator: "\r\n")
+        ]).joined(separator: "\r\n")
         var request = Data(headers.utf8)
         request.append(body)
         #if canImport(Darwin)

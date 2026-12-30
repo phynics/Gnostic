@@ -612,6 +612,7 @@ private final class WorkspaceMCPHTTPServer {
             let count = buffer.withUnsafeMutableBytes { bytes in
                 recv(fd, bytes.baseAddress, bytes.count, 0)
             }
+            if count < 0 && errno == EINTR { continue }
             guard count > 0 else { return nil }
             data.append(contentsOf: buffer.prefix(count))
             guard data.count <= maximumRequestBytes else { return nil }
@@ -624,12 +625,17 @@ private final class WorkspaceMCPHTTPServer {
                 guard parts.count >= 2 else { return nil }
                 var headers: [String: String] = [:]
                 for line in lines.dropFirst() {
-                    guard let colon = line.firstIndex(of: ":") else { continue }
-                    headers[String(line[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] =
-                        String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let colon = line.firstIndex(of: ":") else { return nil }
+                    let name = line[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    // The gateway accepts one fixed-length body per connection.
+                    // Refuse ambiguous framing before reading or dispatching it.
+                    guard name != "transfer-encoding",
+                          name != "content-length" || headers[name] == nil else { return nil }
+                    headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                guard let contentLength = Int(headers["content-length"] ?? "0"), contentLength >= 0,
-                      contentLength <= maximumRequestBytes else { return nil }
+                let length = headers["content-length"] ?? "0"
+                guard length.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let contentLength = Int(length), contentLength <= maximumRequestBytes else { return nil }
                 let expectedSize = range.upperBound + contentLength
                 guard expectedSize <= maximumRequestBytes else { return nil }
                 if data.count >= expectedSize {
@@ -667,6 +673,7 @@ private final class WorkspaceMCPHTTPServer {
                 #else
                 let count = send(fd, baseAddress.advanced(by: sent), bytes.count - sent, 0)
                 #endif
+                if count < 0 && errno == EINTR { continue }
                 guard count > 0 else { return }
                 sent += count
             }
