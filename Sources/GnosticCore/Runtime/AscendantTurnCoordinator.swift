@@ -32,6 +32,7 @@ public actor AscendantTurnCoordinator {
     /// The one active foreground Turn on a Timeline.
     private struct ActiveTurn: Sendable {
         let operationID: String
+        let clientTurnID: String?
         let task: Task<String, Error>
     }
 
@@ -74,6 +75,25 @@ public actor AscendantTurnCoordinator {
     internal var retainedTimelineCount: Int { activeTurns.count }
 
     internal var inFlightCount: Int { inFlight.count }
+
+    /// An actor hop can outlive the Turn we asked about. Never transfer its
+    /// permission state to a successor or report idle during admission.
+    func activity(
+        for timelineID: UUID, permissions: AscendantPermissionCoordinator, journals: TimelineJournalStore?
+    ) async -> TimelineActivity? {
+        if let active = activeTurns[timelineID] {
+            guard let id = active.clientTurnID else { return .running }
+            let waiting = await permissions.hasAnswerableRequest(timelineID: timelineID, clientTurnID: id)
+            guard activeTurns[timelineID]?.operationID == active.operationID else { return nil }
+            // Cancellation ends answerability before permission cleanup can
+            // remove the entry. The Turn still owns its slot until settlement.
+            return waiting && !active.task.isCancelled ? .waiting : .running
+        }
+        guard !admittingTimelines.contains(timelineID),
+              await journals?.confirmsIdle(for: timelineID) == true,
+              activeTurns[timelineID] == nil, !admittingTimelines.contains(timelineID) else { return nil }
+        return .idle
+    }
 
     internal var observationPendingCount: Int { observationPending }
 
@@ -389,7 +409,7 @@ public actor AscendantTurnCoordinator {
             await self?.releaseTimeline(timelineID, operationID: operationID)
             return try result.get()
         }
-        activeTurns[timelineID] = ActiveTurn(operationID: operationID, task: task)
+        activeTurns[timelineID] = ActiveTurn(operationID: operationID, clientTurnID: key?.clientTurnID, task: task)
         if let key {
             inFlight[key] = InFlight(operationID: operationID, task: task, cancel: cancel)
         }

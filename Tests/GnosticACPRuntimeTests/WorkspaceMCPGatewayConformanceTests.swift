@@ -104,6 +104,7 @@ struct WorkspaceMCPGatewayConformanceTests {
         var workspaceReference: BackendWorkspaceReference
         var outcome: Result<BackendWorkspaceResult, any Error> = .success(.success("workspace result"))
         var heldInvocation: HeldInvocation?
+        var beforeReference: (() -> Void)?
         private(set) var invocations: [BackendWorkspaceInvocation] = []
 
         init(workspaceReference: BackendWorkspaceReference) {
@@ -111,7 +112,8 @@ struct WorkspaceMCPGatewayConformanceTests {
         }
 
         func reference(id: UUID) async -> BackendWorkspaceReference? {
-            id == workspaceReference.id ? workspaceReference : nil
+            beforeReference?()
+            return id == workspaceReference.id ? workspaceReference : nil
         }
 
         func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
@@ -1079,6 +1081,21 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         let reply = try await fixture.call()
 
+        #expect(reply.message?.error?.code == -32003)
+        #expect(fixture.service.invocations.isEmpty)
+    }
+
+    @Test("a Turn ending during final Workspace availability lookup prevents dispatch")
+    @MainActor
+    func turnEndedDuringRevalidation() async throws {
+        let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
+        let turn = MutableTurn()
+        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
+            base.service.beforeReference = { turn.current = nil }
+        }, turn: turn)
+        defer { await fixture.gateway.stop() }
+        let reply = try await fixture.call()
+        #expect(turn.current == nil)
         #expect(reply.message?.error?.code == -32003)
         #expect(fixture.service.invocations.isEmpty)
     }

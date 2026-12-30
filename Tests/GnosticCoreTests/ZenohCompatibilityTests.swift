@@ -103,7 +103,11 @@ struct ZenohCompatibilityTests {
             backend.onTurn = { await turnStarted($0) }
             return backend
         }
-        let owner = try await NodeRuntime(plan: manifest.compileLaunchPlan(), adapters: adapters)
+        let journals = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: journals) }
+        let owner = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters, timelineJournalDirectory: journals
+        )
         let client = try GnosticConsumerSession(
             broker: .init(host: "127.0.0.1", port: port, namespace: namespace, transport: .zenoh)
         )
@@ -142,6 +146,7 @@ struct ZenohCompatibilityTests {
             #expect(Set(listed.map(\.timelineID)) == Set(timelineIDs + [created.timelineID]))
             let visible = Set(await client.networkObjects().filter { $0.timeline != nil }.map(\.objectID))
             let hidden = try #require(timelineIDs.first { !visible.contains($0) })
+            #expect(listed.first { $0.timelineID == hidden }?.activity == .idle)
             let onHidden = try await client.turnClient().run(
                 message: "hidden", timelineID: hidden, clientTurnID: "over-capacity-hidden"
             )

@@ -565,6 +565,16 @@ public struct TimelineStatusRequest : Swift::Codable, Swift::Sendable {
   public init(from decoder: any Swift::Decoder) throws
   public func encode(to encoder: any Swift::Encoder) throws
 }
+public enum TimelineActivity : Swift::String, Swift::Codable, Swift::Sendable, Swift::Equatable {
+  case idle
+  case running
+  case waiting
+  @inlinable public init?(rawValue: Swift::String)
+  public typealias RawValue = Swift::String
+  public var rawValue: Swift::String {
+    @inlinable get
+  }
+}
 public struct TimelineStatus : Swift::Codable, Swift::Sendable {
   public let protocolMajor: Swift::Int
   public let timelineID: FoundationEssentials::UUID
@@ -574,6 +584,9 @@ public struct TimelineStatus : Swift::Codable, Swift::Sendable {
   public let isPrivate: Swift::Bool
   public let runtimeInstanceID: FoundationEssentials::UUID?
   public let project: GnosticProtocol::Project?
+  @_hasStorage @_hasInitialValue public var activity: GnosticProtocol::TimelineActivity? {
+    get
+  }
   public init(timelineID: FoundationEssentials::UUID, title: Swift::String, attachedWorkspaceIDs: [FoundationEssentials::UUID], isArchived: Swift::Bool = false, isPrivate: Swift::Bool = false, runtimeInstanceID: FoundationEssentials::UUID? = nil, project: GnosticProtocol::Project? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
   public init(from decoder: any Swift::Decoder) throws
   public func encode(to encoder: any Swift::Encoder) throws
@@ -841,6 +854,8 @@ extension GnosticProtocol::GnosticRuntimeInstanceHealth : Swift::Hashable {}
 extension GnosticProtocol::GnosticRuntimeInstanceHealth : Swift::RawRepresentable {}
 extension GnosticProtocol::TimelineHistoryEntryKind : Swift::Hashable {}
 extension GnosticProtocol::TimelineHistoryEntryKind : Swift::RawRepresentable {}
+extension GnosticProtocol::TimelineActivity : Swift::Hashable {}
+extension GnosticProtocol::TimelineActivity : Swift::RawRepresentable {}
 extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::Equatable {}
 extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::Hashable {}
 extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::RawRepresentable {}

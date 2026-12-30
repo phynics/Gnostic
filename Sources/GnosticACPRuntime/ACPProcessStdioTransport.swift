@@ -15,7 +15,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
     private let input: FileHandle
     private let output: FileHandle
     private let onPromptWritten: @Sendable (String, ACPRequestId, UInt64) -> Void
-    private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) -> Void
+    private let onResponse: @Sendable (ACPJSONRPCResponse, UInt64) async -> Void
     private let onSessionUpdate: @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void
     private let onFailure: @Sendable () -> Void
     private let onDiagnostic: @Sendable (String) -> Void
@@ -29,7 +29,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
         input: FileHandle,
         output: FileHandle,
         onPromptWritten: @escaping @Sendable (String, ACPRequestId, UInt64) -> Void = { _, _, _ in },
-        onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) -> Void = { _, _ in },
+        onResponse: @escaping @Sendable (ACPJSONRPCResponse, UInt64) async -> Void = { _, _ in },
         onSessionUpdate: @escaping @Sendable (String, ReceivedACPUpdate, UInt64) async throws -> Void,
         onFailure: @escaping @Sendable () -> Void,
         onDiagnostic: @escaping @Sendable (String) -> Void = { ServeLogging.warn($0, component: "acp.transport") }
@@ -78,7 +78,7 @@ final class ACPProcessStdioTransport: ACPTransport, @unchecked Sendable { // SAF
                         guard let message = try? JSONDecoder().decode(ACPJSONRPCMessage.self, from: decodable) else { continue }
                         if case let .response(response) = message {
                             // A later frame must not overtake its response while the caller resumes.
-                            onResponse(response, lines.completedWrites)
+                            await onResponse(response, lines.completedWrites)
                         } else if case .notification(let notification) = message,
                            notification.method == ACPv2Protocol.ClientMethod.sessionUpdate {
                             // The journal keeps the text of the line. A frame with a usable
