@@ -559,12 +559,19 @@ public actor AscendantTurnUpdateStore {
             boundMessageIDs.removeValue(forKey: key)
         }
         if let timelineJournals {
-            let journal = try await timelineJournals.journal(for: timelineID)
-            try await journal.append(.turnCompleted(
-                clientTurnID: clientTurnID.rawValue,
-                outcome: Self.timelineOutcome(outcome, endedUnspecified: endedUnspecified(key)),
-                messageID: boundMessageIDs[key]
-            ))
+            do {
+                let journal = try await timelineJournals.journal(for: timelineID)
+                try await journal.append(.turnCompleted(
+                    clientTurnID: clientTurnID.rawValue,
+                    outcome: Self.timelineOutcome(outcome, endedUnspecified: endedUnspecified(key)),
+                    messageID: boundMessageIDs[key]
+                ))
+            } catch {
+                // The Turn is over, so its entry must not hold an active slot.
+                entries[key]?.finished = true
+                evictIfNeeded()
+                throw error
+            }
         }
         guard var entry = entries[key], entry.outcome == nil else { return }
         entry.outcome = .live(Self.retainedOutcome(outcome))

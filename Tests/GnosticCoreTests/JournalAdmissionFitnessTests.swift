@@ -387,6 +387,39 @@ struct JournalAdmissionFitnessTests {
         #expect(try await Self.admittedIDs(in: journals, timelineID: healthyTimeline) == ["healthy-1"])
     }
 
+    @Test("A Turn whose completion cannot be journaled gives up its slot and never reruns")
+    func failedCompletionWriteReleasesTheSlot() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let failing = TurnRequest(message: "first", timelineID: UUID(), clientTurnID: "failing")
+        let journalFile = TimelineJournalStore.fileURL(for: failing.timelineID, in: directory)
+        let saved = directory.appendingPathComponent("saved")
+
+        await #expect(throws: (any Error).self) {
+            _ = try await coordinator.execute(failing, ascendantID: UUID()) {
+                // A folder in the place of the file fails only the completion write.
+                try FileManager.default.moveItem(at: journalFile, to: saved)
+                try FileManager.default.createDirectory(at: journalFile, withIntermediateDirectories: false)
+                return "lost"
+            }
+        }
+        try FileManager.default.removeItem(at: journalFile)
+        try FileManager.default.moveItem(at: saved, to: journalFile)
+
+        let next = TurnRequest(message: "next", timelineID: UUID(), clientTurnID: "next")
+        #expect(try await coordinator.execute(next, ascendantID: UUID()) { "done" }.text == "done")
+        await #expect(throws: TurnError.insertionUnknown(timelineID: failing.timelineID, clientTurnID: "failing")) {
+            _ = try await coordinator.execute(failing, ascendantID: UUID()) {
+                Issue.record("An admitted Turn ran twice")
+                return "unexpected"
+            }
+        }
+    }
+
     @Test("Concurrent cross-Timeline admissions compete cleanly for the last identity and entry slots")
     func concurrentCrossTimelineAdmissionsCompeteCleanlyForLastSlots() async throws {
         enum Outcome: Sendable {
