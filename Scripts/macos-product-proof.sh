@@ -23,6 +23,9 @@ command -v npm >/dev/null
 prefix=$(brew --prefix)
 mosquitto_bin="$prefix/sbin/mosquitto"
 [[ -x "$mosquitto_bin" ]] || mosquitto_bin=$(command -v mosquitto)
+# The broker restart test starts `mosquitto` by name, and Homebrew's sbin folder is
+# often not on PATH.
+export PATH="$(dirname "$mosquitto_bin"):$PATH"
 command -v mosquitto_pub >/dev/null
 
 log_dir=.testing/macos-product-proof
