@@ -1,65 +1,57 @@
 # Run the T4 owner acceptance drills
 
 This runbook runs the five T4 drills from
-[#552](https://github.com/phynics/Gnostic/issues/552) against a release build of
+[#552](https://github.com/phynics/Gnostic/issues/552), for 0.6.0
+([#930](https://github.com/phynics/Gnostic/issues/930)), against a release build of
 Gnostic, on macOS and Linux. You start two Nodes on one broker, drive them with an
 ACP client, and read the Timeline journal on disk.
 
 The fixtures that the commands use are in
 [`Tests/Fixtures/T4Acceptance`](../../Tests/Fixtures/T4Acceptance/README.md).
-That page lists every option. The 0.5.0 contract that the drills check is in the
-[compatibility declaration](../Compatibility/0.5.0.md).
+That page lists every option. The contract that the drills check is in the
+[0.5.0](../Compatibility/0.5.0.md) and [0.6.0](../Compatibility/0.6.0.md)
+compatibility pages.
 
 ## What was proven where
 
-The commands and outputs below come from a release build of `main` at `7e2947f`
-with the fixtures from this change applied. Linux outputs were captured on
-2026-11-02 in the development container (x86_64, 4 cores, Podman 5.8.9, Swift
-6.4.0).
+The outputs below come from a release build of `main` at `fbb273f` (`0.6.0-dev`).
+They were captured on Linux on 2026-12-31 in the development container (x86_64,
+4 cores, Podman 6.2.1, Swift 6.4.0), with Axoloty 1.8.0 and Zenoh router 1.10.2.
+Every drill had the documented outcome, and no prompt was sent twice.
 
-**How the Linux run was made.** A script extracted every `sh` code block from this
-file and ran them in order, from the build through the clean-up, in one container shell session: the shell was opened once with
-`container-shell.sh`, and every Node and the broker were started and stopped only
-by the commands in the blocks. The replay ran the file as it stands apart from
-the prose and expected outputs, which were corrected from the replay. It did not run:
+**How the Linux run was made.** The release binaries were built first. A script then
+took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the end of
+Drill 5 and ran them in order in one container shell, opened with
+`container-shell.sh`. The expected outputs were corrected from that run. A second
+container ran [Drill 1 with an external Runtime and a real model](#repeat-drill-1-with-an-external-runtime).
+These parts did not run:
 
 - the macOS commands (no Mac was available);
+- the drills on MQTT;
 - the by-hand `gnostic-workspace-attach` command, which has placeholders (the
-  `--on-session` hook runs the same command in every drill);
-- [the run with an external Runtime](#repeat-drill-1-with-an-external-runtime),
-  which was added later.
+  `--on-session` hook runs the same command in every drill).
 
-That run also repeated Drill 1 with the reference Runtime `gnostic-pk-runtime` and
-its scripted model. That Runtime and its section are removed
-([#883](https://github.com/phynics/Gnostic/issues/883)).
-
-The replay fed each block to the shell from a file, with standard input closed,
+The script fed each block to the shell from a file, with standard input closed,
 and did not type it. Run IDs, process IDs, and times differ on each run, and so
 does `elapsedSeconds` by a second or two. Journal sequence numbers in the Drill 4
 steps 5 and 6 depend on the commands before them, so they match only if you ran
-the drills in this order. Nobody has run this runbook on macOS or with a live
-model provider.
+the drills in this order.
 
-| Part | Linux, dev container | macOS | Live provider |
-| --- | --- | --- | --- |
-| Release build of `gnostic`, `gnostic-workspace-attach` | Run | Not run on current code | Not applicable |
-| Broker, two Nodes, Workspace attach | Run | Not run on current code | Not applicable |
-| Drill 1 with the fixture Runtime | Run | Not run on current code | Not applicable |
-| Drill 1 with an external Runtime and a real model | Not run | Not run | Not run |
-| Drills 2 to 5 | Run | Not run on current code | Not applicable |
-| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Not run on current code | Not applicable |
+| Part | Linux, dev container | macOS |
+| --- | --- | --- |
+| Release build of `gnostic`, `gnostic-workspace-attach` | Run | Not run on current code |
+| Broker, two Nodes, Workspace attach | Run | Not run on current code |
+| Drill 1 with the fixture Runtime | Run | Not run on current code |
+| Drill 1 with an external Runtime and a real model | Run with Codex ACP and DeepSeek V4.1 Flash | Not run |
+| Drills 2 to 5 | Run | Not run on current code |
+| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Not run on current code |
 
-Drill 4 does not meet #552 T4 item 4: the client and the journal cannot tell the
-three loss cases apart, and the Nodes do not rejoin a restarted broker. Findings 6
-to 8 record this. Read them before you sign off.
+One gap is open. When a Workspace Node dies during a call, the client and the
+journal cannot tell this from a Runtime failure (finding 7,
+[#740](https://github.com/phynics/Gnostic/issues/740)).
 
-Every macOS command and every macOS output in this runbook is untested. An
-earlier version of this runbook also had no macOS run. Treat the macOS steps as a
-draft until someone runs them.
-
-The proof runs on the earlier version of the code produced four findings. The
-runs on `7e2947f` reproduced one of them. See
-[Findings from the proof runs](#findings-from-the-proof-runs).
+Every macOS command and every macOS output in this runbook is untested. Treat the
+macOS steps as a draft until someone runs them.
 
 ## Before you start
 
@@ -378,21 +370,22 @@ that Node A keeps the authoritative Timeline journal.
    Expected output:
 
    ```text
-   -rw------- 1 <user> <group> 7178 <date> <T4_WORK>/state-a/timeline-journals/<node-a-id>/timeline-<timeline-id>-v1.jsonl
+   -rw------- 1 <user> <group> 8182 <date> <T4_WORK>/state-a/timeline-journals/<node-a-id>/timeline-<timeline-id>-v1.jsonl
      1 seq=1 replayEpochStarted
      2 seq=2 timelineCreated
      3 seq=3 sessionTransition live
      4 seq=4 workspaceAttached network
      5 seq=5 turnAdmitted
-     6 seq=6 permissionDecision approved
-     7 seq=7 acpUpdate user_message
-     8 seq=8 acpUpdate state_update
-     9 seq=9 acpUpdate agent_message_chunk
+     6 seq=6 sessionTransition live
+     7 seq=7 permissionDecision approved
+     8 seq=8 acpUpdate user_message
+     9 seq=9 acpUpdate state_update
     10 seq=10 acpUpdate agent_message_chunk
-    11 seq=11 acpUpdate tool_call_update
+    11 seq=11 acpUpdate agent_message_chunk
     12 seq=12 acpUpdate tool_call_update
-    13 seq=13 acpUpdate state_update
-    14 seq=14 turnCompleted completed
+    13 seq=13 acpUpdate tool_call_update
+    14 seq=14 acpUpdate state_update
+    15 seq=15 turnCompleted completed
    ```
 
    Check these facts. The journal file has mode `0600`. The sequence numbers are
@@ -487,8 +480,8 @@ Expected output for `approve`:
 [+  5s] session/close: ok
 [+  5s] summary: permissionRequests=1 failed=false elapsedSeconds=5
 Runtime received: {"optionId":"allow-once","outcome":"selected"}
-  7 seq=7 permissionDecision approved
- 13 seq=13 turnCompleted completed
+  8 seq=8 permissionDecision approved
+ 14 seq=14 turnCompleted completed
 ```
 
 Expected output for `deny`. The lines that match `approve` are left out:
@@ -502,8 +495,8 @@ Expected output for `deny`. The lines that match `approve` are left out:
 ...
 [+  5s] summary: permissionRequests=1 failed=false elapsedSeconds=5
 Runtime received: {"optionId":"reject-once","outcome":"selected"}
-  7 seq=7 permissionDecision denied
- 13 seq=13 turnCompleted completed
+  8 seq=8 permissionDecision denied
+ 14 seq=14 turnCompleted completed
 ```
 
 Expected output for `unanswered`. The client never answers. After 120 seconds
@@ -520,8 +513,8 @@ Node A stops waiting. The lines that match `approve` are left out:
 ...
 [+125s] summary: permissionRequests=1 failed=false elapsedSeconds=125
 Runtime received: {"outcome":"cancelled"}
-  7 seq=7 permissionDecision unavailable
- 13 seq=13 turnCompleted completed
+  8 seq=8 permissionDecision unavailable
+ 14 seq=14 turnCompleted completed
 ```
 
 Check these facts for `unanswered`. The Runtime received the ACP v2 outcome
@@ -577,14 +570,14 @@ journal summary:
 ```text
   1 seq=1 replayEpochStarted
   2 seq=2 timelineCreated
-  3 seq=3 turnAdmitted
-  4 seq=4 sessionTransition live
+  3 seq=3 sessionTransition live
+  4 seq=4 turnAdmitted
+  5 seq=5 sessionTransition live
   ...
- 12 seq=12 turnCompleted completed
- 13 seq=13 replayEpochStarted
- 14 seq=14 turnAdmitted
- 15 seq=15 sessionTransition ambiguous
- 16 seq=16 sessionTransition live
+ 13 seq=13 turnCompleted completed
+ 14 seq=14 replayEpochStarted
+ 15 seq=15 sessionTransition live
+ 16 seq=16 turnAdmitted
  17 seq=17 acpUpdate user_message
  ...
  24 seq=24 turnCompleted completed
@@ -592,8 +585,8 @@ journal summary:
 
 Check these facts. The first record after the restart is a new
 `replayEpochStarted`, so Node A reopened the same journal and kept the sequence
-contiguous. The session passed through `ambiguous` before the Runtime confirmed
-the resume, then became `live`. Nothing was lost or rewritten. Check the
+contiguous. `session/resume` resumed the Runtime Session, so the session is `live`
+before the Turn is admitted. Nothing was lost or rewritten. Check the
 Runtime side as well:
 
 ```sh
@@ -607,7 +600,7 @@ and one `session/resume` request for the same Runtime session:
 ```text
 started
 started
-{"sessionId":"fixture-session-12","cwd":"/tmp/gnostic-scratch-<uuid, cut at 90 characters>
+{"sessionId":"fixture-session-<uuid>","cwd":"/tmp/gnostic-sc
 ```
 
 Retry the first Turn by its ID. Node A returns the recorded Turn and does not send
@@ -636,12 +629,12 @@ t4_journal_summary "$TIMELINE" | tail -12
 grep -ciE "quarantin|corrupt|torn" "$T4_WORK/logs/a.log"
 ```
 
-A restarted Node A does not give a resumed session its Workspace tools again, so
-this drill sends no Workspace Turn after the restart (finding 6).
+This drill sends no Workspace Turn after the restart. The automated two-Node tests
+check that a resumed session keeps its Workspace tools (finding 6).
 
 Expected output: the client reports `failed=false`. The journal ends with another
-`replayEpochStarted` (`seq=25`), `turnAdmitted`, `sessionTransition ambiguous`,
-`sessionTransition live`, the updates, and `turnCompleted completed` (`seq=36`).
+`replayEpochStarted` (`seq=25`), `sessionTransition live`, `turnAdmitted`, the
+updates, and `turnCompleted completed` (`seq=35`).
 The `grep` prints `0` and exits with status 1, as `grep -c` does when nothing
 matches. Your shell may also print a `Killed` line for the Node A job. The kill came between Turns, so the journal had no torn
 tail. A torn tail is truncated on open, and a corrupt committed prefix would
@@ -711,25 +704,25 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] initialize: protocolVersion=2
    [+  5s] session/resume: sessionId=<session-id> timeline=<timeline-id>
    [+  5s] session/prompt 1: "long turn [fixture:wait]" clientTurnID=kill-1
-   [+  5s] update user_message: "long turn [fixture:wait]"
-   [+  5s] update state_update: state=running
-   [+  5s] update state_update: state=idle stopReason=error
-   [+  5s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
-   [+  5s] summary: permissionRequests=0 failed=true elapsedSeconds=5
+   [+ 46s] update user_message: "long turn [fixture:wait]"
+   [+ 46s] update state_update: state=running
+   [+ 46s] update state_update: state=idle stopReason=error
+   [+ 46s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
+   [+ 46s] summary: permissionRequests=0 failed=true elapsedSeconds=46
    ```
 
-   The client learns of the loss within a second of the kill and not at a prompt
-   timeout. The failure names the lost Node: `providerOffline`, with the provider
-   ID of Node A. The Turn ends with `stopReason=error`. If the kill lands before
-   Node A relays the first update, the client may print the failure without the
-   `running` update. The five seconds before the first line are the start of
-   `gnostic acp`, not a wait.
+   The failure names the lost Node: `providerOffline`, with the provider ID of Node
+   A. The Turn ends with `stopReason=error`. The five seconds before the first line
+   are the start of `gnostic acp`, not a wait.
 
-   On Zenoh, the loss takes longer: about 3 seconds after the kill, or up to 45
-   seconds if the client had received no advertisement of Node A yet
-   ([0.6.0](../Compatibility/0.6.0.md#axoloty-170-and-zenoh-1102)). The
-   `inspect list` command is a new client that starts after the kill, so it must not
-   show Node A. This step was not run again with Axoloty 1.7.0.
+   The time of the failure can differ between runs. On Zenoh, a client learns of the
+   loss about 3 seconds after the kill, or up to 45 seconds if it had received no
+   advertisement of Node A yet
+   ([0.6.0](../Compatibility/0.6.0.md#a-lost-node-is-noticed-sooner-on-zenoh)). Nodes
+   advertise every 10 seconds, and this client is only a few seconds old at the kill.
+   In the recorded run it waited about 41 seconds and printed nothing in that time.
+   The `inspect list` command is a new client that starts after the kill, so it must
+   not show Node A.
 
 4. Restart Node A and retry the same Turn ID. Gnostic must not send the prompt
    again:
@@ -766,9 +759,9 @@ Turn, and that Gnostic never runs an admitted Turn twice.
 
 5. Kill the Workspace Node while a Workspace tool call is in flight.
 
-   Step 4 restarted Node A while Node B kept running. A restarted Node A does not
-   restore the Workspace tools of a resumed session (finding 6, [#739](https://github.com/phynics/Gnostic/issues/739)), so attach the
-   Workspace again first and check that a Workspace Turn works:
+   Step 4 restarted Node A while Node B kept running. Attach the Workspace again, so
+   that this step does not depend on the recovery of the attachment (finding 6), and
+   check that a Workspace Turn works:
 
    ```sh
    T4_SESSION_TIMELINE_ID=$(t4_session_timeline "$T4_WORK/session.json") sh -c "$T4_ATTACH_CMD"
@@ -818,7 +811,7 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] permission request 1: "Run Workspace tool Read file" options=allow_once,reject_once
    [+ 11s] permission request 1: answered allow_once
    [+ 16s] update state_update: state=idle stopReason=error
-   [+ 21s] session/prompt 1: FAILED code=-32001 message="The serve rejected the operation: acpAgentFailure (status 500)."
+   [+ 21s] session/prompt 1: FAILED code=-32001 message="The serve rejected the operation: The Turn failed. (acpAgentFailure, status 500)."
    [+ 21s] summary: permissionRequests=1 failed=true elapsedSeconds=21
    --- the Runtime's gateway requests:
    {"method":"initialize","outcome":"success","httpStatus":200}
@@ -871,12 +864,15 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] initialize: protocolVersion=2
    [+  5s] session/resume: sessionId=<session-id> timeline=<timeline-id>
    [+  5s] session/prompt 1: "broker turn [fixture:wait]" clientTurnID=broker-1
-   [+  5s] update user_message: "broker turn [fixture:wait]"
-   [+  5s] update state_update: state=running
-   [+  5s] update state_update: state=idle stopReason=error
+   <time> warning me.atkn.gnostic.serve.transport: [GnosticCore] broker connection lost
+   ...
    Error: The Zenoh router connection was lost.
-   [+  5s] session/prompt 1: FAILED code= message="ACP connection closed"
-   [+  5s] summary: permissionRequests=0 failed=true elapsedSeconds=5
+   [+  7s] update user_message: "broker turn [fixture:wait]"
+   [+  7s] update state_update: state=running
+   [+  7s] update state_update: state=idle stopReason=error
+   [+  7s] connection ended: ACP connection closed
+   [+  7s] summary: permissionRequests=0 failed=true elapsedSeconds=7
+   [+  7s] session/prompt 1: FAILED code= message="ACP connection closed"
    prompts.log lines before and after: <n> / <n+1>
    ```
 
@@ -916,28 +912,24 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    The retry returns the outcome that Node A recorded, `completed`, and `prompts.log`
    gains no line. Gnostic never sent the prompt a second time.
 
-The mechanics of the drill pass. A Turn that loses Node A fails at once for the
-client. The retry of the same Turn ID returns `insertionUnknown` for a Turn the
-Runtime may not have inserted, and the recorded outcome for a Turn that completed.
-`prompts.log` gains no line for any retry. The Timeline accepts a new Turn after
-each restart.
+The mechanics of the drill pass. The retry of the same Turn ID returns
+`insertionUnknown` for a Turn the Runtime may not have inserted, and the recorded
+outcome for a Turn that completed. `prompts.log` gains no line for any retry. The
+Timeline accepts a new Turn after each restart.
 
-The criterion of #552 T4 item 4 is not met. It asks for a clear distinction between
-the disappearance of a remote Node, transport uncertainty, and a final Gnostic Turn
-failure. What the client and the journal show today:
+#552 also asks for a clear distinction between the disappearance of a remote Node,
+transport uncertainty, and a final Gnostic Turn failure. The client and the journal
+show this:
 
 | What happened | What the client sees | What the journal holds |
 | --- | --- | --- |
-| Node A killed mid-Turn | `providerOffline` (-32001) at once | Not inspected in the proof run. The retry returns `insertionUnknown` |
-| Broker stopped, both Nodes up, Turn completes | The same `providerOffline` (-32001), with `stopReason=error` | `turnCompleted completed` |
-| Workspace Node killed mid-call | `acpAgentFailure` (500) after about 10 seconds | `turnCompleted failed`, no reason |
-| Runtime fails by itself | `acpAgentFailure` (500) | `turnCompleted failed`, no reason |
+| Node A killed mid-Turn | `providerOffline` (-32001), after about 41 seconds in the recorded run | Not inspected. The retry returns `insertionUnknown` |
+| Broker stopped, both Nodes up, Turn completes | `The Zenoh router connection was lost.`, and the ACP connection closes | `turnCompleted completed` |
+| Workspace Node killed mid-call | `acpAgentFailure` (500), about 11 seconds after the approval | `turnCompleted failed`, no reason |
+| Runtime fails by itself (not part of this drill) | `acpAgentFailure` (500) | `turnCompleted failed`, no reason |
 
-The first two rows have the same client-side result for different causes, and the
-second shows a failure for a Turn that completed. The third and fourth rows are the
-same for the client and for the journal. Findings 6, 7, and 8 record these gaps.
-Finding 2, which found a 300-second wait and a generic `callTimedOut`, did not
-reproduce for the Node A kill.
+The first two rows now differ for the client. The last two rows are still the same
+for the client and for the journal. Finding 7 records this gap.
 
 ## Drill 5: Send large content
 
@@ -993,8 +985,8 @@ t4_journal_text "$(t4_session_timeline "$T4_WORK/session.json")"
 Expected output:
 
 ```text
-journal seq=9 agent_message_chunk 8 bytes
-journal seq=10 agent_message_chunk 2455 bytes
+journal seq=10 agent_message_chunk 8 bytes
+journal seq=11 agent_message_chunk 2455 bytes
 journal: agent text 2463 bytes in 2 chunks
 ```
 
@@ -1049,8 +1041,10 @@ found that the live update lost text without a marker, did not reproduce.
 ## Repeat Drill 1 with an external Runtime
 
 The fixture Runtime proves the path but calls no model. Run the journey again
-with an ACP v2 Runtime that you use, such as an adapter for a coding agent.
-Nobody has run this section. 0.6.0 needs a recorded run of it ([#684](https://github.com/phynics/Gnostic/issues/684)).
+with an ACP v2 Runtime that you use, such as an adapter for a coding agent. The
+recorded run used Codex ACP 2.18.0 with DeepSeek V4.1 Flash
+([#684](https://github.com/phynics/Gnostic/issues/684)). [Its settings](#settings-for-codex-acp-with-deepseek)
+are after the steps.
 Do this after Drill 5, in the same shell. With `container-shell.sh`, the Runtime, its
 login data and the variable with its key must be inside the container.
 
@@ -1089,6 +1083,46 @@ login data and the variable with its key must be inside the container.
    versions. The line `initialize: protocolVersion=2` is about `gnostic acp`, not
    about the Runtime.
 
+### Settings for Codex ACP with DeepSeek
+
+These settings call the model `deepseek-v4.1-flash` through OpenCode Go. You need an
+OpenCode Go key. OpenCode itself cannot be the Runtime: version 2.6.7 answers a
+request for ACP version 2 with version 1.
+
+1. Install the adapter in a directory that the container can read:
+
+   ```text
+   npm install --prefix <dir> @agentclientprotocol/codex-acp@2.18.0
+   ```
+
+2. Write `config.toml` in a directory of its own, `<codex-home>`. Codex also writes
+   its session records there:
+
+   ```toml
+   model = "deepseek-v4.1-flash"
+   model_provider = "opencode-go"
+
+   [model_providers.opencode-go]
+   name = "OpenCode Go"
+   base_url = "https://opencode.ai/inference/go/openai/v1"
+   env_key = "OPENCODE_API_KEY"
+   wire_api = "responses"
+   ```
+
+3. In step 1 of the section above, use these values:
+
+   | Setting | Value |
+   | --- | --- |
+   | `command` | The path that `command -v node` prints |
+   | `args` | `["<dir>/node_modules/@agentclientprotocol/codex-acp/dist/index.js"]` |
+   | `env` | `{"CODEX_HOME":"<codex-home>","NO_BROWSER":"1","MODEL_PROVIDER":"opencode-go"}` |
+   | `set-secret` | `env-secret.OPENCODE_API_KEY`, with the key on standard input |
+
+The recorded run took 16 seconds. The client printed one permission request, `"Run
+Workspace tool Read file"`, and the answer `T4 note: the remote Workspace answered.`
+The journal ended with `turnCompleted completed`. The session records of Codex
+0.180.0 named only the model `deepseek-v4.1-flash` and the provider `opencode-go`.
+
 ## Clean up
 
 ```sh
@@ -1101,7 +1135,8 @@ time and command line first, so it never signals a process that is not yours.
 
 ## Record the result
 
-Paste these into #552 under T4:
+Paste these into the release issue, which is
+[#930](https://github.com/phynics/Gnostic/issues/930) for 0.6.0:
 
 - `git rev-parse HEAD` and `"$T4_BIN/gnostic" --version`.
 - The operating system, `uname -m`, and the core count.
@@ -1111,25 +1146,25 @@ Paste these into #552 under T4:
 - The transport, and the versions of Axoloty and of the Zenoh router (`zenohd
   --version`) or MQTT broker.
 - The Runtime: the fixture, or an external Runtime with its version and the model
-  name. 0.6.0 needs a run with an external Runtime.
+  name.
 
 ## Findings from the proof runs
 
-Four findings came out of the first proof runs of this runbook. The Linux runs on
-`7e2947f` re-checked each one and found four more. The table gives the state on
-that commit. No macOS run exists, so every finding is open for macOS until someone
-runs it there.
+Four findings came out of the first proof runs of this runbook, and four more out of
+the run on `7e2947f` (2026-11-02). The last column gives the state after the run on
+`fbb273f` (2026-12-31). No macOS run exists, so every finding is open for macOS until
+someone runs it there.
 
-| Finding | Earlier proof run | Linux, `7e2947f` |
-| --- | --- | --- |
-| 1. A Node stalls when blocked threads fill the Swift concurrency pool | Critical on 4 cores | Not reproduced |
-| 2. A Node killed during a Turn fails the client only at the prompt timeout | Important | Not reproduced |
-| 3. The live stream cuts a Runtime message to 800 bytes without a marker | Important | Not reproduced |
-| 4. `gnostic serve` does not flush `gnostic serve online` to a file | Minor | Reproduced |
-| 5. `make shell` does not open a shell | | Reproduced (repository tooling) |
-| 6. A restarted Node A loses the Workspace tools of a resumed session | | New, Important. Fix tracked in [#739](https://github.com/phynics/Gnostic/issues/739), before rc.1 |
-| 7. The client and the journal cannot tell a lost Workspace Node from a Runtime failure | | New, Important. Tracked in [#740](https://github.com/phynics/Gnostic/issues/740) |
-| 8. Nodes never rejoin a restarted broker, and the client cannot tell broker loss from Node loss | | New, Critical for operation. Fix tracked in [#738](https://github.com/phynics/Gnostic/issues/738), before rc.1 |
+| Finding | Earlier proof run | Linux, `7e2947f` | Linux, `fbb273f` |
+| --- | --- | --- | --- |
+| 1. A Node stalls when blocked threads fill the Swift concurrency pool | Critical on 4 cores | Not reproduced | Not reproduced |
+| 2. A Node killed during a Turn fails the client only at the prompt timeout | Important | Not reproduced | Not reproduced. The failure came after about 41 seconds |
+| 3. The live stream cuts a Runtime message to 800 bytes without a marker | Important | Not reproduced | Not reproduced |
+| 4. `gnostic serve` does not flush `gnostic serve online` to a file | Minor | Reproduced | Reproduced |
+| 5. `make shell` does not open a shell | | Reproduced (repository tooling) | Not checked |
+| 6. A restarted Node A loses the Workspace tools of a resumed session | | New, Important | Fixed ([#739](https://github.com/phynics/Gnostic/issues/739)), checked by an automated test and not by these drills |
+| 7. The client and the journal cannot tell a lost Workspace Node from a Runtime failure | | New, Important | Reproduced. Open in [#740](https://github.com/phynics/Gnostic/issues/740), after 0.6.0 |
+| 8. Nodes never rejoin a restarted broker, and the client cannot tell broker loss from Node loss | | New, Critical for operation | Fixed ([#738](https://github.com/phynics/Gnostic/issues/738)). Both Nodes rejoined |
 
 1. **A Node stalls when blocked threads fill the Swift concurrency pool
    (resolved by #695 and #711).** The earlier runs stalled on a 4-core host: a
@@ -1148,8 +1183,9 @@ runs it there.
    and got a generic `callTimedOut` (504). On `7e2947f` the client got
    `providerOffline` (-32001) within a second of the kill, with the
    `stopReason=error` update. After a restart, the retry of the same Turn ID
-   returns `insertionUnknown` and the prompt is not sent again. The other loss
-   cases are findings 7 and 8.
+   returns `insertionUnknown` and the prompt is not sent again. On `fbb273f` the
+   same failure came about 41 seconds after the kill, within the documented limit
+   of 45 seconds. The other loss cases are findings 7 and 8.
 
 3. **The live update stream cut a Runtime message to 800 bytes without a marker
    (resolved by #706).** On `7e2947f` the live client received all 2,463 bytes of
@@ -1167,8 +1203,8 @@ runs it there.
    in its flaky-test recipe. This runbook uses `container-shell.sh` instead. The
    fix is to keep stdin and add `-it` when stdin is a terminal, in both scripts.
 
-6. **A restarted Node A loses the Workspace tools of a resumed session
-   (Important, product).** Reproduction: with both Nodes running and a session
+6. **A restarted Node A lost the Workspace tools of a resumed session (resolved by
+   #741).** Reproduction on `7e2947f`: with both Nodes running and a session
    that has the Workspace attached, stop and start Node A (Node B keeps running),
    then resume the session and send `read it [fixture:workspace-tool]`. The
    fixture Runtime sees zero tools and fails the Turn with `acpAgentFailure` (500).
@@ -1177,8 +1213,8 @@ runs it there.
    `workspaceAttached network`, and `inspect list` still shows the Workspace. The
    Workspace stays unusable for that session until you attach it again with
    `gnostic-workspace-attach`, or restart Node B. Waiting did not help (tested up to
-   20 seconds). It persists across further Turns once re-attached. The owner will
-   fix this before rc.1 in [#739](https://github.com/phynics/Gnostic/issues/739).
+   20 seconds). It persists across further Turns once re-attached. #741 fixed this for
+   [#739](https://github.com/phynics/Gnostic/issues/739) and added a two-Node test.
 
 7. **The client and the journal cannot tell a lost Workspace Node from a Runtime
    failure (Important, product).** Step 5 of Drill 4: a Workspace call in flight at
@@ -1187,8 +1223,8 @@ runs it there.
    `turnCompleted failed` with no reason. Nothing in the Turn names the Workspace. Tracked in
    [#740](https://github.com/phynics/Gnostic/issues/740).
 
-8. **Nodes never rejoin a restarted broker, and the client cannot tell a broker loss
-   from a Node loss (Critical for operation, product).** Reproduction: start the
+8. **Nodes never rejoined a restarted broker, and the client could not tell a broker
+   loss from a Node loss (resolved by #742).** Reproduction on `7e2947f`: start the
    broker and both Nodes, run `t4_broker_stop; sleep 2; t4_broker_start`, then
    `gnostic inspect list`. It prints `(no advertised objects)`, forever (watched for
    three and a half minutes), although both `gnostic serve` processes are still
@@ -1198,5 +1234,7 @@ runs it there.
    `stopReason=error`. The failure code is the one for a killed Node, so the client
    cannot tell the two apart, and it does not learn that the Turn may still
    finish. The retry by Turn ID, after the Nodes restart, returns the recorded
-   `completed` outcome, and the Runtime gets no second prompt. The owner will fix the
-   rejoin before rc.1 in [#738](https://github.com/phynics/Gnostic/issues/738).
+   `completed` outcome, and the Runtime gets no second prompt. #742 fixed the rejoin for
+   [#738](https://github.com/phynics/Gnostic/issues/738). On `fbb273f` both Nodes logged
+   `broker connection regained` when the broker was back, and the client reported the
+   lost router.
