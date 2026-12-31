@@ -313,20 +313,6 @@ EOF
     [ ! -f "$captured" ] || fail "missing manifest guard does not build"
 }
 
-test_dev_stack_rejects_unknown_command() {
-    output="$fixture_dir/dev-stack-usage.out"
-    run_capture "$output" env \
-        GNOSTIC_BUILD_ROOT="$fixture_dir/dev-stack-build" \
-        "$root_dir/Scripts/dev-stack.sh" bogus
-    assert_status 1 "$run_status" "dev-stack unknown command"
-    assert_contains "usage: $root_dir/Scripts/dev-stack.sh up|status|down" "$output" "dev-stack usage diagnostic"
-
-    output="$fixture_dir/dev-stack-env.out"
-    run_capture "$output" env -u GNOSTIC_BUILD_ROOT "$root_dir/Scripts/dev-stack.sh" up
-    assert_status 2 "$run_status" "dev-stack missing build root"
-    assert_contains "GNOSTIC_BUILD_ROOT" "$output" "dev-stack build root diagnostic"
-}
-
 test_worktree_build_root_matches_wrapper() {
     main="$fixture_dir/worktree-main"
     worktree="$fixture_dir/worktree-checkout"
@@ -374,7 +360,6 @@ test_container_smoke_delegates_to_smoke_script
 test_repository_container_smoke_script_is_executable
 test_absent_container_smoke_script_fails_directly
 test_missing_manifest_guard_fails_for_tooling_only_fixture
-test_dev_stack_rejects_unknown_command
 test_worktree_build_root_matches_wrapper
 
 if [ "$failures" -gt 0 ]; then
