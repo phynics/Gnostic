@@ -81,7 +81,8 @@ cat > "$work/t4bin/gnostic" <<'STUB'
 #!/bin/sh
 echo started >> "$T4_WORK/stub-starts"
 echo "advertised objects"
-exec sleep 60
+# No exec: the command line must not change after the helper records it.
+while :; do sleep 1; done
 STUB
 chmod +x "$work/t4bin/gnostic"
 state() { ps -o stat= -p "$1" 2> /dev/null | cut -c1; }
@@ -92,12 +93,23 @@ t4env() {
 	mkdir -p "$T4_WORK/pids" "$T4_WORK/fixture"
 }
 
+# await_exec <pid> <text>: wait until a new process runs its own program. Until then ps shows
+# another command line, and a record made too early never matches again.
+await_exec() {
+	for _ in $(seq 1 250); do
+		case $(ps -ww -o command= -p "$1" 2> /dev/null) in *"$2"*) return 0 ;; esac
+		sleep 0.02
+	done
+	return 1
+}
+
 # A live Node whose record is valid.
 (
 	t4env refuse
 	. "$t4sh"
 	"$work/gnostic-live" &
 	live=$!
+	await_exec "$live" "$work/gnostic-live" || exit 1
 	echo "$live" > "$T4_WORK/pids/a"; _t4_record a "$live"
 	t4_node_start a "$work/manifest.json" "$T4_WORK/state-a" > "$work/refuse.out" 2>&1
 	refused=$?
@@ -197,7 +209,7 @@ check "a recorded process keeps its identity in a terminal of another width" tes
 # The broker guard, for the Zenoh router and for Mosquitto.
 mkdir -p "$work/fakebin"
 for program in zenohd mosquitto; do
-	printf '#!/bin/sh\necho %s >> "$T4_WORK/broker-launches"\nexec sleep 60\n' "$program" > "$work/fakebin/$program"
+	printf '#!/bin/sh\necho %s >> "$T4_WORK/broker-launches"\nwhile :; do sleep 1; done\n' "$program" > "$work/fakebin/$program"
 	chmod +x "$work/fakebin/$program"
 done
 printf '#!/bin/sh\nsleep 60\n' > "$work/broker-live"; chmod +x "$work/broker-live"
@@ -209,6 +221,7 @@ for transport in zenoh mqtt; do
 		. "$t4sh"
 		_t4_port_open() { [ -e "$T4_WORK/broker-launches" ]; }
 		"$work/broker-live" & live=$!
+		await_exec "$live" "$work/broker-live" || exit 1
 		echo "$live" > "$T4_WORK/pids/broker"; _t4_record broker "$live"
 		t4_broker_start > "$work/broker.out" 2>&1
 		refused=$?
@@ -228,7 +241,7 @@ done
 (
 	t4env bounded
 	. "$t4sh"
-	node_up() { "$work/gnostic-live" & NODE=$!; echo "$NODE" > "$T4_WORK/pids/b"; _t4_record b "$NODE"; }
+	node_up() { "$work/gnostic-live" & NODE=$!; await_exec "$NODE" "$work/gnostic-live"; echo "$NODE" > "$T4_WORK/pids/b"; _t4_record b "$NODE"; }
 	fail=0
 
 	node_up; printf 'session/prompt 1: x\nsession/prompt 1: FAILED code=1\n' > "$T4_WORK/log"
@@ -282,6 +295,7 @@ JS
 	export T4_WAIT_SECONDS=20
 	. "$t4sh"
 	"$work/gnostic-live" & NODE=$!
+	await_exec "$NODE" "$work/gnostic-live"
 	echo "$NODE" > "$T4_WORK/pids/b"; _t4_record b "$NODE"
 	echo 'permission request 1: "x"' > "$T4_WORK/log"
 	node "$work/interrupt.js" "$t4sh" "$NODE" > "$work/interrupt.out" 2>&1; rc=$?
