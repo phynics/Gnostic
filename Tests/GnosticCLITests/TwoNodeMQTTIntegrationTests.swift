@@ -1459,7 +1459,8 @@ struct TwoNodeMQTTIntegrationTests {
         let root = scratch.appendingPathComponent("workspace-root", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let content = "peer filesystem content"
+        // Far above the 2,048 bytes of a common event (#1007).
+        let content = String(repeating: "peer filesystem content ", count: 1_000) + "last words"
         try content.write(to: root.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
 
         let workspaceNode = try await launchWorkspaceNode(

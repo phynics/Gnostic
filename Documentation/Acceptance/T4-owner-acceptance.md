@@ -19,7 +19,9 @@ The outputs below come from Zenoh runs of release builds. The latest run used
 with Axoloty 1.10.0, on Zenoh with router 1.10.2 and again on MQTT. It ran on Linux on
 2026-12-31 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
 Every drill had the documented outcome on both transports, and no prompt was sent
-twice.
+twice. Drill 5 ran again on both transports with the change of
+[#1007](https://github.com/phynics/Gnostic/issues/1007), and its outputs below come from
+that run. `0.6.0-rc.2` and earlier return only the first 1,070 bytes of `large.txt`.
 
 **How the Linux run was made.** The release binaries were built first. A script then
 took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the end of
@@ -970,7 +972,7 @@ t4_client --on-session "$T4_ATTACH_CMD" --prompt "[fixture:workspace-tool] $PADD
 
 `--text-totals` adds a line with the number of bytes of reply text that the client
 received. Expected output. The first update is the prompt echo. The reply arrives in
-several chunks, and the last chunk ends with the marker that the Workspace wrote:
+several chunks and holds the whole file:
 
 ```text
 session/prompt 1: "[fixture:workspace-tool] ppppppppppppppppppppppppppppppppppp…(1325 chars)"
@@ -982,12 +984,14 @@ update agent_message_chunk: "fixture "
 update agent_message_chunk: "reply: [fixture:workspace-tool] pppppppppppppppppppppppppppp…(800 chars)"
 update agent_message_chunk: "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp…(808 chars)"
 update agent_message_chunk: "xxxxxxxxxxxxx\\nline 010 xxxxxxxxxxxxxxxxxxxxx\\nline 011 xxxx…(826 chars)"
-update agent_message_chunk: "xxxxx\\n[truncated: showing the first 1070 of 6200 bytes]"
+update agent_message_chunk: "xxxxxxxxxxxxxxxxxxx\\nline 036 xxxxxxxxxxxxxxxxxxxxx\\nline 03…(826 chars)"
+...
+update agent_message_chunk: "90 xxxxxxxxxxxxxxxxxxxxx\\nline 191 xxxxxxxxxxxxxxxxxxxxx\\nli…(346 chars)"
 update tool_call_update: Inspect fixture input status=pending
 update tool_call_update: Inspect fixture input status=completed
 update state_update: state=idle stopReason=end_turn
 session/prompt 1: accepted messageId=<message-id>
-session/prompt 1: agent text 2463 bytes in 5 chunks
+session/prompt 1: agent text 7543 bytes in 11 chunks
 summary: permissionRequests=1 failed=false elapsedSeconds=7
 ```
 
@@ -1002,12 +1006,12 @@ Expected output:
 
 ```text
 journal seq=10 agent_message_chunk 8 bytes
-journal seq=11 agent_message_chunk 2455 bytes
-journal: agent text 2463 bytes in 2 chunks
+journal seq=11 agent_message_chunk 7535 bytes
+journal: agent text 7543 bytes in 2 chunks
 ```
 
-The live client received all 2,463 bytes, in five chunks, and the journal holds the
-same 2,463 bytes in two records. A Runtime message longer than the wire limit is
+The live client received all 7,543 bytes, in 11 chunks, and the journal holds the
+same 7,543 bytes in two records. A Runtime message longer than the wire limit is
 split on the live path and kept whole in the journal. Nothing is cut.
 
 Then send a prompt over the 65,536-byte limit:
@@ -1043,14 +1047,14 @@ What the drill shows:
 | Content | Limit | Behavior |
 | --- | --- | --- |
 | A prompt | 65,536 bytes | Gnostic rejects a larger prompt with `promptTooLarge` (-32602) before it admits or sends the Turn. It does not truncate. |
-| A Workspace tool result | 1,200 bytes | The `filesystem` Workspace cuts its output and ends it with `[truncated: showing the first 1070 of 6200 bytes]`. The model sees the marker. |
-| A Runtime update | About 800 bytes of text per live update | Node A journals the whole update (2,455 bytes here). The live stream splits the text into several updates of about 800 bytes each, and the client receives all of it. See finding 3. |
+| A Workspace tool result | 65,536 bytes of text | `large.txt` arrives whole. The `filesystem` Workspace cuts a longer result and ends it with a `[truncated: ...]` line, which names the offset to continue with. The model sees that line. This drill does not reach the limit; `FilesystemWorkspaceTests` does. |
+| A Runtime update | About 800 bytes of text per live update | Node A journals the whole update (7,535 bytes here). The live stream splits the text into several updates of about 800 bytes each, and the client receives all of it. See finding 3. |
 
 The Timeline journal is not subject to the wire limits, because Node A writes it
 to disk on the owning Node.
 
 The drill passes when a larger prompt is rejected by name and never reaches the
-Runtime, a long tool result ends in a `[truncated: ...]` marker, and the client
+Runtime, the reply holds the whole Workspace file, and the client
 receives as many bytes of the Runtime update as the journal holds. Finding 3, which
 found that the live update lost text without a marker, did not reproduce.
 

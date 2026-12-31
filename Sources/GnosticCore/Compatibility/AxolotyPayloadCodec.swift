@@ -15,10 +15,13 @@ struct AxolotyPayloadCodec: Sendable {
     }
 
     /// The largest encoded Call or Return of one operation. Only the operations
-    /// that carry a Turn prompt or result may exceed the common event limit.
-    static func maximumBytes(forOperation operation: String) -> Int {
+    /// that carry a Turn prompt or result, and the Return with the result of a
+    /// Workspace tool, may exceed the common event limit.
+    static func maximumBytes(forOperation operation: String, family: RuntimeEventFamily) -> Int {
         switch operation {
         case AscendantTurnProvider.turnOperation, AscendantTurnProvider.replayOperation:
+            GnosticWirePayload.maximumBytes
+        case GnosticWorkspaceProtocol.invocationOperation where family == .returnEvent:
             GnosticWirePayload.maximumBytes
         default:
             GnosticWirePayload.maximumStandardEventBytes

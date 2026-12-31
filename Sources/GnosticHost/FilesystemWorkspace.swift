@@ -52,8 +52,9 @@ enum FilesystemWorkspaceError: Error, Equatable, Sendable, LocalizedError {
 /// directory when the Node starts.
 ///
 /// The Workspace advertises two tools, `list_directory` and `read_file`. Both
-/// take a Workspace-relative `path`. The gateway does not validate arguments
-/// against the declared schema, so the adapter does.
+/// take a Workspace-relative `path`, and `read_file` also takes a byte `offset`
+/// and `limit`. The gateway does not validate arguments against the declared
+/// schema, so the adapter does.
 ///
 /// Containment rests on three checks, applied to every call:
 /// 1. A path that is absolute, or has a `..` component, is rejected before it
@@ -75,12 +76,12 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     nonisolated static let listToolID = "list_directory"
     nonisolated static let readToolID = "read_file"
 
-    /// The most escaped-JSON bytes of tool output, trailer included. Chosen
-    /// below ``GnosticWirePayload/maximumEmbeddedValueBytes`` so that the
-    /// serving side's result envelope stays inside the wire budget.
-    private static let outputBudget = 1_200
-    private static let trailerReserve = 96
-    private static let bodyBudget = outputBudget - trailerReserve
+    /// The most bytes of text in one result, without its marker line. JSON can
+    /// spend six bytes on one, so the result fits a large event
+    /// (``GnosticWirePayload/maximumBytes``).
+    private static let maximumTextBytes = 65_536
+    /// The longest UTF-8 character. A smaller read could return no text.
+    private static let minimumReadBytes = 4
     private static let maximumPathBytes = 1_024
     private static let maximumEnumeratedEntries = 4_096
 
@@ -131,35 +132,44 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     func listTools() async throws -> [BackendWorkspaceTool] { Self.tools }
 
     func executeTool(id: String, parameters: [String: GnosticJSONValue]) async throws -> BackendWorkspaceResult {
-        switch id {
-        case Self.listToolID:
-            switch Self.pathArgument(parameters, required: false) {
-            case let .failure(failure): return .failure(failure.message)
-            case let .success(path): return listDirectory(path)
-            }
-        case Self.readToolID:
-            switch Self.pathArgument(parameters, required: true) {
-            case let .failure(failure): return .failure(failure.message)
-            case let .success(path): return readFile(path)
-            }
-        default:
-            throw FilesystemWorkspaceError.unknownTool(id)
+        guard let accepted = Self.argumentNames[id] else { throw FilesystemWorkspaceError.unknownTool(id) }
+        guard accepted.isSuperset(of: parameters.keys) else {
+            return .failure("Only these arguments are accepted: \(accepted.sorted().joined(separator: ", ")).")
+        }
+        do {
+            let path = try Self.pathArgument(parameters, required: id == Self.readToolID).get()
+            guard id == Self.readToolID else { return listDirectory(path) }
+            let offset = try Self.integerArgument("offset", in: parameters, minimum: 0, default: 0).get()
+            let limit = try Self.integerArgument(
+                "limit", in: parameters, minimum: Self.minimumReadBytes, default: Self.maximumTextBytes
+            ).get()
+            return readFile(path, offset: offset, limit: min(limit, Self.maximumTextBytes))
+        } catch {
+            return .failure(error.message)
         }
     }
 
     // MARK: - Tool catalog
 
+    private static let argumentNames: [String: Set<String>] = [
+        listToolID: ["path"],
+        readToolID: ["path", "offset", "limit"],
+    ]
+
     private static var tools: [BackendWorkspaceTool] {
-        func schema(pathDescription: String, required: Bool) -> GnosticJSONValue {
+        func argument(_ type: String, _ description: String, _ bounds: [String: Int64] = [:]) -> GnosticJSONValue {
+            var fields = bounds.mapValues { GnosticJSONValue.integer($0) }
+            fields["type"] = .string(type)
+            fields["description"] = .string(description)
+            return .dictionary(fields)
+        }
+        func schema(_ properties: [String: GnosticJSONValue], required: [String] = []) -> GnosticJSONValue {
             var fields: [String: GnosticJSONValue] = [
                 "type": .string("object"),
-                "properties": .dictionary(["path": .dictionary([
-                    "type": .string("string"),
-                    "description": .string(pathDescription),
-                ])]),
+                "properties": .dictionary(properties),
                 "additionalProperties": .boolean(false),
             ]
-            if required { fields["required"] = .array([.string("path")]) }
+            if !required.isEmpty { fields["required"] = .array(required.map { .string($0) }) }
             return .dictionary(fields)
         }
         return [
@@ -167,17 +177,24 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
                 id: listToolID,
                 name: "List directory",
                 description: "List the entries of a directory in the Workspace, with their kind. Output is bounded and says when it is cut.",
-                parametersSchema: schema(
-                    pathDescription: "Workspace-relative directory path. Omit or use '.' for the Workspace root.",
-                    required: false
-                ),
+                parametersSchema: schema([
+                    "path": argument("string", "Workspace-relative directory path. Omit or use '.' for the Workspace root."),
+                ]),
                 requiresPermission: true
             ),
             BackendWorkspaceTool(
                 id: readToolID,
                 name: "Read file",
-                description: "Read a UTF-8 text file in the Workspace. Output is bounded and says when it is cut.",
-                parametersSchema: schema(pathDescription: "Workspace-relative file path.", required: true),
+                description: "Read a UTF-8 text file in the Workspace. One call returns up to \(maximumTextBytes) bytes. "
+                    + "A partial read ends with a line that gives the file size, the modification time and the offset to continue with.",
+                parametersSchema: schema([
+                    "path": argument("string", "Workspace-relative file path."),
+                    "offset": argument("integer", "Byte to start at. Omit to start at the beginning.", ["minimum": 0]),
+                    "limit": argument(
+                        "integer", "The most bytes of text to return. Omit for the maximum.",
+                        ["minimum": Int64(minimumReadBytes), "maximum": Int64(maximumTextBytes)]
+                    ),
+                ], required: ["path"]),
                 requiresPermission: true
             ),
         ]
@@ -189,9 +206,6 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         _ parameters: [String: GnosticJSONValue],
         required: Bool
     ) -> Result<String, ToolFailure> {
-        guard parameters.keys.allSatisfy({ $0 == "path" }) else {
-            return .failure(ToolFailure("Only the 'path' argument is accepted."))
-        }
         guard let value = parameters["path"] else {
             return required ? .failure(ToolFailure("The 'path' argument is required.")) : .success("")
         }
@@ -200,6 +214,26 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         }
         if required, path.isEmpty { return .failure(ToolFailure("The 'path' argument must not be empty.")) }
         return .success(path)
+    }
+
+    private static func integerArgument(
+        _ name: String,
+        in parameters: [String: GnosticJSONValue],
+        minimum: Int,
+        default defaultValue: Int
+    ) -> Result<Int, ToolFailure> {
+        let number: Int? = switch parameters[name] {
+        case nil: defaultValue
+        case let .integer(value): Int(exactly: value)
+        case let .unsignedInteger(value): Int(exactly: value)
+        case let .number(value): Int(exactly: value)
+        default: nil
+        }
+        // The upper bound keeps the arithmetic on offsets from overflowing.
+        guard let number, number >= minimum, number <= Int.max / 2 else {
+            return .failure(ToolFailure("The '\(name)' argument must be a whole number of at least \(minimum)."))
+        }
+        return .success(number)
     }
 
     // MARK: - Tools
@@ -241,8 +275,8 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         var spent = 0
         for entry in entries {
             let line = "\(entry.kind) \(entry.name)"
-            let cost = Self.escapedCost(of: line) + Self.escapedCost(of: "\n")
-            if spent + cost > Self.bodyBudget { break }
+            let cost = line.utf8.count + 1
+            if spent + cost > Self.maximumTextBytes { break }
             spent += cost
             lines.append(line)
         }
@@ -254,7 +288,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         return BackendWorkspaceResult(value: .string(output))
     }
 
-    private func readFile(_ relative: String) -> BackendWorkspaceResult {
+    private func readFile(_ relative: String, offset: Int, limit: Int) -> BackendWorkspaceResult {
         guard !relative.hasSuffix("/") else {
             return .failure("The path is not a regular file.")
         }
@@ -267,19 +301,23 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
             return .failure("The file could not be opened in the Workspace.")
         }
         defer { close(descriptor) }
+        // Taken before the read, so a change during the read shows up as a
+        // different modification time in the next one.
         var info = stat()
         guard fstat(descriptor, &info) == 0, Self.isKind(info, S_IFREG) else {
             return .failure("The path is not a regular file.")
         }
+        guard offset <= Int(info.st_size) else {
+            return .failure("The offset is past the end of the file, which has \(info.st_size) bytes.")
+        }
 
-        // Escaping only ever shrinks what fits, so the budget plus one UTF-8
-        // scalar of slack is the most that can be shown.
-        let readLimit = Self.bodyBudget + 4
+        // Up to three more bytes, for an offset inside a character.
+        let readLimit = limit + 3
         var buffer = [UInt8](repeating: 0, count: readLimit)
         var count = 0
         while count < readLimit {
             let received = buffer.withUnsafeMutableBytes { bytes in
-                read(descriptor, bytes.baseAddress!.advanced(by: count), readLimit - count)
+                pread(descriptor, bytes.baseAddress!.advanced(by: count), readLimit - count, off_t(offset + count))
             }
             if received == 0 { break }
             if received < 0 {
@@ -289,26 +327,38 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
             count += received
         }
         // A concurrent append can outgrow the size read before the bytes were.
-        let size = max(Int(info.st_size), count)
-        let fileTruncated = size > count
-        var bytes = Array(buffer[..<count])
+        let size = max(Int(info.st_size), offset + count)
+        let skipped = offset == 0 ? 0 : buffer[..<min(count, 3)].prefix { $0 & 0xC0 == 0x80 }.count
+        let start = offset + skipped
+        var bytes = buffer[skipped..<min(count, skipped + limit)]
         if bytes.contains(0) { return .failure("The file is not UTF-8 text.") }
 
-        // A cut may land inside a scalar; shed up to three bytes before
+        // A cut may land inside a character; shed up to three bytes before
         // deciding that the content is not text.
         var text = String(validating: bytes, as: UTF8.self)
-        var shed = 0
-        while text == nil, fileTruncated, shed < 3, !bytes.isEmpty {
-            bytes.removeLast()
-            shed += 1
-            text = String(validating: bytes, as: UTF8.self)
+        if start + bytes.count < size {
+            for _ in 0..<3 where text == nil && !bytes.isEmpty {
+                bytes.removeLast()
+                text = String(validating: bytes, as: UTF8.self)
+            }
         }
         guard let text else { return .failure("The file is not UTF-8 text.") }
 
-        let (kept, clipped) = Self.clip(text, budget: Self.bodyBudget)
-        guard fileTruncated || clipped else { return BackendWorkspaceResult(value: .string(kept)) }
-        let output = kept + "\n[truncated: showing the first \(kept.utf8.count) of \(size) bytes]"
-        return BackendWorkspaceResult(value: .string(output))
+        let next = start + bytes.count
+        if offset == 0, next == size { return BackendWorkspaceResult(value: .string(text)) }
+        let range = "\(bytes.count) bytes from offset \(start), file size \(size), modified \(Self.modificationTime(info))"
+        let marker = next < size ? "[truncated: \(range); continue with offset \(next)]" : "[end of file: \(range)]"
+        return BackendWorkspaceResult(value: .string("\(text)\n\(marker)"))
+    }
+
+    private static func modificationTime(_ info: stat) -> String {
+        #if canImport(Darwin)
+        let time = info.st_mtimespec
+        #else
+        let time = info.st_mtim
+        #endif
+        let date = Date(timeIntervalSince1970: TimeInterval(time.tv_sec) + TimeInterval(time.tv_nsec) / 1_000_000_000)
+        return date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
     // MARK: - Containment
@@ -404,33 +454,5 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         String(String.UnicodeScalarView(name.unicodeScalars.map { scalar in
             scalar.value < 0x20 || scalar.value == 0x7F ? "?" : scalar
         }))
-    }
-
-    /// The bytes a scalar takes once the serving side wraps the output in a
-    /// JSON string.
-    private static func escapedCost(of scalar: Unicode.Scalar) -> Int {
-        switch scalar.value {
-        case 0x22, 0x2F, 0x5C, 0x08, 0x09, 0x0A, 0x0C, 0x0D: 2
-        case 0..<0x20: 6
-        default: UTF8.width(scalar)
-        }
-    }
-
-    private static func escapedCost(of text: String) -> Int {
-        text.unicodeScalars.reduce(0) { $0 + escapedCost(of: $1) }
-    }
-
-    /// Keeps the longest prefix, cut on a scalar boundary, whose escaped size
-    /// fits the budget.
-    private static func clip(_ text: String, budget: Int) -> (kept: String, clipped: Bool) {
-        var spent = 0
-        var end = text.unicodeScalars.startIndex
-        while end < text.unicodeScalars.endIndex {
-            let cost = escapedCost(of: text.unicodeScalars[end])
-            if spent + cost > budget { return (String(text.unicodeScalars[..<end]), true) }
-            spent += cost
-            end = text.unicodeScalars.index(after: end)
-        }
-        return (text, false)
     }
 }

@@ -13,8 +13,9 @@ package protocol TurnTextPayload {}
 /// envelope. Callers therefore validate the final encoded value at the
 /// transport boundary instead of relying on the size of an embedded field.
 ///
-/// Turn calls, replies and updates carrying a pending permission detail may
-/// exceed the 2,048-byte limit of the common Axoloty profile.
+/// Turn calls and replies, updates carrying a pending permission detail, and
+/// Workspace tool results may exceed the 2,048-byte limit of the common Axoloty
+/// profile.
 public enum GnosticWirePayload {
     /// The largest encoded event a Node or consumer sends or accepts.
     /// JSON can spend six bytes on one byte of
@@ -31,9 +32,9 @@ public enum GnosticWirePayload {
     /// event envelope when an encoded value is embedded in a Call or Channel.
     public static let maximumEmbeddedValueBytes = 1_800
 
-    /// The largest encoded Turn request or result. The rest of ``maximumBytes``
-    /// is for the event envelope and the provider filter.
-    package static let maximumTurnValueBytes = maximumBytes - 4_096
+    /// The largest encoded Turn request or result, or Workspace tool result. The
+    /// rest of ``maximumBytes`` is for the event envelope and the provider filter.
+    package static let maximumLargeValueBytes = maximumBytes - 4_096
 
     /// Encoded update bytes per ordinary replay page. A larger pending
     /// permission with detail travels alone within the Turn reply bound (D77).
@@ -80,7 +81,7 @@ public enum GnosticWirePayload {
     /// Encodes one application value and rejects values that cannot safely be
     /// embedded in a bounded Gnostic operation payload.
     package static func encode<T: Encodable>(_ value: T, context: String) throws -> Data {
-        let limit = value is any TurnTextPayload ? maximumTurnValueBytes : maximumEmbeddedValueBytes
+        let limit = value is any TurnTextPayload ? maximumLargeValueBytes : maximumEmbeddedValueBytes
         let data = try JSONEncoder().encode(value)
         guard data.count <= limit else {
             throw Error.tooLarge(context: context, actualBytes: data.count, maximumBytes: limit)

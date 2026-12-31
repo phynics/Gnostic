@@ -858,7 +858,7 @@ public actor AscendantTurnUpdateStore {
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) throws -> TurnUpdate {
         let hasDetail = kind == TurnUpdateKind.permissionState.rawValue && permissionState?.detail != nil
-        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumTurnValueBytes : 1_200)
+        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumLargeValueBytes : 1_200)
         // Assistant and thought text longer than one update continues in the next
         // one, so a client assembles all of it. Other text fields are diagnostics.
         if kind == TurnUpdateKind.assistantText.rawValue || kind == TurnUpdateKind.thought.rawValue,

@@ -40,6 +40,12 @@ and escaping can exceed the ordinary replay page. If it does, that update
 travels alone and the whole encoded reply must fit 524,288 bytes. The next
 page continues after its sequence. All other pages keep the 65,536-byte
 update budget. The exception adds no operation or new storage authority.
+
+**Amendment for 0.6.0, 2026-12-31**
+([#1007](https://github.com/phynics/Gnostic/issues/1007)). On either transport,
+the answer to `me.atkn.gnostic.workspace.invoke` can use up to 524,288 encoded
+bytes, so that a Workspace tool can return 65,536 bytes of text. Its request keeps
+the 2,048-byte limit.
 See [permission requests](../../Compatibility/0.6.0.md#permission-requests).
 
 The Gnostic compatibility layer owns profile-specific encoding and decoding
