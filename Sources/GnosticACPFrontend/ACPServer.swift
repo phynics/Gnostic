@@ -136,24 +136,32 @@ public struct ACPServer: Sendable {
         }
     }
 
-    private static func readInput() async -> Data {
-        let handle = FileHandle.standardInput
-        let stream = AsyncStream<Data> { continuation in
-            handle.readabilityHandler = { handle in
-                handle.readabilityHandler = nil
-                let data = handle.availableData
-                if data.isEmpty { continuation.finish() }
-                else {
-                    continuation.yield(data)
-                    continuation.finish()
-                }
+    private nonisolated static let inputQueue = DispatchQueue(label: "me.atkn.gnostic.acp.input")
+
+    /// Waits for the next input and reads it once. Empty data means the end of
+    /// the input or a cancelled read.
+    ///
+    /// This does not use `FileHandle.readabilityHandler`. A handler can run again
+    /// after it is removed, and that extra read lost input (#1014).
+    static func readInput(from descriptor: Int32 = STDIN_FILENO) async -> Data {
+        while !Task.isCancelled {
+            let data = await withCheckedContinuation { continuation in
+                inputQueue.async { continuation.resume(returning: readIfReady(descriptor)) }
             }
-            continuation.onTermination = { _ in
-                handle.readabilityHandler = nil
-            }
+            if let data { return data }
         }
-        for await data in stream { return data }
         return Data()
+    }
+
+    /// Returns `nil` when no input arrives in 100 ms, so that a cancelled read
+    /// can end.
+    private nonisolated static func readIfReady(_ descriptor: Int32) -> Data? {
+        var request = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        guard poll(&request, 1, 100) > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 65_536)
+        let count = read(descriptor, &bytes, bytes.count)
+        if count < 0, errno == EINTR || errno == EAGAIN { return nil }
+        return Data(bytes.prefix(max(count, 0)))
     }
 }
 
