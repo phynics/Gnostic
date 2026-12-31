@@ -2,9 +2,9 @@
 
 Gnostic hosts Runtime processes and exposes Timeline orchestration over
 Axoloty. Every Runtime is a separate process that uses ACP v2 over stdio. This
-repository contains no Runtime. Version 0.6.0 is in development
-([#930](https://github.com/phynics/Gnostic/issues/930)). The latest release candidate is `0.5.0-rc.1`, and the 0.5.0
-line stops there.
+repository contains no Runtime. Version 0.6.0 is at the release candidate
+`0.6.0-rc.1` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
+stopped at `0.5.0-rc.1`.
 
 The [0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
 records what changes from `0.5.0-rc.1`. The
