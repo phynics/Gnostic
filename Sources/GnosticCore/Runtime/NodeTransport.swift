@@ -38,6 +38,7 @@ public final class NodeTransport {
     private let permissionScope: RuntimeEffectScope
     private let advertisementScope: RuntimeEffectScope
     private let hooks: TestHooks
+    private(set) var sessionConfig: SessionConfigProvider?
     private var scopesAdopted = false
     private var advertisementTeardownInstalled = false
     private var advertisedObjects: [String: CoatyObject] = [:]
@@ -156,6 +157,7 @@ public final class NodeTransport {
             )
 
             let config = SessionConfigProvider(operations: operations, manager: communication)
+            sessionConfig = config
             try hooks.beforeRegistration("session-config")
             _ = try await registrationScope.acquire(
                 label: "session-config",

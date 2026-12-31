@@ -6,75 +6,72 @@ import GnosticCore
 import GnosticProtocol
 import Synchronization
 
-/// The transport reads responses and updates in order, but a caller resuming
-/// after a response can lose a race to the next notification. Stamp both at
-/// receipt. Only requests in a Timeline's serialized Session setup need a slot.
+/// The transport reads responses and updates in order, but a caller that resumes
+/// after a response can lose a race to the next update. Both get their position
+/// at receipt. Each Timeline has one such request at a time.
 final class ACPConfigOrder: Sendable {
-    private struct State {
-        var position: UInt64 = 0
-        var requests: [String: UUID] = [:]
-        var responses: [UUID: UInt64] = [:]
+    /// Clients compare positions across Sessions and Runtime processes, so all
+    /// share one clock. It starts at the time, to stay ahead after a restart.
+    private static let clock = Mutex(UInt64(Date().timeIntervalSince1970 * 1_000_000))
+    private let requests = Mutex<[UUID: (id: ACPRequestId, position: UInt64)]>([:])
+
+    static func next() -> UInt64 {
+        clock.withLock { $0 += 1; return $0 }
     }
-    private let state = Mutex(State())
 
     func begin(_ id: ACPRequestId, for timelineID: UUID) {
-        guard let key = id.stringValue else { return }
-        state.withLock { $0.requests[key] = timelineID }
+        requests.withLock { $0[timelineID] = (id, 0) }
     }
 
     func received(_ id: ACPRequestId) {
-        guard let key = id.stringValue else { return }
-        state.withLock { order in
-            guard let timelineID = order.requests.removeValue(forKey: key) else { return }
-            order.position += 1
-            order.responses[timelineID] = order.position
+        requests.withLock { requests in
+            guard let request = requests.first(where: { $0.value.id.stringValue == id.stringValue }) else { return }
+            requests[request.key]?.position = Self.next()
         }
     }
 
-    func notification() -> UInt64 {
-        state.withLock { order in
-            order.position += 1
-            return order.position
-        }
-    }
-
+    /// The position of the response, or 0 if none arrived. A later one is ignored.
     @discardableResult
     func finish(_ timelineID: UUID) -> UInt64 {
-        state.withLock { order in
-            if let position = order.responses.removeValue(forKey: timelineID) { return position }
-            order.requests = order.requests.filter { $0.value != timelineID }
-            return 0
-        }
+        requests.withLock { $0.removeValue(forKey: timelineID)?.position ?? 0 }
     }
 }
 
-/// A snapshot belongs to exactly one Runtime Session. It is never restored
-/// from a journal or applied as a preference to a replacement Session.
+/// The options of one Runtime Session. They are never journaled as Session
+/// state or applied to the Session that replaces it.
 struct ACPSessionConfiguration {
-    let position: UInt64
-    let options: Result<[GnosticJSONValue]?, SessionConfigError>
+    let snapshot: SessionConfigSnapshot
+    /// Whether the options are what the Runtime last reported. They are not after
+    /// a change that it did not confirm.
+    let isKnown: Bool
 
-    init(uncertainAt position: UInt64) {
-        self.position = position
-        options = .failure(.outcomeUnknown)
+    init(unknownAt position: UInt64) {
+        snapshot = SessionConfigSnapshot(revision: position, options: nil)
+        isKnown = false
     }
 
-    init(_ values: [ACPValue]?, position: UInt64) {
-        self.position = position
-        guard let values else {
-            options = .success(nil)
-            return
-        }
-        guard let encoded = try? JSONEncoder().encode(values), encoded.count <= SessionConfigPage.maximumBytes else {
-            options = .failure(.tooLarge)
-            return
-        }
-        options = .success(values.map(GnosticJSONValue.init(acp:)))
+    /// Malformed or oversized options count as none, so the Session stays usable.
+    init(_ value: ACPValue?, position: UInt64) {
+        snapshot = SessionConfigSnapshot(revision: position, options: Self.options(in: value))
+        isKnown = true
+    }
+
+    private static func options(in value: ACPValue?) -> [GnosticJSONValue]? {
+        guard case let .array(values)? = value,
+              let encoded = try? JSONEncoder().encode(values), encoded.count <= SessionConfigPage.maximumBytes,
+              values.allSatisfy({ if case let .object(option) = $0, case .string? = option["configId"] { true } else { false } })
+        else { return nil }
+        return values.map(GnosticJSONValue.init(acp:))
+    }
+
+    /// Whether the Session has the values that the user chose. Unknown options pass.
+    func satisfies(_ expected: [String: GnosticJSONValue]) -> Bool {
+        let values = snapshot.values
+        return !isKnown || expected.allSatisfy { values[$0.key] == $0.value }
     }
 
     func request(sessionID: String, change: SessionConfigChange) throws -> ACPSetConfigRequest {
-        guard let options = try options.get(), !options.isEmpty else { throw SessionConfigError.unsupported }
-        let matches = options.compactMap { option -> [String: GnosticJSONValue]? in
+        let matches = (snapshot.options ?? []).compactMap { option -> [String: GnosticJSONValue]? in
             guard case let .dictionary(fields) = option,
                   case let .string(id)? = fields["configId"], id.utf8.elementsEqual(change.configId.utf8) else { return nil }
             return fields
@@ -95,15 +92,12 @@ struct ACPSessionConfiguration {
     }
 
     private static func includes(_ value: String, in choice: GnosticJSONValue) -> Bool {
-        func matches(_ entry: GnosticJSONValue) -> Bool {
-            guard case let .dictionary(fields) = entry, case let .string(id)? = fields["value"] else { return false }
-            return id.utf8.elementsEqual(value.utf8)
+        guard case let .dictionary(fields) = choice else { return false }
+        if case .string? = fields["groupId"], case let .array(entries)? = fields["options"] {
+            return entries.contains { includes(value, in: $0) }
         }
-        if case let .dictionary(group) = choice, case .string? = group["groupId"],
-           case let .array(entries)? = group["options"] {
-            return entries.contains(where: matches)
-        }
-        return matches(choice)
+        guard case let .string(id)? = fields["value"] else { return false }
+        return id.utf8.elementsEqual(value.utf8)
     }
 }
 
@@ -114,6 +108,9 @@ struct ACPSetConfigRequest: Encodable, Sendable {
     let value: GnosticJSONValue
 }
 
-struct ACPSetConfigResponse: Decodable, Sendable {
-    let configOptions: [ACPValue]
+/// The parts of a `session/new`, `session/resume` or `session/set_config_option`
+/// reply that Gnostic uses. Malformed options must not fail the request.
+struct ACPSessionReply: Decodable, Sendable {
+    let sessionId: String?
+    let configOptions: ACPValue?
 }

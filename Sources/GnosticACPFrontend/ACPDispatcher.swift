@@ -70,7 +70,7 @@ final class ACPDispatcher: Sendable {
     ) {
         self.client = client
         self.registry = registry
-        configObservation = ACPConfigObservation(client: client, registry: registry, publish: publish)
+        configObservation = ACPConfigObservation(client: client, publish: publish)
         self.requestedRuntimeID = requestedRuntimeID
         self.requestedProviderID = requestedProviderID
         self.requestedNodeID = requestedNodeID
@@ -113,11 +113,11 @@ final class ACPDispatcher: Sendable {
     private func route(_ request: JSONRPCRequest) async throws -> GnosticJSONValue {
         switch request.method {
         case "session/new":
-            return try await newSession(request.params)
+            return try await newSession(request.params, id: request.id)
         case "session/resume":
-            return try await resumeSession(request.params)
+            return try await resumeSession(request.params, id: request.id)
         case "session/set_config_option":
-            return try await setConfigOption(request.params)
+            return try await setConfigOption(request.params, id: request.id)
         case "session/list":
             return try await listSessions(request.params)
         case "session/close":
@@ -131,7 +131,10 @@ final class ACPDispatcher: Sendable {
         }
     }
 
-    private func newSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
+    /// Releases the option notices that waited for the reply to a request.
+    func replied(to id: JSONRPCIdentifier) { configObservation.replied(to: id) }
+
+    private func newSession(_ params: GnosticJSONValue?, id: JSONRPCIdentifier?) async throws -> GnosticJSONValue {
         let input: ACPSessionParameters = try decode(params)
         // Check the client's original spelling before a file URL can turn a
         // relative path into an absolute one or collapse a parent component.
@@ -149,16 +152,17 @@ final class ACPDispatcher: Sendable {
         guard !useClientCWD || status.project?.localPath != nil else {
             throw JSONRPCMethodError.invalidState("The Node did not confirm the requested local Project.")
         }
-        let target = SessionConfigTarget(timelineID: status.timelineID, runtimeID: selected.runtimeID)
-        configObservation.beginOpening(target, providerID: selected.providerID)
-        defer { configObservation.endOpening(status.timelineID) }
-        let revision: UInt64
-        let options: [GnosticJSONValue]?
+        configObservation.holdNotices(for: status.timelineID, until: id)
+        configObservation.bind(
+            SessionConfigTarget(timelineID: status.timelineID, runtimeID: selected.runtimeID), providerID: selected.providerID
+        )
         do {
-            (revision, options) = try await client.sessionConfig(target, providerID: selected.providerID)
-        } catch let JSONRPCMethodError.invalidState(message) {
+            try await configObservation.read(status.timelineID)
+        } catch {
+            configObservation.remove(status.timelineID)
+            guard case let JSONRPCMethodError.invalidState(message) = error else { throw error }
             throw JSONRPCMethodError.invalidState(
-                "Timeline \(status.timelineID) was created. \(message) Check it before retrying."
+                "Timeline \(status.timelineID.uuidString.lowercased()) was created, but its Session is not open. \(message)"
             )
         }
         let record = try await registry.create(
@@ -175,9 +179,7 @@ final class ACPDispatcher: Sendable {
         let applied = status.project ?? .scratch
         metadata["gnosticProjectKind"] = .string(applied.kind.rawValue)
         if let path = applied.localPath { metadata["gnosticProjectPath"] = .string(path) }
-        let currentOptions = await configObservation.opened(
-            record, providerID: selected.providerID, revision: revision, options: options
-        )
+        configObservation.opened(record.timelineID, sessionID: record.id)
         var result: [String: GnosticJSONValue] = [
             "sessionId": .string(record.id),
             "_meta": .dictionary(metadata.merging([
@@ -185,11 +187,11 @@ final class ACPDispatcher: Sendable {
                 "gnosticTimelineID": .string(record.timelineID.uuidString.lowercased()),
             ]) { _, new in new }),
         ]
-        result["configOptions"] = currentOptions.map(GnosticJSONValue.array)
+        result["configOptions"] = configObservation.takeOptions(of: record.timelineID)
         return .dictionary(result)
     }
 
-    private func resumeSession(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
+    private func resumeSession(_ params: GnosticJSONValue?, id: JSONRPCIdentifier?) async throws -> GnosticJSONValue {
         let input: ACPResumeParameters = try decode(params)
         let cwd = try canonicalCWD(input.cwd)
         let omittedCount = try omittedMCPServerCount(input.mcpServers)
@@ -198,39 +200,44 @@ final class ACPDispatcher: Sendable {
             try await requireBinding(of: record)
             let providerID = try await boundProviderID(for: record)
             let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: providerID)
-            let target = SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID)
-            configObservation.beginOpening(target, providerID: providerID)
-            defer { configObservation.endOpening(record.timelineID) }
-            let (revision, initial) = try await client.sessionConfig(target, providerID: providerID)
-            try await registry.touch(id: record.id)
-            let options = await configObservation.opened(
-                record, providerID: providerID, revision: revision, options: initial
+            configObservation.holdNotices(for: record.timelineID, until: id)
+            configObservation.bind(
+                SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
+                providerID: providerID, sessionID: record.id
             )
+            do {
+                try await configObservation.read(record.timelineID)
+            } catch let error where !(error is CancellationError || error is RemoteTurnClientError) {
+                // The Timeline is there. The editor gets no options, and the next
+                // prompt reports what is wrong with the Runtime Session.
+            }
+            try await registry.reopen(id: record.id)
             var result: [String: GnosticJSONValue] = [
                 "_meta": .dictionary(sessionMetadata(
                     cwd: record.cwd, status: status, omittedMCPServerCount: omittedCount
                 )),
             ]
-            result["configOptions"] = options.map(GnosticJSONValue.array)
+            result["configOptions"] = configObservation.takeOptions(of: record.timelineID)
             return .dictionary(result)
         } catch {
             throw await orphanAwareError(error, for: record)
         }
     }
 
-    private func setConfigOption(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
-        let input: ACPConfigParameters = try decode(params)
-        let change = try input.change()
-        let record = try await requireSession(id: input.sessionId, cwd: nil)
-        guard record.closedAt == nil else { throw JSONRPCMethodError.invalidState("The Session has ended.") }
-        let providerID = try await boundProviderID(for: record)
-        let (revision, options) = try await client.sessionConfig(
-            SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
-            providerID: providerID, change: change
-        )
-        guard let options else { throw JSONRPCMethodError.invalidState("The Runtime did not confirm the option change.") }
-        configObservation.bind(record, providerID: providerID, revision: revision)
-        return .dictionary(["configOptions": .array(options)])
+    private func setConfigOption(_ params: GnosticJSONValue?, id: JSONRPCIdentifier?) async throws -> GnosticJSONValue {
+        let input: ACPCloseParameters = try decode(params)
+        let change: SessionConfigChange = try decode(params)
+        let record = try await knownSession(id: input.sessionID, cwd: nil)
+        guard configObservation.isBound(record.timelineID) else {
+            throw JSONRPCMethodError.invalidState("Resume this Session before you change its options.")
+        }
+        configObservation.holdNotices(for: record.timelineID, until: id)
+        try await followProvider(of: record)
+        try await configObservation.set(change, on: record.timelineID)
+        guard let options = configObservation.takeOptions(of: record.timelineID) else {
+            throw JSONRPCMethodError.invalidState("The Session closed before the Runtime confirmed the option.")
+        }
+        return .dictionary(["configOptions": options])
     }
 
     private func listSessions(_ params: GnosticJSONValue?) async throws -> GnosticJSONValue {
@@ -380,18 +387,7 @@ final class ACPDispatcher: Sendable {
         do {
             // Refresh only before admission. A provider lost during a Turn may
             // already have accepted it, so never replay a prompt on that signal.
-            if let cached = runtime, requestedProviderID == nil,
-               isBound(record, to: cached), let nodeID = cached.nodeID ?? record.nodeID {
-                guard let selected = try? await client.promptRuntime(id: cached.runtimeID, nodeID: nodeID) else {
-                    // A missing or ambiguous replacement does not prove Timeline loss.
-                    throw RemoteTurnClientError.providerOffline(cached.providerID)
-                }
-                runtime = RuntimeInstance(
-                    runtimeID: selected.runtimeID, name: selected.name,
-                    providerID: selected.providerID, nodeID: nodeID
-                )
-            }
-            try await requireBinding(of: record)
+            try await followProvider(of: record)
         } catch {
             throw await orphanAwareError(error, for: record)
         }
@@ -467,6 +463,7 @@ final class ACPDispatcher: Sendable {
             )
         } catch {
             if case RemoteTurnClientError.timelineBusy = error { throw error }
+            if case RemoteTurnClientError.sessionOptionsChanged = error { configObservation.forgetChoices(on: record.timelineID) }
             announce()
             if cancelledSessions.contains(input.sessionID) {
                 publishState(sessionID: record.id, state: "idle", stopReason: "cancelled", turnID: turnID)
@@ -554,12 +551,14 @@ final class ACPDispatcher: Sendable {
                 }
             } catch {}
         }
+        let chosen = configObservation.chosen(on: record.timelineID)
         let turnTask = Task {
             try await client.turn(
                 message: message,
                 timelineID: record.timelineID,
                 clientTurnID: turnID,
-                providerID: providerID
+                providerID: providerID,
+                expectedOptions: chosen
             )
         }
         let completion = PromptCompletion()
@@ -931,6 +930,23 @@ final class ACPDispatcher: Sendable {
         let resolved = try await resolveRuntime()
         runtime = resolved
         return resolved
+    }
+
+    /// Finds the process that serves the record's Node now, and checks the binding.
+    private func followProvider(of record: ACPSessionRecord) async throws {
+        if let cached = runtime, requestedProviderID == nil,
+           isBound(record, to: cached), let nodeID = cached.nodeID ?? record.nodeID {
+            guard let selected = try? await client.promptRuntime(id: cached.runtimeID, nodeID: nodeID) else {
+                // A missing or ambiguous replacement does not prove Timeline loss.
+                throw RemoteTurnClientError.providerOffline(cached.providerID)
+            }
+            runtime = RuntimeInstance(
+                runtimeID: selected.runtimeID, name: selected.name,
+                providerID: selected.providerID, nodeID: nodeID
+            )
+        }
+        try await requireBinding(of: record)
+        configObservation.rebind(record.timelineID, providerID: try await boundProviderID(for: record))
     }
 
     private func requireSession(id: String, cwd: String?) async throws -> ACPSessionRecord {

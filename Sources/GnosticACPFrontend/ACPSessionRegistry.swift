@@ -99,6 +99,15 @@ public actor ACPSessionRegistry {
         }
     }
 
+    /// Records that the client resumed the session. It opens an ended record again.
+    func reopen(id: String) throws {
+        try withRegistry { records in
+            records[id]?.closedAt = nil
+            records[id]?.updatedAt = Date()
+            try persist(records)
+        }
+    }
+
     private typealias Records = [String: ACPSessionRecord]
 
     private func updateOpenRecord(

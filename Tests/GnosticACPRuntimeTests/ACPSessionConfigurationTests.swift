@@ -22,7 +22,7 @@ struct ACPSessionConfigurationTests {
                 "options": .array([.object(["value": .string(choice), "name": .string("Example")])]),
             ])]),
         ])
-        let config = ACPSessionConfiguration([option], position: 1)
+        let config = ACPSessionConfiguration(.array([option]), position: 1)
         let change = SessionConfigChange(configId: "model", value: .string(choice))
         let request = try config.request(sessionID: "remote", change: change)
         #expect(request.type == "id")
@@ -32,7 +32,7 @@ struct ACPSessionConfigurationTests {
         #expect(throws: SessionConfigError.self) {
             try config.request(sessionID: "remote", change: .init(configId: "model", value: .string("é")))
         }
-        let duplicate = ACPSessionConfiguration([option, option], position: 2)
+        let duplicate = ACPSessionConfiguration(.array([option, option]), position: 2)
         #expect(throws: SessionConfigError.self) {
             try duplicate.request(sessionID: "remote", change: change)
         }
@@ -40,15 +40,13 @@ struct ACPSessionConfigurationTests {
 
     @Test("The Session limit covers the encoded array including JSON escaping")
     func encodedOptionsLimit() throws {
-        let text = String(repeating: "\n", count: 32_766)
-        let exact = ACPSessionConfiguration([.string(text)], position: 1)
-        let options = try exact.options.get()
-        #expect(options == [.string(text)])
-        let over = ACPSessionConfiguration([.string(text + "a")], position: 2)
-        do {
-            _ = try over.options.get()
-            Issue.record("Accepted a 65,537-byte configuration")
-        } catch SessionConfigError.tooLarge {}
+        func options(_ text: String) -> [GnosticJSONValue]? {
+            ACPSessionConfiguration(.array([.object(["configId": .string(text)])]), position: 1).snapshot.options
+        }
+        // The brackets, braces, key and quotes take 17 bytes, and each line feed takes two.
+        let text = String(repeating: "\n", count: 32_759)
+        #expect(options(text + "a") == [.dictionary(["configId": .string(text + "a")])])
+        #expect(options(text + "aa") == nil)
     }
 
     @Test("An update after a response stays newer even when the request task resumes last")
@@ -56,14 +54,12 @@ struct ACPSessionConfigurationTests {
         let order = ACPConfigOrder()
         let timeline = UUID()
         order.begin(.int(1), for: timeline)
-        let before = order.notification()
+        let before = ACPConfigOrder.next()
         order.received(.int(1))
-        let after = order.notification()
+        let after = ACPConfigOrder.next()
         let response = order.finish(timeline)
         #expect(before < response)
         #expect(response < after)
-        order.begin(.int(2), for: timeline)
-        #expect(order.finish(timeline) == 0)
         order.begin(.int(3), for: timeline)
         order.received(.int(2))
         #expect(order.finish(timeline) == 0)

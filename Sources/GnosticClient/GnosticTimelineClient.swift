@@ -299,38 +299,30 @@ public final class GnosticTimelineClient {
 }
 
 extension GnosticTimelineClient {
-    /// Transport for the in-package preview adapter. A continuation contains
-    /// only the opaque snapshot ID. It cannot repeat a mutation or open.
+    /// Reads the options of a Runtime Session, changes one, or reads the `revision`
+    /// that a notice named. Later pages name a revision, so they never repeat a change.
     package func sessionConfig(
-        _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil,
-        notice: SessionConfigNotice? = nil
-    ) async throws -> (UInt64, [GnosticJSONValue]?) {
-        let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
-        guard notice == nil || (notice?.target == target && change == nil) else { throw invalid }
-        var request = SessionConfigRequest(target: target, change: change, snapshot: notice?.snapshot)
-        var revision = notice?.revision
+        _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil, revision: UInt64? = nil
+    ) async throws -> SessionConfigSnapshot {
+        var request = SessionConfigRequest(target: target, change: change, revision: revision)
         var data = Data()
+        let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
         while true {
-            try Task.checkCancellation()
             let page: SessionConfigPage = try await channel.call(
                 SessionConfigProvider.operation, request: request, context: "session.config request",
-                providerID: providerID, timeout: request.snapshot == nil ? runtimeStartTimeout : timeout
+                providerID: providerID, timeout: request.revision == nil ? runtimeStartTimeout : timeout
             )
             try GnosticProtocol.validate(page.notice.protocolMajor)
             guard page.notice.target == target, page.offset == data.count,
-                  request.snapshot == nil || page.notice.snapshot == request.snapshot,
-                  revision == nil || page.notice.revision == revision,
+                  request.revision == nil || page.notice.revision == request.revision,
                   let bytes = Data(base64Encoded: page.bytes.replacingOccurrences(of: "_", with: "/")),
-                  !bytes.isEmpty, bytes.count <= SessionConfigPage.pageBytes,
-                  data.count + bytes.count <= SessionConfigPage.maximumBytes else { throw invalid }
+                  !bytes.isEmpty, data.count + bytes.count <= SessionConfigPage.maximumBytes else { throw invalid }
             data.append(bytes)
             if !page.more {
                 let options = try JSONDecoder().decode([GnosticJSONValue]?.self, from: data)
-                return (page.notice.revision, options)
+                return SessionConfigSnapshot(revision: page.notice.revision, options: options)
             }
-            guard bytes.count == SessionConfigPage.pageBytes, data.count < SessionConfigPage.maximumBytes else { throw invalid }
-            revision = page.notice.revision
-            request = SessionConfigRequest(target: target, snapshot: page.notice.snapshot, offset: data.count)
+            request = SessionConfigRequest(target: target, revision: page.notice.revision, offset: data.count)
         }
     }
 

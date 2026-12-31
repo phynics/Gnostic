@@ -50,9 +50,7 @@ struct ACPSessionConfigTests {
             try checkOptions(other.result, model: "compact", effort: "low")
             #expect(fields(other.result)["sessionId"] != .string(harness.sessionID))
 
-            let prompt = await harness.prompt("Check the configured Session")
-            let answer = try #require(await harness.wire.response(id: prompt, timeout: .seconds(20)))
-            #expect(answer.error == nil)
+            #expect(try await prompt(on: harness).error == nil)
             let used = try String(contentsOf: prompted, encoding: .utf8).split(whereSeparator: \.isNewline)
             let sessions = try String(contentsOf: opened, encoding: .utf8).split(whereSeparator: \.isNewline)
             // Startup hydrates the manifest Timeline before the editor opens either Session.
@@ -68,34 +66,74 @@ struct ACPSessionConfigTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2)))
-    func uncertainChangeIsNeverResent() async throws {
+    @Test(.timeLimit(.minutes(2)), arguments: [true, false])
+    func uncertainChangeIsNeverResent(refusesResume: Bool) async throws {
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("config-wire-\(UUID())")
         defer { try? FileManager.default.removeItem(at: log) }
         try await withHarness(environment: [
             "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
             "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "1",
             "GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE": log.path,
+            "GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR": refusesResume ? "1" : "0",
         ]) { harness in
-            let failed = try await set("model-choice", to: "deep", on: harness)
-            #expect(failed.result == nil)
-            #expect(failed.error?.message.contains("unknown") == true)
-            let stale = try await set("model-choice", to: "compact", on: harness)
-            #expect(stale.result == nil)
-            #expect(stale.error?.message.contains("unknown") == true)
+            for _ in 0..<2 {
+                let failed = try await set("model-choice", to: "deep", on: harness)
+                #expect(failed.result == nil)
+                #expect(failed.error?.message.contains("unknown") == true)
+            }
             let calls = try String(contentsOf: log, encoding: .utf8).split(whereSeparator: \.isNewline)
             #expect(calls == ["set_config_option"])
+            #expect(try await prompt(on: harness).error == nil)
+
+            let resumed = try await resume(harness)
+            #expect(resumed.error == nil)
+            if refusesResume {
+                #expect(fields(resumed.result)["configOptions"] == nil)
+            } else {
+                try checkOptions(resumed.result, model: "deep", effort: "low")
+            }
+            #expect(try await prompt(on: harness).error == nil)
         }
     }
 
-    @Test(.timeLimit(.minutes(2)))
-    func noInventedOptionsForAnUnconfiguredRuntime() async throws {
-        try await withHarness(environment: [:]) { harness in
+    @Test(.timeLimit(.minutes(2)), arguments: ["", "oversized", "malformed"])
+    func sessionWithoutUsableOptions(_ reported: String) async throws {
+        try await withHarness(environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": reported]) { harness in
             let created = try #require(await harness.wire.response(id: 2, timeout: .seconds(2)))
             #expect(fields(created.result)["configOptions"] == nil)
             let unsupported = try await set("model-choice", to: "deep", on: harness)
             #expect(unsupported.error?.code == -32602)
-            #expect(unsupported.result == nil)
+            #expect(try await prompt(on: harness).error == nil)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func nodeRestartsUnderAnOpenEditor() async throws {
+        try await withHarness(environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "forget"]) { harness in
+            try await harness.restartNode()
+            #expect(try await prompt(on: harness).error == nil, "A user who changed nothing can go on.")
+
+            try checkOptions(try await set("model-choice", to: "deep", on: harness).result, model: "deep", effort: "low")
+            #expect(try await prompt(on: harness).error == nil)
+            try await harness.restartNode()
+            await harness.wire.markBoundary()
+            let refused = try await prompt(on: harness)
+            #expect(fields(refused.error?.data)["gnosticCode"] == .string("sessionOptionsChanged"))
+            try checkOptions(try await optionUpdate(on: harness), model: "compact", effort: "low")
+            #expect(try await prompt(on: harness).error == nil, "The lost choice is refused once.")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func closedSessionIsUsableAfterAResume() async throws {
+        try await withHarness(environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1"]) { harness in
+            let close = await harness.send("session/close", #"{"sessionId":"\#(harness.sessionID)"}"#)
+            _ = try #require(await harness.wire.response(id: close, timeout: .seconds(20)))
+            #expect(try await harness.isEnded(harness.sessionID))
+            #expect(try await set("model-choice", to: "deep", on: harness).error?.message.contains("Resume") == true)
+            try checkOptions(try await resume(harness).result, model: "compact", effort: "low")
+            #expect(try await !harness.isEnded(harness.sessionID))
+            try checkOptions(try await set("model-choice", to: "deep", on: harness).result, model: "deep", effort: "low")
         }
     }
 
@@ -109,21 +147,7 @@ struct ACPSessionConfigTests {
         ]) { harness in
             await harness.wire.markBoundary()
             try Data().write(to: trigger)
-            let prefix = "session/update "
-            let deadline = ContinuousClock.now + .seconds(10)
-            repeat {
-                for line in await harness.wire.notificationsAfterBoundary() where line.hasPrefix(prefix) {
-                    let data = Data(line.dropFirst(prefix.count).utf8)
-                    let params = fields(try JSONDecoder().decode(GnosticJSONValue.self, from: data))
-                    let update = params["update"]
-                    guard fields(update)["sessionUpdate"] == .string("config_option_update") else { continue }
-                    #expect(params["sessionId"] == .string(harness.sessionID))
-                    try checkOptions(update, model: "deep", effort: "high")
-                    return
-                }
-                try await Task.sleep(for: .milliseconds(20))
-            } while ContinuousClock.now < deadline
-            Issue.record("Missing Runtime-initiated config_option_update on an idle Session")
+            try checkOptions(try await optionUpdate(on: harness), model: "deep", effort: "high")
         }
     }
 
@@ -183,6 +207,32 @@ struct ACPSessionConfigTests {
         let params = #"{"sessionId":"\#(harness.sessionID)","configId":"\#(config)","type":"id","value":"\#(value)"}"#
         let id = await harness.send("session/set_config_option", params)
         return try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
+    }
+
+    private func prompt(on harness: ACPFrontendHarness) async throws -> JSONRPCResponse {
+        let id = await harness.prompt("Check the configured Session")
+        return try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
+    }
+
+    private func resume(_ harness: ACPFrontendHarness) async throws -> JSONRPCResponse {
+        let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+        let id = await harness.send("session/resume", params)
+        return try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
+    }
+
+    /// The last `config_option_update` that the editor got after the boundary.
+    private func optionUpdate(on harness: ACPFrontendHarness) async throws -> GnosticJSONValue? {
+        let prefix = "session/update "
+        for _ in 0..<30 {
+            let updates = await harness.wire.notificationsAfterBoundary().filter { $0.hasPrefix(prefix) }.compactMap {
+                try? JSONDecoder().decode(GnosticJSONValue.self, from: Data($0.dropFirst(prefix.count).utf8))
+            }.filter { fields(fields($0)["update"])["sessionUpdate"] == .string("config_option_update") }
+            if let last = updates.last {
+                #expect(fields(last)["sessionId"] == .string(harness.sessionID))
+                return fields(last)["update"]
+            }
+        }
+        return nil
     }
 
     private func fields(_ value: GnosticJSONValue?) -> [String: GnosticJSONValue] {

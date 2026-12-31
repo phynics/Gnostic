@@ -40,6 +40,12 @@ of the stable products or an independent ACP Runtime process.
 ([#930](https://github.com/phynics/Gnostic/issues/930)). Its rules for v0.5
 also apply to 0.6.0 until a later decision changes them.
 
+**Amended by owner decision D87 on #930 (2026-12-31, [#766](https://github.com/phynics/Gnostic/issues/766)).**
+Session options, such as the model, are live state of the Runtime. The Session
+record does not hold the effective options. The Node keeps them in memory and
+reads them again when it opens or resumes a Session. The raw
+`config_option_update` frames stay in the Timeline journal as history.
+
 This decision changes no code, wire contract, manifest, or stored format by
 itself. Delivery is tracked by the #602 and #551 child issues named below.
 
@@ -207,8 +213,8 @@ Gnostic records work. It does not own a model, Agent, or harness identity.
   catalog, and session configuration defaults. Gnostic records the instance ID,
   version, and launch fingerprint for each span.
 - A **Session record** links a Timeline to one Runtime instance and one ACP
-  `sessionId`. It records the exact Project `cwd`, session options, safe MCP
-  references, and the last Turn acknowledged by that session. It stores no MCP
+  `sessionId`. It records the exact Project `cwd`, safe MCP references, and the
+  last Turn acknowledged by that session. It stores no MCP
   credential values.
 - A **Project** supplies the Runtime session `cwd`. It is either an operator-
   selected local directory or a Gnostic-managed scratch directory.

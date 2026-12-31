@@ -158,11 +158,19 @@ final class AscendantBackendSupervisor: BackendSessionProviding {
         backendHealthByID = backendHealth
         self.backendLeases = backendLeases
         for (id, backend) in ascendantAdapters {
+            relaySessionConfig(of: backend, for: id)
             guard let provider = backend as? any RuntimeInstanceSnapshotProviding,
                   let snapshot = provider.runtimeInstanceObject else { continue }
             snapshot.nodeID = plan.nodeID
             snapshot.health = backendHealth[id] ?? .unknown
             runtimeInstanceSnapshots[id] = snapshot
+        }
+    }
+
+    private func relaySessionConfig(of backend: any AscendantBackend, for ascendantID: UUID) {
+        let adapter = backend.optionalCapability(.sessionConfiguration, as: (any RuntimeSessionConfiguring).self)
+        adapter?.sessionConfigUpdated = { [projectionRelay] timelineID, snapshot in
+            projectionRelay.announceSessionConfig(snapshot, for: .init(timelineID: timelineID, runtimeID: ascendantID))
         }
     }
 
@@ -433,6 +441,7 @@ final class AscendantBackendSupervisor: BackendSessionProviding {
                 }
                 self.backendLeases[ascendantID] = lease
                 self.ascendantAdapters[ascendantID] = created
+                self.relaySessionConfig(of: created, for: ascendantID)
                 self.backendHealthByID[ascendantID] = .healthy
                 self.quarantinedAscendantIDs.remove(ascendantID)
                 self.readvertiseAscendant(ascendantID, health: .healthy)

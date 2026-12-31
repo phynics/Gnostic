@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticProtocol
+import Synchronization
 
 /// Runs one ACP agent process over LF-delimited JSON-RPC stdio.
 @MainActor
@@ -39,6 +40,7 @@ public struct ACPServer: Sendable {
         }
     ) {
         self.client = client
+        let output = Self.wholeFrames(output)
         let requestBroker = ACPClientRequestBroker(output: output)
         self.requestBroker = requestBroker
         let dispatcher = ACPDispatcher(
@@ -63,8 +65,16 @@ public struct ACPServer: Sendable {
             output: output,
             initialize: { try await dispatcher.initialize() },
             notification: output,
-            response: { response in await requestBroker.receive(response) }
+            response: { response in await requestBroker.receive(response) },
+            replied: { id in await dispatcher.replied(to: id) }
         )
+    }
+
+    /// Replies, notices and permission requests share one pipe. A frame larger
+    /// than `PIPE_BUF` can take several writes, which another frame must not split.
+    nonisolated static func wholeFrames(_ output: @escaping JSONRPCSession.Output) -> JSONRPCSession.Output {
+        let lock = Mutex<Void>(())
+        return { frame in lock.withLock { _ in output(frame) } }
     }
 
     public func run() async throws {

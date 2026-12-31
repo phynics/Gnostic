@@ -8,6 +8,12 @@ public struct TurnRequest: Codable, Sendable {
     public let message: String
     public let timelineID: UUID
     public let clientTurnID: String?
+    /// The Session options that the client's user chose. Not part of the Turn's identity.
+    package var expectedOptions: [String: GnosticJSONValue]? {
+        get { options }
+        set { options = newValue }
+    }
+    private var options: [String: GnosticJSONValue]?
 
     public init(message: String, timelineID: UUID, clientTurnID: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
@@ -16,7 +22,7 @@ public struct TurnRequest: Codable, Sendable {
         self.clientTurnID = clientTurnID
     }
 
-    private enum CodingKeys: String, CodingKey { case protocolMajor, message, timelineID, clientTurnID }
+    private enum CodingKeys: String, CodingKey { case protocolMajor, message, timelineID, clientTurnID, expectedOptions }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -24,10 +30,12 @@ public struct TurnRequest: Codable, Sendable {
         try container.encode(try GnosticWirePayload.canonicalTurnMessage(message), forKey: .message)
         try container.encode(timelineID, forKey: .timelineID)
         try container.encodeIfPresent(clientTurnID, forKey: .clientTurnID)
+        try container.encodeIfPresent(expectedOptions, forKey: .expectedOptions)
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        options = try container.decodeIfPresent([String: GnosticJSONValue].self, forKey: .expectedOptions)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         message = try GnosticWirePayload.canonicalTurnMessage(try container.decode(String.self, forKey: .message))
         timelineID = try container.decode(UUID.self, forKey: .timelineID)

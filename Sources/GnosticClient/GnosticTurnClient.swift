@@ -91,11 +91,15 @@ public final class GnosticTurnClient {
         clientTurnID: String? = nil,
         providerID: String? = nil
     ) async throws -> TurnResult {
-        let target = try await resolvedTurnTarget(providerID, forTimeline: timelineID)
+        try await run(TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID), providerID: providerID)
+    }
+
+    package func run(_ request: TurnRequest, providerID: String?) async throws -> TurnResult {
+        let target = try await resolvedTurnTarget(providerID, forTimeline: request.timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
                 AscendantTurnProvider.turnOperation,
-                request: TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID),
+                request: request,
                 context: "turn request",
                 providerID: target,
                 timeout: self.turnTimeout,

@@ -30,6 +30,8 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     /// The Timeline's journal is quarantined read-only, so the Node admits no new
     /// Turn on it. Retrying cannot succeed until an operator repairs the journal.
     case timelineQuarantined
+    /// The Session lost an option that the user chose, so the Node sent no prompt.
+    case sessionOptionsChanged
 
     public var errorDescription: String? {
         switch self {
@@ -56,6 +58,8 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
             "The Runtime did not confirm whether it inserted the prompt, and Gnostic does not send it again."
         case .timelineQuarantined:
             "The Timeline journal is quarantined and read-only. Gnostic admits no new Turn on this Timeline."
+        case .sessionOptionsChanged:
+            "The Runtime no longer has an option that you chose, so the prompt was not sent. Check the options and send it again."
         }
     }
 
@@ -82,6 +86,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case .timelineBusy: "timelineBusy"
         case .insertionUnknown: "insertionUnknown"
         case .timelineQuarantined: "timelineQuarantined"
+        case .sessionOptionsChanged: "sessionOptionsChanged"
         }
     }
 }

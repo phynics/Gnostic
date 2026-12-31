@@ -31,11 +31,16 @@ if (process.env.GNOSTIC_ACP_FIXTURE_PROCESS_EXIT_FILE) {
 if (process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE) {
   await appendFile(process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE, "started\n");
 }
+// "1" stores the options with the Session, "forget" loses them when the process ends, and
+// "oversized" and "malformed" report options that Gnostic cannot offer.
+const configurable = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS;
 const sessions = await loadSessions();
-const configurable = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS === "1";
+if (configurable === "forget") for (const session of sessions.values()) delete session.model;
 
 function sessionConfig(session) {
   if (!configurable) return {};
+  if (configurable === "oversized") return { configOptions: [{ configId: "large", description: "m".repeat(70_000) }] };
+  if (configurable === "malformed") return { configOptions: [{ name: "An option without an ID" }] };
   const model = session.model ?? "compact";
   const efforts = model === "deep" ? ["low", "high"] : ["low"];
   return {
@@ -76,7 +81,7 @@ const promptedSessions = new Set([...sessions].filter(([, session]) => session.p
 if (process.env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM === "1") process.on("SIGTERM", () => {});
 let rejectNextPrompt = process.env.GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT === "1";
 
-// Delays each "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
+// Delays each "set", "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
 // recording it, so a test can cancel or time out while the request is in flight.
 async function delayRequest(method, sessionId) {
   if (process.env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST !== method) return;
@@ -1059,6 +1064,7 @@ if (configurable) {
       throw acp.RequestError.invalidParams({ details: "unavailable choice" }, "Fixture rejected choice");
     }
     await saveSessions();
+    await delayRequest("set", params.sessionId);
     if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
       // Apply the change but omit the required response field to simulate an uncertain result.
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");

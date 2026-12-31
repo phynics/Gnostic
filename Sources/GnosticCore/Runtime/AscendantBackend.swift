@@ -11,6 +11,8 @@ public struct AscendantBackendTurnRequest: Sendable, Equatable {
     public let message: String
     /// The caller's idempotency key, when the Turn is identified.
     public let clientTurnID: String?
+    /// The options that the client's user chose. The adapter refuses the prompt when the Session lost one.
+    package var expectedOptions: [String: GnosticJSONValue]?
 
     /// Creates a Timeline-addressed Turn request.
     public init(timelineID: UUID, message: String, clientTurnID: String? = nil) {
