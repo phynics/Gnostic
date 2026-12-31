@@ -1047,6 +1047,44 @@ struct TwoNodeMQTTIntegrationTests {
         await survivor.shutdown()
     }
 
+    @Test("gnostic acp stops at once while the client has not answered a permission request")
+    @MainActor
+    func pendingPermissionDoesNotHoldUpTheStop() async throws {
+        let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "acp-stop-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-acp-stop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let node = try await launchNode(
+            name: "node", namespace: namespace, serveBinary: serveBinary, agentFixture: agentFixture, scratch: scratch
+        )
+        var acp: ACPClientProcess?
+        do {
+            let client = try ACPClientProcess.launch(
+                binary: serveBinary, namespace: namespace, runtimeID: try #require(node.runtimeID), scratch: scratch
+            )
+            acp = client
+            let sessionID = try await client.openSession(cwd: scratch.path)
+            client.sendPrompt(sessionID: sessionID, text: "[fixture:permission]", clientTurnID: "asking")
+            var asked = false
+            for _ in 0..<50 where !asked {
+                asked = await client.wire.notificationsAfterBoundary().contains { $0.contains("request_permission") }
+            }
+            #expect(asked, "The client was never asked.")
+
+            client.send("exit", "{}")
+            #expect(await client.exits(within: .seconds(10)), "The unanswered request held up the stop.")
+        } catch {
+            await acp?.stop()
+            await node.shutdown()
+            throw error
+        }
+        await acp?.stop()
+        await node.shutdown()
+    }
+
     @Test("Node A ACP Runtime reaches Node B Workspace through the gateway and honors owner revocation")
     @MainActor
     func runtimeInvokesRemoteWorkspaceAndOwnerRevocationBlocksNextCall() async throws {
@@ -2337,7 +2375,10 @@ private final class ACPClientProcess {
         )
     }
 
-    private func send(_ method: String, _ params: String) -> Int {
+    func exits(within timeout: Duration) async -> Bool { await waitForProcessExit(process, timeout: timeout) }
+
+    @discardableResult
+    func send(_ method: String, _ params: String) -> Int {
         let id = nextRequestID
         nextRequestID += 1
         input.fileHandleForWriting.write(Data(
