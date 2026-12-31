@@ -38,6 +38,7 @@ public final class NodeTransport {
     private let permissionScope: RuntimeEffectScope
     private let advertisementScope: RuntimeEffectScope
     private let hooks: TestHooks
+    private(set) var sessionConfig: SessionConfigProvider?
     private var scopesAdopted = false
     private var advertisementTeardownInstalled = false
     private var advertisedObjects: [String: CoatyObject] = [:]
@@ -153,6 +154,20 @@ public final class NodeTransport {
                     task.cancel()
                     _ = await task.result
                 }
+            )
+
+            let config = SessionConfigProvider(operations: operations, manager: communication)
+            sessionConfig = config
+            try hooks.beforeRegistration("session-config")
+            _ = try await registrationScope.acquire(
+                label: "session-config",
+                acquire: { [self] in
+                    try await communication.registerCallHandler(operation: SessionConfigProvider.operation, context: context) { [weak self] request in
+                        guard let self, await self.isAvailable() else { throw NodeRuntimeError.notRunning }
+                        return try await config.handle(request.parameters)
+                    }
+                },
+                cleanup: { registration in registration.cancel() }
             )
 
             let status = TimelineStatusProvider { [weak self] request in

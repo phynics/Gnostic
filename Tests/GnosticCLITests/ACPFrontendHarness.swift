@@ -116,7 +116,8 @@ final class ACPFrontendHarness {
             handler: { request in try await dispatcher.handle(request) },
             output: { data in wire.record(frame: data) },
             initialize: { try await dispatcher.initialize() },
-            response: { response in await requestBroker.receive(response) }
+            response: { response in await requestBroker.receive(response) },
+            replied: { id in await dispatcher.replied(to: id) }
         )
         func send(_ id: Int, _ method: String, _ params: String) async {
             await session.receive(Data(
@@ -303,7 +304,8 @@ final class ACPFrontendHarness {
         let secondSession = JSONRPCSession(
             handler: { request in try await dispatcher.handle(request) },
             output: { data in secondWire.record(frame: data) },
-            initialize: { try await dispatcher.initialize() }
+            initialize: { try await dispatcher.initialize() },
+            replied: { id in await dispatcher.replied(to: id) }
         )
         await secondSession.receive(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"#.utf8 + [0x0A]))
         let connection = SecondConnection(wire: secondWire, client: secondClient, session: secondSession, sessionID: sessionID)

@@ -39,12 +39,14 @@ public final class TurnService {
         let turnRequest: TurnRequest
         if let rawClientTurnID = request.clientTurnID {
             let clientTurnID = try GnosticWirePayload.canonicalClientTurnID(rawClientTurnID)
-            turnRequest = TurnRequest(
+            var canonical = TurnRequest(
                 message: request.message,
                 timelineID: request.timelineID,
                 clientTurnID: clientTurnID,
                 protocolMajor: request.protocolMajor
             )
+            canonical.expectedOptions = request.expectedOptions
+            turnRequest = canonical
         } else {
             turnRequest = request
         }
@@ -104,11 +106,12 @@ public final class TurnService {
                 detail: error.localizedDescription
             )
         }
+        var backendRequest = AscendantBackendTurnRequest(
+            timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID
+        )
+        backendRequest.expectedOptions = request.expectedOptions
         do {
-            let result = try await session.backend.runTurn(
-                AscendantBackendTurnRequest(timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID),
-                updates: sink
-            )
+            let result = try await session.backend.runTurn(backendRequest, updates: sink)
             // A retired backend's return value alone cannot settle a Turn.
             // Keep a bound completion that the Turn's sink already accepted.
             if !backendProvider.isCurrentSession(session) {

@@ -21,4 +21,8 @@ final class NodeProjectionRelay {
     func projectRuntimeInstance(_ instance: GnosticRuntimeInstanceObject, replacing: Bool) {
         transport?.projectRuntimeInstance(instance, replacing: replacing)
     }
+
+    func announceSessionConfig(_ snapshot: SessionConfigSnapshot, for target: SessionConfigTarget) {
+        transport?.sessionConfig?.publish(snapshot, for: target)
+    }
 }

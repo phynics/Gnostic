@@ -31,7 +31,37 @@ if (process.env.GNOSTIC_ACP_FIXTURE_PROCESS_EXIT_FILE) {
 if (process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE) {
   await appendFile(process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE, "started\n");
 }
+// "1" stores the options with the Session, "forget" loses them when the process ends, and
+// "oversized" and "malformed" report options that Gnostic cannot offer.
+const configurable = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS;
 const sessions = await loadSessions();
+if (configurable === "forget") for (const session of sessions.values()) delete session.model;
+
+function sessionConfig(session) {
+  if (!configurable) return {};
+  if (configurable === "oversized") return { configOptions: [{ configId: "large", description: "m".repeat(70_000) }] };
+  if (configurable === "malformed") return { configOptions: [{ name: "An option without an ID" }] };
+  const model = session.model ?? "compact";
+  const efforts = model === "deep" ? ["low", "high"] : ["low"];
+  return {
+    configOptions: [
+      {
+        configId: "model-choice", category: "model", name: "Model", type: "select",
+        // The response and live update both exceed the historic 2 KiB frame limit.
+        description: "m".repeat(2500), currentValue: model, _meta: { fixture: "runtime" },
+        options: ["compact", "deep", "restricted"].map(value => ({ value, name: value })),
+      },
+      {
+        configId: "effort-choice", category: "thought_level", name: "Effort", type: "select",
+        currentValue: session.effort ?? "low", options: efforts.map(value => ({ value, name: value })),
+      },
+      {
+        configId: "auto-summary", name: "Auto summary", type: "boolean", currentValue: session.autoSummary ?? false,
+      },
+    ],
+  };
+}
+
 let sessionListCount = 0;
 const cancelledSessions = new Set();
 
@@ -51,7 +81,7 @@ const promptedSessions = new Set([...sessions].filter(([, session]) => session.p
 if (process.env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM === "1") process.on("SIGTERM", () => {});
 let rejectNextPrompt = process.env.GNOSTIC_ACP_FIXTURE_REJECT_FIRST_PROMPT === "1";
 
-// Delays each "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
+// Delays each "set", "close", "resume" or later "new" request named by GNOSTIC_ACP_FIXTURE_SLOW_REQUEST, after
 // recording it, so a test can cancel or time out while the request is in flight.
 async function delayRequest(method, sessionId) {
   if (process.env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST !== method) return;
@@ -126,7 +156,9 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       },
     };
   })
-  .onRequest(acp.methods.agent.session.new, async ({ params }) => {
+  .onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
+    const refuse = process.env.GNOSTIC_ACP_FIXTURE_REFUSE_NEW_FILE;
+    if (refuse && existsSync(refuse)) throw new Error("Fixture refuses Session setup");
     if (sessions.size > 0) await delayRequest("new", "");
     recordGateway(params);
     if (params.cwd === process.env.GNOSTIC_ACP_FIXTURE_CRASH_CWD) process.exit(23);
@@ -144,7 +176,22 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     await saveSessions();
     activeSessions.add(sessionId);
     if (toolsOnce) await connectForTools(sessionId, params.mcpServers);
-    return { sessionId };
+    const trigger = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER;
+    if (configurable && trigger) {
+      // A Runtime-initiated change, independent of any prompt or set response.
+      const timer = setInterval(async () => {
+        if (!existsSync(trigger)) return;
+        clearInterval(timer);
+        session.model = "deep";
+        session.effort = "high";
+        await saveSessions();
+        await client.notify(acp.methods.client.session.update, {
+          sessionId, update: { sessionUpdate: "config_option_update", ...sessionConfig(session) },
+        });
+      }, 10);
+      timer.unref();
+    }
+    return { sessionId, ...sessionConfig(session) };
   })
   .onRequest(acp.methods.agent.session.list, async ({ params }) => {
     if (process.env.GNOSTIC_ACP_FIXTURE_LIST_REQUEST_FILE) {
@@ -193,6 +240,12 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       const state = priorSessionRecord?.includes('"ambiguous"') ? "ambiguous" : "not-ambiguous";
       await writeFile(process.env.GNOSTIC_ACP_FIXTURE_ASSERT_AMBIGUOUS_JOURNAL_FILE, `${state}\n`);
     }
+    // While this file exists, the fixture does not answer ("hang") or refuses.
+    const fault = process.env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE;
+    if (fault && existsSync(fault)) {
+      if (await readFile(fault, "utf8") === "hang") await new Promise(() => {});
+      throw new Error("fixture is signed out");
+    }
     if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME === "1") process.exit(19);
     if (process.env.GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR === "1") {
       throw acp.RequestError.internalError({ details: "fixture resume failed" }, "Internal error");
@@ -229,7 +282,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
-    return {};
+    return sessionConfig(session);
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
     // Like codex-acp, the fixture forgets the active Session even if the close then fails.
@@ -997,6 +1050,39 @@ const stream = acp.ndJsonStream(
   Writable.toWeb(fixtureOutput),
   Readable.toWeb(process.stdin),
 );
+if (configurable) {
+  app.onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client, requestId }) => {
+    recordWire("set_config_option");
+    const session = sessions.get(params.sessionId);
+    if (!session || !activeSessions.has(params.sessionId)) throw new Error("Inactive fixture Session");
+    const option = sessionConfig(session).configOptions.find(item => item.configId === params.configId);
+    if (option?.type === "boolean" && params.type === "boolean" && typeof params.value === "boolean") {
+      session.autoSummary = params.value;
+    } else if (option?.type === "select" && params.type === "id" && params.value !== "restricted"
+      && option.options.some(item => item.value === params.value)) {
+      if (params.configId === "model-choice") {
+        session.model = params.value;
+        session.effort = "low";
+      } else {
+        session.effort = params.value;
+      }
+    } else {
+      throw acp.RequestError.invalidParams({ details: "unavailable choice" }, "Fixture rejected choice");
+    }
+    await saveSessions();
+    await delayRequest("set", params.sessionId);
+    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
+      // Apply the change but omit the required response field to simulate an uncertain result.
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
+      await new Promise(() => {});
+    }
+    const result = sessionConfig(session);
+    await client.notify(acp.methods.client.session.update, {
+      sessionId: params.sessionId, update: { sessionUpdate: "config_option_update", ...result },
+    });
+    return result;
+  });
+}
 app.connect(stream);
 
 async function loadSessions() {

@@ -545,6 +545,10 @@ public final class NodeRuntime {
         return statuses
     }
 
+    func sessionConfig(_ target: SessionConfigTarget, change: SessionConfigChange?) async throws -> SessionConfigSnapshot {
+        try await timelineService.sessionConfig(target, change: change)
+    }
+
     public func timelineStatus(for timelineID: UUID) async throws -> TimelineStatus {
         try await timelineService.status(for: timelineID)
     }

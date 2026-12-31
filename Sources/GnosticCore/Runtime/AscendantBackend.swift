@@ -11,6 +11,8 @@ public struct AscendantBackendTurnRequest: Sendable, Equatable {
     public let message: String
     /// The caller's idempotency key, when the Turn is identified.
     public let clientTurnID: String?
+    /// The options that the client's user chose. The adapter refuses the prompt when the Session lost one.
+    package var expectedOptions: [String: GnosticJSONValue]?
 
     /// Creates a Timeline-addressed Turn request.
     public init(timelineID: UUID, message: String, clientTurnID: String? = nil) {
@@ -732,6 +734,8 @@ public struct AscendantBackendOptionalSurfaces: OptionSet, Sendable, Hashable {
     /// Implements ``AscendantBackendProjectSelection``: a client chooses the
     /// Project of a new Timeline.
     public static let projectSelection = Self(rawValue: 1 << 4)
+    /// The adapter can establish a Session and read its Runtime-owned options.
+    package static let sessionConfiguration = Self(rawValue: 1 << 5)
 }
 
 /// Structural validation common to every backend envelope. Semantic settings

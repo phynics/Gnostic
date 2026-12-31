@@ -297,3 +297,48 @@ public final class GnosticTimelineClient {
         }
     }
 }
+
+extension GnosticTimelineClient {
+    /// Reads the options of a Runtime Session, changes one, or reads the `revision`
+    /// that a notice named. Later pages name a revision, so they never repeat a change.
+    package func sessionConfig(
+        _ target: SessionConfigTarget, providerID: String, change: SessionConfigChange? = nil, revision: UInt64? = nil
+    ) async throws -> SessionConfigSnapshot {
+        var request = SessionConfigRequest(target: target, change: change, revision: revision)
+        var data = Data()
+        let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
+        while true {
+            let page: SessionConfigPage = try await channel.call(
+                SessionConfigProvider.operation, request: request, context: "session.config request",
+                providerID: providerID, timeout: request.revision == nil ? runtimeStartTimeout : timeout
+            )
+            try GnosticProtocol.validate(page.notice.protocolMajor)
+            guard page.notice.target == target, page.offset == data.count,
+                  request.revision == nil || page.notice.revision == request.revision,
+                  let bytes = Data(base64Encoded: page.bytes.replacingOccurrences(of: "_", with: "/")),
+                  !bytes.isEmpty, data.count + bytes.count <= SessionConfigPage.maximumBytes else { throw invalid }
+            data.append(bytes)
+            if !page.more {
+                let options = try JSONDecoder().decode([GnosticJSONValue]?.self, from: data)
+                return SessionConfigSnapshot(revision: page.notice.revision, options: options)
+            }
+            request = SessionConfigRequest(target: target, revision: page.notice.revision, offset: data.count)
+        }
+    }
+
+    package func sessionConfigNotices() async throws -> AsyncStream<(String, SessionConfigNotice)> {
+        let events = try await channel.manager.observeChannelStream(channelId: SessionConfigProvider.updates)
+        return AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
+            let task = Task {
+                for await event in events {
+                    guard let provider = event.sourceId, let raw = event.privateData,
+                          let notice = try? JSONDecoder().decode(SessionConfigNotice.self, from: Data(raw.utf8)),
+                          notice.protocolMajor == GnosticProtocol.currentMajor else { continue }
+                    continuation.yield((provider, notice))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

@@ -14,10 +14,11 @@ import Glibc
 ///
 /// This target owns the ACP client process, sessions, and private Timeline map.
 @MainActor
-public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCancellation, AscendantBackendWorkspaceCapability, AscendantBackendProjectSelection, RuntimeInstanceSnapshotProviding {
+public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCancellation, AscendantBackendWorkspaceCapability, AscendantBackendProjectSelection, RuntimeInstanceSnapshotProviding, RuntimeSessionConfiguring {
     private nonisolated let hasWorkspaceService: Bool
     public nonisolated var capabilities: AscendantBackendOptionalSurfaces {
-        hasWorkspaceService ? [.turnCancellation, .projectSelection, .workspace] : [.turnCancellation, .projectSelection]
+        let surfaces: AscendantBackendOptionalSurfaces = [.turnCancellation, .sessionConfiguration, .projectSelection]
+        return hasWorkspaceService ? surfaces.union(.workspace) : surfaces
     }
     // Expected page counts are single-digit; this abusive-cursor guard truncates sessions beyond 100 pages.
     private static let maximumSessionListPages = 100
@@ -74,7 +75,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private var sessionStates: [UUID: TimelineJournalSessionState] = [:]
     private var pendingSessionCreations = 0
     private var bindingTimelineIDsBySessionID: [String: UUID] = [:]
-    private var pendingSessionUpdates: [String: [ReceivedACPUpdate]] = [:]
+    private var pendingSessionUpdates: [String: [(update: ReceivedACPUpdate, position: UInt64)]] = [:]
+    private let configOrder = ACPConfigOrder()
+    private var sessionConfigurations: [UUID: ACPSessionConfiguration] = [:]
+    package var sessionConfigUpdated: (@MainActor @Sendable (UUID, SessionConfigSnapshot) -> Void)?
     /// Sessions that lost an update because the queue was full while a Session was created.
     private var sessionIDsWithLostUpdates: Set<String> = []
     /// Whether more Sessions lost an update than ``sessionIDsWithLostUpdates`` holds.
@@ -105,8 +109,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         privateTimelineID: identity.privateTimelineID,
         configured: configuredTimelines,
         remote: .init(
-            // A Gnostic Timeline is not an ACP Session. The first Turn creates
-            // the remote Session after NodeRegistry has committed Timeline genesis.
+            // The first Turn or configuration read opens the remote Session
+            // after NodeRegistry has committed Timeline genesis.
             ensure: { _, _ in },
             rename: { [weak self] id, title in _ = try await self?.renameTimelineRemote(id: id, title: title) },
             delete: { [weak self] id in _ = await self?.deleteTimelineRemote(id: id) }
@@ -535,6 +539,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let gateway = workspaceGateways.removeValue(forKey: timelineID)
         defer { await gateway?.stop() }
         sessionIDs.removeValue(forKey: timelineID)
+        sessionConfigurations.removeValue(forKey: timelineID)
         sessionCwds.removeValue(forKey: timelineID)
         sessionProjectKinds.removeValue(forKey: timelineID)
         sessionStartedAt.removeValue(forKey: timelineID)
@@ -592,6 +597,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             } catch { /* Closing a removed Timeline is best effort, not a backend health failure. */ }
         }
         sessionIDs.removeValue(forKey: id)
+        sessionConfigurations.removeValue(forKey: id)
         let cwd = sessionCwds.removeValue(forKey: id)
         let kind = sessionProjectKinds.removeValue(forKey: id)
         sessionStartedAt.removeValue(forKey: id)
@@ -652,11 +658,19 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         message: "An ACP Turn is already active for this Timeline."
                     ))
                 }
-                let sessionID = try await requireSession(for: request.timelineID, connection: connection)
+                let sessionID = try await requireSession(for: request.timelineID, connection: connection, beforePrompt: true)
                 guard !isShuttingDown else {
                     throw AscendantBackendError.lifecycleUnusable(.init(
                         code: "acpBackendShuttingDown",
                         message: "The ACP backend is shutting down."
+                    ))
+                }
+                if let expected = request.expectedOptions,
+                   sessionConfigurations[request.timelineID]?.satisfies(expected) == false {
+                    announceConfiguration(of: request.timelineID)
+                    throw AscendantBackendError.terminal(.init(
+                        code: "sessionOptionsChanged",
+                        message: "The Session lost an option that the user chose. The prompt was not sent."
                     ))
                 }
                 let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
@@ -1029,6 +1043,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         runtimeInstanceObject = nil
         lifecycleFailure = nil
         activeSessionIDs.removeAll()
+        sessionConfigurations.removeAll()
     }
 
     private var workingDirectory: String {
@@ -1113,7 +1128,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 onPromptWritten: { [updateRouter] id, requestID, sequence in
                     updateRouter.promptWritten(sessionID: id, requestID: requestID, sequence: sequence)
                 },
-                onResponse: { [weak self] response, writes in
+                onResponse: { [weak self, configOrder] response, writes in
+                    configOrder.received(response.id)
                     guard let self else { return }
                     await self.updateRouter.received(response, through: writes)
 #if DEBUG
@@ -1241,8 +1257,118 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         return try await setup.value
     }
 
-    /// Returns the Session to prompt. Runs inside the Timeline's Session setup.
-    private func requireSession(for timelineID: UUID, connection: ACPProtocolLayer) async throws -> String {
+    /// Reads the options of a Timeline's Session, or changes one. Opens or resumes
+    /// the Session first, under the rules of a prompt.
+    package func sessionConfig(timelineID: UUID, change: SessionConfigChange?) async throws -> SessionConfigSnapshot {
+        do {
+            return try await withSessionSetup(of: timelineID) { [self] in
+                let connection = try await requireConnection()
+                guard timelineRegistry.contains(id: timelineID) else { throw SessionConfigError.unavailable }
+                let isIdle = activeTurns[timelineID] == nil
+                guard isIdle || change == nil else { throw SessionConfigError.busy }
+                let isKnown = sessionConfigurations[timelineID]?.isKnown == true
+                if !activeSessionIDs.contains(timelineID) {
+                    _ = try await requireSession(for: timelineID, connection: connection, beforePrompt: false)
+                } else if change == nil, isIdle, !isKnown {
+                    await readOptionsAgain(for: timelineID, using: connection)
+                }
+                if let change { try await setOption(change, for: timelineID, using: connection) }
+                guard !isShuttingDown, lifecycleFailure == nil, activeSessionIDs.contains(timelineID) else {
+                    throw SessionConfigError.outcomeUnknown
+                }
+                return sessionConfigurations[timelineID]?.snapshot ?? SessionConfigSnapshot(revision: 0, options: nil)
+            }
+        } catch let error as SessionConfigError {
+            throw error
+        } catch {
+            throw map(error, context: "Could not open the Runtime Session")
+        }
+    }
+
+    /// Resumes the active Session once, because the reply has the options. Without
+    /// an answer they stay unknown, and the Session does not change.
+    private func readOptionsAgain(for timelineID: UUID, using connection: ACPProtocolLayer) async {
+        guard sessionCapabilities?.supportsResume == true,
+              let sessionID = sessionIDs[timelineID], let cwd = sessionCwds[timelineID],
+              let servers = try? mcpServers(for: timelineID) else { return }
+        let request = ACPResumeSessionRequest(sessionId: sessionID, cwd: cwd, mcpServers: servers)
+        try? await resumeSession(request, for: timelineID, using: connection)
+    }
+
+    private func setOption(
+        _ change: SessionConfigChange, for timelineID: UUID, using connection: ACPProtocolLayer
+    ) async throws {
+        guard let sessionID = sessionIDs[timelineID], let configuration = sessionConfigurations[timelineID],
+              configuration.isKnown else { throw SessionConfigError.unavailable }
+        let request = try configuration.request(sessionID: sessionID, change: change)
+        do {
+            let (reply, position) = try await configurationRequest(
+                ACPv2Protocol.AgentMethod.sessionSetConfigOption, request, for: timelineID, using: connection
+            )
+            guard ACPSessionConfiguration(reply.configOptions, position: position).snapshot.options != nil else {
+                throw SessionConfigError.outcomeUnknown
+            }
+            acceptConfiguration(reply.configOptions, for: timelineID, at: position)
+        } catch let ACPError.custom(code, message, _) {
+            throw SessionConfigError.rejected(code: code, message: launchSpec.redactingSecrets(in: message))
+        } catch {
+            // The Runtime may have applied the change. Gnostic does not send it again.
+            sessionConfigurations[timelineID] = .init(unknownAt: ACPConfigOrder.next())
+            throw SessionConfigError.outcomeUnknown
+        }
+    }
+
+    /// Replaces the options and announces them, unless the Node has newer ones.
+    private func acceptConfiguration(_ value: ACPValue?, for timelineID: UUID, at position: UInt64) {
+        guard !isShuttingDown else { return }
+        if let current = sessionConfigurations[timelineID] {
+            guard position > current.snapshot.revision else { return }
+            // A Runtime can omit the options when it resumes a Session that is active.
+            guard value != nil else { return }
+        }
+        // Position 0 stands for a reply that did not arrive.
+        guard position > 0 else { return }
+        sessionConfigurations[timelineID] = ACPSessionConfiguration(value, position: position)
+        announceConfiguration(of: timelineID)
+    }
+
+    private func announceConfiguration(of timelineID: UUID) {
+        guard let snapshot = sessionConfigurations[timelineID]?.snapshot, snapshot.options != nil else { return }
+        sessionConfigUpdated?(timelineID, snapshot)
+    }
+
+    private func configurationRequest(
+        _ method: String, _ request: some Encodable & Sendable, for timelineID: UUID, using connection: ACPProtocolLayer
+    ) async throws -> (ACPSessionReply, UInt64) {
+        do {
+            let reply: ACPSessionReply = try await connection.sendRequest(
+                method: method, params: request,
+                willSend: { [configOrder] in configOrder.begin($0, for: timelineID) }
+            )
+            return (reply, configOrder.finish(timelineID))
+        } catch {
+            configOrder.finish(timelineID)
+            throw error
+        }
+    }
+
+    private func resumeSession(
+        _ request: ACPResumeSessionRequest, for timelineID: UUID, using connection: ACPProtocolLayer
+    ) async throws {
+        let (reply, position) = try await configurationRequest(
+            ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
+        )
+        acceptConfiguration(reply.configOptions, for: timelineID, at: position)
+    }
+
+    /// Returns the Session to prompt or configure. Runs inside the Timeline's Session setup.
+    ///
+    /// - Parameter beforePrompt: Whether a prompt follows. Only then does a failed
+    ///   resume leave the Session ambiguous. A read of the options can fail
+    ///   without a trace, and the next prompt sends its own resume.
+    private func requireSession(
+        for timelineID: UUID, connection: ACPProtocolLayer, beforePrompt: Bool
+    ) async throws -> String {
         if sessionStates[timelineID] == .ambiguous {
             throw AscendantBackendError.terminal(.init(
                 code: "acpSessionRecoveryAmbiguous",
@@ -1280,10 +1406,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Commit uncertainty before dispatch. If the Node exits after the
             // Runtime receives this request but before its response arrives,
             // recovery must not retry the operation or issue a new prompt.
-            try await recordSessionState(.ambiguous, sessionID: sessionID, timelineID: timelineID, project: desired)
+            if beforePrompt {
+                try await recordSessionState(.ambiguous, sessionID: sessionID, timelineID: timelineID, project: desired)
+            }
             do {
-                _ = try await connection.resumeSession(request: resumeRequest)
-            } catch {
+                try await resumeSession(resumeRequest, for: timelineID, using: connection)
+            } catch ACPTransportError.timeout where !beforePrompt {
+                // Not a lifecycle failure, which would end the other Sessions of the Runtime.
+                throw AscendantBackendError.terminal(.init(
+                    code: "acpSessionResumeTimedOut",
+                    message: "The ACP Runtime did not answer the request to resume the Session in time."
+                ))
+            } catch where beforePrompt {
                 // ACP v2 does not define a missing-session error. No failed
                 // resume response proves that the Runtime lost this Session.
                 throw AscendantBackendError.terminal(.init(
@@ -1314,9 +1448,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     ) async throws -> String {
         if sessionCapabilities?.supportsResume == true {
             do {
-                _ = try await connection.resumeSession(request: ACPResumeSessionRequest(
+                try await resumeSession(ACPResumeSessionRequest(
                     sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-                ))
+                ), for: timelineID, using: connection)
                 activeSessionIDs.insert(timelineID)
                 try persistSessionMap()
                 return sessionID
@@ -1413,9 +1547,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 do { _ = try await connection.closeSession(request: close) }
                 catch let error as ACPError { warnToolsNotTaken(timelineID, reason: "close code \(error.toJSONRPCError().code)") }
             }
-            _ = try await connection.resumeSession(request: ACPResumeSessionRequest(
+            try await resumeSession(ACPResumeSessionRequest(
                 sessionId: sessionID, cwd: project.cwd, mcpServers: try mcpServers(for: timelineID)
-            ))
+            ), for: timelineID, using: connection)
             activeSessionIDs.insert(timelineID)
             return sessionID
         } catch let error as ACPError where activeSessionIDs.contains(timelineID) {
@@ -1494,6 +1628,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         sessionID: String, update: ReceivedACPUpdate, turn: ACPActiveTurn?
     ) async throws -> Bool {
         guard timelineJournalRecorder != nil else { return true }
+        let position = ACPConfigOrder.next()
         if bindingTimelineIDsBySessionID[sessionID] != nil ||
             (timelineIDsBySessionID[sessionID] == nil && pendingSessionCreations > 0) {
             let isBound = bindingTimelineIDsBySessionID[sessionID] != nil
@@ -1512,10 +1647,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 }
                 return false
             }
-            pendingSessionUpdates[sessionID, default: []].append(update)
+            pendingSessionUpdates[sessionID, default: []].append((update, position))
             return false
         }
-        return try await recordBoundSessionUpdate(sessionID: sessionID, update: update, turn: turn)
+        return try await recordBoundSessionUpdate(sessionID: sessionID, update: update, at: position, turn: turn)
     }
 
     /// Forgets the updates that no Session creation claimed.
@@ -1528,15 +1663,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// - Returns: `false` when the backend does not know the Session.
     private func recordBoundSessionUpdate(
-        sessionID: String, update: ReceivedACPUpdate, turn: ACPActiveTurn?
+        sessionID: String, update: ReceivedACPUpdate, at position: UInt64, turn: ACPActiveTurn?
     ) async throws -> Bool {
-        guard let timelineJournalRecorder else { return true }
         guard let timelineID = timelineIDsBySessionID[sessionID] else {
             // The Runtime can have Sessions that Gnostic did not create, for example for a subagent.
             // Dropping the frame keeps it from ending every Session of this Runtime.
             warnUnknownSession(sessionID)
             return false
         }
+        guard let timelineJournalRecorder else { return true }
         if let activeTurn = turn, activeTurns[timelineID] === activeTurn {
             let terminalOutcome: TurnTerminalOutcome?
             if case let .stateUpdate(state)? = update.update, state.isIdle, !activeTurn.journaledIdle {
@@ -1563,6 +1698,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 clientTurnID: nil,
                 receivedUpdate: update
             )
+        }
+        // Only after the journal has the update. The Timeline can have another Session by now.
+        if case let .configOptionUpdate(config)? = update.update, sessionIDs[timelineID] == sessionID {
+            acceptConfiguration(.array(config.configOptions), for: timelineID, at: position)
         }
         return true
     }
@@ -1602,11 +1741,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if pendingSessionCreations == 0 { dropUnclaimedSessionUpdates() }
         }
         let response: ACPNewSessionResponse
+        let options: ACPValue?
+        let configPosition: UInt64
         do {
-            response = try await connection.createSession(request: ACPNewSessionRequest(
-                cwd: project.cwd,
-                mcpServers: try mcpServers(for: timelineID)
-            ))
+            let request = ACPNewSessionRequest(cwd: project.cwd, mcpServers: try mcpServers(for: timelineID))
+            let (reply, position) = try await configurationRequest(
+                ACPv2Protocol.AgentMethod.sessionNew, request, for: timelineID, using: connection
+            )
+            guard let id = reply.sessionId else { throw ACPError.internalError("session/new returned no Session ID") }
+            (response, options, configPosition) = (ACPNewSessionResponse(sessionId: id), reply.configOptions, position)
         } catch {
             if project.isManagedScratch { try? projectResolver.discard(project) }
             throw error
@@ -1646,6 +1789,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             throw error
         }
         sessionIDs[timelineID] = response.sessionId
+        sessionConfigurations.removeValue(forKey: timelineID)
         sessionStates[timelineID] = .live
         timelineIDsBySessionID[response.sessionId] = timelineID
         sessionCwds[timelineID] = project.cwd
@@ -1668,12 +1812,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             if project.isManagedScratch { try? projectResolver.discard(project) }
             throw error
         }
+        acceptConfiguration(options, for: timelineID, at: configPosition)
         // The transport can read adjacent response/update frames while this
         // actor awaits the durable transition. Drain those updates in order
         // before allowing new updates to bypass the binding queue.
         while let queued = pendingSessionUpdates.removeValue(forKey: response.sessionId) {
-            for update in queued {
-                _ = try await recordBoundSessionUpdate(sessionID: response.sessionId, update: update, turn: nil)
+            for entry in queued {
+                _ = try await recordBoundSessionUpdate(
+                    sessionID: response.sessionId, update: entry.update, at: entry.position, turn: nil
+                )
             }
         }
         return response.sessionId
@@ -1730,6 +1877,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         let cwd = sessionCwds.removeValue(forKey: timelineID)
         let kind = sessionProjectKinds.removeValue(forKey: timelineID)
         sessionIDs.removeValue(forKey: timelineID)
+        sessionConfigurations.removeValue(forKey: timelineID)
         sessionStartedAt.removeValue(forKey: timelineID)
         activeSessionIDs.remove(timelineID)
         if sessionClosed, let cwd, kind == .scratch {

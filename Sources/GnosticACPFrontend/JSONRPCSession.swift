@@ -44,16 +44,20 @@ public actor JSONRPCSession {
         output: @escaping Output,
         initialize: @escaping InitializeHandler,
         notification: @escaping Output = { _ in },
-        response: ResponseHandler? = nil
+        response: ResponseHandler? = nil,
+        replied: (@Sendable (JSONRPCIdentifier) async -> Void)? = nil
     ) {
         self.handler = handler
         initializeHandler = initialize
         self.output = output
         self.notification = notification
         responseHandler = response
+        self.replied = replied
     }
 
     private let notification: Output
+    /// Runs after a request ended and its response, if any, was written.
+    private let replied: (@Sendable (JSONRPCIdentifier) async -> Void)?
 
     public func currentState() -> State { state }
 
@@ -234,6 +238,10 @@ public actor JSONRPCSession {
             } catch let error as JSONRPCMethodError {
                 guard !Task.isCancelled else { return }
                 await self?.complete(id: id, response: JSONRPCResponse(id: id, error: self?.errorObject(for: error) ?? JSONRPCErrorObject(code: JSONRPCErrorCode.internalError.rawValue, message: "Internal error")))
+            } catch let SessionConfigError.rejected(code, message) {
+                guard !Task.isCancelled else { return }
+                let refusal = JSONRPCErrorObject(code: code, message: message)
+                await self?.complete(id: id, response: JSONRPCResponse(id: id, error: refusal))
             } catch let error as ProjectSelectionError {
                 guard !Task.isCancelled else { return }
                 let refusal = JSONRPCErrorObject(
@@ -251,6 +259,12 @@ public actor JSONRPCSession {
             }
         }
         requests[id] = task
+        if let replied {
+            Task {
+                await task.value
+                await replied(id)
+            }
+        }
     }
 
     private func complete(id: JSONRPCIdentifier, response: JSONRPCResponse?) {
@@ -319,7 +333,7 @@ public actor JSONRPCSession {
         case .noRuntime, .workspaceUnavailable, .workspaceAmbiguous, .timelineNotAttached,
              .ambiguousRuntime, .runtimeUnavailable, .providerUnavailable, .providerOffline,
              .nodeUnavailable, .timelineUnavailable, .timelineAmbiguous, .providerMismatch,
-             .insertionUnknown, .timelineQuarantined, .timelineBusy: .invalidState
+             .insertionUnknown, .timelineQuarantined, .timelineBusy, .sessionOptionsChanged: .invalidState
         case .approvalRequired, .toolNotAdvertised, .invalidWorkspaceURI, .promptTooLarge: .invalidParams
         }
         return JSONRPCErrorObject(

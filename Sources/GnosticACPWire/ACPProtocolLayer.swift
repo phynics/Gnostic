@@ -78,12 +78,15 @@ public actor ACPProtocolLayer {
     ///   transport has accepted the request and before the response is awaited.
     ///   A caller that may cancel the request (`$/cancel_request`) needs the ID,
     ///   and must not cancel a request the Runtime has not been sent.
+    /// - Parameter willSend: Called with the request's ID before the transport
+    ///   can answer it. It does not mean that the request was sent.
     public func sendRequest<Req: Encodable, Resp: Decodable>(
         method: String,
         params: Req,
         responseType: Resp.Type = Resp.self,
         timeoutSeconds: Double? = nil,
-        didSend: (@Sendable (ACPRequestId) async -> Void)? = nil
+        didSend: (@Sendable (ACPRequestId) async -> Void)? = nil,
+        willSend: (@Sendable (ACPRequestId) -> Void)? = nil
     ) async throws -> Resp {
         guard !isClosed else { throw ACPTransportError.transportClosed }
         let reqID = nextRequestID
@@ -94,6 +97,7 @@ public actor ACPProtocolLayer {
         let paramsValue = try JSONDecoder().decode(ACPValue.self, from: paramsData)
         let request = ACPJSONRPCRequest(id: .int(Int(reqID)), method: method, params: paramsValue)
 
+        willSend?(request.id)
         let effectiveTimeout = timeoutSeconds ?? defaultTimeoutSeconds
 
         let response: ACPJSONRPCResponse = try await withThrowingTaskGroup(of: ACPJSONRPCResponse.self) { [self] group in

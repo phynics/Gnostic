@@ -44,6 +44,8 @@ extension ACPAscendantBackendTests {
         let journals: TimelineJournalStore
         let timelineID: UUID
         let directory: URL
+        /// Creates a backend on the same Timeline, as a Node does after its Runtime ended.
+        let reopen: () throws -> ACPAscendantBackend
 
         var reference: BackendWorkspaceReference { service.workspaceReference }
         var toolName: String {
@@ -60,11 +62,18 @@ extension ACPAscendantBackendTests {
             return try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
         }
 
-        func turn(_ message: String = "hello") async throws {
+        func turn(
+            _ message: String = "hello", expecting options: [String: GnosticJSONValue]? = nil, on other: ACPAscendantBackend? = nil
+        ) async throws {
             // The journal refuses a Turn without a client Turn ID.
-            _ = try await backend.runTurn(
-                .init(timelineID: timelineID, message: message, clientTurnID: UUID().uuidString), updates: RecordingUpdateSink()
-            )
+            var request = AscendantBackendTurnRequest(timelineID: timelineID, message: message, clientTurnID: UUID().uuidString)
+            request.expectedOptions = options
+            _ = try await (other ?? backend).runTurn(request, updates: RecordingUpdateSink())
+        }
+
+        func chooseDeepModel() async throws {
+            let change = SessionConfigChange(configId: "model-choice", value: .string("deep"))
+            #expect(try await backend.sessionConfig(timelineID: timelineID, change: change).values["model-choice"] == .string("deep"))
         }
 
         func setStatus(_ status: BackendWorkspaceStatus) {
@@ -90,25 +99,30 @@ extension ACPAscendantBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE"] = .string(runtime.rawValue)
         settings["env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE"] = .string(stateHome.url.appendingPathComponent("offers.jsonl").path)
         settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("resumes.jsonl").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE"] = .string(stateHome.url.appendingPathComponent("resume-fault").path)
         for (name, value) in environment { settings["env.\(name)"] = .string(value) }
         let timelineID = UUID(), runtimeID = UUID()
         let journals = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals", isDirectory: true))
         try await journals.ensureTimelineCreated(
             timelineID: timelineID, title: "Refresh", runtimeInstanceID: runtimeID, attachments: []
         )
-        let backend = try backend(
-            settings: settings,
-            timelines: [.init(
-                id: timelineID, title: "Refresh", operatingAscendantID: runtimeID,
-                attachments: attached ? [.local(service.workspaceReference.id)] : []
-            )],
-            ascendantID: runtimeID,
-            workspace: service,
-            optionalCapabilities: [TimelineJournalRecorder(journals: journals)],
-            protocolTimeoutSeconds: protocolTimeoutSeconds
-        )
+        let makeBackend = { [settings] in
+            try self.backend(
+                settings: settings,
+                timelines: [.init(
+                    id: timelineID, title: "Refresh", operatingAscendantID: runtimeID,
+                    attachments: attached ? [.local(service.workspaceReference.id)] : []
+                )],
+                ascendantID: runtimeID,
+                workspace: service,
+                optionalCapabilities: [TimelineJournalRecorder(journals: journals)],
+                protocolTimeoutSeconds: protocolTimeoutSeconds
+            )
+        }
+        let backend = try makeBackend()
         let fixture = ToolRefreshFixture(
-            backend: backend, service: service, journals: journals, timelineID: timelineID, directory: stateHome.url
+            backend: backend, service: service, journals: journals, timelineID: timelineID, directory: stateHome.url,
+            reopen: makeBackend
         )
         do {
             try await body(fixture)
@@ -409,6 +423,91 @@ extension ACPAscendantBackendTests {
             let offers = try fixture.offers()
             #expect(offers.map(\.tools) == [[], []])
             #expect(Set(offers.map(\.sessionId)).count == 1)
+        }
+    }
+
+    @Test("a Workspace attached before the first prompt refuses a lost choice once and no other prompt", arguments: [true, false])
+    @MainActor
+    func earlyAttachmentAndOptions(_ hasChoice: Bool) async throws {
+        try await withToolRefresh(.codex, environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1"]) { fixture in
+            if hasChoice { try await fixture.chooseDeepModel() } else { _ = try await fixture.backend.operatedTimelines() }
+            // Codex gets a new Session with the tools and the default options.
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            if hasChoice {
+                let refusal = await #expect(throws: AscendantBackendError.self) {
+                    try await fixture.turn(expecting: ["model-choice": .string("deep")])
+                }
+                #expect(refusal?.reasonCode == "sessionOptionsChanged")
+                #expect(try fixture.offers().isEmpty, "The refused prompt reached the Runtime.")
+            }
+            try await fixture.turn()
+            #expect(try fixture.offers().map(\.tools) == [[fixture.toolName]])
+        }
+    }
+
+    @Test("a Runtime that ends during a tool refresh leaves the Timeline and its options usable")
+    @MainActor
+    func runtimeEndsDuringRefresh() async throws {
+        try await withToolRefresh(.codex, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_EXIT_ON_CLOSE": "1",
+        ]) { fixture in
+            try await fixture.turn()
+            try await fixture.chooseDeepModel()
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            await #expect(throws: (any Error).self) { try await fixture.turn() }
+            await fixture.backend.shutdown()
+
+            let next = try fixture.reopen()
+            _ = try await next.operatedTimelines() // Restores the Session from the journal, as at a Node start.
+            let snapshot = try await next.sessionConfig(timelineID: fixture.timelineID, change: nil)
+            #expect(snapshot.values["model-choice"] == .string("deep"))
+            try await fixture.turn(expecting: ["model-choice": .string("deep")], on: next)
+            #expect(try fixture.offers().count == 2)
+            await next.shutdown()
+        }
+    }
+
+    @Test("a change that times out is sent once, and the next read resumes the Session once")
+    @MainActor
+    func timedOutChange() async throws {
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-set-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: log) }
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST": "set",
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE": log.path,
+            "GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS": "30000",
+        ], protocolTimeoutSeconds: 4) { fixture in
+            try await fixture.turn()
+            await #expect(throws: SessionConfigError.self) { try await fixture.chooseDeepModel() }
+            try await fixture.turn(expecting: ["model-choice": .string("compact")])
+            #expect(try fixture.resumeCount() == 0)
+            for _ in 0..<2 {
+                let snapshot = try await fixture.backend.sessionConfig(timelineID: fixture.timelineID, change: nil)
+                #expect(snapshot.values["model-choice"] == .string("deep"))
+            }
+            #expect(try fixture.resumeCount() == 1)
+            #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count == 1)
+        }
+    }
+
+    @Test("a resume that fails while the options are read does not block the next prompt", arguments: ["refuse", "hang"])
+    @MainActor
+    func failedOptionReadKeepsSession(_ fault: String) async throws {
+        try await withToolRefresh(.replace, protocolTimeoutSeconds: 4) { fixture in
+            try await fixture.turn()
+            await fixture.backend.shutdown()
+            let next = try fixture.reopen()
+            _ = try await next.operatedTimelines()
+            let file = fixture.directory.appendingPathComponent("resume-fault")
+            try Data(fault.utf8).write(to: file)
+            await #expect(throws: AscendantBackendError.self) {
+                try await next.sessionConfig(timelineID: fixture.timelineID, change: nil)
+            }
+            try FileManager.default.removeItem(at: file)
+            try await fixture.turn(on: next)
+            #expect(Set(try fixture.offers().map(\.sessionId)).count == 1, "The Session changed, so its context was lost.")
+            await next.shutdown()
         }
     }
 }
