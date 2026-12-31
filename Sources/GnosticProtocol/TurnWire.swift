@@ -13,6 +13,7 @@ public struct TurnRequest: Codable, Sendable {
         get { options }
         set { options = newValue }
     }
+    /// The public API baseline lists each stored `package` property, but no computed one.
     private var options: [String: GnosticJSONValue]?
 
     public init(message: String, timelineID: UUID, clientTurnID: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {

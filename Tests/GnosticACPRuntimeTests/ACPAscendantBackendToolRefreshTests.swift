@@ -73,8 +73,7 @@ extension ACPAscendantBackendTests {
 
         func chooseDeepModel() async throws {
             let change = SessionConfigChange(configId: "model-choice", value: .string("deep"))
-            let snapshot = try await backend.sessionConfig(timelineID: timelineID, change: change)
-            #expect(snapshot.values["model-choice"] == .string("deep"))
+            #expect(try await backend.sessionConfig(timelineID: timelineID, change: change).values["model-choice"] == .string("deep"))
         }
 
         func setStatus(_ status: BackendWorkspaceStatus) {
@@ -100,6 +99,7 @@ extension ACPAscendantBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE"] = .string(runtime.rawValue)
         settings["env.GNOSTIC_ACP_FIXTURE_OFFERED_TOOLS_FILE"] = .string(stateHome.url.appendingPathComponent("offers.jsonl").path)
         settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("resumes.jsonl").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE"] = .string(stateHome.url.appendingPathComponent("resume-fault").path)
         for (name, value) in environment { settings["env.\(name)"] = .string(value) }
         let timelineID = UUID(), runtimeID = UUID()
         let journals = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals", isDirectory: true))
@@ -488,6 +488,26 @@ extension ACPAscendantBackendTests {
             }
             #expect(try fixture.resumeCount() == 1)
             #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count == 1)
+        }
+    }
+
+    @Test("a resume that fails while the options are read does not block the next prompt", arguments: ["refuse", "hang"])
+    @MainActor
+    func failedOptionReadKeepsSession(_ fault: String) async throws {
+        try await withToolRefresh(.replace, protocolTimeoutSeconds: 4) { fixture in
+            try await fixture.turn()
+            await fixture.backend.shutdown()
+            let next = try fixture.reopen()
+            _ = try await next.operatedTimelines()
+            let file = fixture.directory.appendingPathComponent("resume-fault")
+            try Data(fault.utf8).write(to: file)
+            await #expect(throws: AscendantBackendError.self) {
+                try await next.sessionConfig(timelineID: fixture.timelineID, change: nil)
+            }
+            try FileManager.default.removeItem(at: file)
+            try await fixture.turn(on: next)
+            #expect(Set(try fixture.offers().map(\.sessionId)).count == 1, "The Session changed, so its context was lost.")
+            await next.shutdown()
         }
     }
 }

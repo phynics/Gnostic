@@ -240,6 +240,12 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       const state = priorSessionRecord?.includes('"ambiguous"') ? "ambiguous" : "not-ambiguous";
       await writeFile(process.env.GNOSTIC_ACP_FIXTURE_ASSERT_AMBIGUOUS_JOURNAL_FILE, `${state}\n`);
     }
+    // While this file exists, the fixture does not answer ("hang") or refuses.
+    const fault = process.env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE;
+    if (fault && existsSync(fault)) {
+      if (await readFile(fault, "utf8") === "hang") await new Promise(() => {});
+      throw new Error("fixture is signed out");
+    }
     if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME === "1") process.exit(19);
     if (process.env.GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR === "1") {
       throw acp.RequestError.internalError({ details: "fixture resume failed" }, "Internal error");

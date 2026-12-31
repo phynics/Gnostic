@@ -67,8 +67,10 @@ holds:
 - the exact `cwd` and `additionalDirectories` the session was set up with;
 - the MCP servers it was given, by reference and never with credentials;
 - `syncedThrough`, the last Turn the Runtime session has seen;
-- the session configuration options in effect;
 - its state: `live`, `resumable`, `lost`, or `ambiguous`.
+
+It does not hold the session configuration options in effect. They are live
+state of the Runtime (ADR 0021, #766).
 
 A Session record makes a Timeline stick to its Runtime instance. A session is
 resumed only with its original `cwd`. A Timeline returning to a Runtime

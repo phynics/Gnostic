@@ -106,9 +106,10 @@ final class ACPConfigObservation {
             case SessionConfigError.rejected, JSONRPCMethodError.invalidParams, RemoteTurnClientError.timelineBusy:
                 keep(previous)
             default:
-                // The next read can return the same revision again.
+                // Go one revision back, because the next read can return the same one again.
                 let revision = bindings[timelineID]?.current.revision ?? 0
-                bindings[timelineID]?.current = SessionConfigSnapshot(revision: max(revision, 1) - 1, options: nil)
+                let previousRevision = revision == 0 ? 0 : revision - 1
+                bindings[timelineID]?.current = SessionConfigSnapshot(revision: previousRevision, options: nil)
             }
             throw error
         }

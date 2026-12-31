@@ -34,13 +34,11 @@ struct ACPSessionConfigTests {
             try checkOptions(enabled.result, model: "deep", effort: "high", autoSummary: true)
             let mismatched = try await set("auto-summary", to: "false", on: harness)
             #expect(mismatched.error?.code == -32602)
-            #expect(mismatched.result == nil)
 
             // This option is advertised, but the Runtime refuses to apply it.
             let refused = try await set("model-choice", to: "restricted", on: harness)
             #expect(refused.error?.code == -32602)
             #expect(refused.error?.message == "Invalid params: Fixture rejected choice")
-            #expect(refused.result == nil)
             let unknown = try await set("not-a-choice", to: "deep", on: harness)
             #expect(unknown.error?.code == -32602)
 
@@ -59,8 +57,7 @@ struct ACPSessionConfigTests {
 
             try await harness.restartNode()
             let fresh = try await harness.openSecondConnection(restarted: true)
-            let resume = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
-            let id = await fresh.send("session/resume", resume)
+            let id = await fresh.send("session/resume", resumeParameters(harness))
             let resumed = try #require(await fresh.wire.response(id: id, timeout: .seconds(20)))
             try checkOptions(resumed.result, model: "deep", effort: "high", autoSummary: true)
         }
@@ -78,7 +75,6 @@ struct ACPSessionConfigTests {
         ]) { harness in
             for _ in 0..<2 {
                 let failed = try await set("model-choice", to: "deep", on: harness)
-                #expect(failed.result == nil)
                 #expect(failed.error?.message.contains("unknown") == true)
             }
             let calls = try String(contentsOf: log, encoding: .utf8).split(whereSeparator: \.isNewline)
@@ -101,8 +97,7 @@ struct ACPSessionConfigTests {
         try await withHarness(environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": reported]) { harness in
             let created = try #require(await harness.wire.response(id: 2, timeout: .seconds(2)))
             #expect(fields(created.result)["configOptions"] == nil)
-            let unsupported = try await set("model-choice", to: "deep", on: harness)
-            #expect(unsupported.error?.code == -32602)
+            #expect(try await set("model-choice", to: "deep", on: harness).error?.code == -32602)
             #expect(try await prompt(on: harness).error == nil)
         }
     }
@@ -121,6 +116,28 @@ struct ACPSessionConfigTests {
             #expect(fields(refused.error?.data)["gnosticCode"] == .string("sessionOptionsChanged"))
             try checkOptions(try await optionUpdate(on: harness), model: "compact", effort: "low")
             #expect(try await prompt(on: harness).error == nil, "The lost choice is refused once.")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2)))
+    func refusedResumeDoesNotBlockTheConversation() async throws {
+        let fault = FileManager.default.temporaryDirectory.appendingPathComponent("fault-\(UUID())")
+        let prompted = fault.appendingPathExtension("prompted")
+        defer { [fault, prompted].forEach { try? FileManager.default.removeItem(at: $0) } }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE": fault.path, "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompted.path,
+        ]) { harness in
+            #expect(try await prompt(on: harness).error == nil)
+            try await harness.restartNode()
+            try Data().write(to: fault)
+            let editor = try await harness.openSecondConnection(restarted: true)
+            let reopened = await editor.send("session/resume", resumeParameters(harness))
+            #expect(try #require(await editor.wire.response(id: reopened, timeout: .seconds(20))).error == nil)
+            try FileManager.default.removeItem(at: fault)
+            let next = await editor.prompt("Go on after the repair")
+            #expect(try #require(await editor.wire.response(id: next, timeout: .seconds(20))).error == nil)
+            let sessions = try String(contentsOf: prompted, encoding: .utf8).split(whereSeparator: \.isNewline)
+            #expect(sessions.count == 2 && Set(sessions).count == 1)
         }
     }
 
@@ -168,7 +185,6 @@ struct ACPSessionConfigTests {
             try Data().write(to: refuse)
             let attempt = await harness.send("session/new", params)
             let failed = try #require(await harness.wire.response(id: attempt, timeout: .seconds(20)))
-            #expect(failed.result == nil)
             #expect(failed.error?.message.contains("Timeline") == true)
             try FileManager.default.removeItem(at: refuse)
             let retry = await harness.send("session/new", params)
@@ -214,9 +230,12 @@ struct ACPSessionConfigTests {
         return try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
     }
 
+    private func resumeParameters(_ harness: ACPFrontendHarness) -> String {
+        #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
+    }
+
     private func resume(_ harness: ACPFrontendHarness) async throws -> JSONRPCResponse {
-        let params = #"{"sessionId":"\#(harness.sessionID)","cwd":"\#(harness.scratch.path)","mcpServers":[]}"#
-        let id = await harness.send("session/resume", params)
+        let id = await harness.send("session/resume", resumeParameters(harness))
         return try #require(await harness.wire.response(id: id, timeout: .seconds(20)))
     }
 

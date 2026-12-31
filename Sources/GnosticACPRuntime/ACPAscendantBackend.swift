@@ -17,7 +17,8 @@ import Glibc
 public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCancellation, AscendantBackendWorkspaceCapability, AscendantBackendProjectSelection, RuntimeInstanceSnapshotProviding, RuntimeSessionConfiguring {
     private nonisolated let hasWorkspaceService: Bool
     public nonisolated var capabilities: AscendantBackendOptionalSurfaces {
-        hasWorkspaceService ? [.turnCancellation, .sessionConfiguration, .projectSelection, .workspace] : [.turnCancellation, .sessionConfiguration, .projectSelection]
+        let surfaces: AscendantBackendOptionalSurfaces = [.turnCancellation, .sessionConfiguration, .projectSelection]
+        return hasWorkspaceService ? surfaces.union(.workspace) : surfaces
     }
     // Expected page counts are single-digit; this abusive-cursor guard truncates sessions beyond 100 pages.
     private static let maximumSessionListPages = 100
@@ -657,7 +658,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                         message: "An ACP Turn is already active for this Timeline."
                     ))
                 }
-                let sessionID = try await requireSession(for: request.timelineID, connection: connection)
+                let sessionID = try await requireSession(for: request.timelineID, connection: connection, beforePrompt: true)
                 guard !isShuttingDown else {
                     throw AscendantBackendError.lifecycleUnusable(.init(
                         code: "acpBackendShuttingDown",
@@ -1265,16 +1266,11 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 guard timelineRegistry.contains(id: timelineID) else { throw SessionConfigError.unavailable }
                 let isIdle = activeTurns[timelineID] == nil
                 guard isIdle || change == nil else { throw SessionConfigError.busy }
+                let isKnown = sessionConfigurations[timelineID]?.isKnown == true
                 if !activeSessionIDs.contains(timelineID) {
-                    _ = try await requireSession(for: timelineID, connection: connection)
-                } else if change == nil, isIdle, sessionConfigurations[timelineID]?.isKnown != true,
-                          sessionCapabilities?.supportsResume == true,
-                          let sessionID = sessionIDs[timelineID], let cwd = sessionCwds[timelineID] {
-                    // One attempt. Without an answer the options stay unknown, and
-                    // the active Session does not change.
-                    try? await resumeSession(ACPResumeSessionRequest(
-                        sessionId: sessionID, cwd: cwd, mcpServers: try mcpServers(for: timelineID)
-                    ), for: timelineID, using: connection)
+                    _ = try await requireSession(for: timelineID, connection: connection, beforePrompt: false)
+                } else if change == nil, isIdle, !isKnown {
+                    await readOptionsAgain(for: timelineID, using: connection)
                 }
                 if let change { try await setOption(change, for: timelineID, using: connection) }
                 guard !isShuttingDown, lifecycleFailure == nil, activeSessionIDs.contains(timelineID) else {
@@ -1287,6 +1283,16 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         } catch {
             throw map(error, context: "Could not open the Runtime Session")
         }
+    }
+
+    /// Resumes the active Session once, because the reply has the options. Without
+    /// an answer they stay unknown, and the Session does not change.
+    private func readOptionsAgain(for timelineID: UUID, using connection: ACPProtocolLayer) async {
+        guard sessionCapabilities?.supportsResume == true,
+              let sessionID = sessionIDs[timelineID], let cwd = sessionCwds[timelineID],
+              let servers = try? mcpServers(for: timelineID) else { return }
+        let request = ACPResumeSessionRequest(sessionId: sessionID, cwd: cwd, mcpServers: servers)
+        try? await resumeSession(request, for: timelineID, using: connection)
     }
 
     private func setOption(
@@ -1314,9 +1320,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
 
     /// Replaces the options and announces them, unless the Node has newer ones.
     private func acceptConfiguration(_ value: ACPValue?, for timelineID: UUID, at position: UInt64) {
-        let current = sessionConfigurations[timelineID]
-        // A Runtime can omit the options when it resumes a Session that is active.
-        guard !isShuttingDown, position > (current?.snapshot.revision ?? 0), value != nil || current == nil else { return }
+        guard !isShuttingDown else { return }
+        if let current = sessionConfigurations[timelineID] {
+            guard position > current.snapshot.revision else { return }
+            // A Runtime can omit the options when it resumes a Session that is active.
+            guard value != nil else { return }
+        }
+        // Position 0 stands for a reply that did not arrive.
+        guard position > 0 else { return }
         sessionConfigurations[timelineID] = ACPSessionConfiguration(value, position: position)
         announceConfiguration(of: timelineID)
     }
@@ -1351,7 +1362,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     }
 
     /// Returns the Session to prompt or configure. Runs inside the Timeline's Session setup.
-    private func requireSession(for timelineID: UUID, connection: ACPProtocolLayer) async throws -> String {
+    ///
+    /// - Parameter beforePrompt: Whether a prompt follows. Only then does a failed
+    ///   resume leave the Session ambiguous. A read of the options can fail
+    ///   without a trace, and the next prompt sends its own resume.
+    private func requireSession(
+        for timelineID: UUID, connection: ACPProtocolLayer, beforePrompt: Bool
+    ) async throws -> String {
         if sessionStates[timelineID] == .ambiguous {
             throw AscendantBackendError.terminal(.init(
                 code: "acpSessionRecoveryAmbiguous",
@@ -1389,10 +1406,18 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             // Commit uncertainty before dispatch. If the Node exits after the
             // Runtime receives this request but before its response arrives,
             // recovery must not retry the operation or issue a new prompt.
-            try await recordSessionState(.ambiguous, sessionID: sessionID, timelineID: timelineID, project: desired)
+            if beforePrompt {
+                try await recordSessionState(.ambiguous, sessionID: sessionID, timelineID: timelineID, project: desired)
+            }
             do {
                 try await resumeSession(resumeRequest, for: timelineID, using: connection)
-            } catch {
+            } catch ACPTransportError.timeout where !beforePrompt {
+                // Not a lifecycle failure, which would end the other Sessions of the Runtime.
+                throw AscendantBackendError.terminal(.init(
+                    code: "acpSessionResumeTimedOut",
+                    message: "The ACP Runtime did not answer the request to resume the Session in time."
+                ))
+            } catch where beforePrompt {
                 // ACP v2 does not define a missing-session error. No failed
                 // resume response proves that the Runtime lost this Session.
                 throw AscendantBackendError.terminal(.init(
