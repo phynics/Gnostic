@@ -31,9 +31,11 @@ struct ACPInputTests {
 
     /// When the broker is lost, the server ends while it still waits for input.
     @Test("a cancelled read ends without input", .timeLimit(.minutes(1)))
-    func cancelledReadEnds() async {
+    func cancelledReadEnds() async throws {
         let pipe = Pipe()
         let reading = Task { await ACPServer.readInput(from: pipe.fileHandleForReading.fileDescriptor) }
+        // Let the read start, so that the cancellation reaches a read that waits.
+        try await Task.sleep(for: .milliseconds(200))
         reading.cancel()
         #expect(await reading.value.isEmpty)
         pipe.fileHandleForWriting.write(Data("next".utf8))
