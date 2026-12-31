@@ -1459,7 +1459,9 @@ struct TwoNodeMQTTIntegrationTests {
         let root = scratch.appendingPathComponent("workspace-root", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let content = "peer filesystem content"
+        // Close to the largest result. JSON escapes the quotes, so its encoded
+        // form is above 65,536 bytes (#1007).
+        let content = String(repeating: "\"peer\" ", count: 9_000) + "last words"
         try content.write(to: root.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
 
         let workspaceNode = try await launchWorkspaceNode(

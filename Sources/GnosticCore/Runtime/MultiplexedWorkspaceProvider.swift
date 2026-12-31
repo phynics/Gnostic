@@ -187,7 +187,9 @@ public actor MultiplexedWorkspaceProvider {
         if !result.isSuccess { object["error"] = result.message ?? "" }
         object["protocolMajor"] = GnosticProtocol.currentMajor
         let encoded = try JSONSerialization.data(withJSONObject: object)
-        try GnosticWirePayload.validateEvent(encoded, context: "workspace.invoke result")
+        try GnosticWirePayload.validateEvent(
+            encoded, context: "workspace.invoke result", maximumBytes: GnosticWirePayload.maximumLargeValueBytes
+        )
         return String(decoding: encoded, as: UTF8.self)
     }
 }

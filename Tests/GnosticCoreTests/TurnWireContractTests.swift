@@ -82,7 +82,7 @@ struct TurnWireContractTests {
         #expect(text.utf8.count == GnosticWirePayload.maximumTurnResultTextBytes)
         let codec = AxolotyPayloadCodec(profile: profile)
         let turnID = String(repeating: "c", count: GnosticWirePayload.maximumIdentifierBytes)
-        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: AscendantTurnProvider.turnOperation)
+        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: AscendantTurnProvider.turnOperation, family: .call)
 
         let request = try GnosticWirePayload.encode(
             TurnRequest(message: text, timelineID: timelineID, clientTurnID: turnID), context: "test request"
@@ -110,11 +110,25 @@ struct TurnWireContractTests {
         }
     }
 
-    @Test("Only a Turn may use the large event", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
+    @Test("The largest Workspace result crosses the wire unchanged, and its Call stays small", arguments: largestTexts, [WireProfile.coaty3JSON, .axoloty1CBOR])
+    func largestWorkspaceResultRoundTrips(text: String, profile: WireProfile) throws {
+        let codec = AxolotyPayloadCodec(profile: profile)
+        let operation = GnosticWorkspaceProtocol.invocationOperation
+        let result = try JSONSerialization.data(withJSONObject: ["isSuccess": true, "output": text, "protocolMajor": 3])
+        let response = try codec.encodeReturn(
+            result: String(decoding: result, as: UTF8.self),
+            maximumBytes: AxolotyPayloadCodec.maximumBytes(forOperation: operation, family: .returnEvent)
+        )
+        let value = try #require(try codec.object(response, family: .returnEvent)["result"] as? [String: Any])
+        #expect(value["output"] as? String == text)
+        #expect(AxolotyPayloadCodec.maximumBytes(forOperation: operation, family: .call) == 2_048)
+    }
+
+    @Test("Other events keep the common limit", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
     func otherEventsKeepTheCommonLimit(profile: WireProfile) throws {
         let codec = AxolotyPayloadCodec(profile: profile)
         let value = ["parameters": ["text": String(repeating: "x", count: 4_096)]]
-        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: GnosticWorkspaceProtocol.invocationOperation)
+        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: WorkspaceOpsProvider.attachOperation, family: .returnEvent)
         #expect(limit == 2_048)
         #expect(throws: GnosticWirePayload.Error.self) { try codec.encode(value, family: .call, maximumBytes: limit) }
         #expect(throws: GnosticWirePayload.Error.self) { try codec.encode(value, family: .channel) }

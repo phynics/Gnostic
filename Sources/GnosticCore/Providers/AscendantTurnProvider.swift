@@ -178,7 +178,7 @@ public struct AscendantTurnProvider: Sendable {
         if event.update.updateKind == .permissionState, event.update.permissionState?.detail != nil {
             data = try JSONEncoder().encode(event)
             try GnosticWirePayload.validateEvent(
-                data, context: "turn.update event", maximumBytes: GnosticWirePayload.maximumTurnValueBytes
+                data, context: "turn.update event", maximumBytes: GnosticWirePayload.maximumLargeValueBytes
             )
         } else {
             data = try GnosticWirePayload.encode(event, context: "turn.update event")

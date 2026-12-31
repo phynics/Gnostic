@@ -68,7 +68,9 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
         }
 
         let data = Data(response.result.utf8)
-        try GnosticWirePayload.validateEvent(data, context: "workspace.invoke response")
+        try GnosticWirePayload.validateEvent(
+            data, context: "workspace.invoke response", maximumBytes: GnosticWirePayload.maximumLargeValueBytes
+        )
         let result = try JSONDecoder().decode(ToolResult.self, from: data)
         return BackendWorkspaceResult(
             value: result.isSuccess ? .string(result.output) : nil,

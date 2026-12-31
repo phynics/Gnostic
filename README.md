@@ -3,7 +3,7 @@
 Gnostic hosts Runtime processes and exposes Timeline orchestration over
 Axoloty. Every Runtime is a separate process that uses ACP v2 over stdio. This
 repository contains no Runtime. Version 0.6.0 is at the release candidate
-`0.6.0-rc.2` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
+`0.6.0-rc.3` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
 stopped at `0.5.0-rc.1`.
 
 The [0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
@@ -108,7 +108,8 @@ set `kind` by hand:
   directory.
 - The Workspace advertises two tools: `list_directory` and `read_file`. Each
   takes a Workspace-relative `path`; `list_directory` also accepts none for the
-  root. Both require permission. There are no write tools.
+  root. `read_file` also takes a byte `offset` and a `limit`. Both require
+  permission. There are no write tools.
 - The Node that owns the Timeline asks for that permission, and the Workspace
   Node accepts its answer. The Workspace Node rejects a call from any other
   Node, but it identifies Nodes by their Axoloty source ID, which is not a
@@ -120,9 +121,11 @@ set `kind` by hand:
   components, and any path whose real location, after following symlinks, is
   not inside the root. A symlink that stays inside the root works. A failure
   comes back as a failed tool result and does not name paths outside the root.
-- Output is bounded to fit the wire payload. A result that is cut ends with a
-  `[truncated: ...]` line. `read_file` returns UTF-8 text only. Neither tool can
-  page past the bound, so `list_directory` shows only the first names of a large
+- One result holds up to 65,536 bytes of text. A result that is cut ends with a
+  `[truncated: ...]` line. For `read_file`, that line gives the offset to continue
+  with, the file size and the modification time, so an agent can read a whole file
+  and notice a change between two reads. `read_file` returns UTF-8 text only.
+  `list_directory` can't continue: it shows the first names of a very large
   directory, in sorted order among at most 4,096 entries.
 - The adapter does not sandbox a Runtime process. A Runtime keeps whatever file
   access its operating-system user has.

@@ -323,8 +323,10 @@ private actor CompatibilityDispatch {
               let correlationID = delivery.routingKey.correlationID else {
             return .noResponse
         }
-        let maximumBytes = AxolotyPayloadCodec.maximumBytes(forOperation: operation)
-        let json = try codec.object(delivery.payload, family: .call, maximumBytes: maximumBytes)
+        let json = try codec.object(
+            delivery.payload, family: .call,
+            maximumBytes: AxolotyPayloadCodec.maximumBytes(forOperation: operation, family: .call)
+        )
         let parameters = json["parameters"].flatMap(rawString)
         let filter = json["filter"].flatMap(rawString)
         // Every Node gets every Call. A Node that is not addressed stays silent,
@@ -355,7 +357,8 @@ private actor CompatibilityDispatch {
         switch try await Self.untilCancelled({ try await handler(snapshot) }) {
         case let .success(result, executionInfo):
             return .response(try codec.encodeReturn(
-                result: result, executionInfo: executionInfo, maximumBytes: maximumBytes
+                result: result, executionInfo: executionInfo,
+                maximumBytes: AxolotyPayloadCodec.maximumBytes(forOperation: operation, family: .returnEvent)
             ))
         case let .failure(code, message, _):
             return .remoteError(code: UInt16(clamping: code), message: message)
@@ -1290,7 +1293,7 @@ public final class CommunicationManager {
         let response = try await exchange(
             operation: operation,
             payload: try codec.encode(
-                payload, family: .call, maximumBytes: AxolotyPayloadCodec.maximumBytes(forOperation: operation)
+                payload, family: .call, maximumBytes: AxolotyPayloadCodec.maximumBytes(forOperation: operation, family: .call)
             ),
             answeredBy: provider,
             timeout: timeout

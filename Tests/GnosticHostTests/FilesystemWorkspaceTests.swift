@@ -148,6 +148,10 @@ struct FilesystemWorkspaceTests {
             Issue.record("read_file schema missing"); return
         }
         #expect(readSchema["required"] == .array([.string("path")]))
+        guard case let .dictionary(readArguments)? = readSchema["properties"] else {
+            Issue.record("read_file schema has no properties"); return
+        }
+        #expect(Set(readArguments.keys) == ["path", "offset", "limit"])
     }
 
     // MARK: - Successful use
@@ -319,6 +323,13 @@ struct FilesystemWorkspaceTests {
         ["path": .string("hello.txt"), "extra": .string("x")],
         ["path": .string("hello\u{0}.txt")],
         ["path": .string("")],
+        ["path": .string("hello.txt"), "offset": .integer(-1)],
+        ["path": .string("hello.txt"), "offset": .number(1.5)],
+        ["path": .string("hello.txt"), "offset": .string("3")],
+        ["path": .string("hello.txt"), "offset": .unsignedInteger(.max)],
+        ["path": .string("hello.txt"), "offset": .integer(16)],
+        ["path": .string("hello.txt"), "limit": .integer(3)],
+        ["path": .string("hello.txt"), "limit": .null],
     ])
     func readRejectsMalformedArguments(arguments: [String: GnosticJSONValue]) async throws {
         let fixture = try Fixture(); defer { fixture.tearDown() }
@@ -332,6 +343,7 @@ struct FilesystemWorkspaceTests {
         ["path": .null],
         ["path": .array([])],
         ["path": .string("."), "extra": .boolean(true)],
+        ["path": .string("."), "offset": .integer(0)],
         ["other": .string("x")],
         ["path": .string("nested\u{0}")],
     ])
@@ -384,32 +396,113 @@ struct FilesystemWorkspaceTests {
         #expect(!result.output.contains("private"))
     }
 
-    @Test("an oversize file is truncated within the wire budget and says so")
+    /// The text and the marker line of one partial read.
+    private func page(_ result: BackendWorkspaceResult) throws -> (text: String, marker: String) {
+        try #require(result.isSuccess, Comment(rawValue: result.message ?? ""))
+        let cut = try #require(result.output.range(of: "\n[", options: .backwards))
+        return (String(result.output[..<cut.lowerBound]), String(result.output[cut.upperBound...].dropLast()))
+    }
+
+    @Test("a file larger than one result can be read completely", arguments: [nil, 1_000])
+    func pagesThroughLargeFile(limit: Int?) async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        // One, two, three and four byte characters, and ones that JSON escapes.
+        let content = String(repeating: "aé€𝄞\"/\\\n\u{1}", count: limit == nil ? 12_000 : 400)
+        try fixture.write(Data(content.utf8), to: "big.txt")
+        let files = try workspace(at: fixture.root.path)
+
+        var received = ""
+        var reads = 0
+        var modified: Set<Substring> = []
+        var offset: Int? = 0
+        while let start = offset {
+            var arguments: [String: GnosticJSONValue] = ["path": .string("big.txt"), "offset": .integer(Int64(start))]
+            if let limit { arguments["limit"] = .integer(Int64(limit)) }
+            let result = try await call(files, "read_file", arguments)
+            try expectFitsWire(result)
+            let (text, marker) = try page(result)
+            #expect(text.utf8.count <= limit ?? 65_536)
+            #expect(marker.contains("\(text.utf8.count) bytes from offset \(start), file size \(content.utf8.count)"))
+            modified.insert(try #require(marker.firstMatch(of: /modified ([0-9T:.Z-]+)/)).1)
+            received += text
+            reads += 1
+            offset = marker.firstMatch(of: /continue with offset ([0-9]+)$/).flatMap { Int($0.1) }
+            #expect(marker.hasPrefix(offset == nil ? "end of file: " : "truncated: "))
+            try #require(reads < 100)
+        }
+        #expect(received == content)
+        #expect(reads > 1)
+        #expect(modified.count == 1)
+    }
+
+    @Test("a read without the new arguments returns up to 65,536 bytes and says how to go on")
     func oversizeFile() async throws {
         let fixture = try Fixture(); defer { fixture.tearDown() }
         try fixture.write(Data(repeating: UInt8(ascii: "a"), count: 200_000), to: "big.txt")
         let files = try workspace(at: fixture.root.path)
-        let result = try await call(files, "read_file", ["path": .string("big.txt")])
-        #expect(result.isSuccess)
-        #expect(result.output.hasPrefix("aaaa"))
-        #expect(result.output.contains("[truncated"))
-        #expect(result.output.contains("200000"))
-        try expectFitsWire(result)
+        let (text, marker) = try page(try await call(files, "read_file", ["path": .string("big.txt")]))
+        #expect(text == String(repeating: "a", count: 65_536))
+        #expect(marker.hasPrefix("truncated: 65536 bytes from offset 0, file size 200000, modified "))
+        #expect(marker.hasSuffix("; continue with offset 65536"))
+        // A larger limit counts as the largest one.
+        let larger = try page(try await call(files, "read_file", ["path": .string("big.txt"), "limit": .integer(1_000_000)]))
+        #expect(larger.text == text)
     }
 
-    @Test("truncation never splits a scalar and escaping cannot overflow the budget")
-    func truncationIsScalarAndEscapeSafe() async throws {
+    @Test("an offset at the end, past it, or inside a character has a defined result")
+    func unusualOffsets() async throws {
         let fixture = try Fixture(); defer { fixture.tearDown() }
-        try fixture.write(Data(String(repeating: "é€𝄞", count: 3_000).utf8), to: "multibyte.txt")
-        try fixture.write(Data(String(repeating: "\"/\\\n", count: 4_000).utf8), to: "escapes.txt")
+        try fixture.write(Data("ab€cd".utf8), to: "text.txt")
         let files = try workspace(at: fixture.root.path)
-        for name in ["multibyte.txt", "escapes.txt"] {
-            let result = try await call(files, "read_file", ["path": .string(name)])
-            #expect(result.isSuccess, "\(name)")
-            #expect(result.output.contains("[truncated"), "\(name)")
-            #expect(!result.output.contains("\u{FFFD}"), "\(name)")
-            try expectFitsWire(result)
+        func read(_ offset: Int, limit: Int = 100) async throws -> BackendWorkspaceResult {
+            try await call(files, "read_file", [
+                "path": .string("text.txt"), "offset": .number(Double(offset)), "limit": .integer(Int64(limit)),
+            ])
         }
+        let end = try page(try await read(7))
+        #expect(end.text.isEmpty)
+        #expect(end.marker.hasPrefix("end of file: 0 bytes from offset 7, file size 7, modified "))
+        #expect(try await !read(8).isSuccess)
+        // Bytes 2 to 4 are one character. The marker names the real start.
+        for offset in [3, 4, 5] {
+            let tail = try page(try await read(offset))
+            #expect(tail.text == "cd")
+            #expect(tail.marker.contains("2 bytes from offset 5"))
+        }
+        // The cut moves back to the start of the character.
+        let cut = try page(try await read(0, limit: 4))
+        #expect(cut.text == "ab")
+        #expect(cut.marker.hasSuffix("continue with offset 2"))
+        // The limit covers the whole file.
+        #expect(try await read(0, limit: 7).output == "ab€cd")
+    }
+
+    @Test("a caller can see that the file changed between two reads")
+    func changedFileIsVisible() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        let files = try workspace(at: fixture.root.path)
+        var markers: Set<String> = []
+        for second in [1_000, 2_000] {
+            try fixture.write(Data(String(repeating: "x", count: 50).utf8), to: "log.txt")
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: TimeInterval(second))],
+                ofItemAtPath: fixture.root.appendingPathComponent("log.txt").path
+            )
+            markers.insert(try page(try await call(files, "read_file", ["path": .string("log.txt"), "limit": .integer(10)])).marker)
+        }
+        #expect(markers == [
+            "truncated: 10 bytes from offset 0, file size 50, modified 1970-01-01T00:16:40.000Z; continue with offset 10",
+            "truncated: 10 bytes from offset 0, file size 50, modified 1970-01-01T00:33:20.000Z; continue with offset 10",
+        ])
+    }
+
+    @Test("a page of a file that is not text fails, wherever the page starts")
+    func nonTextPage() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        try fixture.write(Data("abcdefgh".utf8) + Data([0xFF, 0xFE]) + Data("ijkl".utf8), to: "mixed.bin")
+        let files = try workspace(at: fixture.root.path)
+        let result = try await call(files, "read_file", ["path": .string("mixed.bin"), "offset": .integer(6)])
+        expectContainedFailure(result, fixture: fixture)
     }
 
     @Test("a small file is returned whole with no truncation marker")
@@ -425,7 +518,7 @@ struct FilesystemWorkspaceTests {
         let fixture = try Fixture(); defer { fixture.tearDown() }
         let many = fixture.root.appendingPathComponent("many", isDirectory: true)
         try FileManager.default.createDirectory(at: many, withIntermediateDirectories: true)
-        for index in 0..<300 {
+        for index in 0..<4_000 {
             _ = FileManager.default.createFile(atPath: many.appendingPathComponent(String(format: "entry-%04d.txt", index)).path, contents: nil)
         }
         let files = try workspace(at: fixture.root.path)
@@ -433,7 +526,7 @@ struct FilesystemWorkspaceTests {
         #expect(result.isSuccess)
         #expect(result.output.hasPrefix("file entry-0000.txt"))
         #expect(result.output.contains("[truncated"))
-        #expect(result.output.contains("300"))
+        #expect(result.output.contains("4000"))
         try expectFitsWire(result)
     }
 
@@ -491,13 +584,13 @@ struct FilesystemWorkspaceTests {
     // MARK: - Helpers
 
     /// The serving side wraps a result in a JSON object before it checks the
-    /// event budget; the encoded form must stay inside the embedded bound.
+    /// event budget. The rest of the event needs far less than 4,096 bytes.
     private func expectFitsWire(
         _ result: BackendWorkspaceResult,
         sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
         let object: [String: Any] = ["isSuccess": true, "output": result.output, "protocolMajor": 1]
         let encoded = try JSONSerialization.data(withJSONObject: object)
-        #expect(encoded.count <= 1_400, "encoded result is \(encoded.count) bytes", sourceLocation: sourceLocation)
+        #expect(encoded.count <= GnosticWirePayload.maximumBytes - 4_096, sourceLocation: sourceLocation)
     }
 }
