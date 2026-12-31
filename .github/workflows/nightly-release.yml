@@ -1,0 +1,77 @@
+name: nightly release build
+
+# Builds the shipped configuration of `main` with its pinned dependencies, runs
+# the runner smoke test on that binary and makes the software bill of materials.
+# `verify.yml` builds debug only, so a break in the release build would otherwise
+# show up at the next release (#886).
+# It is never a required check. A pull request runs it only to test this file.
+on:
+  schedule:
+    # Off-peak minute, after the nightly Axoloty run.
+    - cron: "53 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/nightly-release.yml
+
+concurrency:
+  group: nightly-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  linux-release:
+    name: Linux release build
+    # Match the Noble development image instead of following OS migrations.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BUILD_CONFIGURATION: release
+    steps:
+      - uses: actions/checkout@v7
+
+      # The caches of `verify.yml` hold debug builds only. The release build has
+      # its own directory, so it starts clean and reuses only the downloads.
+      - name: Restore SwiftPM cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /tmp/gnostic-swift-build
+            ~/.cache/gnostic/swiftpm
+          key: nightly-release-${{ github.run_id }}
+          restore-keys: |
+            swift-6.4.0-${{ hashFiles('Package.resolved') }}-
+            swift-6.4.0-
+
+      - name: make runner-smoke
+        run: make runner-smoke
+
+      - name: make sbom
+        run: make sbom
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-release-logs
+          path: .testing/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Alert on consecutive failures
+        if: failure() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW_FILE: nightly-release.yml
+          ISSUE_NUMBER: "886"
+          UPSTREAM_NAME: Axoloty
+          UPSTREAM_REVISION: the pinned release
+          FAILURE_THRESHOLD: "2"
+        run: node Scripts/nightly-failure-alert.mjs
