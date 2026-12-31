@@ -14,24 +14,33 @@ compatibility pages.
 
 ## What was proven where
 
-The outputs below come from a release build of `main` at `fbb273f` (`0.6.0-dev`).
-They were captured on Linux on 2026-12-31 in the development container (x86_64,
-4 cores, Podman 6.2.1, Swift 6.4.0), with Axoloty 1.8.0 and Zenoh router 1.10.2.
-Every drill had the documented outcome, and no prompt was sent twice.
+The outputs below come from Zenoh runs of release builds. The latest run used
+`0.6.0-rc.2` (commit `c50731b` of [#1013](https://github.com/phynics/Gnostic/pull/1013))
+with Axoloty 1.10.0, on Zenoh with router 1.10.2 and again on MQTT. It ran on Linux on
+2026-12-31 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
+Every drill had the documented outcome on both transports, and no prompt was sent
+twice.
 
 **How the Linux run was made.** The release binaries were built first. A script then
 took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the end of
 Drill 5 and ran them in order in one container shell, opened with
-`container-shell.sh`. The expected outputs were corrected from that run. A second
-container ran [Drill 1 with an external Runtime and a real model](#repeat-drill-1-with-an-external-runtime).
+`container-shell.sh`. Each transport had its own container. The expected outputs were
+corrected from these runs. [Drill 1 with an external Runtime and a real model](#repeat-drill-1-with-an-external-runtime)
+ran earlier on the same day, on Zenoh only, with `main` at `fbb273f` (`0.6.0-dev`)
+and Axoloty 1.8.0. It was not repeated for `0.6.0-rc.2`.
+
+**How the macOS run was made.** The same commit ran on a Mac (Apple M1, macOS 27.0.1,
+Swift 6.4.4, Mosquitto 2.1.4) on 2026-12-31, on MQTT only. `make macos-product-proof`
+passed with 1,144 tests when the Mosquitto folder was on `PATH`. Then Drills 1, 3 and 4
+and the oversized prompt of Drill 5 ran from a zsh script and had the documented outcome.
+
 These parts did not run:
 
-- the macOS commands (no Mac was available);
-- the drills on MQTT;
+- Drill 2, the external Runtime, and the rest of Drill 5 on macOS;
 - the by-hand `gnostic-workspace-attach` command, which has placeholders (the
   `--on-session` hook runs the same command in every drill).
 
-The script fed each block to the shell from a file, with standard input closed,
+The Linux script fed each block to the shell from a file, with standard input closed,
 and did not type it. Run IDs, process IDs, and times differ on each run, and so
 does `elapsedSeconds` by a second or two. Journal sequence numbers in the Drill 4
 steps 5 and 6 depend on the commands before them, so they match only if you ran
@@ -39,19 +48,20 @@ the drills in this order.
 
 | Part | Linux, dev container | macOS |
 | --- | --- | --- |
-| Release build of `gnostic`, `gnostic-workspace-attach` | Run | Not run on current code |
-| Broker, two Nodes, Workspace attach | Run | Not run on current code |
-| Drill 1 with the fixture Runtime | Run | Not run on current code |
-| Drill 1 with an external Runtime and a real model | Run with Codex ACP and DeepSeek V4.1 Flash | Not run |
-| Drills 2 to 5 | Run | Not run on current code |
-| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Not run on current code |
+| Release build of `gnostic`, `gnostic-workspace-attach` | Run | Run |
+| Broker, two Nodes, Workspace attach | Run | Run on MQTT |
+| Drill 1 with the fixture Runtime | Run | Run on MQTT |
+| Drill 1 with an external Runtime and a real model | Run on `fbb273f` with Codex ACP and DeepSeek V4.1 Flash | Not run |
+| Drill 2 | Run | Not run on current code |
+| Drills 3 and 4 | Run | Run on MQTT |
+| Drill 5 | Run | Only the oversized prompt, on MQTT |
+| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Run on MQTT |
 
 One gap is open. When a Workspace Node dies during a call, the client and the
 journal cannot tell this from a Runtime failure (finding 7,
 [#740](https://github.com/phynics/Gnostic/issues/740)).
 
-Every macOS command and every macOS output in this runbook is untested. Treat the
-macOS steps as a draft until someone runs them.
+The outputs in this runbook come from Linux. On macOS, paths and times differ.
 
 ## Before you start
 
@@ -60,11 +70,11 @@ already provides.
 
 | Tool | Linux | macOS |
 | --- | --- | --- |
-| Swift 6.4.0 toolchain | In the container image `swift:6.4.0-noble` | Install Swift 6.4.0 from swift.org. `Package.swift` declares `swift-tools-version: 6.4` and macOS 26. Not run on current code. |
+| Swift 6.4.0 toolchain | In the container image `swift:6.4.0-noble` | Swift 6.4 from Xcode or swift.org. The run used 6.4.4. `Package.swift` declares `swift-tools-version: 6.4` and macOS 26. |
 | Container runtime | `podman` or `docker`, for `container-shell.sh` | Not needed |
-| Node.js 22 | In the container (22.18.0) | `brew install node@22`. Not run on current code. |
-| Zenoh C library and `zenohd` 1.10.2 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.2` before you build. Not run on current code. |
-| Mosquitto broker, only for an MQTT run | In the container | `brew install mosquitto`. Not run on current code. |
+| Node.js 22 | In the container (22.18.0) | `brew install node@22`. The run used 24.22.3. |
+| Zenoh C library and `zenohd` 1.10.2 | In the container | Install both from the Zenoh releases, so that `pkg-config --modversion zenohc` prints `1.10.2` before you build. Not run on current code. Without them, use `--transport mqtt`. |
+| Mosquitto broker, only for an MQTT run | In the container | `brew install mosquitto`. The run used 2.1.4. |
 | Git | From your distribution | Xcode command line tools |
 
 Run `swift --version` and confirm that it prints `Swift version 6.4`. In the
@@ -117,12 +127,13 @@ with a fake runtime.
    prints a deprecation warning for `--build-system native`. The repository pins it
    on purpose.
 
-On macOS (not run on current code), build natively from the repository root:
+On macOS, build natively from the repository root. Without `--build-system native`,
+SwiftPM puts the binaries in a different directory:
 
 ```sh
-swift build -c release --product gnostic
-swift build -c release --product gnostic-workspace-attach
-swift build -c release --show-bin-path
+swift build --build-system native -c release --product gnostic
+swift build --build-system native -c release --product gnostic-workspace-attach
+swift build --build-system native -c release --show-bin-path
 ```
 
 ## Prepare the shell
@@ -136,9 +147,10 @@ any output you want to keep out of `$T4_WORK` first. The container has no `git`
 metadata for a worktree, so run `git rev-parse HEAD` on the host.
 
 1. Set the paths. `REPO` is the repository root and `T4_BIN` is the directory
-   that `swift build --show-bin-path` printed. On macOS it is
-   `$REPO/.build/release`. The values below are for Linux x86_64 in the
-   container:
+   that `swift build --show-bin-path` printed. The values below are for Linux x86_64
+   in the container. On macOS, use `REPO=$(git rev-parse --show-toplevel)` and
+   `T4_BIN=$REPO/.build/release`. Homebrew installs `mosquitto` in a folder that is
+   often not on `PATH`, so also run `export PATH="$(brew --prefix)/sbin:$PATH"`:
 
    ```sh
    export REPO=/workspace
@@ -704,23 +716,23 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] initialize: protocolVersion=2
    [+  5s] session/resume: sessionId=<session-id> timeline=<timeline-id>
    [+  5s] session/prompt 1: "long turn [fixture:wait]" clientTurnID=kill-1
-   [+ 46s] update user_message: "long turn [fixture:wait]"
-   [+ 46s] update state_update: state=running
-   [+ 46s] update state_update: state=idle stopReason=error
-   [+ 46s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
-   [+ 46s] summary: permissionRequests=0 failed=true elapsedSeconds=46
+   [+  8s] update user_message: "long turn [fixture:wait]"
+   [+  8s] update state_update: state=running
+   [+  8s] update state_update: state=idle stopReason=error
+   [+  8s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
+   [+  8s] summary: permissionRequests=0 failed=true elapsedSeconds=8
    ```
 
    The failure names the lost Node: `providerOffline`, with the provider ID of Node
    A. The Turn ends with `stopReason=error`. The five seconds before the first line
    are the start of `gnostic acp`, not a wait.
 
-   The time of the failure can differ between runs. On Zenoh, a client learns of the
-   loss about 3 seconds after the kill, or up to 45 seconds if it had received no
-   advertisement of Node A yet
+   The time of the failure can differ between runs. On MQTT, the failure came within a
+   second of the kill. On Zenoh, a client learns of the loss about 3 seconds after the
+   kill, or up to 45 seconds if it had received no advertisement of Node A yet
    ([0.6.0](../Compatibility/0.6.0.md#a-lost-node-is-noticed-sooner-on-zenoh)). Nodes
    advertise every 10 seconds, and this client is only a few seconds old at the kill.
-   In the recorded run it waited about 41 seconds and printed nothing in that time.
+   In two earlier runs it waited about 41 seconds and printed nothing in that time.
    The `inspect list` command is a new client that starts after the kill, so it must
    not show Node A.
 
@@ -866,17 +878,19 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    [+  5s] session/prompt 1: "broker turn [fixture:wait]" clientTurnID=broker-1
    <time> warning me.atkn.gnostic.serve.transport: [GnosticCore] broker connection lost
    ...
-   Error: The Zenoh router connection was lost.
-   [+  7s] update user_message: "broker turn [fixture:wait]"
-   [+  7s] update state_update: state=running
-   [+  7s] update state_update: state=idle stopReason=error
-   [+  7s] connection ended: ACP connection closed
-   [+  7s] summary: permissionRequests=0 failed=true elapsedSeconds=7
-   [+  7s] session/prompt 1: FAILED code= message="ACP connection closed"
+   [+  6s] update user_message: "broker turn [fixture:wait]"
+   [+  6s] update state_update: state=running
+   [+  6s] update state_update: state=idle stopReason=error
+   [+  6s] session/prompt 1: FAILED code=-32001 message="Provider <node-a-provider> went offline." data={"gnosticCode":"providerOffline"}
+   [+  6s] summary: permissionRequests=0 failed=true elapsedSeconds=6
    prompts.log lines before and after: <n> / <n+1>
    ```
 
-   The ACP subprocess reports broker loss and closes the client's connection.
+   The failure can take one of two forms. Usually the client gets `providerOffline`,
+   as above, although Node A still runs. The client can also see its connection close
+   first, with `FAILED code= message="ACP connection closed"`. In both cases the ACP
+   subprocess ends. It can also print `Error: The Zenoh router connection was lost.`,
+   or `Error: The MQTT broker connection was lost.` on MQTT.
    Node A can still complete the admitted Turn.
    Allow the Turn to finish. Check both Node logs for broker loss and recovery,
    then inspect discovery and the Timeline:
@@ -923,13 +937,15 @@ show this:
 
 | What happened | What the client sees | What the journal holds |
 | --- | --- | --- |
-| Node A killed mid-Turn | `providerOffline` (-32001), after about 41 seconds in the recorded run | Not inspected. The retry returns `insertionUnknown` |
-| Broker stopped, both Nodes up, Turn completes | `The Zenoh router connection was lost.`, and the ACP connection closes | `turnCompleted completed` |
+| Node A killed mid-Turn | `providerOffline` (-32001), within a second on MQTT, and after 3 to 41 seconds on Zenoh | Not inspected. The retry returns `insertionUnknown` |
+| Broker stopped, both Nodes up, Turn completes | `providerOffline` (-32001), or only a closed ACP connection. The ACP subprocess ends | `turnCompleted completed` |
 | Workspace Node killed mid-call | `acpAgentFailure` (500), about 11 seconds after the approval | `turnCompleted failed`, no reason |
 | Runtime fails by itself (not part of this drill) | `acpAgentFailure` (500) | `turnCompleted failed`, no reason |
 
-The first two rows now differ for the client. The last two rows are still the same
-for the client and for the journal. Finding 7 records this gap.
+The first two rows can have the same code. They differ in the ACP subprocess: it ends
+when the broker is lost, and it keeps running when only Node A is lost. A retry with
+the same Turn ID gives the outcome in both cases. The last two rows are the same for
+the client and for the journal. Findings 7 and 8 record these gaps.
 
 ## Drill 5: Send large content
 
@@ -1151,20 +1167,22 @@ Paste these into the release issue, which is
 ## Findings from the proof runs
 
 Four findings came out of the first proof runs of this runbook, and four more out of
-the run on `7e2947f` (2026-11-02). The last column gives the state after the run on
-`fbb273f` (2026-12-31). No macOS run exists, so every finding is open for macOS until
-someone runs it there.
+the run on `7e2947f` (2026-11-02). The last column gives the state after the runs on
+`fbb273f` and on `0.6.0-rc.2` (2026-12-31). The runs for `0.6.0-rc.2` found the ninth.
+The macOS run on `0.6.0-rc.2` gave the same results for findings 2, 7, 8 and 9.
+The other findings were not checked there.
 
-| Finding | Earlier proof run | Linux, `7e2947f` | Linux, `fbb273f` |
+| Finding | Earlier proof run | Linux, `7e2947f` | Linux, `fbb273f` and `0.6.0-rc.2` |
 | --- | --- | --- | --- |
 | 1. A Node stalls when blocked threads fill the Swift concurrency pool | Critical on 4 cores | Not reproduced | Not reproduced |
-| 2. A Node killed during a Turn fails the client only at the prompt timeout | Important | Not reproduced | Not reproduced. The failure came after about 41 seconds |
+| 2. A Node killed during a Turn fails the client only at the prompt timeout | Important | Not reproduced | Not reproduced. The failure came after at most about 41 seconds |
 | 3. The live stream cuts a Runtime message to 800 bytes without a marker | Important | Not reproduced | Not reproduced |
 | 4. `gnostic serve` does not flush `gnostic serve online` to a file | Minor | Reproduced | Reproduced |
 | 5. `make shell` does not open a shell | | Reproduced (repository tooling) | Not checked |
 | 6. A restarted Node A loses the Workspace tools of a resumed session | | New, Important | Fixed ([#739](https://github.com/phynics/Gnostic/issues/739)), checked by an automated test and not by these drills |
 | 7. The client and the journal cannot tell a lost Workspace Node from a Runtime failure | | New, Important | Reproduced. Open in [#740](https://github.com/phynics/Gnostic/issues/740), after 0.6.0 |
-| 8. Nodes never rejoin a restarted broker, and the client cannot tell broker loss from Node loss | | New, Critical for operation | Fixed ([#738](https://github.com/phynics/Gnostic/issues/738)). Both Nodes rejoined |
+| 8. Nodes never rejoin a restarted broker, and the client cannot tell broker loss from Node loss | | New, Critical for operation | Rejoin fixed ([#738](https://github.com/phynics/Gnostic/issues/738)). The client can still get `providerOffline` for a broker loss |
+| 9. `gnostic acp` can lose input that needs more than one read | | Not seen | New, Critical. Fixed in `0.6.0-rc.2` ([#1014](https://github.com/phynics/Gnostic/issues/1014)) |
 
 1. **A Node stalls when blocked threads fill the Swift concurrency pool
    (resolved by #695 and #711).** The earlier runs stalled on a 4-core host: a
@@ -1185,7 +1203,8 @@ someone runs it there.
    `stopReason=error` update. After a restart, the retry of the same Turn ID
    returns `insertionUnknown` and the prompt is not sent again. On `fbb273f` the
    same failure came about 41 seconds after the kill, within the documented limit
-   of 45 seconds. The other loss cases are findings 7 and 8.
+   of 45 seconds. On `0.6.0-rc.2` it came after about 3 seconds on Zenoh and within a
+   second on MQTT. The other loss cases are findings 7 and 8.
 
 3. **The live update stream cut a Runtime message to 800 bytes without a marker
    (resolved by #706).** On `7e2947f` the live client received all 2,463 bytes of
@@ -1237,4 +1256,14 @@ someone runs it there.
    `completed` outcome, and the Runtime gets no second prompt. #742 fixed the rejoin for
    [#738](https://github.com/phynics/Gnostic/issues/738). On `fbb273f` both Nodes logged
    `broker connection regained` when the broker was back, and the client reported the
-   lost router.
+   lost router. In the four runs for `0.6.0-rc.2`, two on each transport, both Nodes
+   rejoined again, but the client got `providerOffline`. The code alone therefore does
+   not separate a broker loss from a Node loss. The retry by Turn ID returned the
+   recorded `completed` outcome each time.
+
+9. **`gnostic acp` could lose input that needs more than one read (resolved by
+   #1013).** The first run for `0.6.0-rc.2` got no answer to the oversized prompt of
+   Drill 5. In repeats, 11 of 15 such prompts got no answer, on Zenoh and on MQTT.
+   After the fix, 48 of 48 were refused with `promptTooLarge`. The fault is older
+   than Axoloty 1.10.0
+   ([#1014](https://github.com/phynics/Gnostic/issues/1014)).
