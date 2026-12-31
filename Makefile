@@ -29,14 +29,12 @@ N ?= 5
 TEST_TIMEOUT ?= 3600
 TEST_SETUP ?= integration
 
-DEV_BROKER_PORT ?= 1884
-DEV_STACK_ENV = CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" GNOSTIC_IMAGE="$(IMAGE)" GNOSTIC_BUILD_ROOT="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" DEV_BROKER_PORT="$(DEV_BROKER_PORT)"
 CONTAINER_RUN_ENV = BUILD_DIR="$(BUILD_DIR)" BUILD_LOCK_TIMEOUT="$(BUILD_LOCK_TIMEOUT)" CONTAINER_TIMEOUT="$(CONTAINER_TIMEOUT)" SPM_CACHE_DIR="$(SPM_CACHE_DIR)" EXTRA_CONTAINER_MOUNTS="$(EXTRA_CONTAINER_MOUNTS)" EXTRA_CONTAINER_ENV="$(EXTRA_CONTAINER_ENV)" IMAGE="$(IMAGE)" CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)"
 
-.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke zenoh-smoke docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom
+.PHONY: help image require-package require-build-configuration require-filter require-repeat-count require-test-timeout resolve worktree-bootstrap build node-image-products test test-one test-one-repeat two-node-smoke zenoh-smoke docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-product-proof soak verify shell clean sbom
 
 help:
-	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke zenoh-smoke docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-product-proof soak verify shell clean dev-up dev-status dev-down sbom"
+	@echo "Targets: image require-package resolve worktree-bootstrap build test test-one test-one-repeat two-node-smoke zenoh-smoke docs-check lint harness-test runner-smoke api-check api-update acp-backend-test acp-smoke acp-live-smoke container-smoke macos-product-proof soak verify shell clean sbom"
 
 image:
 	@CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" IMAGE="$(IMAGE)" ./.devcontainer/build-image.sh "$(CONTAINER_RUNTIME)" "$(IMAGE)" .
@@ -152,15 +150,6 @@ verify: require-package harness-test docs-check lint api-check test
 
 shell: image
 	@$(CONTAINER_RUN_ENV) ./.devcontainer/run.sh bash
-
-dev-up: build
-	@$(DEV_STACK_ENV) ./Scripts/dev-stack.sh up
-
-dev-status:
-	@$(DEV_STACK_ENV) ./Scripts/dev-stack.sh status
-
-dev-down:
-	@$(DEV_STACK_ENV) ./Scripts/dev-stack.sh down
 
 clean:
 	@mkdir -p "$(BUILD_DIR)"

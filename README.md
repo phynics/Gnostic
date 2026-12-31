@@ -615,10 +615,6 @@ and discover a profile as described in [Use ACP](#use-acp). Set
 `GNOSTIC_STATE_HOME` to a writable directory that survives Node restart. An
 isolated test namespace separates discovery and routing from other deployments.
 
-The older `make dev-up` helper does not pass a durable state path to
-`gnostic serve` at this baseline. Use the explicit Node setup above while that
-helper is missing the required configuration.
-
 ## Smoke-test the Node
 
 Run `make runner-smoke` to start `gnostic serve` with a fixture ACP Runtime,

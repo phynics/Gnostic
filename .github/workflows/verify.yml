@@ -5,8 +5,10 @@ on:
   push:
     branches: [main]
 
+# A newer push to a pull request replaces its older run. Every commit on main
+# gets its own group, so a later merge can't cancel its run (#886).
 concurrency:
-  group: verify-${{ github.ref }}
+  group: verify-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 permissions:
