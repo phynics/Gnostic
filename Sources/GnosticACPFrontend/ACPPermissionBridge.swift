@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticCore
 import GnosticProtocol
 
 enum ACPPermissionBridge {
@@ -71,29 +70,31 @@ enum ACPPermissionBridge {
         }
     }
 
-    /// Waits for a client's answer no longer than the Node's own bound, so a
+    /// Waits for a client's answer until the Node withdraws the request, so a
     /// silent client cannot hold the prompt after the Node has moved on.
     ///
-    /// - Returns: The answer, or `nil` when the bound passed. The caller stops
-    ///   waiting, but the client is not told, and a later answer is dropped.
+    /// - Returns: The answer, or `nil` when the request was withdrawn. The client
+    ///   is told to end its dialog, and a later answer is dropped.
     /// - Throws: The request's failure, including a cancellation from a session close.
-    static func boundedAnswer(
+    static func answerUnlessWithdrawn(
         from request: Task<GnosticJSONValue, any Error>,
-        bound: Duration = AscendantPermissionCoordinator.defaultUnansweredBound
+        isWithdrawn: @escaping @Sendable () async -> Bool
     ) async throws -> GnosticJSONValue? {
-        let expiry = Task { () -> Bool in
-            guard (try? await Task.sleep(for: bound)) != nil else { return false }
+        let withdrawal = Task { () -> Bool in
+            while await !isWithdrawn() {
+                guard (try? await Task.sleep(for: .milliseconds(40))) != nil else { return false }
+            }
             request.cancel()
             return true
         }
-        defer { expiry.cancel() }
+        defer { withdrawal.cancel() }
         do {
             // A stopping session cancels the prompt, which must not wait for the client.
             return try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
         } catch is CancellationError {
-            // Only the bound withdraws quietly. A session close still ends the prompt.
-            expiry.cancel()
-            guard await expiry.value else { throw CancellationError() }
+            // Only the Node withdraws quietly. A session close still ends the prompt.
+            withdrawal.cancel()
+            guard await withdrawal.value else { throw CancellationError() }
             return nil
         }
     }

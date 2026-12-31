@@ -69,9 +69,9 @@ struct ACPPermissionBridgeTests {
         }
     }
 
-    @Test("a silent client stops holding the prompt when the bound passes")
+    @Test("a silent client stops holding the prompt when the Node withdraws the request")
     func silentClientIsBounded() async throws {
-        let answer = try await ACPPermissionBridge.boundedAnswer(from: silentClient(), bound: .milliseconds(20))
+        let answer = try await ACPPermissionBridge.answerUnlessWithdrawn(from: silentClient(), isWithdrawn: { true })
 
         #expect(answer == nil)
     }
@@ -82,27 +82,27 @@ struct ACPPermissionBridgeTests {
         request.cancel()
 
         await #expect(throws: CancellationError.self) {
-            _ = try await ACPPermissionBridge.boundedAnswer(from: request, bound: .seconds(30))
+            _ = try await ACPPermissionBridge.answerUnlessWithdrawn(from: request, isWithdrawn: { false })
         }
     }
 
-    @Test("an answer inside the bound is returned")
-    func answerInsideTheBound() async throws {
-        let answer = try await ACPPermissionBridge.boundedAnswer(
+    @Test("an answer before a withdrawal is returned")
+    func answerBeforeAWithdrawal() async throws {
+        let answer = try await ACPPermissionBridge.answerUnlessWithdrawn(
             from: Task { self.response(outcome: "cancelled") },
-            bound: .seconds(30)
+            isWithdrawn: { false }
         )
 
         #expect(answer == response(outcome: "cancelled"))
     }
 
-    @Test("a client failure is not a quiet expiry")
+    @Test("a client failure is not a quiet withdrawal")
     func clientFailureIsThrown() async {
         struct ClientFailure: Error {}
         await #expect(throws: ClientFailure.self) {
-            _ = try await ACPPermissionBridge.boundedAnswer(
+            _ = try await ACPPermissionBridge.answerUnlessWithdrawn(
                 from: Task { throw ClientFailure() },
-                bound: .seconds(30)
+                isWithdrawn: { false }
             )
         }
     }

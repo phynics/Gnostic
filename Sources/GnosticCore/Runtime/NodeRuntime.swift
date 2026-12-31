@@ -113,7 +113,11 @@ public final class NodeRuntime {
             try await updates.enableDurability(at: turnLogURL)
         }
         turnUpdates = updates
-        permissionCoordinator = AscendantPermissionCoordinator(updates: updates)
+        permissionCoordinator = AscendantPermissionCoordinator(
+            updates: updates,
+            unansweredBound: plan.node.permissionTimeoutSeconds.map { .seconds($0) }
+                ?? AscendantPermissionCoordinator.defaultUnansweredBound
+        )
         turnCoordinator = AscendantTurnCoordinator(observers: adapters.terminalTurnObservers, ledger: updates)
 
         let products = try await NodeAssembly.materializeWorkspaces(plan, adapters: adapters)

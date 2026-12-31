@@ -1033,6 +1033,7 @@ public enum ConfigCommandLogic {
             "mqtt.namespace = \(manifest.broker.namespace)",
         ]
         if let label = manifest.node.label { lines.append("node.label = \(label)") }
+        if let seconds = manifest.node.permissionTimeoutSeconds { lines.append("node.permissionTimeoutSeconds = \(seconds)") }
         if let username = manifest.broker.username { lines.append("broker.username = \(username)") }
         if manifest.broker.password != nil { lines.append("broker.password = <redacted>") }
         for ascendant in manifest.ascendants {

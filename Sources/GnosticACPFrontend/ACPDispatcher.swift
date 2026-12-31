@@ -553,6 +553,11 @@ final class ACPDispatcher: Sendable {
         var deliveredEnd = false
 
         var deliveredTextBytes = 0
+        // The Node decides how long a permission request stays open.
+        let isWithdrawn: @Sendable (String) async -> Bool = { correlationID in
+            if await inbox.hasResolved(correlationID) { return true }
+            return await completion.value() != nil
+        }
 
         func deliver(_ update: TurnUpdate, skippingPermissions skipped: Set<String> = []) async throws {
             announce()
@@ -568,7 +573,8 @@ final class ACPDispatcher: Sendable {
                 sessionID: record.id,
                 timelineID: record.timelineID,
                 turnID: turnID,
-                skipping: skipped
+                skipping: skipped,
+                isWithdrawn: isWithdrawn
             )
             lastSequence = max(lastSequence, update.sequence)
             endedUnspecified = endedUnspecified || Self.endedUnspecified([update])
@@ -717,10 +723,12 @@ final class ACPDispatcher: Sendable {
         sessionID: String,
         timelineID: UUID,
         turnID: String,
-        skipping skipped: Set<String> = []
+        skipping skipped: Set<String> = [],
+        isWithdrawn: @escaping @Sendable (String) async -> Bool
     ) async throws {
         let states = [update.permissionState].compactMap { $0 } + update.permissionStates
         for state in states where state.status == "pending" && !skipped.contains(state.correlationID) {
+            guard await !isWithdrawn(state.correlationID) else { continue }
             guard requestedPermissionIDs.insert(state.correlationID).inserted else { continue }
             defer { requestedPermissionIDs.remove(state.correlationID) }
             let permissionToken = UUID()
@@ -740,12 +748,12 @@ final class ACPDispatcher: Sendable {
                 }
             }
             do {
-                guard let response = try await ACPPermissionBridge.boundedAnswer(from: permissionTask) else {
-                    try await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: "permissionUnanswered")
-                    continue
-                }
+                guard let response = try await ACPPermissionBridge.answerUnlessWithdrawn(
+                    from: permissionTask, isWithdrawn: { await isWithdrawn(state.correlationID) }
+                ) else { continue }
                 guard let answer = ACPPermissionBridge.answer(from: response) else {
-                    throw JSONRPCMethodError.invalidState("ACP client returned a malformed permission outcome")
+                    try await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: "clientRequestFailed")
+                    continue
                 }
                 // Only a client's explicit choice is a decision (ADR 0019 §4).
                 guard answer != .undecided else {
@@ -759,6 +767,9 @@ final class ACPDispatcher: Sendable {
                     clientTurnID: turnID,
                     approved: answer == .approved
                 ), providerID: providerID)
+            } catch ACPClientRequestError.remote {
+                // The client could not ask. That is no decision, and the Turn goes on.
+                try? await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: "clientRequestFailed")
             } catch {
                 let reason = error is CancellationError ? "sessionClosed" : "clientRequestFailed"
                 try? await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: reason)
@@ -1007,10 +1018,15 @@ final class ACPDispatcher: Sendable {
 
 private actor TurnUpdateInbox {
     private var updates: [TurnUpdate] = []
+    private var resolvedPermissions: Set<String> = []
 
     func append(_ update: TurnUpdate) {
         updates.append(update)
+        resolvedPermissions.formUnion(ACPReplayCatchUp.permissionsToSkip(in: [update], turnEnded: false))
     }
+
+    /// Whether a live update has closed the permission request, delivered or not.
+    func hasResolved(_ correlationID: String) -> Bool { resolvedPermissions.contains(correlationID) }
 
     func drain(afterSequence: Int) -> [TurnUpdate] {
         let ready = updates.filter { $0.sequence > afterSequence }.sorted { $0.sequence < $1.sequence }

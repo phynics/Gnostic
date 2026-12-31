@@ -45,6 +45,10 @@ The default manifest lives at `~/.gnostic/config.json`. Use `--config PATH` or
 `GNOSTIC_MQTT_HOST`, `GNOSTIC_MQTT_PORT`, and `GNOSTIC_MQTT_NAMESPACE` override
 the broker values when a command reads the manifest.
 
+A permission request that nobody answers ends after 120 seconds, and the Runtime
+gets no approval. To change the limit, set `permissionTimeoutSeconds` in the
+manifest's `node` object to a whole number from 1 to 3600, then restart the Node.
+
 Nodes and clients find each other through a Zenoh router. Start one on the
 address that the manifest names (`127.0.0.1:7447` by default):
 
