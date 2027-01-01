@@ -13,8 +13,68 @@ import Darwin
 struct ACPSessionRegistryTests {
     private func create(in registry: ACPSessionRegistry, title: String) async throws -> ACPSessionRecord {
         try await registry.create(
-            profileFingerprint: "profile", ascendantID: UUID(), timelineID: UUID(), cwd: "/work", title: title
+            profileFingerprint: "profile", runtimeInstanceID: UUID(), timelineID: UUID(), cwd: "/work", title: title
         )
+    }
+
+    @Test("A v1 editor can still read both Session bindings after a restart and title edit")
+    func v1SessionBindings() async throws {
+        // Keep the old reader independent of ACPSessionRecord and its coding keys.
+        struct V1Record: Decodable, Equatable {
+            let id: String
+            let profileFingerprint: String
+            let ascendantID: UUID
+            let timelineID: UUID
+            let nodeID: UUID?
+            let providerID: String?
+            let cwd: String
+            var title: String
+            let createdAt: Date
+            var updatedAt: Date
+            let closedAt: Date?
+        }
+
+        let folder = try TemporaryFolder().url
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("acp-sessions-v1.json")
+        let fixture = Data("""
+        [
+          {
+            "id":"a", "profileFingerprint":"first", "cwd":"/one", "title":"A",
+            "ascendantID":"11111111-1111-4111-8111-111111111111",
+            "timelineID":"22222222-2222-4222-8222-222222222222",
+            "nodeID":"33333333-3333-4333-8333-333333333333",
+            "createdAt":100, "updatedAt":110
+          },
+          {
+            "id":"b", "profileFingerprint":"second", "cwd":"/two", "title":"B",
+            "ascendantID":"44444444-4444-4444-8444-444444444444",
+            "timelineID":"55555555-5555-4555-8555-555555555555",
+            "providerID":"provider", "createdAt":200, "updatedAt":210, "closedAt":220
+          }
+        ]
+        """.utf8)
+        try fixture.write(to: url)
+        var expected = try JSONDecoder().decode([V1Record].self, from: fixture)
+        let reopened = ACPSessionRegistry(url: url)
+        for binding in expected {
+            let record = try #require(try await reopened.record(id: binding.id))
+            #expect(record.runtimeInstanceID == binding.ascendantID)
+            #expect(record.timelineID == binding.timelineID)
+            #expect(record.nodeID == binding.nodeID)
+            #expect(record.providerID == binding.providerID)
+            #expect(record.profileFingerprint == binding.profileFingerprint)
+            #expect(record.cwd == binding.cwd)
+        }
+
+        try await reopened.touch(id: "a", title: "Edited")
+        let saved = try JSONDecoder().decode([V1Record].self, from: Data(contentsOf: url))
+            .sorted { $0.id < $1.id }
+        let edited = try #require(saved.first)
+        #expect(edited.updatedAt > expected[0].updatedAt)
+        expected[0].title = "Edited"
+        expected[0].updatedAt = edited.updatedAt
+        #expect(saved == expected)
     }
 
     @Test("Two existing windows keep both Sessions across restart")
@@ -74,7 +134,7 @@ struct ACPSessionRegistryTests {
             for index in 0..<12 {
                 group.addTask {
                     _ = try await ACPSessionRegistry(url: url).create(
-                        profileFingerprint: "profile", ascendantID: UUID(), timelineID: UUID(),
+                        profileFingerprint: "profile", runtimeInstanceID: UUID(), timelineID: UUID(),
                         cwd: "/work", title: String(index)
                     )
                 }

@@ -26,11 +26,11 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// Mutating companion to ``AscendantBackendWorkspaceService`` used by the
+/// Mutating companion to ``RuntimeBackendWorkspaceService`` used by the
 /// kernel when it resolves a network Workspace lazily and must refresh the
 /// backend's cached view.
 @MainActor
-public protocol WorkspaceReferenceUpdating: AscendantBackendWorkspaceService {
+public protocol WorkspaceReferenceUpdating: RuntimeBackendWorkspaceService {
     /// Replaces the backend's cached view of one Workspace.
     ///
     /// - Parameter reference: The refreshed Workspace reference.
@@ -39,12 +39,12 @@ public protocol WorkspaceReferenceUpdating: AscendantBackendWorkspaceService {
 
 /// Direct file access to attached Workspaces.
 ///
-/// Distinct from ``AscendantBackendWorkspaceService``, which is the tool-call
+/// Distinct from ``RuntimeBackendWorkspaceService``, which is the tool-call
 /// surface every Workspace-consuming backend gets. This protocol is optional
 /// and kept out of the mandatory backend contract because a remote capability
 /// Workspace need not be a filesystem at all.
 @MainActor
-public protocol AscendantBackendWorkspaceFileService: Sendable {
+public protocol RuntimeBackendWorkspaceFileService: Sendable {
     /// Reads one file relative to the Workspace root.
     ///
     /// - Parameters:
@@ -83,28 +83,28 @@ public protocol AscendantBackendWorkspaceFileService: Sendable {
 /// Local Workspaces are opaque ``LocalWorkspace`` capabilities, network
 /// Workspaces are resolved through the catalog, and network invocation is
 /// delegated to the host-installed ``NetworkWorkspaceInvoking`` seam. The
-/// ``AscendantBackendWorkspaceService`` contract remains Foundation-only.
+/// ``RuntimeBackendWorkspaceService`` contract remains Foundation-only.
 @MainActor
-extension AscendantBackendWorkspaceService {
+extension RuntimeBackendWorkspaceService {
     /// Direct file access, when the host Workspace service offers it.
-    nonisolated public var optionalFileService: (any AscendantBackendWorkspaceFileService)? {
-        self as? any AscendantBackendWorkspaceFileService
+    nonisolated public var optionalFileService: (any RuntimeBackendWorkspaceFileService)? {
+        self as? any RuntimeBackendWorkspaceFileService
     }
 
     /// Direct file access, required. Throws the one absent-capability outcome
     /// when the host Workspace service does not offer it.
     ///
     /// - Returns: The file service.
-    /// - Throws: ``AscendantBackendError/capabilityUnavailable(_:)``.
-    nonisolated public func requireFileService() throws -> any AscendantBackendWorkspaceFileService {
+    /// - Throws: ``RuntimeBackendError/capabilityUnavailable(_:)``.
+    nonisolated public func requireFileService() throws -> any RuntimeBackendWorkspaceFileService {
         guard let files = optionalFileService else {
-            throw AscendantBackendError.capabilityUnavailable(.workspaceFiles)
+            throw RuntimeBackendError.capabilityUnavailable(.workspaceFiles)
         }
         return files
     }
 }
 
-final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, AscendantBackendWorkspaceFileService, @unchecked Sendable { // SAFETY: @MainActor class; all mutable state is actor-isolated.
+final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeBackendWorkspaceFileService, @unchecked Sendable { // SAFETY: @MainActor class; all mutable state is actor-isolated.
     private let localWorkspaces: [UUID: any LocalWorkspace]
     private var references: [UUID: BackendWorkspaceReference]
     private let catalog: NetworkCatalog
@@ -168,21 +168,21 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, Ascendan
     func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
         if let timelineID = invocation.timelineID,
            let conflict = await attachmentConflict?(timelineID, invocation.workspaceID) {
-            throw AscendantBackendError.invalidConfiguration(
+            throw RuntimeBackendError.invalidConfiguration(
                 "Workspace \(conflict.workspaceID.uuidString) is attached but unavailable: its recovered URI conflicts with the Node's record. Detach it or correct the URI."
             )
         }
         guard let reference = await reference(id: invocation.workspaceID), reference.status == .available else {
-            throw AscendantBackendError.invalidConfiguration("Workspace \(invocation.workspaceID.uuidString) is unavailable.")
+            throw RuntimeBackendError.invalidConfiguration("Workspace \(invocation.workspaceID.uuidString) is unavailable.")
         }
         guard reference.tools.contains(where: { $0.id == invocation.toolID }) else {
-            throw AscendantBackendError.invalidConfiguration("Workspace tool '\(invocation.toolID)' is unsupported.")
+            throw RuntimeBackendError.invalidConfiguration("Workspace tool '\(invocation.toolID)' is unsupported.")
         }
         if let local = localWorkspaces[invocation.workspaceID] {
             return try await local.executeTool(id: invocation.toolID, parameters: invocation.arguments)
         }
         guard let networkWorkspaceInvoker else {
-            throw AscendantBackendError.invalidConfiguration("Network Workspace invocation is unavailable.")
+            throw RuntimeBackendError.invalidConfiguration("Network Workspace invocation is unavailable.")
         }
         return try await networkWorkspaceInvoker.invoke(invocation)
     }

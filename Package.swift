@@ -61,9 +61,13 @@ let package = Package(
             ]
         ),
         .target(
+            name: "GnosticEventLog"
+        ),
+        .target(
             name: "GnosticCore",
             dependencies: [
                 "GnosticACPWire",
+                "GnosticEventLog",
                 "GnosticProtocol",
                 .product(name: "Axoloty", package: "Axoloty"),
                 .product(name: "AxolotyMQTT", package: "Axoloty"),
@@ -110,6 +114,7 @@ let package = Package(
                 "GnosticACPWire",
                 "GnosticRuntimeConformance",
                 "GnosticCore",
+                "GnosticEventLog",
             ]
         ),
         .target(
@@ -133,6 +138,7 @@ let package = Package(
                 "GnosticRuntimeConformance",
                 "GnosticClient",
                 "GnosticCore",
+                "GnosticEventLog",
                 "GnosticWorkspaceTestSupport",
                 .product(name: "Axoloty", package: "Axoloty"),
                 .product(name: "AxolotyWire", package: "Axoloty"),
@@ -173,6 +179,7 @@ let package = Package(
                 "GnosticACPFrontend",
                 "GnosticClient",
                 "GnosticCore",
+                "GnosticEventLog",
                 "GnosticHost",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Axoloty", package: "Axoloty"),
@@ -186,6 +193,7 @@ let package = Package(
                 "GnosticCLI",
                 "GnosticACPRuntime",
                 "GnosticCore",
+                "GnosticEventLog",
                 "GnosticClient",
                 "GnosticHost",
                 "GnosticProtocol",

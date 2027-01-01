@@ -8,7 +8,7 @@ import GnosticProtocol
 import Testing
 
 /// Where the Workspace gateway credential may appear (#665).
-extension ACPAscendantBackendTests {
+extension ACPRuntimeBackendTests {
     @Test("the gateway credential reaches the Runtime, and no Node file or diagnostics snapshot holds it")
     @MainActor
     func gatewayCredentialStaysOutOfRecords() async throws {
@@ -18,24 +18,24 @@ extension ACPAscendantBackendTests {
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-credential-\(UUID().uuidString.lowercased())"),
             node: .init(id: UUID()),
-            ascendants: [.init(
+            runtimeInstances: [.init(
                 id: runtimeID, name: "Credential fixture", defaultTimelineID: timelineID,
                 backend: .init(
-                    kind: ACPAscendantBackend.kind,
+                    kind: ACPRuntimeBackend.kind,
                     settings: try fixtureSettings(stateHome: stateHome.url, mcpGateway: true)
                 )
             )],
             timelines: [.init(
-                id: timelineID, title: "Credential", operatingAscendantID: runtimeID, attachments: [.local(workspaceID)]
+                id: timelineID, title: "Credential", runtimeInstanceID: runtimeID, attachments: [.local(workspaceID)]
             )],
             workspaces: [.init(id: workspaceID, name: "Search", uri: "workspace://credential", kind: "credential-fixture")]
         )
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(
-            kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
-        ) { ascendant, configuration, services, timelines in
-            try ACPAscendantBackend(
-                ascendant: ascendant, configuration: configuration, services: services, timelines: timelines
+        adapters.runtimeInstances.registerBackend(
+            kind: ACPRuntimeBackend.kind, settings: ACPRuntimeBackend.settingsSchema
+        ) { runtimeInstance, configuration, services, timelines in
+            try ACPRuntimeBackend(
+                runtimeInstance: runtimeInstance, configuration: configuration, services: services, timelines: timelines
             )
         }
         adapters.workspaces.registerProduct(kind: "credential-fixture") { configuration in
@@ -57,7 +57,7 @@ extension ACPAscendantBackendTests {
             let encoder = JSONEncoder()
             diagnostics = [
                 try encoder.encode(await node.diagnosticsNodeSnapshot()),
-                try encoder.encode(await node.diagnosticsAscendantSnapshot(runtimeID)),
+                try encoder.encode(await node.diagnosticsRuntimeInstanceSnapshot(runtimeID)),
                 try encoder.encode(await node.diagnosticsTimelineSnapshot(timelineID)),
             ]
         } catch {

@@ -170,7 +170,7 @@ final class ACPDispatcher: Sendable {
         }
         let record = try await registry.create(
             profileFingerprint: profileFingerprint(for: selected),
-            ascendantID: selected.runtimeID,
+            runtimeInstanceID: selected.runtimeID,
             timelineID: status.timelineID,
             cwd: cwd,
             title: status.title,
@@ -205,7 +205,7 @@ final class ACPDispatcher: Sendable {
             let status = try await client.timelineStatus(timelineID: record.timelineID, providerID: providerID)
             configObservation.holdNotices(for: record.timelineID, until: id)
             configObservation.bind(
-                SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.ascendantID),
+                SessionConfigTarget(timelineID: record.timelineID, runtimeID: record.runtimeInstanceID),
                 providerID: providerID, sessionID: record.id
             )
             do {
@@ -535,7 +535,7 @@ final class ACPDispatcher: Sendable {
         return .dictionary(["messageId": .string(messageID)])
     }
 
-    /// The Ascendant operation remains an authoritative unary completion, but
+    /// The Turn operation remains an authoritative unary completion, but
     /// replay is polled while it is active so ACP clients receive live updates
     /// instead of a burst after the call returns.
     private func streamPrompt(
@@ -1017,7 +1017,7 @@ final class ACPDispatcher: Sendable {
     /// provider identity, which changes with every serve process, so a record
     /// stays valid across a restart of its Node.
     private func isBound(_ record: ACPSessionRecord, to runtime: RuntimeInstance) -> Bool {
-        guard record.ascendantID == runtime.runtimeID else { return false }
+        guard record.runtimeInstanceID == runtime.runtimeID else { return false }
         if let recorded = record.nodeID, let current = runtime.nodeID, recorded != current { return false }
         return acceptsFingerprint(record.profileFingerprint, for: runtime)
     }

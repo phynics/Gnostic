@@ -34,7 +34,7 @@ const REQUIRED_FILES = [
   BASE_COMPATIBILITY_FILE,
 ];
 
-const ADR_FILES = REQUIRED_FILES.filter((file) => file.includes("/ADRs/"));
+const RESET_ADRS = REQUIRED_FILES.filter((file) => file.includes("/ADRs/"));
 const EXCEPTION_FIELDS = ["id", "rule", "scope", "rationale", "issue", "owner", "reconsiderWhen"];
 const MODULE_FILE = "Documentation/Architecture/experiments.json";
 const MODULE_FIELDS = ["id", "name", "targets", "status", "owningIssue", "gateIssues", "runnable", "reviewBy"];
@@ -44,9 +44,20 @@ const MODULE_STATUSES = ["incubating", "gated", "promoted", "parked", "archived"
 const ACTIVE_MODULE_STATUSES = MODULE_STATUSES.filter((status) => status !== "archived");
 const ISSUE_URL_PATTERN = /^https:\/\/github\.com\/phynics\/Gnostic\/issues\/(\d+)$/;
 
-// Unambiguous names from CONTEXT.md. Context-dependent terms such as Agent,
-// Atlas, and TurnUpdateKind still have valid meanings in current guidance.
-const DEPRECATED_TERMS = /\b(?:\w*ascendant\w*|ACPProfile|FileTimelineRuntimeRepository|PositronicContribution\w*|GnosticCapability|InteroperabilityCapability|missingCapability|Positronic Backend|Gnostic harness agent|Native Runtimes?|special-Node Runtimes?)\b/gi;
+// CONTEXT.md deprecates Gnostic roles and uses of protocol terms, not the
+// ACP Agent role, container images or the stable client's TurnUpdateKind.
+const DEPRECATED_TERMS = [
+  /\b(?:\w*ascendant\w*|ACPProfile|FileTimelineRuntimeRepository|PositronicContribution\w*|GnosticCapability|InteroperabilityCapability|missingCapability)\b/gi,
+  /\b(?:Positronic (?:Backends?|contributions?)|Timeline runtime repositor(?:y|ies)|Native Runtimes?|special-Node Runtimes?|backend optional capabilit(?:y|ies))\b/gi,
+  /\b(?:backend kind (?:positronic|letta)|backend envelope model keys?|Positronic extensions?|Gnostic interoperability capabilit(?:y|ies))\b/gi,
+  /\bbackend hooks?\b(?=[^.!?]*\bModules?\b)/gi,
+  /\b(?:Gnostic (?:harness )?Agents?|Agent (?:definitions?|sessions?)|loaded spans?)\b/gi,
+  /(?<=\b(?:choose|select|create|register|configure|start|run|install) (?:an? |the )?)(?:Agents?(?! (?:sessions?|definitions?|primitive)\b)|reference Runtimes?|Narrative)\b/gi,
+  /\b(?:Agent|Atlas|Image(?: invocation)?|Narrative)\b(?= (?:is a Gnostic primitive|primitive|owns? a Timeline))/gi,
+  /\bbackend transcript\b(?= (?:as|is) (?:the )?Timeline history)/gi,
+  /\b(?:turn\.text|TurnUpdateKind)\b(?= (?:as|is) (?:an? advertised capability|the Timeline['’]s record))/gi,
+  /\bsession\/load\b(?! (?:is |remains )?(?:unsupported|removed|unavailable|not supported))/gi,
+];
 
 function parseArguments(argv) {
   const options = { root: process.cwd(), cliPath: null, selfTest: false };
@@ -166,7 +177,8 @@ function validateTerminology(root, failures) {
     if (!/^(?:(?:AGENTS|CONTEXT|CONTRIBUTING|README)\.md$|Documentation\/)/.test(file)) continue;
     // Decision records, migration references, and dated research evidence
     // need their original terms so readers can identify the old contracts.
-    if (file.startsWith("Documentation/Architecture/ADRs/") || file.startsWith("Documentation/Compatibility/")) continue;
+    if (file.startsWith("Documentation/Architecture/ADRs/")) continue;
+    if (file.startsWith("Documentation/Compatibility/") && file !== COMPATIBILITY_FILE) continue;
     if (file === "Documentation/Architecture/ACP-SDK-Evaluation.md") continue;
 
     let inDeprecatedTerms = false;
@@ -176,38 +188,118 @@ function validateTerminology(root, failures) {
       }
       if (inDeprecatedTerms && /^\s*\|/.test(line)) continue;
 
+      // Exempt exact compatibility keys, not whole code spans or lines:
+      // the hidden alias `gnostic config ascendant add` still works, but guides
+      // must show `gnostic config runtime-instance add`.
       const prose = line
         .replace(/\[ADR \d{4}[^\]]*\]\((?:[.\w-]+\/)*ADRs\/\d{4}-[^)]+\)/g, " ")
-        .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1");
-      for (const [term] of prose.matchAll(DEPRECATED_TERMS)) {
-        failures.push(`${file}:${index + 1}: deprecated Gnostic term '${term}'; see CONTEXT.md#deprecated-terms`);
+        .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1")
+        .replace(/([`"])(?:ascendantID|operatingAscendantID|ascendants)\1/g, " ")
+        .replace(/[`*"]/g, "")
+        .replace(/\b(?:ACP(?: v2)?|Claude) agents?\b/gi, " ")
+        .replace(/\b(?:no Gnostic Agent|removed the Agent primitive)\b/gi, " ");
+      for (const pattern of DEPRECATED_TERMS) {
+        for (const [term] of prose.matchAll(pattern)) {
+          failures.push(`${file}:${index + 1}: deprecated Gnostic term '${term}'; see CONTEXT.md#deprecated-terms`);
+        }
       }
     }
   }
 }
 
-function validateADRs(root, failures) {
-  const directory = "Documentation/Architecture/ADRs";
-  const index = readText(root, "Documentation/Architecture/README.md");
-  const indexed = new Set(
-    [...index.matchAll(/\]\(ADRs\/([^()/]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1])
-  );
-  for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
-    if (entry.isFile() && /^\d{4}-.+\.md$/.test(entry.name) && !indexed.has(entry.name)) {
-      failures.push(`${directory}/${entry.name}: missing link in the architecture index`);
+// These records predate or vary the common template. Keep their accepted
+// headings intact and apply the full template to new numbered decisions.
+const RECONCILED_ADRS = ["0017", "0018", "0019", "0020"];
+const STANDARD_SECTIONS = ["status", "context", "decision", "rejected alternatives", "consequences", "reconsideration triggers"];
+const RECORD_SECTIONS = {
+  "0005": ["status", "context", "original decision", "public boundary invariant", "rejected alternatives", "reconsideration triggers"],
+  "0007": ["status", "context", "evidence", "decision", "rejected alternatives", "consequences", "fitness"],
+  "0012": ["status", "amended decision", "superseded decision", "evidence boundary", "rejected alternatives", "consequences", "reconsideration triggers"],
+  "0013": ["status", "context", "decision", "rejected alternatives", "consequences", "fitness checks"],
+  "0016": ["status", "context", "decision", "rejected alternatives", "dependency impact", "fitness check", "reconsideration triggers"],
+  "0021": ["status", "context and supersession", "decision", "rejected alternatives", "consequences", "reconsideration triggers"],
+  "0022": ["status", "decision", "alternatives", "consequences", "verification"],
+  "0023": ["status", "context", "decision", "consequences", "rejected alternatives", "fitness checks"],
+};
+
+function validateADRSections({ file, number, text }, failures) {
+  if (!text.startsWith(`# ADR ${number} `)) failures.push(`${file}: expected title for ADR ${number}`);
+  // ADR 0006 records the decision, alternatives, fitness and status in prose.
+  if (number === "0006") {
+    for (const marker of ["RuntimeEffectScope", "The design rejects", "RuntimeOwnershipArchitectureFitnessTests", "accepted repository ADR 0006"]) {
+      if (!text.includes(marker)) failures.push(`${file}: missing ADR 0006 evidence '${marker}'`);
+    }
+    return;
+  }
+  const headings = new Set([...text.matchAll(/^## (.+)$/gm)].map(([, heading]) =>
+    heading.trim().toLowerCase().replace(/ \([^)]*\)$/, "")
+  ));
+  for (const section of RECORD_SECTIONS[number] ?? STANDARD_SECTIONS) {
+    if (!headings.has(section)) failures.push(`${file}: missing ADR section '${section}'`);
+  }
+  if (RESET_ADRS.includes(file) && ![140, 145].every((id) => text.includes(`github.com/phynics/Gnostic/issues/${id}`))) {
+    failures.push(`${file}: must link to issues #140 and #145`);
+  }
+}
+
+function validateSupersession({ file, number, text }, failures) {
+  if (number === "0021") {
+    const map = text.split(/^## Context and supersession$/m)[1]?.split(/^## /m)[0] ?? "";
+    const entries = new Set([...map.matchAll(/^### ADR (\d{4})$/gm)].map(([, id]) => id));
+    for (const id of RECONCILED_ADRS) {
+      if (!entries.has(id)) failures.push(`${file}: missing supersession map entry for ADR ${id}`);
     }
   }
+  // Notices can wrap onto another quoted line (ADR 0008). Owner decisions
+  // and issue amendments are not ADR supersession links.
+  const notices = text.replace(/^> */gm, "");
+  const notice = /\b(?:Superseded(?: in part| or amended)?|Amended|Widened) by\s+(\[?ADR (\d{4})\b[^\n]*)/gi;
+  const targets = new Set();
+  for (const [, reference, target] of notices.matchAll(notice)) {
+    targets.add(target);
+    if (!/^\[ADR \d{4}[^\]]*\]\([^)]+\)/i.test(reference)) failures.push(`${file}: missing link to ADR ${target}`);
+    if (target === number) failures.push(`${file}: an ADR cannot supersede itself`);
+  }
+  // ADR 0021 reconciles these four decisions. Deleting a notice altogether
+  // must also fail, even if the Links section still cites the right file.
+  if (RECONCILED_ADRS.includes(number) && !targets.has("0021")) {
+    failures.push(`${file}: missing supersession notice for ADR 0021`);
+  }
+}
 
-  for (const file of ADR_FILES) {
-    const text = readText(root, file).toLowerCase();
-    for (const section of ["status", "context", "decision", "rejected alternatives", "consequences", "reconsideration triggers"]) {
-      if (!new RegExp(`^#+\\s*${section.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")}`, "m").test(text)) {
-        failures.push(`${file}: missing ADR section '${section}'`);
-      }
-    }
-    if (!text.includes("github.com/phynics/gnostic/issues/140") || !text.includes("github.com/phynics/gnostic/issues/145")) {
-      failures.push(`${file}: must link to issues #140 and #145`);
-    }
+function validateADRLinks(root, { file, text }, records, failures) {
+  for (const [, label, path, anchor] of text.matchAll(/\[([^\]]*)\]\(([^)#]*)(?:#([^)]*))?\)/g)) {
+    const target = path ? relative(root, resolve(root, dirname(file), path)) : file;
+    const record = records.get(target);
+    const expected = /^ADR (\d{4})\b/i.exec(label)?.[1];
+    if (expected && record?.number !== expected) failures.push(`${file}: wrong target for ADR ${expected}: '${path}'`);
+    if (record && anchor && !record.anchors.has(anchor)) failures.push(`${file}: missing ADR anchor '#${anchor}' in ${target}`);
+  }
+}
+
+function validateADRs(root, failures) {
+  const directory = "Documentation/Architecture/ADRs";
+  const indexFile = "Documentation/Architecture/README.md";
+  const index = { file: indexFile, text: readText(root, indexFile) };
+  const indexed = new Set(
+    [...index.text.matchAll(/\]\(ADRs\/([^()/]+\.md)(?:#[^)]*)?\)/g)].map((match) => match[1])
+  );
+  const records = new Map();
+  for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
+    if (!entry.isFile() || !/^\d{4}-.+\.md$/.test(entry.name)) continue;
+    const file = `${directory}/${entry.name}`;
+    if (!indexed.has(entry.name)) failures.push(`${file}: missing link in the architecture index`);
+    const text = readText(root, file);
+    const anchors = new Set([...text.matchAll(/^#{1,6} (.+)$/gm)].map(([, heading]) =>
+      heading.trim().toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, "").replaceAll(" ", "-")
+    ));
+    records.set(file, { file, number: entry.name.slice(0, 4), text, anchors });
+  }
+  validateADRLinks(root, index, records, failures);
+  for (const record of records.values()) {
+    validateADRSections(record, failures);
+    validateSupersession(record, failures);
+    validateADRLinks(root, record, records, failures);
   }
 }
 
@@ -606,10 +698,10 @@ function writeFixture(root) {
   };
   for (const number of Object.keys(adrNames)) {
     files[`Documentation/Architecture/ADRs/${adrNames[number]}`] = [
-      "# ADR",
+      `# ADR ${number} — Fixture`,
       "## Status",
       "Accepted",
-      "## Context",
+      number === "0021" ? "## Context and supersession\n### ADR 0017\n### ADR 0018\n### ADR 0019\n### ADR 0020" : "## Context",
       "Fixture context",
       "## Decision",
       "Historical Ascendant decision",
@@ -638,6 +730,82 @@ function expectFailure(root, options, mutate, expected) {
   return assert.rejects(() => checkRepository({ root, ...options }), (error) => error.message.includes(expected));
 }
 
+function testTerminology(root) {
+  const guide = "Documentation/Extending/acp-runtime.md";
+  writeFileSync(join(root, guide), [
+    "Choose a Gnostic Agent.",
+    "Use the Agent definition.",
+    "Start an Agent session.",
+    "Call `session/load` to resume.",
+    "Open the loaded span.",
+    "Run the Positronic contribution.",
+    "Use the Timeline runtime repository.",
+    "Use `turn.text` as an advertised capability.",
+    "Use `TurnUpdateKind` as the Timeline's record of a Turn.",
+    "A supported `ascendantID` key does not make an Ascendant a primitive.",
+    "Choose an Agent.",
+    "Start the reference Runtime.",
+    "Atlas is a Gnostic primitive.",
+    "An Image owns a Timeline.",
+    "Use the backend transcript as Timeline history.",
+    "Choose backend kind `positronic`.",
+    "Set the backend envelope model keys.",
+    "Use the backend hook to load Modules.",
+    "Select Positronic extensions.",
+    "Advertise a Gnostic interoperability capability.",
+    "A Runtime can define its own extensions and model keys.",
+    "An ACP agent session belongs to the Runtime. Claude Agent and ACP Agent are valid.",
+    "Agent Client Protocol uses agent message chunks. Build a Node image.",
+    "The stable client projects `TurnUpdateKind`. `session/load` remains unsupported.",
+    "Read `ascendants`, `operatingAscendantID` and `ascendantID`. Run `gnostic acp profiles`.",
+    '    {"ascendants": [{"operatingAscendantID": "id"}]}',
+  ].join("\n"));
+  const failures = [];
+  validateTerminology(root, failures);
+  assert.deepEqual(failures, [
+    "Gnostic Agent", "Agent definition", "Agent session", "session/load", "loaded span",
+    "Positronic contribution", "Timeline runtime repository", "turn.text", "TurnUpdateKind", "Ascendant",
+    "Agent", "reference Runtime", "Atlas", "Image", "backend transcript",
+    "backend kind positronic", "backend envelope model keys", "backend hook",
+    "Positronic extensions", "Gnostic interoperability capability",
+  ].map((term, i) => `${guide}:${i + 1}: deprecated Gnostic term '${term}'; see CONTEXT.md#deprecated-terms`));
+}
+
+function testADRConventions(root) {
+  const index = "Documentation/Architecture/README.md";
+  const name = "0022-zenoh-transport.md";
+  const file = `Documentation/Architecture/ADRs/${name}`;
+  writeFileSync(join(root, index), readText(root, index) + `\n[ADR 0022](ADRs/${name})\n`);
+  const notice = "> **Superseded in part by\n> [ADR 0021](0021-gnostic-v0-5-architecture-reconciliation.md#context-and-supersession).**";
+  const decision = [
+    "# ADR 0022 — Transport", "## Status", notice, "## Decision", "Use a transport.",
+    "## Alternatives", "Other transports.", "## Consequences", "Bounded frames.", "## Verification", "Run the smoke.",
+  ].join("\n");
+  function check(text) {
+    writeFileSync(join(root, file), text);
+    const failures = [];
+    validateADRs(root, failures);
+    return failures;
+  }
+  assert.deepEqual(check(decision), []);
+  for (const [change, expected] of [
+    [decision.replace("## Alternatives", "### Alternatives"), "missing ADR section 'alternatives'"],
+    [decision.replace("## Verification", "## Verification notes"), "missing ADR section 'verification'"],
+    [decision.replace("#context-and-supersession", "#absent"), "missing ADR anchor '#absent'"],
+    [decision.replace("[ADR 0021]", "[ADR 0001]"), "wrong target for ADR 0001"],
+    [decision.replace(notice, "**Amended by ADR 0021.**"), "missing link to ADR 0021"],
+    [decision.replace(notice, `**Superseded by [ADR 0022](${name}).**`), "cannot supersede itself"],
+  ]) {
+    assert.ok(check(change).some((message) => message.includes(expected)), expected);
+  }
+  rmSync(join(root, file));
+  const reconciliation = "Documentation/Architecture/ADRs/0021-gnostic-v0-5-architecture-reconciliation.md";
+  writeFileSync(join(root, reconciliation), readText(root, reconciliation).replace("### ADR 0018", "### ADR 0099"));
+  const failures = [];
+  validateADRs(root, failures);
+  assert.ok(failures.some((message) => message.includes("missing supersession map entry for ADR 0018")));
+}
+
 async function selfTest() {
   const root = mkdtempSync(join(tmpdir(), "gnostic-documentation-check-"));
   try {
@@ -653,6 +821,9 @@ async function selfTest() {
       },
     };
     assert.deepEqual(await checkRepository({ root, ...options }), { checked: REQUIRED_FILES.length, failures: [] });
+    testTerminology(root);
+    testADRConventions(root);
+    writeFixture(root);
     await expectFailure(root, options, () => {
       writeFileSync(join(root, "README.md"), `${readText(root, "README.md")}\nChoose an Ascendant.\n`);
     }, "README.md:9: deprecated Gnostic term 'Ascendant'");

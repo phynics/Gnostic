@@ -11,7 +11,7 @@ import Testing
 @Suite("Start of a Turn")
 @MainActor
 struct TurnStartTests {
-    private let ascendantID = UUID.makeVersion4()
+    private let runtimeInstanceID = UUID.makeVersion4()
     private let timelineID = UUID.makeVersion4()
 
     private func service(
@@ -22,8 +22,8 @@ struct TurnStartTests {
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "turn-start"),
             node: .init(id: .makeVersion4()),
-            ascendants: [.init(id: ascendantID, name: "Echo", defaultTimelineID: timelineID, kind: "example-echo")],
-            timelines: [.init(id: timelineID, title: "Hidden", operatingAscendantID: ascendantID)]
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Echo", defaultTimelineID: timelineID, kind: "example-echo")],
+            timelines: [.init(id: timelineID, title: "Hidden", runtimeInstanceID: runtimeInstanceID)]
         )
         let node = try CommunicationManager(
             identity: .init(name: "node"),
@@ -35,12 +35,12 @@ struct TurnStartTests {
             registry: try NodeRegistry(
                 plan: manifest.compileLaunchPlan(),
                 operatedTimelines: [RuntimeInstanceTimeline(
-                    id: timelineID, title: "Hidden", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID,
+                    id: timelineID, title: "Hidden", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeInstanceID,
                     isArchived: false, isPrivate: false, createdAt: .now, updatedAt: .now
                 )]
             ),
-            coordinator: AscendantTurnCoordinator(),
-            updates: AscendantTurnUpdateStore(),
+            coordinator: TurnCoordinator(),
+            updates: TurnUpdateStore(),
             backendProvider: provider,
             remoteRouter: RemoteTurnRouter(
                 communication: node, catalog: catalog,
@@ -54,13 +54,13 @@ struct TurnStartTests {
     @Test("the Runtime gets the prompt only after the Timeline is advertised")
     func order() async throws {
         var steps: [String] = []
-        let backend = EchoAscendantBackend(
-            ascendant: .init(id: ascendantID, name: "Echo", defaultTimelineID: timelineID, kind: "example-echo"),
-            timelines: [.init(id: timelineID, title: "Hidden", operatingAscendantID: ascendantID)]
+        let backend = EchoRuntimeBackend(
+            runtimeInstance: .init(id: runtimeInstanceID, name: "Echo", defaultTimelineID: timelineID, kind: "example-echo"),
+            timelines: [.init(id: timelineID, title: "Hidden", runtimeInstanceID: runtimeInstanceID)]
         )
         backend.onTurn = { _ in steps.append("prompt") }
         let provider = StubBackendSessionProvider()
-        provider.install(backend, for: ascendantID)
+        provider.install(backend, for: runtimeInstanceID)
         let service = try service(provider: provider, turnStarts: { _ in
             steps.append("wait")
             try? await Task.sleep(for: .milliseconds(100))

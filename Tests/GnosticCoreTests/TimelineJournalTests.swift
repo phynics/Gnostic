@@ -4,6 +4,7 @@ import Foundation
 import GnosticACPWire
 import Testing
 @testable import GnosticCore
+import GnosticEventLog
 @testable import GnosticProtocol
 
 @Suite("Authoritative Timeline journal")

@@ -74,7 +74,7 @@ public enum ConfigConsoleLogic {
                 do { try cordon.check(workspace) } catch { return issue(for: .cordonedWorkspace(workspace.id)) }
                 return nil
             }
-            let folders = manifest.ascendants.flatMap { runtime in
+            let folders = manifest.runtimeInstances.flatMap { runtime in
                 ConfigurationMigration.projectFolderProblems(in: runtime.backend).map { problem in
                     ValidationIssue(
                         path: "runtimeInstances[\(runtime.id.uuidString.lowercased())].backend.settings.\(problem.key)",
@@ -165,8 +165,8 @@ public enum ConfigConsoleLogic {
         case let .missingReference(from, to):
             path = "\(from.uuidString.lowercased()) -> \(to.uuidString.lowercased())"
             hint = "Create the referenced object or update the reference."
-        case let .invalidDefaultTimeline(ascendant, _):
-            path = "runtimeInstances[\(ascendant.uuidString.lowercased())].defaultTimelineID"
+        case let .invalidDefaultTimeline(runtimeInstance, _):
+            path = "runtimeInstances[\(runtimeInstance.uuidString.lowercased())].defaultTimelineID"
             hint = "Point the Runtime instance at a Timeline it operates."
         case let .immutableIdentity(id):
             path = id.uuidString.lowercased()

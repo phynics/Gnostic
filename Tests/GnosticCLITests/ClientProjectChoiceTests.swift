@@ -55,20 +55,20 @@ struct ClientProjectChoiceTests {
             let manifest = NodeManifest(
                 broker: .test(namespace: namespace),
                 node: .init(id: nodeID),
-                ascendants: [.init(
+                runtimeInstances: [.init(
                     id: runtimeID, name: "Project fixture", defaultTimelineID: configuredTimelineID,
-                    backend: AscendantBackendConfiguration(kind: ACPAscendantBackend.kind, settings: settings)
+                    backend: RuntimeBackendConfiguration(kind: ACPRuntimeBackend.kind, settings: settings)
                 )],
                 timelines: [.init(
-                    id: configuredTimelineID, title: "Configured", operatingAscendantID: runtimeID, project: configuredProject
+                    id: configuredTimelineID, title: "Configured", runtimeInstanceID: runtimeID, project: configuredProject
                 )]
             )
             var adapters = NodeRuntimeAdapters.default
-            adapters.ascendants.registerBackend(
-                kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
-            ) { ascendant, configuration, services, timelines in
-                try ACPAscendantBackend(
-                    ascendant: ascendant, configuration: configuration, services: services, timelines: timelines
+            adapters.runtimeInstances.registerBackend(
+                kind: ACPRuntimeBackend.kind, settings: ACPRuntimeBackend.settingsSchema
+            ) { runtimeInstance, configuration, services, timelines in
+                try ACPRuntimeBackend(
+                    runtimeInstance: runtimeInstance, configuration: configuration, services: services, timelines: timelines
                 )
             }
             let runtime = try await NodeRuntime(

@@ -12,14 +12,14 @@ import Testing
 struct TurnBusyAdmissionTests {
     @Test("a distinct Turn on a busy Timeline is rejected with timelineBusy and never reaches the backend")
     func distinctTurnIsRejectedBeforeDispatch() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let gate = BusyGate()
         let probe = BusyProbe()
         let timelineID = UUID()
         let active = Task {
             try await coordinator.execute(
                 TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "busy-first"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("first")
                 await gate.wait()
@@ -31,7 +31,7 @@ struct TurnBusyAdmissionTests {
         let rejected = await BusyOutcome.settle {
             try await coordinator.execute(
                 TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "busy-second"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("second")
                 return "second"
@@ -54,14 +54,14 @@ struct TurnBusyAdmissionTests {
 
     @Test("a busy rejection admits nothing, so the same request runs once the Timeline is idle")
     func rejectedTurnCanBeRetriedAfterTheActiveTurnEnds() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let gate = BusyGate()
         let probe = BusyProbe()
         let timelineID = UUID()
         let activeRequest = TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "retry-first")
         let rejectedRequest = TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "retry-second")
         let active = Task {
-            try await coordinator.execute(activeRequest, ascendantID: UUID()) {
+            try await coordinator.execute(activeRequest, runtimeInstanceID: UUID()) {
                 await probe.enter("first")
                 await gate.wait()
                 return "first"
@@ -70,7 +70,7 @@ struct TurnBusyAdmissionTests {
         await probe.waitForStarts(1)
 
         let rejected = await BusyOutcome.settle {
-            try await coordinator.execute(rejectedRequest, ascendantID: UUID()) {
+            try await coordinator.execute(rejectedRequest, runtimeInstanceID: UUID()) {
                 await probe.enter("rejected")
                 return "rejected"
             }
@@ -83,7 +83,7 @@ struct TurnBusyAdmissionTests {
             return
         }
 
-        let retried = try await coordinator.execute(rejectedRequest, ascendantID: UUID()) {
+        let retried = try await coordinator.execute(rejectedRequest, runtimeInstanceID: UUID()) {
             await probe.enter("retry")
             return "second"
         }
@@ -94,12 +94,12 @@ struct TurnBusyAdmissionTests {
 
     @Test("an identical retry of the active Turn attaches to it instead of being rejected")
     func identicalRetryAttachesToTheActiveTurn() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let gate = BusyGate()
         let probe = BusyProbe()
         let request = TurnRequest(message: "first", timelineID: UUID(), clientTurnID: "attach-first")
         let active = Task {
-            try await coordinator.execute(request, ascendantID: UUID()) {
+            try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                 await probe.enter("first")
                 await gate.wait()
                 return "answer"
@@ -107,7 +107,7 @@ struct TurnBusyAdmissionTests {
         }
         await probe.waitForStarts(1)
         let attached = Task {
-            try await coordinator.execute(request, ascendantID: UUID()) {
+            try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                 await probe.enter("duplicate")
                 return "must not run"
             }
@@ -126,16 +126,16 @@ struct TurnBusyAdmissionTests {
 
     @Test("a replayed completed Turn is answered while another Turn is active on the Timeline")
     func completedReplayIsNotBusy() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let gate = BusyGate()
         let probe = BusyProbe()
         let timelineID = UUID()
         let completed = TurnRequest(message: "done", timelineID: timelineID, clientTurnID: "replay-done")
-        _ = try await coordinator.execute(completed, ascendantID: UUID()) { "done" }
+        _ = try await coordinator.execute(completed, runtimeInstanceID: UUID()) { "done" }
         let active = Task {
             try await coordinator.execute(
                 TurnRequest(message: "active", timelineID: timelineID, clientTurnID: "replay-active"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("active")
                 await gate.wait()
@@ -145,7 +145,7 @@ struct TurnBusyAdmissionTests {
         await probe.waitForStarts(1)
 
         let replay = await BusyOutcome.settle {
-            try await coordinator.execute(completed, ascendantID: UUID()) { "must not run" }
+            try await coordinator.execute(completed, runtimeInstanceID: UUID()) { "must not run" }
         }
         await gate.release()
         _ = try await active.value
@@ -160,14 +160,14 @@ struct TurnBusyAdmissionTests {
 
     @Test("a legacy Turn without an id is rejected while the Timeline is busy")
     func legacyTurnIsRejectedWhileBusy() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let gate = BusyGate()
         let probe = BusyProbe()
         let timelineID = UUID()
         let active = Task {
             try await coordinator.execute(
                 TurnRequest(message: "first", timelineID: timelineID),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("first")
                 await gate.wait()
@@ -178,7 +178,7 @@ struct TurnBusyAdmissionTests {
         let rejected = await BusyOutcome.settle {
             try await coordinator.execute(
                 TurnRequest(message: "second", timelineID: timelineID),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("second")
                 return "second"
@@ -197,13 +197,13 @@ struct TurnBusyAdmissionTests {
 
     @Test("different Timelines run in parallel while a busy Timeline rejects")
     func differentTimelinesRunInParallel() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let probe = BusyProbe()
         let busyTimeline = UUID()
         let first = Task {
             try await coordinator.execute(
                 TurnRequest(message: "first", timelineID: busyTimeline, clientTurnID: "parallel-first"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("first")
                 // Hold this Timeline until the independent Timeline has entered
@@ -217,7 +217,7 @@ struct TurnBusyAdmissionTests {
         let other = Task {
             try await coordinator.execute(
                 TurnRequest(message: "other", timelineID: UUID(), clientTurnID: "parallel-other"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("other")
                 await probe.leave()
@@ -230,14 +230,14 @@ struct TurnBusyAdmissionTests {
 
     @Test("a rejected busy Turn leaves no Timeline slot behind and shutdown still settles the active Turn")
     func shutdownSettlesTheActiveTurnAfterABusyRejection() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let gate = BusyGate()
         let probe = BusyProbe()
         let timelineID = UUID()
         let active = Task {
             try await coordinator.execute(
                 TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "shutdown-first"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("first")
                 await gate.wait()
@@ -249,7 +249,7 @@ struct TurnBusyAdmissionTests {
         let rejected = await BusyOutcome.settle {
             try await coordinator.execute(
                 TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "shutdown-second"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("second")
                 return "second"
@@ -278,15 +278,15 @@ struct TurnBusyAdmissionTests {
             .appendingPathComponent("turn-busy-journal-tests", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let gate = BusyGate()
         let probe = BusyProbe()
         let timelineID = UUID()
         let active = Task {
             try await coordinator.execute(
                 TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "journal-first"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("first")
                 await gate.wait()
@@ -297,7 +297,7 @@ struct TurnBusyAdmissionTests {
         let rejected = await BusyOutcome.settle {
             try await coordinator.execute(
                 TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "journal-second"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await probe.enter("second")
                 return "second"

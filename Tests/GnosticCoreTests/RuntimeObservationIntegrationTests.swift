@@ -11,11 +11,11 @@ struct RuntimeObservationIntegrationTests {
     @MainActor
     func absentObserverPreservesRuntimeBehavior() async throws {
         let timelineID = UUID()
-        let ascendantID = UUID()
-        let manifest = makeManifest(namespace: "runtime-observation-empty", ascendantID: ascendantID, timelineID: timelineID)
+        let runtimeInstanceID = UUID()
+        let manifest = makeManifest(namespace: "runtime-observation-empty", runtimeInstanceID: runtimeInstanceID, timelineID: timelineID)
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
-            EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        adapters.runtimeInstances.registerBackend(kind: "example-echo") { runtimeInstance, _, _, timelines in
+            EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
         }
 
         let runtime = try await NodeRuntime(plan: manifest.compileLaunchPlan(), adapters: adapters)
@@ -37,12 +37,12 @@ struct RuntimeObservationIntegrationTests {
     @MainActor
     func installedObserverReceivesOriginalTurnOnly() async throws {
         let timelineID = UUID()
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let observer = RecordingTerminalObserver()
-        let manifest = makeManifest(namespace: "runtime-observation-installed", ascendantID: ascendantID, timelineID: timelineID)
+        let manifest = makeManifest(namespace: "runtime-observation-installed", runtimeInstanceID: runtimeInstanceID, timelineID: timelineID)
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
-            EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        adapters.runtimeInstances.registerBackend(kind: "example-echo") { runtimeInstance, _, _, timelines in
+            EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
         }
         adapters.terminalTurnObservers = [observer]
 
@@ -57,7 +57,7 @@ struct RuntimeObservationIntegrationTests {
         #expect(replay.replayed)
         #expect(records.count == 1)
         let record = try #require(records.first)
-        #expect(record.ascendantID == ascendantID)
+        #expect(record.runtimeInstanceID == runtimeInstanceID)
         #expect(record.timelineID == timelineID)
         #expect(record.clientTurnID == request.clientTurnID)
         #expect(record.outcome == .succeeded)
@@ -94,12 +94,12 @@ struct RuntimeObservationIntegrationTests {
         #expect(stopped.flatMap(\.liveEffects).allSatisfy { $0.label != "observe-transport-state" })
     }
 
-    private func makeManifest(namespace: String, ascendantID: UUID, timelineID: UUID) -> NodeManifest {
+    private func makeManifest(namespace: String, runtimeInstanceID: UUID, timelineID: UUID) -> NodeManifest {
         NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
             node: .init(id: UUID()),
-            ascendants: [.init(id: ascendantID, name: "Example", defaultTimelineID: timelineID, kind: "example-echo")],
-            timelines: [.init(id: timelineID, title: "Default", operatingAscendantID: ascendantID)]
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Example", defaultTimelineID: timelineID, kind: "example-echo")],
+            timelines: [.init(id: timelineID, title: "Default", runtimeInstanceID: runtimeInstanceID)]
         )
     }
 }

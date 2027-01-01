@@ -54,11 +54,11 @@ struct ServeOperationContractTests {
 
     @Test("turn decodes the request, runs the closure, and encodes the result")
     func turnContract() async throws {
-        let provider = AscendantTurnProvider { request in
+        let provider = TurnProvider { request in
             TurnResult(clientTurnID: request.clientTurnID, text: "echo: \(request.message)")
         }
         let request = TurnRequest(message: "hello over mqtt", timelineID: UUID(), clientTurnID: "pi:entry-1")
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(request))
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(request))
         let result = try JSONDecoder().decode(TurnResult.self, from: Data(try resultText(response).utf8))
         #expect(result.text == "echo: hello over mqtt")
         #expect(result.clientTurnID == request.clientTurnID)
@@ -68,9 +68,9 @@ struct ServeOperationContractTests {
     @Test("turn hides unexpected executor details at the wire seam")
     func turnUnexpectedFailureDoesNotLeakDetails() async throws {
         struct SentinelFailure: Error { let detail = "sentinel-secret-turn" }
-        let provider = AscendantTurnProvider { _ in throw SentinelFailure() }
+        let provider = TurnProvider { _ in throw SentinelFailure() }
         let response = try await provider.handle(
-            operation: AscendantTurnProvider.turnOperation,
+            operation: TurnProvider.turnOperation,
             parameters: payload(TurnRequest(message: "hello", timelineID: UUID()))
         )
         guard case let .failure(code, message, _) = response else {
@@ -87,18 +87,18 @@ struct ServeOperationContractTests {
     @Test("turn coordinator redacts sentinel details in replay updates")
     func turnCoordinatorReplayFailureDoesNotLeakDetails() async throws {
         let timelineID = UUID()
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) {
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                     throw NodeRuntimeError.turnFailed("sentinel-secret-coordinator")
                 }
             },
             replayStore: store
         )
         let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "coordinator-sentinel")
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(request))
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(request))
         guard case let .failure(code, message, _) = response else {
             Issue.record("expected a structured coordinator failure")
             return
@@ -114,7 +114,7 @@ struct ServeOperationContractTests {
 
     @Test("turn preserves backend status, reason, retry, and safe replay metadata")
     func turnBackendFailuresPreserveStructuredMetadata() async throws {
-        let failures: [(String, AscendantBackendError, Int, String, Bool)] = [
+        let failures: [(String, RuntimeBackendError, Int, String, Bool)] = [
             ("invalid", .invalidConfiguration("secret invalid configuration"), 400, "invalidConfiguration", false),
             ("missing", .timelineNotFound(UUID()), 404, "timelineNotFound", false),
             ("lifecycle", .lifecycleUnusable(.init(code: "lifecycleDown", message: "secret lifecycle detail")), 503, "backendLifecycleUnusable", false),
@@ -122,16 +122,16 @@ struct ServeOperationContractTests {
         ]
         for (id, backendError, status, reason, retryable) in failures {
             let timelineID = UUID()
-            let store = AscendantTurnUpdateStore()
-            let coordinator = AscendantTurnCoordinator(ledger: store)
-            let provider = AscendantTurnProvider(
+            let store = TurnUpdateStore()
+            let coordinator = TurnCoordinator(ledger: store)
+            let provider = TurnProvider(
                 execute: { request in
-                    try await coordinator.execute(request, ascendantID: UUID()) { throw backendError }
+                    try await coordinator.execute(request, runtimeInstanceID: UUID()) { throw backendError }
                 },
                 replayStore: store
             )
             let request = TurnRequest(message: id, timelineID: timelineID, clientTurnID: "turn-\(id)")
-            let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(request))
+            let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(request))
             guard case let .failure(code, message, _) = response else {
                 Issue.record("expected backend failure for \(id)")
                 continue
@@ -154,10 +154,10 @@ struct ServeOperationContractTests {
 
     @Test("turn preserves direct cancellation")
     func turnCancellationIsRethrown() async throws {
-        let provider = AscendantTurnProvider { _ in throw CancellationError() }
+        let provider = TurnProvider { _ in throw CancellationError() }
         await #expect(throws: CancellationError.self) {
             _ = try await provider.handle(
-                operation: AscendantTurnProvider.turnOperation,
+                operation: TurnProvider.turnOperation,
                 parameters: payload(TurnRequest(message: "hello", timelineID: UUID()))
             )
         }
@@ -165,16 +165,16 @@ struct ServeOperationContractTests {
 
     @Test("turn conflict is a structured failure")
     func turnConflictContract() async throws {
-        let coordinator = AscendantTurnCoordinator()
-        let provider = AscendantTurnProvider { request in
-            try await coordinator.execute(request, ascendantID: UUID()) { "echo: \(request.message)" }
+        let coordinator = TurnCoordinator()
+        let provider = TurnProvider { request in
+            try await coordinator.execute(request, runtimeInstanceID: UUID()) { "echo: \(request.message)" }
         }
         let timelineID = UUID()
         let first = TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "turn-1")
         let conflict = TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "turn-1")
 
-        _ = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(first))
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(conflict))
+        _ = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(first))
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(conflict))
         guard case let .failure(code, message, _) = response else {
             Issue.record("expected a structured conflict failure")
             return
@@ -185,19 +185,19 @@ struct ServeOperationContractTests {
 
     @Test("capacity rejection does not create or evict replay updates")
     func turnCapacityDoesNotTouchReplayStore() async throws {
-        let store = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1)
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore(maxEntries: 1, identityCapacity: 1)
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) { "echo: \(request.message)" }
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) { "echo: \(request.message)" }
             },
             replayStore: store
         )
         let first = TurnRequest(message: "first", timelineID: UUID(), clientTurnID: "first")
-        _ = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(first))
+        _ = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(first))
 
         let rejected = TurnRequest(message: "rejected", timelineID: UUID(), clientTurnID: "rejected")
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(rejected))
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(rejected))
         guard case let .failure(code, _, _) = response else {
             Issue.record("expected a structured capacity failure")
             return
@@ -211,12 +211,12 @@ struct ServeOperationContractTests {
 
     @Test("active terminal updates are not evicted during completion pressure")
     func activeTerminalUpdateSurvivesPressure() async throws {
-        let store = AscendantTurnUpdateStore(maxEntries: 2)
-        let coordinator = AscendantTurnCoordinator(ledger: store)
+        let store = TurnUpdateStore(maxEntries: 2)
+        let coordinator = TurnCoordinator(ledger: store)
         let timelineID = UUID()
-        let provider = AscendantTurnProvider(
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) {
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                     _ = try await store.append(
                         timelineID: request.timelineID,
                         clientTurnID: request.clientTurnID!,
@@ -230,7 +230,7 @@ struct ServeOperationContractTests {
             },
             replayStore: store
         )
-        _ = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(
+        _ = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(
             TurnRequest(message: "cancel", timelineID: timelineID, clientTurnID: "active-terminal")
         ))
 
@@ -242,21 +242,21 @@ struct ServeOperationContractTests {
     @Test("turn.replay returns bounded identified-turn updates")
     func turnReplayContract() async throws {
         let timelineID = UUID()
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) {
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                     "echo: \(request.message)"
                 }
             },
             replayStore: store
         )
         let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "turn-replay")
-        _ = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(request))
+        _ = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(request))
 
         let replayRequest = TurnReplayRequest(timelineID: timelineID, clientTurnID: "turn-replay")
-        let response = try await provider.handle(operation: AscendantTurnProvider.replayOperation, parameters: payload(replayRequest))
+        let response = try await provider.handle(operation: TurnProvider.replayOperation, parameters: payload(replayRequest))
         let replay = try JSONDecoder().decode(
             TurnReplay.self,
             from: Data(try resultText(response).utf8)
@@ -269,11 +269,11 @@ struct ServeOperationContractTests {
     @Test("turn keeps streamed text without appending a duplicate final message")
     func turnStreamReplayContract() async throws {
         let timelineID = UUID()
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) {
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                     _ = try await store.append(
                         timelineID: request.timelineID,
                         clientTurnID: request.clientTurnID!,
@@ -291,7 +291,7 @@ struct ServeOperationContractTests {
             },
             replayStore: store
         )
-        _ = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(
+        _ = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(
             TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "turn-stream")
         ))
 
@@ -304,17 +304,17 @@ struct ServeOperationContractTests {
     func cancellationEmitsOneTerminalUpdate() async throws {
         let timelineID = UUID()
         let clientTurnID = "turn-cancellation"
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) {
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                     throw TurnError.cancelled(timelineID: timelineID, clientTurnID: clientTurnID)
                 }
             },
             replayStore: store
         )
-        _ = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(
+        _ = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(
             TurnRequest(message: "cancel", timelineID: timelineID, clientTurnID: clientTurnID)
         ))
 
@@ -332,8 +332,8 @@ struct ServeOperationContractTests {
 
     @Test("turn rejects a malformed payload")
     func turnRejectsMalformed() async throws {
-        let provider = AscendantTurnProvider { _ in TurnResult(text: "unused") }
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: "not-json")
+        let provider = TurnProvider { _ in TurnResult(text: "unused") }
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: "not-json")
         guard case .failure(let code, _, _) = response else {
             Issue.record("expected failure for malformed payload")
             return
@@ -343,9 +343,9 @@ struct ServeOperationContractTests {
 
     @Test("turn rejects a blank client turn id")
     func turnRejectsBlankTurnID() async throws {
-        let provider = AscendantTurnProvider { _ in TurnResult(text: "unused") }
+        let provider = TurnProvider { _ in TurnResult(text: "unused") }
         let request = TurnRequest(message: "hello", timelineID: UUID(), clientTurnID: "  ")
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload(request))
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload(request))
         guard case let .failure(code, _, _) = response else {
             Issue.record("expected failure for a blank client turn id")
             return
@@ -353,11 +353,11 @@ struct ServeOperationContractTests {
         #expect(code == 400)
     }
 
-    @Test("ascendant permission responses reject stale or mismatched correlations")
+    @Test("permission responses reject stale or mismatched correlations")
     func permissionResponseContract() async throws {
-        let updates = AscendantTurnUpdateStore()
-        let coordinator = AscendantPermissionCoordinator(updates: updates)
-        let provider = AscendantPermissionProvider(coordinator: coordinator)
+        let updates = TurnUpdateStore()
+        let coordinator = PermissionCoordinator(updates: updates)
+        let provider = PermissionProvider(coordinator: coordinator)
         let timelineID = UUID()
         let request = BackendPermissionRequest(
             correlationID: "permission-contract",

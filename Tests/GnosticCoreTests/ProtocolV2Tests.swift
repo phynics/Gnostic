@@ -8,12 +8,12 @@ import Testing
 
 @Suite("Gnostic protocol v2 contract")
 struct ProtocolV2Tests {
-    private let ascendantID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000001")!
+    private let runtimeInstanceID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000001")!
     private let timelineID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000002")!
 
     @Test("Runtime instance projections carry the current major and use the Runtime instance wire type")
     func runtimeInstanceProjectionUsesCurrentContract() throws {
-        let object = GnosticRuntimeInstanceObject(id: ascendantID, name: "Atlas", kind: "local-command")
+        let object = GnosticRuntimeInstanceObject(id: runtimeInstanceID, name: "Atlas", kind: "local-command")
 
         #expect(object.objectType == GnosticObjectType.runtimeInstance)
         #expect(object.protocolMajor == GnosticProtocol.currentMajor)
@@ -44,12 +44,12 @@ struct ProtocolV2Tests {
 
     @Test("unsupported turn majors are rejected at the direct call seam")
     func directCallRevalidatesProtocolMajor() async throws {
-        let provider = AscendantTurnProvider { request in
+        let provider = TurnProvider { request in
             TurnResult(clientTurnID: request.clientTurnID, text: request.message)
         }
         let payload = #"{"message":"hello","timelineID":"B21D0000-0000-4000-8000-000000000002","clientTurnID":"turn-1","protocolMajor":1}"#
 
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: payload)
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: payload)
         guard case let .failure(code, message, _) = response else {
             Issue.record("unsupported protocol major unexpectedly succeeded")
             return
@@ -60,15 +60,15 @@ struct ProtocolV2Tests {
 
     @Test("every turn operation rejects an unsupported major before its fields")
     func turnOperationsRejectUnsupportedMajor() async throws {
-        let provider = AscendantTurnProvider { request in
+        let provider = TurnProvider { request in
             TurnResult(clientTurnID: request.clientTurnID, text: request.message)
         }
         let payload = #"{"message":"hello","timelineID":"B21D0000-0000-4000-8000-000000000002","clientTurnID":"turn-1","protocolMajor":1}"#
 
         for operation in [
-            AscendantTurnProvider.turnOperation,
-            AscendantTurnProvider.replayOperation,
-            AscendantTurnProvider.cancelOperation,
+            TurnProvider.turnOperation,
+            TurnProvider.replayOperation,
+            TurnProvider.cancelOperation,
         ] {
             let response = try await provider.handle(operation: operation, parameters: payload)
             guard case let .failure(code, message, _) = response else {
@@ -102,7 +102,7 @@ struct ProtocolV2Tests {
 
     @Test("public failure mapping preserves backend status and reason code without detail")
     func backendFailureMappingPreservesStableIdentity() throws {
-        let error = AscendantBackendError.terminal(.init(
+        let error = RuntimeBackendError.terminal(.init(
             code: "providerUnavailable",
             message: "backend-secret-detail",
             retryable: true
@@ -125,14 +125,14 @@ struct ProtocolV2Tests {
     @Test("ordinary provider failures carry the protocol major envelope")
     func ordinaryProviderFailuresCarryProtocolMajor() async throws {
         let timelineID = UUID()
-        let turnProvider = AscendantTurnProvider(
+        let turnProvider = TurnProvider(
             execute: { _ in TurnResult(text: "unused") },
             isAvailable: { false }
         )
-        let turnFailure = try await turnProvider.handle(operation: AscendantTurnProvider.turnOperation, parameters: nil)
+        let turnFailure = try await turnProvider.handle(operation: TurnProvider.turnOperation, parameters: nil)
 
-        let permissionProvider = AscendantPermissionProvider(
-            coordinator: AscendantPermissionCoordinator(updates: AscendantTurnUpdateStore())
+        let permissionProvider = PermissionProvider(
+            coordinator: PermissionCoordinator(updates: TurnUpdateStore())
         )
         let permission = TurnPermissionResponse(
             correlationID: "stale",
@@ -195,7 +195,7 @@ struct ProtocolV2Tests {
 
     @Test("normal catalog discovery hides incompatible objects while inspection retains them")
     func catalogFiltersIncompatibleObjectsForNormalDiscovery() async throws {
-        let objectID = ascendantID.uuidString.lowercased()
+        let objectID = runtimeInstanceID.uuidString.lowercased()
         let payload = """
         {"protocolMajor":1,"objectId":"\(objectID)","coreType":"CoatyObject","objectType":"\(GnosticObjectType.runtimeInstance)","name":"Old","runtimeID":"\(objectID)","runtimeKind":"local-command"}
         """
@@ -215,7 +215,7 @@ struct ProtocolV2Tests {
 
     @Test("metadata-only advertisements do not evict a full compatible object")
     func metadataOnlyAdvertisementPreservesCompatibleObject() async throws {
-        let objectID = ascendantID.uuidString.lowercased()
+        let objectID = runtimeInstanceID.uuidString.lowercased()
         let fullPayload = """
         {"protocolMajor":3,"objectId":"\(objectID)","coreType":"CoatyObject","objectType":"\(GnosticObjectType.runtimeInstance)","name":"Current","runtimeID":"\(objectID)","runtimeKind":"local-command"}
         """

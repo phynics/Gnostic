@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticACPWire
+import GnosticEventLog
 import GnosticProtocol
 
 /// One Gnostic-owned or ACP event in a Timeline's authoritative journal.
@@ -887,7 +888,7 @@ public actor TimelineJournalStore {
 
 /// Optional backend capability for journaling ACP updates before the backend
 /// forwards them into Gnostic's Turn stream.
-public struct TimelineJournalRecorder: AscendantBackendOptionalCapability, Sendable {
+public struct TimelineJournalRecorder: RuntimeBackendOptionalCapability, Sendable {
     private let journals: TimelineJournalStore
 
     public init(journals: TimelineJournalStore) {

@@ -82,7 +82,7 @@ struct TurnWireContractTests {
         #expect(text.utf8.count == GnosticWirePayload.maximumTurnResultTextBytes)
         let codec = AxolotyPayloadCodec(profile: profile)
         let turnID = String(repeating: "c", count: GnosticWirePayload.maximumIdentifierBytes)
-        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: AscendantTurnProvider.turnOperation, family: .call)
+        let limit = AxolotyPayloadCodec.maximumBytes(forOperation: TurnProvider.turnOperation, family: .call)
 
         let request = try GnosticWirePayload.encode(
             TurnRequest(message: text, timelineID: timelineID, clientTurnID: turnID), context: "test request"
@@ -140,11 +140,11 @@ struct TurnWireContractTests {
     @Test("A long prompt replay digests the same bytes as its run")
     func longPromptReplayDigestMatchesRun() async throws {
         let message = String(repeating: "p", count: 512)
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
-                try await coordinator.execute(request, ascendantID: UUID()) { request.message }
+                try await coordinator.execute(request, runtimeInstanceID: UUID()) { request.message }
             },
             replayStore: store
         )
@@ -154,7 +154,7 @@ struct TurnWireContractTests {
             "timelineID": timelineID.uuidString,
             "clientTurnID": "long-1",
         ])
-        let response = try await provider.handle(operation: AscendantTurnProvider.turnOperation, parameters: String(decoding: request, as: UTF8.self))
+        let response = try await provider.handle(operation: TurnProvider.turnOperation, parameters: String(decoding: request, as: UTF8.self))
         guard case .success = response else {
             Issue.record("the long-prompt run failed")
             return
@@ -166,7 +166,7 @@ struct TurnWireContractTests {
             message: message
         )
         let replayResponse = try await provider.handle(
-            operation: AscendantTurnProvider.replayOperation,
+            operation: TurnProvider.replayOperation,
             parameters: String(decoding: try JSONEncoder().encode(replayRequest), as: UTF8.self)
         )
         guard case let .success(result: rawReplay, executionInfo: _) = replayResponse else {
@@ -180,12 +180,12 @@ struct TurnWireContractTests {
 
     @Test("Turn IDs are canonical across provider results and replay keys")
     func canonicalIDIsSharedByTurnAndReplay() async throws {
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantTurnCoordinator(ledger: store)
-        let provider = AscendantTurnProvider(
+        let store = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(
             execute: { request in
                 #expect(request.clientTurnID == "turn-1")
-                return try await coordinator.execute(request, ascendantID: UUID()) { "answer" }
+                return try await coordinator.execute(request, runtimeInstanceID: UUID()) { "answer" }
             },
             replayStore: store
         )
@@ -196,7 +196,7 @@ struct TurnWireContractTests {
             "clientTurnID": " turn-1 "
         ])
         let response = try await provider.handle(
-            operation: AscendantTurnProvider.turnOperation,
+            operation: TurnProvider.turnOperation,
             parameters: String(decoding: request, as: UTF8.self)
         )
         guard case let .success(result: rawResult, executionInfo: _) = response else {
@@ -210,7 +210,7 @@ struct TurnWireContractTests {
             timelineID: timelineID, clientTurnID: "turn-1", message: "hello"
         )
         let replayResponse = try await provider.handle(
-            operation: AscendantTurnProvider.replayOperation,
+            operation: TurnProvider.replayOperation,
             parameters: String(decoding: try JSONEncoder().encode(replayRequest), as: UTF8.self)
         )
         guard case let .success(result: rawReplay, executionInfo: _) = replayResponse else {
@@ -225,7 +225,7 @@ struct TurnWireContractTests {
     @Test("cancellation wire request canonicalizes the ID and reports whether a Turn was active")
     func cancellationRequestIsScopedAndAcknowledged() async throws {
         let targetTimelineID = timelineID
-        let provider = AscendantTurnProvider(
+        let provider = TurnProvider(
             execute: { _ in TurnResult(text: "unused") },
             cancel: { request in
                 #expect(request.timelineID == targetTimelineID)
@@ -239,7 +239,7 @@ struct TurnWireContractTests {
             "clientTurnID": " turn-1 ",
         ])
         let response = try await provider.handle(
-            operation: AscendantTurnProvider.cancelOperation,
+            operation: TurnProvider.cancelOperation,
             parameters: String(decoding: parameters, as: UTF8.self)
         )
         guard case let .success(result: rawResult, executionInfo: _) = response else {
@@ -252,16 +252,16 @@ struct TurnWireContractTests {
 
     @Test("Canonical IDs deduplicate coordinator execution")
     func canonicalIDsShareCoordinatorResult() async throws {
-        let coordinator = AscendantTurnCoordinator()
+        let coordinator = TurnCoordinator()
         let counter = TurnExecutionCounter()
         let first = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "turn-1")
         let duplicate = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: " turn-1 ")
 
-        _ = try await coordinator.execute(first, ascendantID: UUID()) {
+        _ = try await coordinator.execute(first, runtimeInstanceID: UUID()) {
             await counter.increment()
             return "answer"
         }
-        let replay = try await coordinator.execute(duplicate, ascendantID: UUID()) {
+        let replay = try await coordinator.execute(duplicate, runtimeInstanceID: UUID()) {
             await counter.increment()
             return "wrong"
         }
@@ -273,11 +273,11 @@ struct TurnWireContractTests {
 
     @Test("Replay requests preserve invalid IDs until the provider boundary")
     func replayRequestRejectsBlankIDAtProviderBoundary() async throws {
-        let provider = AscendantTurnProvider(execute: { _ in TurnResult(text: "unused") }, replayStore: AscendantTurnUpdateStore())
+        let provider = TurnProvider(execute: { _ in TurnResult(text: "unused") }, replayStore: TurnUpdateStore())
         let request = TurnReplayRequest(timelineID: timelineID, clientTurnID: "   ")
         let parameters = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
 
-        let response = try await provider.handle(operation: AscendantTurnProvider.replayOperation, parameters: parameters)
+        let response = try await provider.handle(operation: TurnProvider.replayOperation, parameters: parameters)
         guard case let .failure(code, message, _) = response else {
             Issue.record("Invalid replay client ID unexpectedly succeeded")
             return
@@ -288,7 +288,7 @@ struct TurnWireContractTests {
 
     @Test("Turn provider rejects blank and oversized client IDs")
     func invalidClientIDsAreRejected() async throws {
-        let provider = AscendantTurnProvider { request in
+        let provider = TurnProvider { request in
             TurnResult(clientTurnID: request.clientTurnID, text: request.message)
         }
 
@@ -300,7 +300,7 @@ struct TurnWireContractTests {
                 "clientTurnID": clientTurnID
             ])
             let response = try await provider.handle(
-                operation: AscendantTurnProvider.turnOperation,
+                operation: TurnProvider.turnOperation,
                 parameters: String(decoding: payload, as: UTF8.self)
             )
             guard case let .failure(code, message, _) = response else {

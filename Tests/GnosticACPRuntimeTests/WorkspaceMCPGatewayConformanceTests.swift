@@ -68,7 +68,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     }
 
     @MainActor
-    private final class ScriptedWorkspaceService: AscendantBackendWorkspaceService {
+    private final class ScriptedWorkspaceService: RuntimeBackendWorkspaceService {
         var workspaceReference: BackendWorkspaceReference
         var outcome: Result<BackendWorkspaceResult, any Error> = .success(.success("workspace result"))
         var heldInvocation: HeldInvocation?
@@ -96,7 +96,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     private struct Fixture {
         let workspaceID: UUID
         let timelineID: UUID
-        let registry: AscendantTimelineRegistry
+        let registry: TimelineRegistry
         let service: ScriptedWorkspaceService
         let gateway: WorkspaceMCPGateway
         let endpoint: URL
@@ -198,7 +198,7 @@ struct WorkspaceMCPGatewayConformanceTests {
         sharing previous: Fixture? = nil,
         turn: MutableTurn = MutableTurn()
     ) throws -> Fixture {
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = previous?.timelineID ?? UUID()
         let workspaceID = previous?.workspaceID ?? UUID()
         let service = previous?.service ?? ScriptedWorkspaceService(workspaceReference: BackendWorkspaceReference(
@@ -207,13 +207,13 @@ struct WorkspaceMCPGatewayConformanceTests {
             status: .available,
             tools: tools
         ))
-        let registry = previous?.registry ?? AscendantTimelineRegistry(
-            ascendantID: ascendantID,
+        let registry = previous?.registry ?? TimelineRegistry(
+            runtimeInstanceID: runtimeInstanceID,
             privateTimelineID: timelineID,
             configured: [.init(
                 id: timelineID,
                 title: "Gateway conformance",
-                operatingAscendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 attachments: [.local(workspaceID)]
             )],
             remote: .init(ensure: { _, _ in }, rename: { _, _ in }, delete: { _ in })

@@ -12,21 +12,21 @@ import Testing
 /// It implements the mandatory contract and nothing else: no Workspace
 /// consumption, no permission mediation, no optional capabilities.
 @MainActor
-final class EchoAscendantBackend: AscendantBackend {
-    nonisolated var capabilities: AscendantBackendOptionalSurfaces { [] }
+final class EchoRuntimeBackend: RuntimeBackend {
+    nonisolated var capabilities: RuntimeBackendOptionalSurfaces { [] }
     let identity: RuntimeInstanceIdentity
     private var timelines: [RuntimeInstanceTimeline]
     private var cancelled = false
     /// Runs before the backend answers a Turn.
     var onTurn: (@MainActor (_ timelineID: UUID) async -> Void)?
 
-    init(ascendant: NodeManifest.Ascendant, timelines: [NodeManifest.Timeline]) {
+    init(runtimeInstance: NodeManifest.RuntimeInstance, timelines: [NodeManifest.Timeline]) {
         let now = Date()
         identity = RuntimeInstanceIdentity(
-            id: ascendant.id,
-            name: ascendant.name,
-            description: ascendant.description,
-            privateTimelineID: ascendant.defaultTimelineID,
+            id: runtimeInstance.id,
+            name: runtimeInstance.name,
+            description: runtimeInstance.description,
+            privateTimelineID: runtimeInstance.defaultTimelineID,
             primaryWorkspaceID: nil,
             lastActiveAt: now,
             createdAt: now,
@@ -36,14 +36,14 @@ final class EchoAscendantBackend: AscendantBackend {
         self.timelines = timelines.map {
             RuntimeInstanceTimeline(
                 id: $0.id, title: $0.title, attachedWorkspaceIDs: [],
-                runtimeInstanceID: ascendant.id, isArchived: false, isPrivate: false,
+                runtimeInstanceID: runtimeInstance.id, isArchived: false, isPrivate: false,
                 createdAt: now, updatedAt: now
             )
         }
     }
 
     /// Semantic checks the host cannot make. The envelope shape is already
-    /// validated by `AscendantBackendConfigurationValidator`.
+    /// validated by `RuntimeBackendConfigurationValidator`.
     func validateConfiguration() throws {}
 
     func operatedTimelines() async throws -> [RuntimeInstanceTimeline] { timelines }
@@ -62,7 +62,7 @@ final class EchoAscendantBackend: AscendantBackend {
 
     func renameTimeline(id: UUID, title: String) async throws -> RuntimeInstanceTimeline {
         guard let index = timelines.firstIndex(where: { $0.id == id }) else {
-            throw AscendantBackendError.timelineNotFound(id)
+            throw RuntimeBackendError.timelineNotFound(id)
         }
         let current = timelines[index]
         let renamed = RuntimeInstanceTimeline(
@@ -79,22 +79,22 @@ final class EchoAscendantBackend: AscendantBackend {
     /// Both are required: a client watching the live stream sees the sink, and
     /// a caller that only awaits the result reads the return value.
     func runTurn(
-        _ request: AscendantBackendTurnRequest,
-        updates: any AscendantBackendUpdateSink
+        _ request: RuntimeBackendTurnRequest,
+        updates: any RuntimeBackendUpdateSink
     ) async throws -> String {
         guard timelines.contains(where: { $0.id == request.timelineID }) else {
-            throw AscendantBackendError.timelineNotFound(request.timelineID)
+            throw RuntimeBackendError.timelineNotFound(request.timelineID)
         }
         cancelled = false
         await onTurn?(request.timelineID)
 
         let reply = "echo: \(request.message)"
         try await updates.append(
-            AscendantBackendUpdate(kind: .assistantText, text: reply)
+            RuntimeBackendUpdate(kind: .assistantText, text: reply)
         )
-        if cancelled { throw AscendantBackendError.cancelled }
+        if cancelled { throw RuntimeBackendError.cancelled }
         try await updates.append(
-            AscendantBackendUpdate(kind: .completion, terminal: true)
+            RuntimeBackendUpdate(kind: .completion, terminal: true)
         )
         return reply
     }
@@ -109,15 +109,15 @@ struct ExampleBackendTests {
     @Test("the fixture satisfies the adapter contract")
     @MainActor
     func exampleBackendRunsATurn() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000901")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000901")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000902")!
-        let ascendant = NodeManifest.Ascendant(
-            id: ascendantID, name: "Example", defaultTimelineID: timelineID,
+        let runtimeInstance = NodeManifest.RuntimeInstance(
+            id: runtimeInstanceID, name: "Example", defaultTimelineID: timelineID,
             backend: .init(kind: "example-echo")
         )
-        let backend = EchoAscendantBackend(
-            ascendant: ascendant,
-            timelines: [.init(id: timelineID, title: "Default", operatingAscendantID: ascendantID)]
+        let backend = EchoRuntimeBackend(
+            runtimeInstance: runtimeInstance,
+            timelines: [.init(id: timelineID, title: "Default", runtimeInstanceID: runtimeInstanceID)]
         )
 
         try backend.validateConfiguration()
@@ -125,7 +125,7 @@ struct ExampleBackendTests {
 
         let sink = RecordingUpdateSink()
         let result = try await backend.runTurn(
-            AscendantBackendTurnRequest(timelineID: timelineID, message: "hello"),
+            RuntimeBackendTurnRequest(timelineID: timelineID, message: "hello"),
             updates: sink
         )
 
@@ -138,9 +138,9 @@ struct ExampleBackendTests {
     @Test("the fixture registers through host SPI")
     @MainActor
     func exampleBackendIsRegisterable() {
-        var registry = AscendantAdapterRegistry()
-        registry.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
-            EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        var registry = RuntimeAdapterRegistry()
+        registry.registerBackend(kind: "example-echo") { runtimeInstance, _, _, timelines in
+            EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
         }
         #expect(registry.registeredKinds.contains("example-echo"))
     }
@@ -148,16 +148,16 @@ struct ExampleBackendTests {
     @Test("an unknown Timeline is rejected rather than silently served")
     @MainActor
     func unknownTimelineIsRejected() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000903")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000903")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000904")!
-        let backend = EchoAscendantBackend(
-            ascendant: .init(id: ascendantID, name: "Example", defaultTimelineID: timelineID, backend: .init(kind: "example-echo")),
-            timelines: [.init(id: timelineID, title: "Default", operatingAscendantID: ascendantID)]
+        let backend = EchoRuntimeBackend(
+            runtimeInstance: .init(id: runtimeInstanceID, name: "Example", defaultTimelineID: timelineID, backend: .init(kind: "example-echo")),
+            timelines: [.init(id: timelineID, title: "Default", runtimeInstanceID: runtimeInstanceID)]
         )
 
-        await #expect(throws: AscendantBackendError.self) {
+        await #expect(throws: RuntimeBackendError.self) {
             _ = try await backend.runTurn(
-                AscendantBackendTurnRequest(timelineID: UUID(), message: "hello"),
+                RuntimeBackendTurnRequest(timelineID: UUID(), message: "hello"),
                 updates: RecordingUpdateSink()
             )
         }
@@ -165,11 +165,11 @@ struct ExampleBackendTests {
 }
 
 /// Collects backend updates so a test can assert what a client would observe.
-private actor RecordingUpdateSink: AscendantBackendUpdateSink {
+private actor RecordingUpdateSink: RuntimeBackendUpdateSink {
     private(set) var kinds: [String] = []
     private(set) var terminalCount = 0
 
-    func append(_ update: AscendantBackendUpdate) async throws {
+    func append(_ update: RuntimeBackendUpdate) async throws {
         kinds.append(update.kind.rawValue)
         if update.terminal { terminalCount += 1 }
     }

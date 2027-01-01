@@ -154,8 +154,8 @@ public enum DoctorLogic {
         }
 
         findings.append(contentsOf: workspaceFindings(manifest: manifest, probe: probe))
-        for ascendant in manifest.ascendants {
-            findings.append(contentsOf: ascendantFindings(ascendant: ascendant, composition: composition, probe: probe))
+        for runtimeInstance in manifest.runtimeInstances {
+            findings.append(contentsOf: runtimeInstanceFindings(runtimeInstance: runtimeInstance, composition: composition, probe: probe))
         }
 
         var checkedOnline = false
@@ -204,22 +204,22 @@ public enum DoctorLogic {
         return uri.hasPrefix("/") || uri.hasPrefix("~") ? (uri as NSString).expandingTildeInPath : nil
     }
 
-    private static func ascendantFindings(
-        ascendant: NodeManifest.Ascendant,
+    private static func runtimeInstanceFindings(
+        runtimeInstance: NodeManifest.RuntimeInstance,
         composition: BackendComposition,
         probe: some DoctorProbing
     ) -> [DoctorFinding] {
-        let id = ascendant.id.uuidString.lowercased()
+        let id = runtimeInstance.id.uuidString.lowercased()
         let backendPath = "runtimeInstances[\(id)].backend"
         var findings: [DoctorFinding] = []
-        let configuration = ProviderBackendConfiguration(backend: ascendant.backend)
+        let configuration = ProviderBackendConfiguration(backend: runtimeInstance.backend)
 
-        guard let schema = composition.settingsSchema(for: ascendant.backend.kind) else {
+        guard let schema = composition.settingsSchema(for: runtimeInstance.backend.kind) else {
             findings.append(
                 DoctorFinding(
                     check: "backend",
                     severity: .error,
-                    message: "Backend kind '\(ascendant.backend.kind)' is not registered in this build.",
+                    message: "Backend kind '\(runtimeInstance.backend.kind)' is not registered in this build.",
                     path: "\(backendPath).kind",
                     hint: "Rebuild with the backend's target linked, or change the kind."
                 )
@@ -228,14 +228,14 @@ public enum DoctorLogic {
         }
 
         if schema.key(named: "command") != nil {
-            let command = (ascendant.backend.settings["command"]?.stringValue ?? "")
+            let command = (runtimeInstance.backend.settings["command"]?.stringValue ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if command.isEmpty {
                 findings.append(
                     DoctorFinding(
                         check: "backendConfig",
                         severity: .error,
-                        message: "Runtime instance '\(ascendant.name)' has no Runtime command configured.",
+                        message: "Runtime instance '\(runtimeInstance.name)' has no Runtime command configured.",
                         path: "\(backendPath).settings.command",
                         hint: "Run `gnostic config backend set \(id) command <path-to-acp-runtime>`."
                     )
@@ -245,13 +245,13 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "backendConfig",
                         severity: .ok,
-                        message: "Runtime instance '\(ascendant.name)' Runtime command is configured.",
+                        message: "Runtime instance '\(runtimeInstance.name)' Runtime command is configured.",
                         path: "\(backendPath).settings.command"
                     )
                 )
             }
 
-            if let argsValue = ascendant.backend.settings["args"] {
+            if let argsValue = runtimeInstance.backend.settings["args"] {
                 let isValid = argsValue.stringValue.flatMap { args in
                     try? JSONDecoder().decode([String].self, from: Data(args.utf8))
                 } != nil
@@ -276,26 +276,26 @@ public enum DoctorLogic {
                     DoctorFinding(
                         check: "provider",
                         severity: .error,
-                        message: "Runtime instance '\(ascendant.name)' has no provider configured.",
+                        message: "Runtime instance '\(runtimeInstance.name)' has no provider configured.",
                         path: "\(backendPath).settings.provider",
                         hint: "Run `config backend set \(id) provider <name>`."
                     )
                 )
             } else {
-                findings.append(DoctorFinding(check: "provider", severity: .ok, message: "Runtime instance '\(ascendant.name)' provider is '\(provider)'.", path: "\(backendPath).settings.provider"))
+                findings.append(DoctorFinding(check: "provider", severity: .ok, message: "Runtime instance '\(runtimeInstance.name)' provider is '\(provider)'.", path: "\(backendPath).settings.provider"))
             }
         }
 
         for tier in ["model", "utilityModel", "fastModel"] {
             guard schema.key(named: tier) != nil else { continue }
-            guard let tierValue = ascendant.backend.settings[tier] else { continue }
+            guard let tierValue = runtimeInstance.backend.settings[tier] else { continue }
             let value = tierValue.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if value.isEmpty {
                 findings.append(
                     DoctorFinding(
                         check: "modelTier",
                         severity: .error,
-                        message: "Model tier '\(tier)' is set but empty on Runtime instance '\(ascendant.name)'.",
+                        message: "Model tier '\(tier)' is set but empty on Runtime instance '\(runtimeInstance.name)'.",
                         path: "\(backendPath).settings.\(tier)",
                         hint: "Set a model name with `config backend set \(id) \(tier) <model>`, or clear the key."
                     )
@@ -306,13 +306,13 @@ public enum DoctorLogic {
         }
 
         for secretName in schema.secretNames {
-            let set = ascendant.backend.secrets[secretName]?.stringValue.map { !$0.isEmpty } ?? false
+            let set = runtimeInstance.backend.secrets[secretName]?.stringValue.map { !$0.isEmpty } ?? false
             if !set {
                 findings.append(
                     DoctorFinding(
                         check: "secret",
                         severity: .warning,
-                        message: "Secret '\(secretName)' is not set on Runtime instance '\(ascendant.name)'.",
+                        message: "Secret '\(secretName)' is not set on Runtime instance '\(runtimeInstance.name)'.",
                         path: "\(backendPath).secrets.\(secretName)",
                         hint: "Set it only when the provider needs it."
                     )

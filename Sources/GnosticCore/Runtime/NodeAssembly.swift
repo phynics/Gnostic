@@ -26,8 +26,8 @@ struct NodeAssembly {
 
     struct BackendProducts {
         let registry: NodeRegistry
-        let supervisor: AscendantBackendSupervisor
-        let attachmentCapabilities: [(ascendantID: UUID, lease: UUID, capability: BackendWorkspaceAttachmentCapability)]
+        let supervisor: RuntimeBackendSupervisor
+        let attachmentCapabilities: [(runtimeInstanceID: UUID, lease: UUID, capability: BackendWorkspaceAttachmentCapability)]
     }
 
     static func validate(_ plan: NodeLaunchPlan, adapters: NodeRuntimeAdapters) throws {
@@ -35,12 +35,12 @@ struct NodeAssembly {
             schemaVersion: NodeManifest.currentSchemaVersion,
             broker: plan.broker,
             node: plan.node,
-            ascendants: plan.ascendants,
+            runtimeInstances: plan.runtimeInstances,
             timelines: plan.timelines,
             workspaces: plan.workspaces
         )
         try manifest.validate()
-        try adapters.ascendants.validate(kinds: plan.ascendants.map { plan.backend(for: $0.id)?.kind ?? $0.kind })
+        try adapters.runtimeInstances.validate(kinds: plan.runtimeInstances.map { plan.backend(for: $0.id)?.kind ?? $0.kind })
         try adapters.workspaces.validate(kinds: plan.workspaces.map(\.kind))
     }
 
@@ -130,7 +130,7 @@ struct NodeAssembly {
         for plan: NodeLaunchPlan,
         adapters: NodeRuntimeAdapters,
         infrastructure: Infrastructure,
-        permissionCoordinator: AscendantPermissionCoordinator,
+        permissionCoordinator: PermissionCoordinator,
         lifetime: NodeRuntimeLifetime,
         projectionRelay: NodeProjectionRelay,
         retirementSupervisor: BackendRetirementSupervisor,
@@ -138,7 +138,7 @@ struct NodeAssembly {
         timelineJournals: TimelineJournalStore? = nil,
         logger: Logger = ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).workspace")
     ) async throws -> BackendProducts {
-        var operatedTimelines: [AscendantRuntimeTimeline] = []
+        var operatedTimelines: [RuntimeInstanceTimeline] = []
         var identities: [RuntimeInstanceIdentity] = []
         let backendDiscovery = AxolotyWorkspaceDiscovery(
             catalog: infrastructure.catalog,
@@ -146,13 +146,13 @@ struct NodeAssembly {
             communication: infrastructure.communication
         )
         let workspaceCapability = BackendWorkspaceDiscoveryCapability(discovery: backendDiscovery)
-        var specs: [UUID: AscendantBackendSupervisor.BackendSpec] = [:]
+        var specs: [UUID: RuntimeBackendSupervisor.BackendSpec] = [:]
         var leases: [UUID: UUID] = [:]
-        var instances: [UUID: any AscendantBackend] = [:]
+        var instances: [UUID: any RuntimeBackend] = [:]
         var health: [UUID: GnosticRuntimeInstanceHealth] = [:]
-        var collisions: [UUID: AscendantBackendLifecycleFailure] = [:]
-        var attachmentCapabilities: [(ascendantID: UUID, lease: UUID, capability: BackendWorkspaceAttachmentCapability)] = []
-        var timelineStoreCapabilities: [UUID: any AscendantBackendOptionalCapability] = [:]
+        var collisions: [UUID: RuntimeBackendLifecycleFailure] = [:]
+        var attachmentCapabilities: [(runtimeInstanceID: UUID, lease: UUID, capability: BackendWorkspaceAttachmentCapability)] = []
+        var timelineStoreCapabilities: [UUID: any RuntimeBackendOptionalCapability] = [:]
 
         do {
             var journalProjections: [UUID: TimelineJournalTimelineProjection] = [:]
@@ -161,7 +161,7 @@ struct NodeAssembly {
                     try await timelineJournals.ensureTimelineCreated(
                         timelineID: timeline.id,
                         title: timeline.title,
-                        runtimeInstanceID: timeline.operatingAscendantID,
+                        runtimeInstanceID: timeline.runtimeInstanceID,
                         attachments: timeline.attachments
                     )
                     let ignored = try await timelineJournals.ignoredManifestChanges(of: timeline)
@@ -174,17 +174,17 @@ struct NodeAssembly {
                 }
                 journalProjections = try await timelineJournals.timelineProjections()
             }
-            for ascendant in plan.ascendants {
-                guard let backend = plan.backend(for: ascendant.id) else {
-                    throw NodeRuntimeError.unsupportedAscendantKind(ascendant.kind)
+            for runtimeInstance in plan.runtimeInstances {
+                guard let backend = plan.backend(for: runtimeInstance.id) else {
+                    throw NodeRuntimeError.unsupportedRuntimeInstanceKind(runtimeInstance.kind)
                 }
-                var timelineConfigurations = plan.timelines.filter { $0.operatingAscendantID == ascendant.id }
+                var timelineConfigurations = plan.timelines.filter { $0.runtimeInstanceID == runtimeInstance.id }
                 for index in timelineConfigurations.indices {
                     let configuration = timelineConfigurations[index]
                     guard let projection = journalProjections[configuration.id] else { continue }
                     if let runtimeInstanceID = projection.runtimeInstanceID,
-                       runtimeInstanceID != ascendant.id {
-                        throw NodeRuntimeError.unknownAscendant(runtimeInstanceID)
+                       runtimeInstanceID != runtimeInstance.id {
+                        throw NodeRuntimeError.unknownRuntimeInstance(runtimeInstanceID)
                     }
                     timelineConfigurations[index] = try Self.replaying(
                         configuration,
@@ -193,12 +193,12 @@ struct NodeAssembly {
                 }
                 let configuredIDs = Set(timelineConfigurations.map(\.id))
                 for (timelineID, projection) in journalProjections
-                    where !configuredIDs.contains(timelineID) && projection.runtimeInstanceID == ascendant.id {
+                    where !configuredIDs.contains(timelineID) && projection.runtimeInstanceID == runtimeInstance.id {
                     timelineConfigurations.append(NodeManifest.Timeline(
                         id: timelineID,
                         title: projection.title,
                         kind: "timeline",
-                        operatingAscendantID: ascendant.id,
+                        runtimeInstanceID: runtimeInstance.id,
                         flags: [NodeManifest.Timeline.createdByClientFlag],
                         attachments: try Self.manifestAttachments(from: projection.attachments),
                         project: projection.project ?? .scratch
@@ -206,43 +206,43 @@ struct NodeAssembly {
                 }
                 let lease = UUID.makeVersion4()
                 let attachmentCapability = BackendWorkspaceAttachmentCapability()
-                specs[ascendant.id] = .init(ascendant: ascendant, configuration: backend)
-                leases[ascendant.id] = lease
-                attachmentCapabilities.append((ascendant.id, lease, attachmentCapability))
-                var optionalCapabilities: [any AscendantBackendOptionalCapability] = [workspaceCapability, attachmentCapability]
+                specs[runtimeInstance.id] = .init(runtimeInstance: runtimeInstance, configuration: backend)
+                leases[runtimeInstance.id] = lease
+                attachmentCapabilities.append((runtimeInstance.id, lease, attachmentCapability))
+                var optionalCapabilities: [any RuntimeBackendOptionalCapability] = [workspaceCapability, attachmentCapability]
                 if let timelineJournals {
                     optionalCapabilities.append(TimelineJournalRecorder(journals: timelineJournals))
                 }
                 if let runtimeTimelineDirectory, let makeTimelineStore = adapters.timelineStore {
-                    let capability = try await makeTimelineStore(ascendant.id, runtimeTimelineDirectory)
-                    timelineStoreCapabilities[ascendant.id] = capability
+                    let capability = try await makeTimelineStore(runtimeInstance.id, runtimeTimelineDirectory)
+                    timelineStoreCapabilities[runtimeInstance.id] = capability
                     optionalCapabilities.append(capability)
                 }
-                let services = AscendantBackendServices(
+                let services = RuntimeBackendServices(
                     workspace: infrastructure.backendWorkspaceService,
                     permission: permissionCoordinator,
                     optionalCapabilities: optionalCapabilities
                 )
-                let instance = try await adapters.ascendants.makeBackend(
-                    for: ascendant,
+                let instance = try await adapters.runtimeInstances.makeBackend(
+                    for: runtimeInstance,
                     backend: backend,
                     services: services,
                     timelines: timelineConfigurations
                 )
-                instances[ascendant.id] = instance
+                instances[runtimeInstance.id] = instance
                 try instance.validateConfiguration()
-                health[ascendant.id] = .healthy
+                health[runtimeInstance.id] = .healthy
                 identities.append(instance.identity)
                 do {
                     operatedTimelines += try await instance.operatedTimelines()
-                } catch let AscendantBackendError.lifecycleUnusable(failure)
-                    where failure.code == AscendantBackendLifecycleFailure.sessionCollisionCode {
+                } catch let RuntimeBackendError.lifecycleUnusable(failure)
+                    where failure.code == RuntimeBackendLifecycleFailure.sessionCollisionCode {
                     // Keep the Node-owned projections for diagnostics and reconstruction.
                     // Never trust a partial list from a Runtime with ambiguous routing.
                     logger.error("\(failure.message)")
-                    collisions[ascendant.id] = failure
-                    let projections = AscendantTimelineRegistry.configuredProjections(
-                        ascendantID: ascendant.id, privateTimelineID: ascendant.defaultTimelineID,
+                    collisions[runtimeInstance.id] = failure
+                    let projections = TimelineRegistry.configuredProjections(
+                        runtimeInstanceID: runtimeInstance.id, privateTimelineID: runtimeInstance.defaultTimelineID,
                         configured: timelineConfigurations
                     )
                     operatedTimelines += timelineConfigurations.compactMap { projections[$0.id] }
@@ -273,7 +273,7 @@ struct NodeAssembly {
             infrastructure.backendWorkspaceService.attachmentConflict = { [registry] timelineID, workspaceID in
                 await registry.attachmentConflict(timelineID: timelineID, workspaceID: workspaceID)
             }
-            let supervisor = AscendantBackendSupervisor(
+            let supervisor = RuntimeBackendSupervisor(
                 plan: plan,
                 adapters: adapters,
                 registry: registry,
@@ -285,7 +285,7 @@ struct NodeAssembly {
                 backendWorkspaceCapability: workspaceCapability,
                 backendTimelineCapabilities: timelineStoreCapabilities,
                 timelineJournalRecorder: timelineJournals.map(TimelineJournalRecorder.init(journals:)),
-                ascendantAdapters: instances,
+                runtimeAdapters: instances,
                 backendIdentities: identities,
                 backendSpecs: specs,
                 backendHealth: health,
@@ -329,7 +329,7 @@ struct NodeAssembly {
             id: configuration.id,
             title: projection.title,
             kind: configuration.kind,
-            operatingAscendantID: configuration.operatingAscendantID,
+            runtimeInstanceID: configuration.runtimeInstanceID,
             flags: configuration.flags,
             attachments: try manifestAttachments(from: projection.attachments),
             project: configuration.project ?? projection.project

@@ -6,17 +6,17 @@ import GnosticProtocol
 
 /// Failures raised while materializing or running a validated node plan.
 public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
-    case unsupportedAscendantKind(String)
+    case unsupportedRuntimeInstanceKind(String)
     case unsupportedWorkspaceKind(String)
     case invalidWorkspaceURI(UUID)
     case missingTimeline(UUID)
     case missingWorkspace(UUID)
-    case noOperatingAscendant(UUID)
-    case unknownAscendant(UUID)
+    case noOperatingRuntimeInstance(UUID)
+    case unknownRuntimeInstance(UUID)
     /// The Node knows the Runtime instance, but its Runtime did not start in time.
     case runtimeInstanceUnavailable(UUID, detail: String)
-    case noConfiguredAscendant
-    case ambiguousAscendant
+    case noConfiguredRuntimeInstance
+    case ambiguousRuntimeInstance
     case workspaceCapabilityUnavailable(UUID)
     case turnFailed(String)
     case startInProgress
@@ -24,18 +24,18 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case let .unsupportedAscendantKind(kind) where kind == "positronic" || kind == "letta":
+        case let .unsupportedRuntimeInstanceKind(kind) where kind == "positronic" || kind == "letta":
             "Backend kind '\(kind)' was removed. Configure an ACP v2 Runtime process; historical execution state is not converted."
-        case let .unsupportedAscendantKind(kind): "No Runtime instance adapter is registered for '\(kind)'."
+        case let .unsupportedRuntimeInstanceKind(kind): "No Runtime instance adapter is registered for '\(kind)'."
         case let .unsupportedWorkspaceKind(kind): "No Workspace adapter is registered for '\(kind)'."
         case let .invalidWorkspaceURI(id): "Workspace \(id.uuidString) has an invalid URI."
         case let .missingTimeline(id): "Timeline \(id.uuidString) is not in the launch plan."
         case let .missingWorkspace(id): "Workspace \(id.uuidString) is not in the launch plan."
-        case let .noOperatingAscendant(id): "Timeline \(id.uuidString) has no operating Runtime instance."
-        case let .unknownAscendant(id): "Runtime instance \(id.uuidString) is not in the launch plan."
+        case let .noOperatingRuntimeInstance(id): "Timeline \(id.uuidString) has no operating Runtime instance."
+        case let .unknownRuntimeInstance(id): "Runtime instance \(id.uuidString) is not in the launch plan."
         case let .runtimeInstanceUnavailable(id, detail): "Runtime instance \(id.uuidString) is unavailable: \(detail)"
-        case .noConfiguredAscendant: "The node has no configured Runtime instance."
-        case .ambiguousAscendant: "The node has multiple Runtime instances; select one explicitly."
+        case .noConfiguredRuntimeInstance: "The node has no configured Runtime instance."
+        case .ambiguousRuntimeInstance: "The node has multiple Runtime instances; select one explicitly."
         case let .workspaceCapabilityUnavailable(id): "Runtime instance operating Timeline \(id.uuidString) does not support Workspace operations."
         case let .turnFailed(detail): detail
         case .startInProgress: "The node runtime is already starting."
@@ -45,16 +45,16 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
 
     public var reasonCode: String {
         switch self {
-        case .unsupportedAscendantKind: "unsupportedRuntimeInstanceKind"
+        case .unsupportedRuntimeInstanceKind: "unsupportedRuntimeInstanceKind"
         case .unsupportedWorkspaceKind: "unsupportedWorkspaceKind"
         case .invalidWorkspaceURI: "invalidWorkspaceURI"
         case .missingTimeline: "missingTimeline"
         case .missingWorkspace: "missingWorkspace"
-        case .noOperatingAscendant: "noOperatingRuntimeInstance"
-        case .unknownAscendant: "unknownRuntimeInstance"
+        case .noOperatingRuntimeInstance: "noOperatingRuntimeInstance"
+        case .unknownRuntimeInstance: "unknownRuntimeInstance"
         case .runtimeInstanceUnavailable: "runtimeInstanceUnavailable"
-        case .noConfiguredAscendant: "noConfiguredRuntimeInstance"
-        case .ambiguousAscendant: "ambiguousRuntimeInstance"
+        case .noConfiguredRuntimeInstance: "noConfiguredRuntimeInstance"
+        case .ambiguousRuntimeInstance: "ambiguousRuntimeInstance"
         case .workspaceCapabilityUnavailable: "workspaceCapabilityUnavailable"
         case .turnFailed: "turnFailed"
         case .startInProgress: "startInProgress"
@@ -64,8 +64,8 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
 
     public var statusCode: Int {
         switch self {
-        case .missingTimeline, .missingWorkspace, .unknownAscendant: 404
-        case .noOperatingAscendant: 409
+        case .missingTimeline, .missingWorkspace, .unknownRuntimeInstance: 404
+        case .noOperatingRuntimeInstance: 409
         case .startInProgress, .notRunning, .runtimeInstanceUnavailable: 503
         case .workspaceCapabilityUnavailable: 501
         case .turnFailed: 500
@@ -84,16 +84,16 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
     /// available to local diagnostics but never cross the wire.
     public var publicMessage: String {
         switch self {
-        case .unsupportedAscendantKind: "The Runtime instance kind is not supported."
+        case .unsupportedRuntimeInstanceKind: "The Runtime instance kind is not supported."
         case .unsupportedWorkspaceKind: "The Workspace kind is not supported."
         case .invalidWorkspaceURI: "The Workspace URI is invalid."
         case .missingTimeline: "The Timeline was not found."
         case .missingWorkspace: "The Workspace was not found."
-        case .noOperatingAscendant: "The Timeline has no operating Runtime instance."
-        case .unknownAscendant: "The Runtime instance was not found."
+        case .noOperatingRuntimeInstance: "The Timeline has no operating Runtime instance."
+        case .unknownRuntimeInstance: "The Runtime instance was not found."
         case .runtimeInstanceUnavailable: "The Runtime of this Runtime instance did not start in time."
-        case .noConfiguredAscendant: "The node has no configured Runtime instance."
-        case .ambiguousAscendant: "The node has multiple Runtime instances."
+        case .noConfiguredRuntimeInstance: "The node has no configured Runtime instance."
+        case .ambiguousRuntimeInstance: "The node has multiple Runtime instances."
         case .workspaceCapabilityUnavailable: "Workspace operations are unavailable."
         case .turnFailed: "The Turn failed."
         case .startInProgress: "The node runtime is already starting."
@@ -105,14 +105,14 @@ public enum NodeRuntimeError: Error, Sendable, Equatable, LocalizedError {
 /// The observable, stable identity graph materialized by ``NodeRuntime``.
 public struct NodeRuntimeSnapshot: Sendable, Equatable {
     public let nodeID: UUID
-    public let ascendantIDs: [UUID]
+    public let runtimeInstanceIDs: [UUID]
     public let timelineIDs: [UUID]
     public let operatedTimelineIDs: [UUID]
     public let workspaceIDs: [UUID]
 
-    public init(nodeID: UUID, ascendantIDs: [UUID], timelineIDs: [UUID], operatedTimelineIDs: [UUID], workspaceIDs: [UUID]) {
+    public init(nodeID: UUID, runtimeInstanceIDs: [UUID], timelineIDs: [UUID], operatedTimelineIDs: [UUID], workspaceIDs: [UUID]) {
         self.nodeID = nodeID
-        self.ascendantIDs = ascendantIDs
+        self.runtimeInstanceIDs = runtimeInstanceIDs
         self.timelineIDs = timelineIDs
         self.operatedTimelineIDs = operatedTimelineIDs
         self.workspaceIDs = workspaceIDs
@@ -161,9 +161,3 @@ public struct NodeRuntimeMetrics: Codable, Sendable, Equatable {
         self.completedCapacity = completedCapacity
     }
 }
-
-/// Gnostic's stable, provider-independent projection of an Ascendant identity.
-/// These aliases keep the runtime's existing projection seams independent of
-/// any provider-native type while the backend contract remains canonical.
-public typealias AscendantRuntimeIdentity = RuntimeInstanceIdentity
-public typealias AscendantRuntimeTimeline = RuntimeInstanceTimeline

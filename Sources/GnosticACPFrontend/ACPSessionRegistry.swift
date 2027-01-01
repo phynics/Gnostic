@@ -34,7 +34,7 @@ public actor ACPSessionRegistry {
 
     func create(
         profileFingerprint: String,
-        ascendantID: UUID,
+        runtimeInstanceID: UUID,
         timelineID: UUID,
         cwd: String,
         title: String,
@@ -44,7 +44,7 @@ public actor ACPSessionRegistry {
         let record = ACPSessionRecord(
             id: UUID().uuidString.lowercased(),
             profileFingerprint: profileFingerprint,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID,
             nodeID: nodeID,
             providerID: nil,

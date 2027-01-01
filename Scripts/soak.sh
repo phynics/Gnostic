@@ -145,7 +145,7 @@ agent="$repo_root/Tests/Fixtures/ACPAgent/agent.mjs"
 bash "$repo_root/Scripts/ensure-acp-agent-fixture.sh" "$scratch/npm-cache" >&2
 
 timeline_id=$(node -e 'process.stdout.write(crypto.randomUUID())')
-ascendant_id=$(node -e 'process.stdout.write(crypto.randomUUID())')
+runtime_instance_id=$(node -e 'process.stdout.write(crypto.randomUUID())')
 node_id=$(node -e 'process.stdout.write(crypto.randomUUID())')
 node_bin=$(command -v node)
 manifest="$scratch/manifest.json"
@@ -155,15 +155,15 @@ serve_log="$scratch/serve.log"
 driver_log="$scratch/driver.log"
 samples="$scratch/samples.tsv"
 
-node - "$manifest" "$ascendant_id" "$timeline_id" "$node_id" "$agent" "$state" \
+node - "$manifest" "$runtime_instance_id" "$timeline_id" "$node_id" "$agent" "$state" \
     "$broker_host" "$broker_port" "$namespace" "$node_bin" "$transport" <<'JS'
-const [path, ascendantId, timelineId, nodeId, agentPath, statePath, host, port, namespace, nodeBin, transport] = process.argv.slice(2);
+const [path, runtimeInstanceID, timelineId, nodeId, agentPath, statePath, host, port, namespace, nodeBin, transport] = process.argv.slice(2);
 const manifest = {
   schemaVersion: 2,
   broker: { transport, host, port: Number(port), namespace },
   node: { id: nodeId, kind: "node", logLevel: "warning" },
-  ascendants: [{
-    id: ascendantId,
+  runtimeInstances: [{
+    id: runtimeInstanceID,
     kind: "acp-client",
     name: "Soak fixture",
     description: "",
@@ -184,7 +184,7 @@ const manifest = {
     id: timelineId,
     kind: "timeline",
     title: "Soak",
-    operatingAscendantID: ascendantId,
+    runtimeInstanceID,
     flags: [],
     attachments: [],
   }],

@@ -51,7 +51,7 @@ protocol WorkspaceResolutionDiscovery: WorkspaceDiscovery {
 /// Gnostic-owned optional host capability for backends that expose network
 /// Workspace tools. It keeps catalog and broker implementations in the host
 /// composition layer while allowing a backend to opt into discovery.
-public final class BackendWorkspaceDiscoveryCapability: AscendantBackendOptionalCapability, Sendable {
+public final class BackendWorkspaceDiscoveryCapability: RuntimeBackendOptionalCapability, Sendable {
     /// The discovery seam this capability exposes.
     public let discovery: any WorkspaceDiscovery
 
@@ -64,12 +64,12 @@ public final class BackendWorkspaceDiscoveryCapability: AscendantBackendOptional
 }
 
 /// Gnostic-owned authority for backend-originated Workspace attachment tools.
-/// The handler is bound by NodeRuntime to one Ascendant backend lease; the
+/// The handler is bound by NodeRuntime to one Runtime backend lease; the
 /// backend receives only this narrow capability and never the registry or
 /// transport objects behind it.
 @MainActor
-public final class BackendWorkspaceAttachmentCapability: AscendantBackendOptionalCapability, @unchecked Sendable { // SAFETY: @MainActor class; the bound handler is actor-isolated.
-    /// The handler NodeRuntime binds for one Ascendant lease.
+public final class BackendWorkspaceAttachmentCapability: RuntimeBackendOptionalCapability, @unchecked Sendable { // SAFETY: @MainActor class; the bound handler is actor-isolated.
+    /// The handler NodeRuntime binds for one Runtime instance lease.
     public typealias Handler = @MainActor @Sendable (UUID, UUID) async throws -> Void
 
     private var handler: Handler?
@@ -81,7 +81,7 @@ public final class BackendWorkspaceAttachmentCapability: AscendantBackendOptiona
         self.handler = handler
     }
 
-    /// Binds the handler NodeRuntime owns for one Ascendant lease.
+    /// Binds the handler NodeRuntime owns for one Runtime instance lease.
     ///
     /// - Parameter handler: The handler to invoke on attach.
     public func bind(_ handler: @escaping Handler) {

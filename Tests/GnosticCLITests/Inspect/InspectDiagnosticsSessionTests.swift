@@ -19,13 +19,13 @@ struct InspectDiagnosticsCommandsTests {
         let snapshot = NodeDiagnostics(
             nodeID: UUID(),
             runtimeInstances: [
-                DiagnosticsRuntimeInstanceSummary(id: provider.ascendantID, name: "CLI Ascendant", health: .healthy, quarantined: false),
+                DiagnosticsRuntimeInstanceSummary(id: provider.runtimeInstanceID, name: "CLI Runtime instance", health: .healthy, quarantined: false),
             ],
             timelines: [
                 DiagnosticsTimelineSummary(
                     id: provider.timelineID,
                     title: "CLI Timeline",
-                    runtimeInstanceID: provider.ascendantID
+                    runtimeInstanceID: provider.runtimeInstanceID
                 ),
             ],
             workspaces: [],
@@ -50,7 +50,7 @@ struct InspectDiagnosticsCommandsTests {
         #expect(read == snapshot)
 
         let text = InspectRenderer.nodeText(read)
-        #expect(text.contains("CLI Ascendant"))
+        #expect(text.contains("CLI Runtime instance"))
         #expect(!text.contains(secret))
 
         let json = try InspectRenderer.diagnosticsJSON(read)
@@ -85,7 +85,7 @@ struct InspectDiagnosticsCommandsTests {
     private struct AdvertisedProvider {
         let manager: CommunicationManager
         let providerID: String
-        let ascendantID: UUID
+        let runtimeInstanceID: UUID
         let timelineID: UUID
     }
 
@@ -106,11 +106,11 @@ struct InspectDiagnosticsCommandsTests {
             commonOptions: nil
         )
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         if advertisesRuntimeInstance {
             manager.publishAdvertise(GnosticRuntimeInstanceObject(
-                id: ascendantID,
+                id: runtimeInstanceID,
                 name: "CLI Runtime",
                 kind: "acp",
                 nodeID: UUID(),
@@ -121,7 +121,7 @@ struct InspectDiagnosticsCommandsTests {
             id: timelineID,
             title: "CLI Timeline",
             attachedWorkspaceIDs: [],
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             isArchived: false,
             isPrivate: false,
             createdAt: now,
@@ -131,7 +131,7 @@ struct InspectDiagnosticsCommandsTests {
         return AdvertisedProvider(
             manager: manager,
             providerID: manager.identity.objectId.string,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID
         )
     }

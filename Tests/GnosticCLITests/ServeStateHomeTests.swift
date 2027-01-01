@@ -52,7 +52,7 @@ struct ServeStateHomeTests {
     @Test("the turn log compaction bound defaults and accepts an override")
     func turnLogCompactionBoundResolution() throws {
         let defaulted = try ServeCommand.parse([])
-        #expect(defaulted.resolveTurnLogMaxBytes() == AscendantTurnUpdateStore.defaultMaxJournalBytes)
+        #expect(defaulted.resolveTurnLogMaxBytes() == TurnUpdateStore.defaultMaxJournalBytes)
 
         let overridden = try ServeCommand.parse(["--turn-log-max-bytes", "1048576"])
         #expect(overridden.resolveTurnLogMaxBytes() == 1_048_576)

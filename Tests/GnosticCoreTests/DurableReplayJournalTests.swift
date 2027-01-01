@@ -3,7 +3,7 @@
 import Foundation
 import Testing
 
-import GnosticCore
+import GnosticEventLog
 
 @Suite("Durable replay journal")
 struct DurableReplayJournalTests {

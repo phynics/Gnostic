@@ -44,7 +44,7 @@ dependencies.
 
 ### One append-only log primitive
 
-`AppendOnlyEventLog<Payload>` (`Sources/GnosticCore/Persistence/`) is a
+`AppendOnlyEventLog<Payload>` (`Sources/GnosticEventLog/`) is a
 `Sendable`, stateless value. It stores one self-framed record per line:
 
 ```text
@@ -205,7 +205,8 @@ quarantine, summaries, and cascade delete.
   it and keeps the valid prefix.
 - Operators can inspect the journal with `gnostic turn-log`, which reports a
   torn or corrupt tail and leaves it for the writer-owned recovery to truncate.
-- The kernel gains one dependency-free file under `Persistence/`.
+- The kernel uses the package-internal `GnosticEventLog` target, which depends
+  only on Foundation.
 - The default in-memory serve path and the wire contract do not change.
 - The durable Turn log is bounded by `maxJournalBytes` (default 4 MiB); it no
   longer grows with the serve lifetime. A checkpoint written by this version is
@@ -228,8 +229,8 @@ tampering rather than torn writes.
 
 This record is checked by `make verify`, `make docs-check`, and
 `git diff --check`. The architecture fitness suite already scans `GnosticCore`
-sources for forbidden imports; the `Persistence/AppendOnlyEventLog.swift` file
-must import only `Foundation`. The behavioral evidence is the focused test
+sources for forbidden imports. The files in `Sources/GnosticEventLog/` must
+import only `Foundation`. The behavioral evidence is the focused test
 suite: the primitive round-trips, truncates a torn tail, refuses a corrupt
 middle record, and atomically replaces its contents; the store replays a
 restarted ledger with compaction and digest intact, skips a start beyond its

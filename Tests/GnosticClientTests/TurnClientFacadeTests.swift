@@ -12,9 +12,9 @@ import Testing
 // over a consumer session without the CLI module or internal access.
 //
 // The "provider" below is a raw Axoloty host that advertises a Timeline and its
-// Ascendant and registers scripted call handlers. It is not a Gnostic Node; the
+// Runtime instance and registers scripted call handlers. It is not a Gnostic Node; the
 // serve-side permission path is the production
-// ``AscendantPermissionCoordinator`` plus ``AscendantPermissionProvider``. The
+// ``PermissionCoordinator`` plus ``PermissionProvider``. The
 // consumer never advertises. Test-only internal scaffolding lives in
 // `TurnClientFacadeServeBridge.swift`.
 
@@ -33,9 +33,9 @@ struct TurnClientFacadeTests {
         let timelineID = provider.timelineID
         let clientTurnID = "turn-1"
 
-        let store = AscendantTurnUpdateStore()
-        let coordinator = AscendantPermissionCoordinator(updates: store)
-        let permissionProvider = AscendantPermissionProvider(coordinator: coordinator)
+        let store = TurnUpdateStore()
+        let coordinator = PermissionCoordinator(updates: store)
+        let permissionProvider = PermissionProvider(coordinator: coordinator)
         let responseObserver = try await permissionProvider.observeResponses(
             on: provider.manager,
             providerID: providerID
@@ -54,7 +54,7 @@ struct TurnClientFacadeTests {
         ]
 
         let turnRegistration = try await provider.manager.registerCallHandler(
-            operation: AscendantTurnProvider.turnOperation
+            operation: TurnProvider.turnOperation
         ) { snapshot in
             guard let parameters = snapshot.parameters,
                   let request = try? JSONDecoder().decode(
@@ -108,7 +108,7 @@ struct TurnClientFacadeTests {
         defer { turnRegistration.cancel() }
 
         let replayRegistration = try await provider.manager.registerCallHandler(
-            operation: AscendantTurnProvider.replayOperation
+            operation: TurnProvider.replayOperation
         ) { _ in
             guard let replay = try? GnosticWirePayload.encode(
                 TurnReplay(updates: scripted, compacted: false, terminal: true),
@@ -187,7 +187,7 @@ struct TurnClientFacadeTests {
     func evictionDoesNotAdvanceReplayCursor() async throws {
         let namespace = namespaced("eviction-cursor")
         let timelineID = UUID()
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let clientTurnID = "evict-1"
 
         // Axoloty delivers an identity deadvertisement only to a consumer that
@@ -197,13 +197,13 @@ struct TurnClientFacadeTests {
             let owner = try await startProvider(
                 namespace: namespace,
                 name: "gnostic-turn-owner",
-                ascendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 timelineID: timelineID
             )
             defer { owner.manager.stop() }
             try await session.discover()
 
-            let store = AscendantTurnUpdateStore()
+            let store = TurnUpdateStore()
             let bridge = TurnClientFacadeServeBridge.forwardUpdates(from: store, to: owner.manager)
             defer { bridge.cancel() }
 
@@ -265,12 +265,12 @@ struct TurnClientFacadeTests {
             let successor = try await startProvider(
                 namespace: namespace,
                 name: "gnostic-turn-successor",
-                ascendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 timelineID: timelineID
             )
             defer { successor.manager.stop() }
             let replayRegistration = try await successor.manager.registerCallHandler(
-                operation: AscendantTurnProvider.replayOperation
+                operation: TurnProvider.replayOperation
             ) { snapshot in
                 guard let parameters = snapshot.parameters,
                       let request = try? JSONDecoder().decode(
@@ -312,7 +312,7 @@ struct TurnClientFacadeTests {
         defer { provider.manager.stop() }
 
         let registration = try await provider.manager.registerCallHandler(
-            operation: AscendantTurnProvider.turnOperation
+            operation: TurnProvider.turnOperation
         ) { snapshot in
             guard let parameters = snapshot.parameters,
                   let request = try? JSONDecoder().decode(
@@ -348,7 +348,7 @@ struct TurnClientFacadeTests {
         defer { provider.manager.stop() }
 
         let registration = try await provider.manager.registerCallHandler(
-            operation: AscendantTurnProvider.turnOperation
+            operation: TurnProvider.turnOperation
         ) { snapshot in
             guard let parameters = snapshot.parameters,
                   let request = try? JSONDecoder().decode(
@@ -415,7 +415,7 @@ struct TurnClientFacadeTests {
         defer { provider.manager.stop() }
 
         let registration = try await provider.manager.registerCallHandler(
-            operation: AscendantTurnProvider.turnOperation
+            operation: TurnProvider.turnOperation
         ) { _ in
             .failure(
                 code: 409,
@@ -514,18 +514,18 @@ struct TurnClientFacadeTests {
     func namedProviderResolvesAmbiguousTimeline() async throws {
         let namespace = namespaced("ambiguous")
         let timelineID = UUID()
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let first = try await startProvider(
             namespace: namespace,
             name: "gnostic-turn-provider-a",
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID
         )
         defer { first.manager.stop() }
         let second = try await startProvider(
             namespace: namespace,
             name: "gnostic-turn-provider-b",
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID
         )
         defer { second.manager.stop() }
@@ -571,7 +571,7 @@ struct TurnClientFacadeTests {
 
     /// Answers every Turn of a provider with `text` and the identifier of the request.
     private func answerTurns(on manager: CommunicationManager, text: String) async throws -> CallHandlerRegistration {
-        try await manager.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { snapshot in
+        try await manager.registerCallHandler(operation: TurnProvider.turnOperation) { snapshot in
             guard let parameters = snapshot.parameters,
                   let request = try? JSONDecoder().decode(TurnRequest.self, from: Data(parameters.utf8)),
                   let result = try? GnosticWirePayload.encode(
@@ -599,7 +599,7 @@ struct TurnClientFacadeTests {
                 )
                 Issue.record("a Turn on a Timeline with an unadvertised Runtime instance was accepted")
             } catch let error as GnosticClientError {
-                #expect(error == .runtimeInstanceUnavailable(provider.ascendantID))
+                #expect(error == .runtimeInstanceUnavailable(provider.runtimeInstanceID))
                 #expect(error.reasonCode == "runtimeInstanceUnavailable")
             }
         }
@@ -624,7 +624,7 @@ struct TurnClientFacadeTests {
     private struct AdvertisedProvider {
         let manager: CommunicationManager
         let providerID: String
-        let ascendantID: UUID
+        let runtimeInstanceID: UUID
         let timelineID: UUID
     }
 
@@ -685,7 +685,7 @@ struct TurnClientFacadeTests {
     private func startProvider(
         namespace: String,
         name: String = "gnostic-turn-provider",
-        ascendantID: UUID = UUID(),
+        runtimeInstanceID: UUID = UUID(),
         timelineID: UUID = UUID(),
         advertisesRuntimeInstance: Bool = true
     ) async throws -> AdvertisedProvider {
@@ -693,7 +693,7 @@ struct TurnClientFacadeTests {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         if advertisesRuntimeInstance {
             manager.publishAdvertise(GnosticRuntimeInstanceObject(
-                id: ascendantID,
+                id: runtimeInstanceID,
                 name: "Turn Runtime",
                 kind: "acp",
                 nodeID: UUID(),
@@ -704,7 +704,7 @@ struct TurnClientFacadeTests {
             id: timelineID,
             title: "Turn Timeline",
             attachedWorkspaceIDs: [],
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             isArchived: false,
             isPrivate: false,
             createdAt: now,
@@ -714,7 +714,7 @@ struct TurnClientFacadeTests {
         return AdvertisedProvider(
             manager: manager,
             providerID: manager.identity.objectId.string,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID
         )
     }

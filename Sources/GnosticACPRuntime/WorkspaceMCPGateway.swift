@@ -25,8 +25,8 @@ final class WorkspaceMCPGateway {
     }
 
     private let timelineID: UUID
-    private let timelineRegistry: AscendantTimelineRegistry
-    private let workspaceService: any AscendantBackendWorkspaceService
+    private let timelineRegistry: TimelineRegistry
+    private let workspaceService: any RuntimeBackendWorkspaceService
     private let activeTurn: @MainActor (UUID) -> (clientTurnID: String, sessionID: String)?
     private let connectionTimeout: TimeInterval
     private var server: WorkspaceMCPHTTPServer?
@@ -40,8 +40,8 @@ final class WorkspaceMCPGateway {
 
     init(
         timelineID: UUID,
-        timelineRegistry: AscendantTimelineRegistry,
-        workspaceService: any AscendantBackendWorkspaceService,
+        timelineRegistry: TimelineRegistry,
+        workspaceService: any RuntimeBackendWorkspaceService,
         connectionTimeout: TimeInterval = 10,
         activeTurn: @escaping @MainActor (UUID) -> (clientTurnID: String, sessionID: String)?
     ) {

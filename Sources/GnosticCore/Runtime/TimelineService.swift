@@ -6,31 +6,31 @@ import GnosticProtocol
 
 @MainActor
 public final class TimelineService {
-    private let ascendantIDs: Set<UUID>
+    private let runtimeInstanceIDs: Set<UUID>
     private let registry: NodeRegistry
     private let backendProvider: any BackendSessionProviding
-    private let advertise: @MainActor (AscendantRuntimeTimeline, Bool) -> Void
+    private let advertise: @MainActor (RuntimeInstanceTimeline, Bool) -> Void
 
     init(
-        ascendantIDs: Set<UUID>,
+        runtimeInstanceIDs: Set<UUID>,
         registry: NodeRegistry,
         backendProvider: any BackendSessionProviding,
-        advertise: @escaping @MainActor (AscendantRuntimeTimeline, Bool) -> Void
+        advertise: @escaping @MainActor (RuntimeInstanceTimeline, Bool) -> Void
     ) {
-        self.ascendantIDs = ascendantIDs
+        self.runtimeInstanceIDs = runtimeInstanceIDs
         self.registry = registry
         self.backendProvider = backendProvider
         self.advertise = advertise
     }
 
-    func selectAscendant(requested ascendantID: UUID?) throws -> UUID {
-        if let ascendantID {
-            guard ascendantIDs.contains(ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
-            return ascendantID
+    func selectRuntimeInstance(requested runtimeInstanceID: UUID?) throws -> UUID {
+        if let runtimeInstanceID {
+            guard runtimeInstanceIDs.contains(runtimeInstanceID) else { throw NodeRuntimeError.unknownRuntimeInstance(runtimeInstanceID) }
+            return runtimeInstanceID
         }
-        guard !ascendantIDs.isEmpty else { throw NodeRuntimeError.noConfiguredAscendant }
-        guard ascendantIDs.count == 1 else { throw NodeRuntimeError.ambiguousAscendant }
-        return ascendantIDs.first!
+        guard !runtimeInstanceIDs.isEmpty else { throw NodeRuntimeError.noConfiguredRuntimeInstance }
+        guard runtimeInstanceIDs.count == 1 else { throw NodeRuntimeError.ambiguousRuntimeInstance }
+        return runtimeInstanceIDs.first!
     }
 
     func status(for id: UUID) async throws -> TimelineStatus {
@@ -40,7 +40,7 @@ public final class TimelineService {
 
     func sessionConfig(_ target: SessionConfigTarget, change: SessionConfigChange?) async throws -> SessionConfigSnapshot {
         guard !backendProvider.isClosed,
-              try await registry.requireOperatingAscendant(for: target.timelineID) == target.runtimeID else {
+              try await registry.requireOperatingRuntimeInstance(for: target.timelineID) == target.runtimeID else {
             throw SessionConfigError.unavailable
         }
         let session = try await backendProvider.usableSession(for: target.runtimeID)
@@ -55,7 +55,7 @@ public final class TimelineService {
             let snapshot = try await adapter.sessionConfig(timelineID: target.timelineID, change: change)
             try backendProvider.requireCurrentSession(session)
             return snapshot
-        } catch let AscendantBackendError.lifecycleUnusable(failure) {
+        } catch let RuntimeBackendError.lifecycleUnusable(failure) {
             if backendProvider.isCurrentSession(session) {
                 await backendProvider.markLifecycleFailure(session, failure: failure)
             }
@@ -63,28 +63,28 @@ public final class TimelineService {
         }
     }
 
-    func projectRoots(for ascendantID: UUID) async throws -> [String] {
+    func projectRoots(for runtimeInstanceID: UUID) async throws -> [String] {
         guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
-        let session = try await backendProvider.usableSession(for: ascendantID)
+        let session = try await backendProvider.usableSession(for: runtimeInstanceID)
         try backendProvider.requireCurrentSession(session)
         return try Self.projectSelection(of: session.backend).projectRoots
     }
 
-    private static func projectSelection(of backend: any AscendantBackend) throws -> any AscendantBackendProjectSelection {
-        try backend.requireCapability(.projectSelection, as: (any AscendantBackendProjectSelection).self)
+    private static func projectSelection(of backend: any RuntimeBackend) throws -> any RuntimeBackendProjectSelection {
+        try backend.requireCapability(.projectSelection, as: (any RuntimeBackendProjectSelection).self)
     }
 
-    func create(title: String, ascendantID: UUID, project: Project? = nil) async throws -> TimelineStatus {
+    func create(title: String, runtimeInstanceID: UUID, project: Project? = nil) async throws -> TimelineStatus {
         guard !backendProvider.isClosed else { throw NodeRuntimeError.notRunning }
-        let session = try await backendProvider.usableSession(for: ascendantID)
+        let session = try await backendProvider.usableSession(for: runtimeInstanceID)
         let adapter = session.backend
         let generation = session.generation
-        let lease = backendProvider.lease(for: ascendantID, backend: adapter)
+        let lease = backendProvider.lease(for: runtimeInstanceID, backend: adapter)
         try backendProvider.requireCurrentSession(session)
         let requestedID = UUID.makeVersion4()
         var projectedID = requestedID
         do {
-            let timeline: AscendantRuntimeTimeline
+            let timeline: RuntimeInstanceTimeline
             var applied: Project?
             if let project {
                 let created = try await Self.projectSelection(of: adapter)
@@ -100,7 +100,7 @@ public final class TimelineService {
             try backendProvider.requireCurrentSession(session)
             _ = try await registry.registerRuntimeTimeline(
                 timeline,
-                ascendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 backendLease: lease,
                 generation: generation,
                 project: applied
@@ -109,7 +109,7 @@ public final class TimelineService {
             advertise(timeline, false)
             return Self.status(timeline, project: applied)
         } catch {
-            if let backendError = error as? AscendantBackendError,
+            if let backendError = error as? RuntimeBackendError,
                case let .lifecycleUnusable(failure) = backendError {
                 guard backendProvider.isCurrentSession(session) else { throw error }
                 await backendProvider.markLifecycleFailure(session, failure: failure)
@@ -130,19 +130,19 @@ public final class TimelineService {
         return await registry.listTimelines().map(Self.status)
     }
     func rename(_ request: TimelineUpdateRequest) async throws -> TimelineStatus {
-        let ascendantID = try await registry.requireOperatingAscendant(for: request.timelineID)
-        let session = try await backendProvider.usableSession(for: ascendantID)
+        let runtimeInstanceID = try await registry.requireOperatingRuntimeInstance(for: request.timelineID)
+        let session = try await backendProvider.usableSession(for: runtimeInstanceID)
         let adapter = session.backend
         let generation = session.generation
-        let lease = backendProvider.lease(for: ascendantID, backend: adapter)
+        let lease = backendProvider.lease(for: runtimeInstanceID, backend: adapter)
         try backendProvider.requireCurrentSession(session)
         let previous = await registry.timeline(id: request.timelineID)?.timeline
         try backendProvider.requireCurrentSession(session)
-        let timeline: AscendantRuntimeTimeline
+        let timeline: RuntimeInstanceTimeline
         do {
             timeline = try await adapter.renameTimeline(id: request.timelineID, title: request.title)
             try backendProvider.requireCurrentSession(session)
-        } catch let error as AscendantBackendError {
+        } catch let error as RuntimeBackendError {
             if case let .lifecycleUnusable(failure) = error {
                 guard backendProvider.isCurrentSession(session) else { throw error }
                 await backendProvider.markLifecycleFailure(session, failure: failure)
@@ -153,7 +153,7 @@ public final class TimelineService {
             try backendProvider.requireCurrentSession(session)
             _ = try await registry.commitBackendTimeline(
                 timeline,
-                ascendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 backendLease: lease,
                 generation: generation
             )
@@ -167,7 +167,7 @@ public final class TimelineService {
                     guard backendProvider.isCurrentSession(session) else { throw error }
                     _ = try await adapter.renameTimeline(id: previous.id, title: previous.title)
                     guard backendProvider.isCurrentSession(session) else { throw error }
-                } catch let rollbackError as AscendantBackendError {
+                } catch let rollbackError as RuntimeBackendError {
                     if case let .lifecycleUnusable(failure) = rollbackError {
                         guard backendProvider.isCurrentSession(session) else { throw error }
                         await backendProvider.markLifecycleFailure(session, failure: failure)
@@ -177,7 +177,7 @@ public final class TimelineService {
             throw error
         }
     }
-    static func status(_ timeline: AscendantRuntimeTimeline) -> TimelineStatus { status(timeline, project: nil) }
-    private static func status(_ timeline: AscendantRuntimeTimeline, project: Project?) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, runtimeInstanceID: timeline.runtimeInstanceID, project: project) }
+    static func status(_ timeline: RuntimeInstanceTimeline) -> TimelineStatus { status(timeline, project: nil) }
+    private static func status(_ timeline: RuntimeInstanceTimeline, project: Project?) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, runtimeInstanceID: timeline.runtimeInstanceID, project: project) }
 
 }

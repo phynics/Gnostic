@@ -389,10 +389,10 @@ struct CLIConfigurationTests {
         let manifest = try store.loadManifest()
         try manifest.validate()
 
-        #expect(manifest.ascendants.count == 1)
+        #expect(manifest.runtimeInstances.count == 1)
         #expect(manifest.timelines.count == 1)
-        #expect(manifest.timelines[0].operatingAscendantID == manifest.ascendants[0].id)
-        #expect(manifest.ascendants[0].defaultTimelineID == manifest.timelines[0].id)
+        #expect(manifest.timelines[0].runtimeInstanceID == manifest.runtimeInstances[0].id)
+        #expect(manifest.runtimeInstances[0].defaultTimelineID == manifest.timelines[0].id)
         #expect(manifest.workspaces.isEmpty)
     }
 
@@ -409,7 +409,7 @@ struct CLIConfigurationTests {
         let manifest = try JSONDecoder().decode(NodeManifest.self, from: Data(contentsOf: path))
         #expect(manifest.workspaces.isEmpty)
         #expect(result.stdout.contains("node: \(manifest.node.id.uuidString.lowercased())"))
-        #expect(result.stdout.contains("runtime-instance: \(manifest.ascendants[0].id.uuidString.lowercased())"))
+        #expect(result.stdout.contains("runtime-instance: \(manifest.runtimeInstances[0].id.uuidString.lowercased())"))
         #expect(result.stdout.contains("timeline: \(manifest.timelines[0].id.uuidString.lowercased())"))
         #expect(!result.stdout.contains("workspace:"))
     }
@@ -439,10 +439,10 @@ struct CLIConfigurationTests {
         let store = self.store(folder: folder)
 
         try ConfigCommandLogic.initialize(store: store)
-        let ascendantID = try #require(try store.loadManifest().ascendants.first?.id.uuidString)
+        let runtimeInstanceID = try #require(try store.loadManifest().runtimeInstances.first?.id.uuidString)
 
         try store.setValue("s3cr3t", for: .mqttPassword)
-        try ConfigCommandLogic.setBackendSecret(ascendantID: ascendantID, key: "env-secret.API_TOKEN", value: "sk-ant-123", store: store)
+        try ConfigCommandLogic.setBackendSecret(runtimeInstanceID: runtimeInstanceID, key: "env-secret.API_TOKEN", value: "sk-ant-123", store: store)
 
         let attributes = try FileManager.default.attributesOfItem(atPath: store.path().path)
         let permissions = (attributes[.posixPermissions] as? NSNumber)?.intValue
@@ -470,12 +470,32 @@ struct CLIConfigurationTests {
         #expect(broker.port == GnosticTransport.preferred.defaultPort)
     }
 
-    @Test("a stored manifest that names no transport keeps using MQTT")
-    func storedManifestWithoutTransportStaysOnMQTT() throws {
+    @Test("Both v2 manifest spellings keep MQTT and write canonical Runtime bindings", arguments: [false, true])
+    func storedManifestWithoutTransportStaysOnMQTT(legacy: Bool) throws {
         let folder = try TemporaryFolder()
         let store = self.store(folder: folder)
-        let manifest = NodeManifest.makeDefault(broker: .init(host: "broker.example", port: 1883, namespace: "old"))
-        try JSONEncoder().encode(manifest).write(to: store.path())
+        let runtimeID = "11111111-1111-4111-8111-111111111111"
+        let timelineID = "22222222-2222-4222-8222-222222222222"
+        let json = """
+        {
+          "schemaVersion": 2,
+          "broker": {"host":"broker.example", "port":1883, "namespace":"old"},
+          "node": {"id":"33333333-3333-4333-8333-333333333333", "kind":"node", "approvalMode":"auto", "logLevel":"info"},
+          "\(legacy ? "ascendants" : "runtimeInstances")": [{
+            "id":"\(runtimeID)", "name":"Runtime",
+            "backend":{"kind":"acp-client", "schemaVersion":1, "settings":{}, "secrets":{}},
+            "\(legacy ? "timelineID" : "defaultTimelineID")":"\(timelineID)"
+          }],
+          "timelines": [{
+            "id":"\(timelineID)", "title":"Default",
+            "\(legacy ? "operatingAscendantID" : "runtimeInstanceID")":"\(runtimeID)"
+          }]
+        }
+        """
+        try Data(json.utf8).write(to: store.path())
+        let manifest = try store.loadManifest()
+        try manifest.validate()
+        #expect(manifest.timelines.first?.runtimeInstanceID?.uuidString == runtimeID)
 
         let configuration = try store.load()
         #expect(configuration.effectiveTransport == .mqtt)
@@ -488,6 +508,18 @@ struct CLIConfigurationTests {
         #expect(plan.broker.port == 1883)
         try ConfigCommandLogic.setBroker(host: "other.example", port: nil, namespace: nil, username: nil, store: store)
         #expect(try store.loadManifest().broker.transport == nil)
+        let data = try Data(contentsOf: store.path())
+        let saved = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(saved["schemaVersion"] as? Int == 2)
+        #expect(saved["ascendants"] == nil)
+        let instance = try #require((saved["runtimeInstances"] as? [[String: Any]])?.first)
+        #expect(instance["id"] as? String == runtimeID)
+        #expect(instance["defaultTimelineID"] as? String == timelineID)
+        #expect(instance["timelineID"] == nil)
+        let timeline = try #require((saved["timelines"] as? [[String: Any]])?.first)
+        #expect(timeline["id"] as? String == timelineID)
+        #expect(timeline["runtimeInstanceID"] as? String == runtimeID)
+        #expect(timeline["operatingAscendantID"] == nil)
     }
 
     @Test("a changed transport moves the default port and keeps a chosen one", arguments: [

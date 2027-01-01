@@ -27,10 +27,10 @@ final class InspectDiagnosticsSession {
     }
 
     /// Reads payload-free live diagnostics for one Runtime instance.
-    func ascendant(_ ascendantID: UUID, providerID: String?) async throws -> RuntimeInstanceDiagnostics {
+    func runtimeInstance(_ runtimeInstanceID: UUID, providerID: String?) async throws -> RuntimeInstanceDiagnostics {
         try await InspectSession.withRunningSession(values: values) { session in
             try await session.diagnosticsClient(timeout: .seconds(self.values.observeSeconds))
-                .runtimeInstance(ascendantID, providerID: providerID)
+                .runtimeInstance(runtimeInstanceID, providerID: providerID)
         }
     }
 

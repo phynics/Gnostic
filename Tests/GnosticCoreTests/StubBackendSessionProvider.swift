@@ -7,12 +7,12 @@ import Foundation
 /// The single test double for ``BackendSessionProviding``.
 ///
 /// It enforces the same backend-identity, generation, and lease checks as
-/// ``AscendantBackendSupervisor``. A service test therefore cannot pass under a
+/// ``RuntimeBackendSupervisor``. A service test therefore cannot pass under a
 /// stale-session rule that is looser than production's.
 @MainActor
 final class StubBackendSessionProvider: BackendSessionProviding {
-    private var sessions: [UUID: AscendantBackendSession] = [:]
-    private(set) var lifecycleFailures: [AscendantBackendLifecycleFailure] = []
+    private var sessions: [UUID: RuntimeBackendSession] = [:]
+    private(set) var lifecycleFailures: [RuntimeBackendLifecycleFailure] = []
     /// How long a missing session takes to start. Cancellation does not end it.
     var startDuration: Duration?
 
@@ -25,79 +25,79 @@ final class StubBackendSessionProvider: BackendSessionProviding {
         self.lifecycleGeneration = lifecycleGeneration
     }
 
-    /// Installs the live session for one Ascendant.
+    /// Installs the live session for one Runtime instance.
     ///
     /// - Returns: The installed session, for the caller to assert against.
     @discardableResult
     func install(
-        _ backend: any AscendantBackend,
-        for ascendantID: UUID,
+        _ backend: any RuntimeBackend,
+        for runtimeInstanceID: UUID,
         lease: UUID = UUID(),
         generation: UInt64? = nil
-    ) -> AscendantBackendSession {
-        let session = AscendantBackendSession(
-            ascendantID: ascendantID,
+    ) -> RuntimeBackendSession {
+        let session = RuntimeBackendSession(
+            runtimeInstanceID: runtimeInstanceID,
             backend: backend,
             lease: lease,
             generation: generation ?? lifecycleGeneration
         )
-        sessions[ascendantID] = session
+        sessions[runtimeInstanceID] = session
         return session
     }
 
-    func session(for ascendantID: UUID) -> AscendantBackendSession? {
-        guard isRunning, let session = sessions[ascendantID], session.generation == lifecycleGeneration else {
+    func session(for runtimeInstanceID: UUID) -> RuntimeBackendSession? {
+        guard isRunning, let session = sessions[runtimeInstanceID], session.generation == lifecycleGeneration else {
             return nil
         }
         return session
     }
 
-    func sessionForTurn(_ ascendantID: UUID) async throws -> AscendantBackendSession {
+    func sessionForTurn(_ runtimeInstanceID: UUID) async throws -> RuntimeBackendSession {
         guard isRunning else { throw NodeRuntimeError.notRunning }
         if let startDuration { await Task.detached { try? await Task.sleep(for: startDuration) }.value }
-        guard let session = session(for: ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        guard let session = session(for: runtimeInstanceID) else { throw NodeRuntimeError.unknownRuntimeInstance(runtimeInstanceID) }
         return session
     }
 
-    func isCurrentBackend(_ ascendantID: UUID, backend: any AscendantBackend, generation: UInt64) -> Bool {
+    func isCurrentBackend(_ runtimeInstanceID: UUID, backend: any RuntimeBackend, generation: UInt64) -> Bool {
         guard isRunning,
               generation == lifecycleGeneration,
-              let session = sessions[ascendantID],
+              let session = sessions[runtimeInstanceID],
               session.generation == generation else { return false }
         return (session.backend as AnyObject) === (backend as AnyObject)
     }
 
-    func isCurrentSession(_ session: AscendantBackendSession) -> Bool {
+    func isCurrentSession(_ session: RuntimeBackendSession) -> Bool {
         guard isRunning,
               session.generation == lifecycleGeneration,
-              let live = sessions[session.ascendantID] else { return false }
+              let live = sessions[session.runtimeInstanceID] else { return false }
         return live.lease == session.lease
             && (live.backend as AnyObject) === (session.backend as AnyObject)
     }
 
-    func lease(for ascendantID: UUID, backend: any AscendantBackend) -> UUID? {
-        guard let live = sessions[ascendantID],
+    func lease(for runtimeInstanceID: UUID, backend: any RuntimeBackend) -> UUID? {
+        guard let live = sessions[runtimeInstanceID],
               (live.backend as AnyObject) === (backend as AnyObject) else { return nil }
         return live.lease
     }
 
     func markLifecycleFailure(
-        _ session: AscendantBackendSession,
-        failure: AscendantBackendLifecycleFailure
+        _ session: RuntimeBackendSession,
+        failure: RuntimeBackendLifecycleFailure
     ) async {
         guard isCurrentSession(session) else { return }
-        sessions.removeValue(forKey: session.ascendantID)
+        sessions.removeValue(forKey: session.runtimeInstanceID)
         lifecycleFailures.append(failure)
     }
 
     func markLifecycleFailure(
-        _ ascendantID: UUID,
-        backend: any AscendantBackend,
-        failure: AscendantBackendLifecycleFailure
+        _ runtimeInstanceID: UUID,
+        backend: any RuntimeBackend,
+        failure: RuntimeBackendLifecycleFailure
     ) async {
-        guard let live = sessions[ascendantID],
+        guard let live = sessions[runtimeInstanceID],
               (live.backend as AnyObject) === (backend as AnyObject) else { return }
-        sessions.removeValue(forKey: ascendantID)
+        sessions.removeValue(forKey: runtimeInstanceID)
         lifecycleFailures.append(failure)
     }
 }

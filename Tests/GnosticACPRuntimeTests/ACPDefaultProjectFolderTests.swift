@@ -35,9 +35,9 @@ struct ACPDefaultProjectFolderTests {
             "command": .string("/usr/bin/true"), "scratchRoot": .string(scratch.path),
         ]
         if folder == .notNeeded { settings["projectRoots"] = .string("[]") }
-        let configuration = AscendantBackendConfiguration(kind: ACPAscendantBackend.kind, settings: settings)
-        let backend = try ACPAscendantBackend(
-            ascendant: .init(id: UUID(), name: "Runtime", defaultTimelineID: UUID(), backend: configuration),
+        let configuration = RuntimeBackendConfiguration(kind: ACPRuntimeBackend.kind, settings: settings)
+        let backend = try ACPRuntimeBackend(
+            runtimeInstance: .init(id: UUID(), name: "Runtime", defaultTimelineID: UUID(), backend: configuration),
             configuration: configuration,
             services: .empty,
             timelines: [],

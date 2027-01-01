@@ -10,7 +10,7 @@ struct InspectCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "inspect",
         abstract: "Inspect advertised Gnostic objects on the broker.",
-        subcommands: [List.self, Object.self, Node.self, RuntimeInstance.self, AscendantAlias.self, Timeline.self, Events.self]
+        subcommands: [List.self, Object.self, Node.self, RuntimeInstance.self, LegacyRuntimeInstanceAlias.self, Timeline.self, Events.self]
     )
 
     /// Common broker connection options, overridable per invocation.
@@ -165,10 +165,10 @@ struct InspectCommand: AsyncParsableCommand {
                 throw InspectError.malformedUUID(uuid)
             }
             let snapshot = try await InspectDiagnosticsSession(values: connection.values())
-                .ascendant(id, providerID: provider)
+                .runtimeInstance(id, providerID: provider)
             switch format {
             case .human:
-                print(InspectRenderer.ascendantText(snapshot), terminator: "")
+                print(InspectRenderer.runtimeInstanceText(snapshot), terminator: "")
             case .json:
                 print(try InspectRenderer.diagnosticsJSON(snapshot), terminator: "")
             }
@@ -191,7 +191,7 @@ struct InspectCommand: AsyncParsableCommand {
     }
 
     /// The name of `inspect runtime-instance` before 0.5.0. It works, but help does not show it.
-    struct AscendantAlias: AsyncParsableCommand {
+    struct LegacyRuntimeInstanceAlias: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "ascendant",
             abstract: "Old name of 'inspect runtime-instance'.",

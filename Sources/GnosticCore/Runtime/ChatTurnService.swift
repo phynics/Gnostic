@@ -8,8 +8,8 @@ import GnosticProtocol
 @MainActor
 public final class TurnService {
     private let registry: NodeRegistry
-    private let coordinator: AscendantTurnCoordinator
-    private let updates: AscendantTurnUpdateStore
+    private let coordinator: TurnCoordinator
+    private let updates: TurnUpdateStore
     private let backendProvider: any BackendSessionProviding
     private let remoteRouter: RemoteTurnRouter
     /// Report the start and the end of a Turn on a local Timeline.
@@ -18,8 +18,8 @@ public final class TurnService {
 
     init(
         registry: NodeRegistry,
-        coordinator: AscendantTurnCoordinator,
-        updates: AscendantTurnUpdateStore,
+        coordinator: TurnCoordinator,
+        updates: TurnUpdateStore,
         backendProvider: any BackendSessionProviding,
         remoteRouter: RemoteTurnRouter,
         turnStarts: @escaping @MainActor (_ timelineID: UUID) async -> Void,
@@ -53,12 +53,12 @@ public final class TurnService {
         guard let record = await registry.timeline(id: turnRequest.timelineID) else {
             return try await remoteRouter.turn(turnRequest)
         }
-        guard let ascendantID = record.operatorID else {
-            throw NodeRuntimeError.noOperatingAscendant(turnRequest.timelineID)
+        guard let runtimeInstanceID = record.operatorID else {
+            throw NodeRuntimeError.noOperatingRuntimeInstance(turnRequest.timelineID)
         }
         guard backendProvider.isRunning else { throw NodeRuntimeError.notRunning }
         let generation = backendProvider.lifecycleGeneration
-        let validatedClientTurnID: AscendantTurnUpdateStore.ValidatedClientTurnID?
+        let validatedClientTurnID: TurnUpdateStore.ValidatedClientTurnID?
         if let rawClientTurnID = turnRequest.clientTurnID {
             validatedClientTurnID = try await updates.validatedClientTurnID(rawClientTurnID)
         } else {
@@ -72,21 +72,21 @@ public final class TurnService {
         let sink = BackendTurnUpdateSink(store: updates, request: turnRequest, clientTurnID: validatedClientTurnID)
         return try await coordinator.execute(
             turnRequest,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             cancel: {
                 await self.cancelScopedTurn(
-                    ascendantID: ascendantID,
+                    runtimeInstanceID: runtimeInstanceID,
                     timelineID: turnRequest.timelineID,
                     clientTurnID: turnRequest.clientTurnID ?? ""
                 )
             }
         ) {
-            try await self.runBackendTurn(turnRequest, ascendantID: ascendantID, generation: generation, updates: sink)
+            try await self.runBackendTurn(turnRequest, runtimeInstanceID: runtimeInstanceID, generation: generation, updates: sink)
         }
     }
 
     private func runBackendTurn(
-        _ request: TurnRequest, ascendantID: UUID, generation: UInt64, updates sink: BackendTurnUpdateSink
+        _ request: TurnRequest, runtimeInstanceID: UUID, generation: UInt64, updates sink: BackendTurnUpdateSink
     ) async throws -> String {
         defer { turnEnds(request.timelineID) }
         await turnStarts(request.timelineID)
@@ -94,9 +94,9 @@ public final class TurnService {
         try Task.checkCancellation()
         // Identified Turns were admitted to the Turn ledger before this
         // operation was enqueued, so the backend runs at most once per identity.
-        let session: AscendantBackendSession
+        let session: RuntimeBackendSession
         do {
-            session = try await backendProvider.sessionForTurn(ascendantID)
+            session = try await backendProvider.sessionForTurn(runtimeInstanceID)
         } catch let error as TurnError {
             throw error
         } catch {
@@ -106,7 +106,7 @@ public final class TurnService {
                 detail: error.localizedDescription
             )
         }
-        var backendRequest = AscendantBackendTurnRequest(
+        var backendRequest = RuntimeBackendTurnRequest(
             timelineID: request.timelineID, message: request.message, clientTurnID: request.clientTurnID
         )
         backendRequest.expectedOptions = request.expectedOptions
@@ -124,7 +124,7 @@ public final class TurnService {
                 throw CancellationError()
             }
             return result
-        } catch let error as AscendantBackendError {
+        } catch let error as RuntimeBackendError {
             if case let .lifecycleUnusable(failure) = error {
                 await backendProvider.markLifecycleFailure(session, failure: failure)
             }
@@ -140,9 +140,9 @@ public final class TurnService {
 
     /// Best-effort scoped cancellation. A backend without the surface has
     /// nothing to cancel, so absence is a deliberate no-op.
-    private func cancelScopedTurn(ascendantID: UUID, timelineID: UUID, clientTurnID: String) async {
-        guard let session = backendProvider.session(for: ascendantID),
-              let cancellable = session.backend.optionalCapability(.turnCancellation, as: (any AscendantBackendTurnCancellation).self) else { return }
+    private func cancelScopedTurn(runtimeInstanceID: UUID, timelineID: UUID, clientTurnID: String) async {
+        guard let session = backendProvider.session(for: runtimeInstanceID),
+              let cancellable = session.backend.optionalCapability(.turnCancellation, as: (any RuntimeBackendTurnCancellation).self) else { return }
         await cancellable.cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID)
     }
 
@@ -154,12 +154,12 @@ public final class TurnService {
     }
 }
 
-private struct BackendTurnUpdateSink: AscendantBackendUpdateSink {
-    let store: AscendantTurnUpdateStore
+private struct BackendTurnUpdateSink: RuntimeBackendUpdateSink {
+    let store: TurnUpdateStore
     let request: TurnRequest
-    let clientTurnID: AscendantTurnUpdateStore.ValidatedClientTurnID?
+    let clientTurnID: TurnUpdateStore.ValidatedClientTurnID?
 
-    func append(_ update: AscendantBackendUpdate) async throws {
+    func append(_ update: RuntimeBackendUpdate) async throws {
         guard let clientTurnID else { return }
         _ = try await store.append(
             timelineID: request.timelineID,

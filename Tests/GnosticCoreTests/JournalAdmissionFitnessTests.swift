@@ -28,8 +28,8 @@ struct JournalAdmissionFitnessTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(identityCapacity: 1, timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(identityCapacity: 1, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let timelineID = UUID()
         let runtimeID = UUID()
         let existing = TurnRequest(message: "first", timelineID: UUID(), clientTurnID: "first")
@@ -39,7 +39,7 @@ struct JournalAdmissionFitnessTests {
         let (started, startedContinuation) = AsyncStream<Void>.makeStream()
         let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
         let running = Task {
-            try await coordinator.execute(existing, ascendantID: runtimeID) {
+            try await coordinator.execute(existing, runtimeInstanceID: runtimeID) {
                 startedContinuation.finish()
                 for await _ in release {}
                 return "first result"
@@ -47,7 +47,7 @@ struct JournalAdmissionFitnessTests {
         }
         for await _ in started {}
         await #expect(throws: TurnError.capacityExceeded(timelineID: timelineID, clientTurnID: "second")) {
-            _ = try await coordinator.execute(rejected, ascendantID: runtimeID) {
+            _ = try await coordinator.execute(rejected, runtimeInstanceID: runtimeID) {
                 Issue.record("A definitively rejected Turn dispatched")
                 return "unexpected result"
             }
@@ -61,9 +61,9 @@ struct JournalAdmissionFitnessTests {
         // After restart with room in the ledger, retrying the previously rejected ID
         // must execute cleanly rather than failing with insertionUnknown.
         let restartedJournals = TimelineJournalStore(directoryURL: directory)
-        let restartedLedger = AscendantTurnUpdateStore(identityCapacity: 2, timelineJournals: restartedJournals)
-        let restartedCoordinator = AscendantTurnCoordinator(ledger: restartedLedger)
-        let retryResult = try await restartedCoordinator.execute(rejected, ascendantID: runtimeID) {
+        let restartedLedger = TurnUpdateStore(identityCapacity: 2, timelineJournals: restartedJournals)
+        let restartedCoordinator = TurnCoordinator(ledger: restartedLedger)
+        let retryResult = try await restartedCoordinator.execute(rejected, runtimeInstanceID: runtimeID) {
             "second result"
         }
         #expect(retryResult.text == "second result")
@@ -82,20 +82,20 @@ struct JournalAdmissionFitnessTests {
 
         for process in 0..<3 {
             let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
-            let ledger = AscendantTurnUpdateStore(maxEntries: 3, identityCapacity: 4, timelineJournals: journals)
+            let ledger = TurnUpdateStore(maxEntries: 3, identityCapacity: 4, timelineJournals: journals)
             try await ledger.enableDurability(at: eventLog)
-            let coordinator = AscendantTurnCoordinator(ledger: ledger)
+            let coordinator = TurnCoordinator(ledger: ledger)
             for index in (process * 10)..<(process * 10 + 10) {
-                let result = try await coordinator.execute(request(index), ascendantID: runtimeID) { "answer \(index)" }
+                let result = try await coordinator.execute(request(index), runtimeInstanceID: runtimeID) { "answer \(index)" }
                 #expect(result.text == "answer \(index)")
             }
             #expect(await coordinator.retainedIdentityCount <= 4)
             // An identity that left memory still never reruns.
             await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "turn-0")) {
-                _ = try await coordinator.execute(request(0), ascendantID: runtimeID) { "ran again" }
+                _ = try await coordinator.execute(request(0), runtimeInstanceID: runtimeID) { "ran again" }
             }
             await #expect(throws: TurnError.conflict(timelineID: timelineID, clientTurnID: "turn-0")) {
-                _ = try await coordinator.execute(request(0, message: "changed"), ascendantID: runtimeID) { "ran again" }
+                _ = try await coordinator.execute(request(0, message: "changed"), runtimeInstanceID: runtimeID) { "ran again" }
             }
         }
     }
@@ -108,7 +108,7 @@ struct JournalAdmissionFitnessTests {
         let timelines = (0..<6).map { _ in UUID() }
         do {
             let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
-            let ledger = AscendantTurnUpdateStore(timelineJournals: journals)
+            let ledger = TurnUpdateStore(timelineJournals: journals)
             try await ledger.enableDurability(at: eventLog)
             // Admitted, and then the process ends before any outcome.
             for timelineID in timelines {
@@ -119,17 +119,17 @@ struct JournalAdmissionFitnessTests {
         }
 
         let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
-        let ledger = AscendantTurnUpdateStore(maxEntries: 3, timelineJournals: journals)
+        let ledger = TurnUpdateStore(maxEntries: 3, timelineJournals: journals)
         try await ledger.enableDurability(at: eventLog)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let coordinator = TurnCoordinator(ledger: ledger)
         for timelineID in timelines {
             let lost = TurnRequest(message: "lost", timelineID: timelineID, clientTurnID: "lost")
             await #expect(throws: TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "lost")) {
-                _ = try await coordinator.execute(lost, ascendantID: UUID()) { "ran again" }
+                _ = try await coordinator.execute(lost, runtimeInstanceID: UUID()) { "ran again" }
             }
         }
         let result = try await coordinator.execute(
-            TurnRequest(message: "new", timelineID: UUID(), clientTurnID: "new"), ascendantID: UUID()
+            TurnRequest(message: "new", timelineID: UUID(), clientTurnID: "new"), runtimeInstanceID: UUID()
         ) { "new answer" }
         #expect(result.text == "new answer")
     }
@@ -137,12 +137,12 @@ struct JournalAdmissionFitnessTests {
     @Test("A Turn that is evicted as it ends does not come back as a running one")
     func evictedTurnDoesNotReopen() async throws {
         // The update budget is so small that every finished entry is evicted at once.
-        let ledger = AscendantTurnUpdateStore(maxBytes: 256, maxEntries: 2)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(maxBytes: 256, maxEntries: 2)
+        let coordinator = TurnCoordinator(ledger: ledger)
         for index in 0..<8 {
             let timelineID = UUID()
             _ = try await coordinator.execute(
-                TurnRequest(message: "p", timelineID: timelineID, clientTurnID: "turn-\(index)"), ascendantID: UUID()
+                TurnRequest(message: "p", timelineID: timelineID, clientTurnID: "turn-\(index)"), runtimeInstanceID: UUID()
             ) {
                 for _ in 0..<4 {
                     _ = try await ledger.append(
@@ -162,8 +162,8 @@ struct JournalAdmissionFitnessTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 4, timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(maxEntries: 1, identityCapacity: 4, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let timelineA = UUID()
         let timelineB = UUID()
         let runtimeID = UUID()
@@ -174,7 +174,7 @@ struct JournalAdmissionFitnessTests {
         let activeTask = Task {
             try await coordinator.execute(
                 TurnRequest(message: "active", timelineID: timelineA, clientTurnID: "active-1"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 startedContinuation.yield()
                 startedContinuation.finish()
@@ -188,7 +188,7 @@ struct JournalAdmissionFitnessTests {
         await #expect(throws: TurnError.capacityExceeded(timelineID: timelineB, clientTurnID: "rejected-entry")) {
             _ = try await coordinator.execute(
                 TurnRequest(message: "second", timelineID: timelineB, clientTurnID: "rejected-entry"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 Issue.record("A Turn rejected at active entry capacity dispatched")
                 return "unexpected"
@@ -210,21 +210,21 @@ struct JournalAdmissionFitnessTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 2, timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(maxEntries: 1, identityCapacity: 2, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let timelineA = UUID()
         let timelineB = UUID()
         let runtimeID = UUID()
 
         let first = try await coordinator.execute(
             TurnRequest(message: "first", timelineID: timelineA, clientTurnID: "first"),
-            ascendantID: runtimeID
+            runtimeInstanceID: runtimeID
         ) { "first result" }
         #expect(first.text == "first result")
 
         let second = try await coordinator.execute(
             TurnRequest(message: "second", timelineID: timelineB, clientTurnID: "second"),
-            ascendantID: runtimeID
+            runtimeInstanceID: runtimeID
         ) { "second result" }
         #expect(second.text == "second result")
 
@@ -243,29 +243,29 @@ struct JournalAdmissionFitnessTests {
 
         do {
             let journals = TimelineJournalStore(directoryURL: directory)
-            let ledger = AscendantTurnUpdateStore(identityCapacity: 2, timelineJournals: journals)
-            let coordinator = AscendantTurnCoordinator(ledger: ledger)
+            let ledger = TurnUpdateStore(identityCapacity: 2, timelineJournals: journals)
+            let coordinator = TurnCoordinator(ledger: ledger)
             _ = try await coordinator.execute(
                 TurnRequest(message: "first", timelineID: timelineA, clientTurnID: "first"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) { "first result" }
         }
 
         // Simulate restart with identityCapacity = 1, fill the in-memory ledger with another Timeline,
         // then retry the already-journaled Turn on timelineA (both matching and conflicting message).
         let restartedJournals = TimelineJournalStore(directoryURL: directory)
-        let restartedLedger = AscendantTurnUpdateStore(identityCapacity: 1, timelineJournals: restartedJournals)
-        let restartedCoordinator = AscendantTurnCoordinator(ledger: restartedLedger)
+        let restartedLedger = TurnUpdateStore(identityCapacity: 1, timelineJournals: restartedJournals)
+        let restartedCoordinator = TurnCoordinator(ledger: restartedLedger)
 
         _ = try await restartedCoordinator.execute(
             TurnRequest(message: "other", timelineID: timelineB, clientTurnID: "other"),
-            ascendantID: runtimeID
+            runtimeInstanceID: runtimeID
         ) { "other result" }
 
         await #expect(throws: TurnError.replayUnavailable(timelineID: timelineA, clientTurnID: "first")) {
             _ = try await restartedCoordinator.execute(
                 TurnRequest(message: "first", timelineID: timelineA, clientTurnID: "first"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 Issue.record("Already-journaled Turn dispatched again")
                 return "unexpected"
@@ -275,7 +275,7 @@ struct JournalAdmissionFitnessTests {
         await #expect(throws: TurnError.conflict(timelineID: timelineA, clientTurnID: "first")) {
             _ = try await restartedCoordinator.execute(
                 TurnRequest(message: "different-prompt", timelineID: timelineA, clientTurnID: "first"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 Issue.record("Conflicting retry of already-journaled Turn dispatched")
                 return "unexpected"
@@ -289,8 +289,8 @@ struct JournalAdmissionFitnessTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let timelineID = UUID()
         let runtimeID = UUID()
 
@@ -300,7 +300,7 @@ struct JournalAdmissionFitnessTests {
         let activeTask = Task {
             try await coordinator.execute(
                 TurnRequest(message: "active", timelineID: timelineID, clientTurnID: "active"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 startedContinuation.yield()
                 startedContinuation.finish()
@@ -314,7 +314,7 @@ struct JournalAdmissionFitnessTests {
         await #expect(throws: TurnError.timelineBusy(timelineID: timelineID, clientTurnID: "busy-rejected")) {
             _ = try await coordinator.execute(
                 TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "busy-rejected"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 Issue.record("Busy Turn dispatched")
                 return "unexpected"
@@ -360,14 +360,14 @@ struct JournalAdmissionFitnessTests {
         }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
 
         var quarantinedFailed = false
         do {
             _ = try await coordinator.execute(
                 TurnRequest(message: "fail", timelineID: quarantinedTimeline, clientTurnID: "fail-1"),
-                ascendantID: runtimeID
+                runtimeInstanceID: runtimeID
             ) {
                 Issue.record("Quarantined Timeline dispatched")
                 return "unexpected"
@@ -381,7 +381,7 @@ struct JournalAdmissionFitnessTests {
         // would reject this healthy Timeline with capacityExceeded.
         let healthyResult = try await coordinator.execute(
             TurnRequest(message: "ok", timelineID: healthyTimeline, clientTurnID: "healthy-1"),
-            ascendantID: runtimeID
+            runtimeInstanceID: runtimeID
         ) { "healthy done" }
         #expect(healthyResult.text == "healthy done")
         #expect(try await Self.admittedIDs(in: journals, timelineID: healthyTimeline) == ["healthy-1"])
@@ -393,14 +393,14 @@ struct JournalAdmissionFitnessTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let ledger = TurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let failing = TurnRequest(message: "first", timelineID: UUID(), clientTurnID: "failing")
         let journalFile = TimelineJournalStore.fileURL(for: failing.timelineID, in: directory)
         let saved = directory.appendingPathComponent("saved")
 
         await #expect(throws: (any Error).self) {
-            _ = try await coordinator.execute(failing, ascendantID: UUID()) {
+            _ = try await coordinator.execute(failing, runtimeInstanceID: UUID()) {
                 // A folder in the place of the file fails only the completion write.
                 try FileManager.default.moveItem(at: journalFile, to: saved)
                 try FileManager.default.createDirectory(at: journalFile, withIntermediateDirectories: false)
@@ -411,9 +411,9 @@ struct JournalAdmissionFitnessTests {
         try FileManager.default.moveItem(at: saved, to: journalFile)
 
         let next = TurnRequest(message: "next", timelineID: UUID(), clientTurnID: "next")
-        #expect(try await coordinator.execute(next, ascendantID: UUID()) { "done" }.text == "done")
+        #expect(try await coordinator.execute(next, runtimeInstanceID: UUID()) { "done" }.text == "done")
         await #expect(throws: TurnError.insertionUnknown(timelineID: failing.timelineID, clientTurnID: "failing")) {
-            _ = try await coordinator.execute(failing, ascendantID: UUID()) {
+            _ = try await coordinator.execute(failing, runtimeInstanceID: UUID()) {
                 Issue.record("An admitted Turn ran twice")
                 return "unexpected"
             }
@@ -439,12 +439,12 @@ struct JournalAdmissionFitnessTests {
             defer { try? FileManager.default.removeItem(at: directory) }
 
             let journals = TimelineJournalStore(directoryURL: directory)
-            let ledger = AscendantTurnUpdateStore(
+            let ledger = TurnUpdateStore(
                 maxEntries: config.maxEntries,
                 identityCapacity: config.identityCapacity,
                 timelineJournals: journals
             )
-            let coordinator = AscendantTurnCoordinator(ledger: ledger)
+            let coordinator = TurnCoordinator(ledger: ledger)
             let timelineA = UUID()
             let timelineB = UUID()
             let runtimeID = UUID()
@@ -455,7 +455,7 @@ struct JournalAdmissionFitnessTests {
                         do {
                             _ = try await coordinator.execute(
                                 TurnRequest(message: turnID, timelineID: timelineID, clientTurnID: turnID),
-                                ascendantID: runtimeID
+                                runtimeInstanceID: runtimeID
                             ) {
                                 // Keep the winning entry active long enough for the rival task to contend.
                                 try await Task.sleep(for: .milliseconds(15))
@@ -495,9 +495,9 @@ struct JournalAdmissionFitnessTests {
         let eventLog = directory.appendingPathComponent("turn-events.jsonl")
         let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
         // Room for one, so a leaked entry or identity would refuse every later Turn.
-        let ledger = AscendantTurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
+        let ledger = TurnUpdateStore(maxEntries: 1, identityCapacity: 1, timelineJournals: journals)
         try await ledger.enableDurability(at: eventLog)
-        let coordinator = AscendantTurnCoordinator(ledger: ledger)
+        let coordinator = TurnCoordinator(ledger: ledger)
         let timelineID = UUID(), runtimeID = UUID()
         try await journals.ensureTimelineCreated(
             timelineID: timelineID, title: "Full disk", runtimeInstanceID: runtimeID, attachments: []
@@ -508,7 +508,7 @@ struct JournalAdmissionFitnessTests {
         try FileManager.default.createDirectory(at: eventLog, withIntermediateDirectories: true)
         let blocked = TurnRequest(message: "never sent", timelineID: timelineID, clientTurnID: "blocked")
         await #expect(throws: (any Error).self) {
-            _ = try await coordinator.execute(blocked, ascendantID: runtimeID) {
+            _ = try await coordinator.execute(blocked, runtimeInstanceID: runtimeID) {
                 Issue.record("The prompt was sent.")
                 return "unexpected"
             }
@@ -523,21 +523,21 @@ struct JournalAdmissionFitnessTests {
 
         try FileManager.default.removeItem(at: eventLog)
         await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
-            _ = try await coordinator.execute(blocked, ascendantID: runtimeID) {
+            _ = try await coordinator.execute(blocked, runtimeInstanceID: runtimeID) {
                 Issue.record("A recorded Turn ran again.")
                 return "unexpected"
             }
         }
         let next = TurnRequest(message: "next", timelineID: timelineID, clientTurnID: "next")
-        #expect(try await coordinator.execute(next, ascendantID: runtimeID) { "next result" }.text == "next result")
+        #expect(try await coordinator.execute(next, runtimeInstanceID: runtimeID) { "next result" }.text == "next result")
 
         // A new Node reads the same outcome, and it does not run the Turn either.
         let restartedJournals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("timelines"))
-        let restartedLedger = AscendantTurnUpdateStore(timelineJournals: restartedJournals)
+        let restartedLedger = TurnUpdateStore(timelineJournals: restartedJournals)
         try await restartedLedger.enableDurability(at: eventLog)
-        let restarted = AscendantTurnCoordinator(ledger: restartedLedger)
+        let restarted = TurnCoordinator(ledger: restartedLedger)
         await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
-            _ = try await restarted.execute(blocked, ascendantID: runtimeID) {
+            _ = try await restarted.execute(blocked, runtimeInstanceID: runtimeID) {
                 Issue.record("A recorded Turn ran again after a restart.")
                 return "unexpected"
             }

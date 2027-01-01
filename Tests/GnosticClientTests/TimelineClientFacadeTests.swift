@@ -35,7 +35,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            let created = try await client.create(title: "Research", runtimeInstanceID: fixture.ascendantID)
+            let created = try await client.create(title: "Research", runtimeInstanceID: fixture.runtimeInstanceID)
             #expect(created.timelineID == fixture.createdTimelineID)
             #expect(created.title == "Research")
             #expect(await fixture.recorder.createTitles == ["Research"])
@@ -60,7 +60,7 @@ struct TimelineClientFacadeTests {
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
-            let created = try await client.create(title: "Auto", runtimeInstanceID: fixture.ascendantID)
+            let created = try await client.create(title: "Auto", runtimeInstanceID: fixture.runtimeInstanceID)
             #expect(created.title == "Auto")
             #expect(await fixture.recorder.createTitles == ["Auto"])
         }
@@ -78,7 +78,7 @@ struct TimelineClientFacadeTests {
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
-            let created = try await client.create(title: "Runtime Timeline", runtimeInstanceID: fixture.ascendantID)
+            let created = try await client.create(title: "Runtime Timeline", runtimeInstanceID: fixture.runtimeInstanceID)
             let renamed = try await client.update(timelineID: fixture.timelineID, title: "Runtime Timeline Renamed")
 
             #expect(created.timelineID == fixture.createdTimelineID)
@@ -134,7 +134,7 @@ struct TimelineClientFacadeTests {
             #expect(listed.map(\.timelineID) == [fixture.timelineID] + hidden)
             #expect(listed.last?.activity == .waiting)
             #expect(await session.object(id: hidden[149], providerID: fixture.providerID) == nil)
-            #expect(listed.allSatisfy { $0.runtimeInstanceID == fixture.ascendantID })
+            #expect(listed.allSatisfy { $0.runtimeInstanceID == fixture.runtimeInstanceID })
             #expect(try await client.list(providerID: fixture.providerID.uppercased()).count == 151)
             #expect(await session.networkObjects().contains { $0.objectID == hidden[0] } == false)
 
@@ -186,7 +186,7 @@ struct TimelineClientFacadeTests {
         }
     }
 
-    @Test("create rejects an Ascendant addressed to another provider")
+    @Test("create rejects a Runtime instance addressed to another provider")
     func createRejectsUnexpectedProvider() async throws {
         let namespace = namespaced("create-mismatch")
         let fixture = try await TimelineClientFacadeBridge.makeFixture(
@@ -201,7 +201,7 @@ struct TimelineClientFacadeTests {
             let client = try session.timelineClient(timeout: .seconds(2))
 
             await #expect(throws: GnosticClientError.providerMismatch) {
-                _ = try await client.create(title: "Elsewhere", runtimeInstanceID: fixture.ascendantID, providerID: "another-provider")
+                _ = try await client.create(title: "Elsewhere", runtimeInstanceID: fixture.runtimeInstanceID, providerID: "another-provider")
             }
             #expect(await fixture.recorder.createTitles.isEmpty)
         }
@@ -224,7 +224,7 @@ struct TimelineClientFacadeTests {
 
             await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "timelineConflict", statusCode: 409, retryable: false, message: "The Timeline already exists.")) {
-                _ = try await client.create(title: "Conflict", runtimeInstanceID: fixture.ascendantID)
+                _ = try await client.create(title: "Conflict", runtimeInstanceID: fixture.runtimeInstanceID)
             }
         }
     }
@@ -268,7 +268,7 @@ struct TimelineClientFacadeTests {
 
             await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)) {
-                _ = try await client.create(title: "Slow", runtimeInstanceID: fixture.ascendantID)
+                _ = try await client.create(title: "Slow", runtimeInstanceID: fixture.runtimeInstanceID)
             }
         }
     }
@@ -289,7 +289,7 @@ struct TimelineClientFacadeTests {
 
             await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)) {
-                _ = try await client.create(title: "Forged", runtimeInstanceID: fixture.ascendantID)
+                _ = try await client.create(title: "Forged", runtimeInstanceID: fixture.runtimeInstanceID)
             }
         }
     }
@@ -309,24 +309,24 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(fixture.ascendantID)) {
-                _ = try await client.create(title: "Gated", runtimeInstanceID: fixture.ascendantID)
+            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(fixture.runtimeInstanceID)) {
+                _ = try await client.create(title: "Gated", runtimeInstanceID: fixture.runtimeInstanceID)
             }
-            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(fixture.ascendantID)) {
+            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(fixture.runtimeInstanceID)) {
                 _ = try await client.update(timelineID: fixture.timelineID, title: "Gated")
             }
         }
     }
 
-    @Test("an undiscovered Ascendant is rejected")
-    func undiscoveredAscendantIsRejected() async throws {
-        let namespace = namespaced("missing-ascendant")
-        let ascendantID = UUID()
+    @Test("an undiscovered Runtime instance is rejected")
+    func undiscoveredRuntimeInstanceIsRejected() async throws {
+        let namespace = namespaced("missing-runtime-instance")
+        let runtimeInstanceID = UUID()
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
-            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(ascendantID)) {
-                _ = try await client.create(title: "Missing", runtimeInstanceID: ascendantID)
+            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(runtimeInstanceID)) {
+                _ = try await client.create(title: "Missing", runtimeInstanceID: runtimeInstanceID)
             }
         }
     }
@@ -344,10 +344,10 @@ struct TimelineClientFacadeTests {
         }
     }
 
-    @Test("an Ascendant advertised by two providers is ambiguous")
-    func ambiguousAscendantIsRejected() async throws {
-        let namespace = namespaced("ambiguous-ascendant")
-        let fixture = try await TimelineClientFacadeBridge.makeAmbiguousAscendantFixture(
+    @Test("a Runtime instance advertised by two providers is ambiguous")
+    func ambiguousRuntimeInstanceIsRejected() async throws {
+        let namespace = namespaced("ambiguous-runtime-instance")
+        let fixture = try await TimelineClientFacadeBridge.makeAmbiguousRuntimeInstanceFixture(
             namespace: namespace,
             host: host,
             port: port
@@ -358,8 +358,8 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticClientError.runtimeInstanceAmbiguous(fixture.ascendantID)) {
-                _ = try await client.create(title: "Ambiguous", runtimeInstanceID: fixture.ascendantID)
+            await #expect(throws: GnosticClientError.runtimeInstanceAmbiguous(fixture.runtimeInstanceID)) {
+                _ = try await client.create(title: "Ambiguous", runtimeInstanceID: fixture.runtimeInstanceID)
             }
         }
     }

@@ -34,7 +34,7 @@ enum TimelineClientFacadeBridge {
 
     struct Fixture {
         let managers: [CommunicationManager]
-        let ascendantID: UUID
+        let runtimeInstanceID: UUID
         let timelineID: UUID
         let createdTimelineID: UUID
         let providerID: String
@@ -57,14 +57,14 @@ enum TimelineClientFacadeBridge {
         options: Options = Options()
     ) async throws -> Fixture {
         let manager = try makeManager(name: "gnostic-timeline-client-provider", namespace: namespace, host: host, port: port)
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let createdTimelineID = UUID()
         let recorder = TimelineFixtureRecorder()
 
         advertiseTimeline(
             timelineID: timelineID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             advertisesRuntimeInstance: options.advertisesRuntimeInstance,
             on: manager
         )
@@ -76,7 +76,7 @@ enum TimelineClientFacadeBridge {
             },
             list: {
                 ([timelineID] + options.unadvertisedTimelineIDs).map {
-                    var row = TimelineStatus(timelineID: $0, title: "Listed", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID)
+                    var row = TimelineStatus(timelineID: $0, title: "Listed", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeInstanceID)
                     if $0 == options.waitingTimelineID { row.activity = .waiting }
                     return row
                 }
@@ -106,7 +106,7 @@ enum TimelineClientFacadeBridge {
                 throw NodeRuntimeError.missingTimeline(request.timelineID)
             }
             return TimelineStatus(
-                timelineID: request.timelineID, title: "Status", attachedWorkspaceIDs: [], runtimeInstanceID: ascendantID
+                timelineID: request.timelineID, title: "Status", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeInstanceID
             )
         }
         registrations.append(try await status.register(on: manager, context: manager.identity))
@@ -114,7 +114,7 @@ enum TimelineClientFacadeBridge {
         try await start(manager)
         return Fixture(
             managers: [manager],
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID,
             createdTimelineID: createdTimelineID,
             providerID: manager.identity.objectId.string,
@@ -123,27 +123,27 @@ enum TimelineClientFacadeBridge {
         )
     }
 
-    /// Two providers advertise the same Ascendant identifier, so resolution
-    /// reports the Ascendant as ambiguous.
-    static func makeAmbiguousAscendantFixture(
+    /// Two providers advertise the same Runtime instance identifier, so resolution
+    /// reports the Runtime instance as ambiguous.
+    static func makeAmbiguousRuntimeInstanceFixture(
         namespace: String,
         host: String,
         port: Int
     ) async throws -> Fixture {
-        let first = try makeManager(name: "ascendant-ambiguous-a", namespace: namespace, host: host, port: port)
-        let second = try makeManager(name: "ascendant-ambiguous-b", namespace: namespace, host: host, port: port)
-        let ascendantID = UUID()
+        let first = try makeManager(name: "runtime-instance-ambiguous-a", namespace: namespace, host: host, port: port)
+        let second = try makeManager(name: "runtime-instance-ambiguous-b", namespace: namespace, host: host, port: port)
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let createdTimelineID = UUID()
 
         advertiseTimeline(
             timelineID: timelineID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             on: first
         )
         advertiseTimeline(
             timelineID: UUID(),
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             on: second
         )
 
@@ -151,7 +151,7 @@ enum TimelineClientFacadeBridge {
         try await start(second)
         return Fixture(
             managers: [first, second],
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID,
             createdTimelineID: createdTimelineID,
             providerID: first.identity.objectId.string,
@@ -169,17 +169,17 @@ enum TimelineClientFacadeBridge {
     ) async throws -> Fixture {
         let first = try makeManager(name: "timeline-ambiguous-a", namespace: namespace, host: host, port: port)
         let second = try makeManager(name: "timeline-ambiguous-b", namespace: namespace, host: host, port: port)
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
 
         advertiseTimeline(
             timelineID: timelineID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             on: first
         )
         advertiseTimeline(
             timelineID: timelineID,
-            ascendantID: UUID(),
+            runtimeInstanceID: UUID(),
             on: second
         )
 
@@ -187,7 +187,7 @@ enum TimelineClientFacadeBridge {
         try await start(second)
         return Fixture(
             managers: [first, second],
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID,
             createdTimelineID: UUID(),
             providerID: first.identity.objectId.string,
@@ -205,12 +205,12 @@ enum TimelineClientFacadeBridge {
     ) async throws -> Fixture {
         let first = try makeManager(name: "timeline-forged-target", namespace: namespace, host: host, port: port)
         let second = try makeManager(name: "timeline-forged-responder", namespace: namespace, host: host, port: port)
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
 
         advertiseTimeline(
             timelineID: timelineID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             on: first
         )
 
@@ -225,7 +225,7 @@ enum TimelineClientFacadeBridge {
         try await start(second)
         return Fixture(
             managers: [first, second],
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID,
             createdTimelineID: UUID(),
             providerID: first.identity.objectId.string,
@@ -290,14 +290,14 @@ enum TimelineClientFacadeBridge {
 
     private static func advertiseTimeline(
         timelineID: UUID,
-        ascendantID: UUID,
+        runtimeInstanceID: UUID,
         advertisesRuntimeInstance: Bool = true,
         on manager: CommunicationManager
     ) {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         if advertisesRuntimeInstance {
             manager.publishAdvertise(GnosticRuntimeInstanceObject(
-                id: ascendantID,
+                id: runtimeInstanceID,
                 name: "Timeline Runtime",
                 kind: "acp",
                 nodeID: UUID(),
@@ -308,7 +308,7 @@ enum TimelineClientFacadeBridge {
             id: timelineID,
             title: "Timeline",
             attachedWorkspaceIDs: [],
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             isArchived: false,
             isPrivate: false,
             createdAt: now,

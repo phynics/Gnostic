@@ -27,7 +27,6 @@ struct StableSurfaceSourceFitnessTests {
     /// Declarations whose name may keep "Ascendant" in a stable product. Each
     /// entry needs the owning issue and a reconsideration condition in
     /// `Documentation/Compatibility/0.5.0.md`. The list is empty.
-    /// `NodeManifest.Ascendant` is not in a stable product.
     private static let deliberateAscendantExceptions: Set<String> = []
 
     private static var root: URL {

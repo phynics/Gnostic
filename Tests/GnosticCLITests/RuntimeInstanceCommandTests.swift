@@ -37,23 +37,23 @@ struct RuntimeInstanceCommandTests {
         try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
 
         try await run(["config", names.command, "add", "Atlas"], store)
-        let atlas = try #require(try store.loadManifest().ascendants.first { $0.name == "Atlas" })
+        let atlas = try #require(try store.loadManifest().runtimeInstances.first { $0.name == "Atlas" })
         try await run(["config", names.command, "update", atlas.id.uuidString, "--name", "Atlas II"], store)
-        #expect(try store.loadManifest().ascendants.first { $0.id == atlas.id }?.name == "Atlas II")
+        #expect(try store.loadManifest().runtimeInstances.first { $0.id == atlas.id }?.name == "Atlas II")
 
         func notes() throws -> NodeManifest.Timeline {
             try #require(try store.loadManifest().timelines.first { $0.title == "Notes" })
         }
         try await run(["config", "timeline", "add", "Notes", names.option, atlas.id.uuidString], store)
-        #expect(try notes().operatingAscendantID == atlas.id)
+        #expect(try notes().runtimeInstanceID == atlas.id)
         try await run(["config", "timeline", "update", notes().id.uuidString, names.clearOption], store)
-        #expect(try notes().operatingAscendantID == nil)
+        #expect(try notes().runtimeInstanceID == nil)
         try await run(["config", "timeline", "update", notes().id.uuidString, names.option, atlas.id.uuidString], store)
-        #expect(try notes().operatingAscendantID == atlas.id)
+        #expect(try notes().runtimeInstanceID == atlas.id)
 
         try await run(["config", names.command, "remove", atlas.id.uuidString], store)
-        #expect(try !store.loadManifest().ascendants.contains { $0.id == atlas.id })
-        #expect(try notes().operatingAscendantID == nil)
+        #expect(try !store.loadManifest().runtimeInstances.contains { $0.id == atlas.id })
+        #expect(try notes().runtimeInstanceID == nil)
     }
 
     @Test("the new and the old name inspect a Runtime instance with the same options", arguments: names)
@@ -61,7 +61,7 @@ struct RuntimeInstanceCommandTests {
         let id = UUID().uuidString
         let parsed = try GnosticCLI.parseAsRoot(["inspect", names.command, id, "--provider", "node", "--host", "broker", "--format", "json"])
         let inspection = try #require(
-            (parsed as? InspectCommand.RuntimeInstance)?.inspection ?? (parsed as? InspectCommand.AscendantAlias)?.inspection
+            (parsed as? InspectCommand.RuntimeInstance)?.inspection ?? (parsed as? InspectCommand.LegacyRuntimeInstanceAlias)?.inspection
         )
         #expect(inspection.uuid == id)
         #expect(inspection.provider == "node")
@@ -122,10 +122,10 @@ struct RuntimeInstanceCommandTests {
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         var output = ""
         try ConfigCommandLogic.initialize(store: store) { output += $0 + "\n" }
-        try ConfigCommandLogic.addAscendant(name: "Atlas", description: "", store: store) { output += $0 + "\n" }
+        try ConfigCommandLogic.addRuntimeInstance(name: "Atlas", description: "", store: store) { output += $0 + "\n" }
         try ConfigCommandLogic.show(store: store) { output += $0 + "\n" }
         var manifest = try store.loadManifest()
-        let first = manifest.ascendants[0]
+        let first = manifest.runtimeInstances[0]
         let id = first.id.uuidString.lowercased()
         #expect(output.contains("\nruntime-instance: \(id)\n"))
         #expect(output.contains("Added runtime-instance: "))
@@ -137,7 +137,7 @@ struct RuntimeInstanceCommandTests {
         #expect(!findings.contains { "\($0)".lowercased().contains("ascendant") })
 
         let timeline = try #require(manifest.timelines.firstIndex { $0.id == first.defaultTimelineID })
-        manifest.timelines[timeline].operatingAscendantID = nil
+        manifest.timelines[timeline].runtimeInstanceID = nil
         try JSONEncoder().encode(manifest).write(to: store.path())
         let issue = try #require(ConfigConsoleLogic.validationReport(store: store).issues.first)
         #expect(issue.path == "runtimeInstances[\(id)].defaultTimelineID")
@@ -148,11 +148,11 @@ struct RuntimeInstanceCommandTests {
     func nodeFailureCodes() {
         let id = UUID()
         let codes: [(NodeRuntimeError, String)] = [
-            (.unsupportedAscendantKind("other"), "unsupportedRuntimeInstanceKind"),
-            (.noOperatingAscendant(id), "noOperatingRuntimeInstance"),
-            (.unknownAscendant(id), "unknownRuntimeInstance"),
-            (.noConfiguredAscendant, "noConfiguredRuntimeInstance"),
-            (.ambiguousAscendant, "ambiguousRuntimeInstance"),
+            (.unsupportedRuntimeInstanceKind("other"), "unsupportedRuntimeInstanceKind"),
+            (.noOperatingRuntimeInstance(id), "noOperatingRuntimeInstance"),
+            (.unknownRuntimeInstance(id), "unknownRuntimeInstance"),
+            (.noConfiguredRuntimeInstance, "noConfiguredRuntimeInstance"),
+            (.ambiguousRuntimeInstance, "ambiguousRuntimeInstance"),
         ]
         for (error, code) in codes {
             #expect(error.reasonCode == code)
