@@ -377,7 +377,7 @@ public actor AscendantTurnUpdateStore {
             evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
             guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         }
-        entries[key] = Entry(
+        var entry = Entry(
             updates: snapshot.updates,
             nextSequence: snapshot.nextSequence,
             bytes: snapshot.updates.reduce(0) { $0 + Self.encodedSize($1) },
@@ -388,6 +388,9 @@ public actor AscendantTurnUpdateStore {
             recovered: true,
             outcome: snapshot.outcome.map { RetainedOutcome.recovered($0) }
         )
+        // The store that wrote the checkpoint can have had a larger budget.
+        compactIfNeeded(&entry)
+        entries[key] = entry
         touch(key)
         evictIfNeeded()
     }
@@ -980,9 +983,14 @@ public actor AscendantTurnUpdateStore {
         var snapshotSequence = 0
         // Reserve half of the byte budget for the accumulated snapshot.
         while entry.updates.count >= maxEvents || entry.bytes > maxBytes / 2 {
-            guard entry.updates.count > 1 else { break }
-            let removed = entry.updates.removeFirst()
+            // A custom budget can be smaller than the newest update alone. The snapshot
+            // then replaces that update too, with what fits. The last update of a Turn
+            // stays, because it carries the outcome.
+            let isOversized = entry.updates.count == 1 && entry.bytes > maxBytes && entry.updates[0].terminal == false
+            guard entry.updates.count > 1 || isOversized else { break }
+            var removed = entry.updates.removeFirst()
             entry.bytes -= Self.encodedSize(removed)
+            if isOversized { removed = Self.shorteningPermissionTitle(of: removed, toFit: maxBytes) }
             snapshotSequence = max(snapshotSequence, removed.sequence)
             // Only assistant text folds into the snapshot. A removed thought is dropped,
             // so the snapshot never mixes thought text into assistant text. A plan
@@ -1008,7 +1016,7 @@ public actor AscendantTurnUpdateStore {
             entry.compacted = true
         }
         if !snapshotText.isEmpty || !snapshotToolStates.isEmpty || !snapshotPermissionStates.isEmpty
-            || !snapshotPlans.isEmpty {
+            || !snapshotPlans.isEmpty || entry.updates.isEmpty {
             let snapshot = Self.bounded(TurnUpdate(
                 sequence: snapshotSequence,
                 kind: TurnUpdateKind.assistantTextSnapshot.rawValue,
@@ -1023,6 +1031,21 @@ public actor AscendantTurnUpdateStore {
             entry.updates.insert(snapshot, at: 0)
             entry.bytes += snapshotBytes
         }
+    }
+
+    /// A pending request needs its identifiers in a replay more than its whole title.
+    private static func shorteningPermissionTitle(of update: TurnUpdate, toFit maxBytes: Int) -> TurnUpdate {
+        guard let state = update.permissionState else { return update }
+        // The snapshot form and the mark of a cut title take up to 48 more bytes.
+        let room = state.title.utf8.count - (encodedSize(update) - maxBytes) - 48
+        return TurnUpdate(
+            sequence: update.sequence, kind: update.kind,
+            permissionState: TurnPermissionState(
+                correlationID: state.correlationID, toolCallID: state.toolCallID,
+                title: GnosticWirePayload.prefix(state.title, maximumBytes: max(room, 0)), status: state.status,
+                detail: nil, titleTruncated: true, detailUnavailable: state.detailUnavailable
+            )
+        )
     }
 
     private func applyRecoveredUpdate(

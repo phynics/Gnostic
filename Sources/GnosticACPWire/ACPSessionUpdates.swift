@@ -219,6 +219,7 @@ public struct ACPUserMessage: Codable, Sendable, Equatable {
 /// An agent message upsert update.
 public struct ACPAgentMessage: Codable, Sendable, Equatable {
     public var messageId: String
+    /// `nil` leaves the content unchanged. An empty list clears it, as a `null` does.
     public var content: [ACPContentBlock]?
     public var meta: [String: ACPValue]?
 
@@ -232,12 +233,22 @@ public struct ACPAgentMessage: Codable, Sendable, Equatable {
         self.messageId = messageId
         self.content = content
         self.meta = meta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        messageId = try container.decode(String.self, forKey: .messageId)
+        content = container.contains(.content)
+            ? try container.decodeIfPresent([ACPContentBlock].self, forKey: .content) ?? []
+            : nil
+        meta = try container.decodeIfPresent([String: ACPValue].self, forKey: .meta)
     }
 }
 
 /// An agent thought / internal reasoning upsert update.
 public struct ACPAgentThought: Codable, Sendable, Equatable {
     public var messageId: String
+    /// `nil` leaves the content unchanged. An empty list clears it, as a `null` does.
     public var content: [ACPContentBlock]?
     public var meta: [String: ACPValue]?
 
@@ -251,6 +262,15 @@ public struct ACPAgentThought: Codable, Sendable, Equatable {
         self.messageId = messageId
         self.content = content
         self.meta = meta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        messageId = try container.decode(String.self, forKey: .messageId)
+        content = container.contains(.content)
+            ? try container.decodeIfPresent([ACPContentBlock].self, forKey: .content) ?? []
+            : nil
+        meta = try container.decodeIfPresent([String: ACPValue].self, forKey: .meta)
     }
 }
 

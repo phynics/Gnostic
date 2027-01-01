@@ -1002,7 +1002,7 @@ struct ACPAscendantBackendTests {
     }
 
     @MainActor
-    private func expectClosedGateway(_ endpoint: URL) async throws {
+    func expectClosedGateway(_ endpoint: URL) async throws {
         do {
             let reply = try await mcpRequest(url: endpoint, authorization: nil, method: "ping", params: [:])
             Issue.record("The listener still answered with HTTP \(reply.response.statusCode).")

@@ -1437,7 +1437,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
 
         if sessionIDs[timelineID] != nil {
-            try await closeAndRetireSession(for: timelineID, using: connection)
+            do {
+                try await closeAndRetireSession(for: timelineID, using: connection)
+            } catch {
+                // The old Session has another folder, so this call made this one.
+                if desired.isManagedScratch { try? projectResolver.discard(desired) }
+                throw error
+            }
         }
         return try await createSession(for: timelineID, project: desired, using: connection)
     }
@@ -1640,10 +1646,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let queuedCount = isBound
                 ? pendingSessionUpdates[sessionID, default: []].count
                 : pendingSessionUpdates.values.reduce(0) { $0 + $1.count }
-            guard queuedCount < Self.maximumPendingSessionUpdates else {
-                guard !isBound else {
-                    throw TimelineJournalError.invalidPayload("Too many ACP updates arrived while a Session was being recorded")
-                }
+            // After a loss the Session fails, so it takes no more updates and the drain ends.
+            let hasLost = isBound && sessionIDsWithLostUpdates.contains(sessionID)
+            guard !hasLost, queuedCount < Self.maximumPendingSessionUpdates else {
                 // The updates can belong to a subagent. Only a new Session that lost one must fail.
                 if sessionIDsWithLostUpdates.count < Self.maximumPendingSessionUpdates {
                     sessionIDsWithLostUpdates.insert(sessionID)
@@ -1769,6 +1774,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         defer {
             bindingTimelineIDsBySessionID.removeValue(forKey: response.sessionId)
             pendingSessionUpdates.removeValue(forKey: response.sessionId)
+            sessionIDsWithLostUpdates.remove(response.sessionId)
         }
         do {
             guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
@@ -1828,12 +1834,31 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 )
             }
         }
+        if hasUnnamedLostUpdates || sessionIDsWithLostUpdates.contains(response.sessionId) {
+            // The Session accepted no prompt. Without an active Session, the next Turn
+            // resumes or replaces it in the same folder, as after a restart. A lost
+            // update can have changed the options.
+            activeSessionIDs.remove(timelineID)
+            sessionConfigurations.removeValue(forKey: timelineID)
+            if sessionCapabilities?.supportsClose == true {
+                _ = try? await connection.closeSession(request: ACPCloseSessionRequest(sessionId: response.sessionId))
+            }
+            throw TimelineJournalError.invalidPayload("Too many ACP updates arrived while a Session was being recorded")
+        }
         return response.sessionId
     }
 
     private func mcpServers(for timelineID: UUID) throws -> [ACPMcpServer] {
         guard sessionCapabilities?.mcp?.http != nil,
               let workspaceService else { return [] }
+        // The shutdown stops the gateways that exist when it gets to them. A Session
+        // setup can still run then, and nothing would stop a gateway it starts.
+        guard !isShuttingDown else {
+            throw AscendantBackendError.lifecycleUnusable(.init(
+                code: "acpBackendShuttingDown",
+                message: "The ACP backend is shutting down."
+            ))
+        }
         let gateway: WorkspaceMCPGateway
         if let existing = workspaceGateways[timelineID] {
             gateway = existing
@@ -2073,6 +2098,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if project.kind == .scratch, sessionProjectKinds[id] != .local { continue }
             }
             let resolved: ResolvedProject
+            // The setup refuses a cancelled caller, after this step made a folder.
+            guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
             do {
                 resolved = try resolvedProject(for: id, project: project)
             } catch is ProjectSelectionError {
@@ -2093,7 +2120,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if ambiguous {
                     // Retire the old binding durably before best-effort close.
                     // A failed replacement must never make it resumable.
-                    try await replaceProject(of: id, with: project)
+                    do {
+                        try await replaceProject(of: id, with: project)
+                    } catch {
+                        // The old Session has another folder, so this step made this one.
+                        if resolved.isManagedScratch { try? projectResolver.discard(resolved) }
+                        throw error
+                    }
                 } else if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
                 }

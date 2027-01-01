@@ -31,6 +31,7 @@ struct ACPAssistantTextFoldTests {
         ),
         Case(testDescription: "an update without content keeps the text", updates: [chunk("a", "kept"), message("a", "")], text: "kept"),
         Case(testDescription: "an empty content list clears the message", updates: [chunk("a", "gone"), chunk("b", "kept"), message("a", #","content":[]"#)], text: "kept"),
+        Case(testDescription: "a null content clears the message", updates: [chunk("a", "gone"), chunk("b", "kept"), message("a", #","content":null"#)], text: "kept"),
         Case(
             testDescription: "only text blocks count",
             updates: [
@@ -48,5 +49,20 @@ struct ACPAssistantTextFoldTests {
             fold.apply(try JSONDecoder().decode(ACPSessionUpdate.self, from: Data(update.utf8)))
         }
         #expect(fold.text == testCase.text)
+    }
+
+    @Test("a null and an omitted content stay different when a typed update is stored", arguments: [
+        "agent_message", "agent_thought",
+    ])
+    func storedNullContentStaysAClear(_ kind: String) throws {
+        func storedContent(_ content: String) throws -> [String: ACPValue] {
+            let update = try JSONDecoder().decode(
+                ACPSessionUpdate.self, from: Data(#"{"sessionUpdate":"\#(kind)","messageId":"a"\#(content)}"#.utf8)
+            )
+            return try JSONDecoder().decode([String: ACPValue].self, from: JSONEncoder().encode(update))
+        }
+        // `0.6.0-rc.5` also reads an empty list as a clear.
+        #expect(try storedContent(#","content":null"#)["content"] == .array([]))
+        #expect(try storedContent("")["content"] == nil)
     }
 }

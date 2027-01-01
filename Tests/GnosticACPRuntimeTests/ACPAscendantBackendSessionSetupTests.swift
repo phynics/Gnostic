@@ -1,10 +1,18 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticCore
 import Testing
 
 @testable import GnosticACPRuntime
+@testable import GnosticCore
+
+extension TimelineJournal {
+    /// Keeps the journal busy, like a slow disk, until `release` is signalled.
+    fileprivate func hold(until release: DispatchSemaphore, started: @Sendable () -> Void) {
+        started()
+        _ = release.wait(timeout: .now() + 60)
+    }
+}
 
 extension ACPAscendantBackendTests {
     /// Only one operation at a time opens, replaces or retires the Session of a Timeline (#851).
@@ -13,7 +21,7 @@ extension ACPAscendantBackendTests {
     @MainActor
     private struct SlowRuntime {
         let tests: ACPAscendantBackendTests
-        let stateHome: URL, project: URL
+        let stateHome: URL, project: URL, journals: URL
         let store: TimelineJournalStore
         let runtimeID = UUID()
         let first = NodeManifest.Timeline(id: UUID(), title: "First")
@@ -24,24 +32,28 @@ extension ACPAscendantBackendTests {
             self.stateHome = stateHome
             project = stateHome.appendingPathComponent("project", isDirectory: true)
             try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-            store = TimelineJournalStore(directoryURL: stateHome.appendingPathComponent("journals"))
+            journals = stateHome.appendingPathComponent("journals")
+            store = TimelineJournalStore(directoryURL: journals)
             slow = stateHome.appendingPathComponent("slow")
             newSessions = stateHome.appendingPathComponent("new-sessions")
             wireLog = stateHome.appendingPathComponent("wire.log")
         }
 
         /// Starts a backend with the first Timeline, whose Session it opens.
-        func start(slowRequest: String? = nil, extra: [String: ManifestJSONValue] = [:]) async throws -> ACPAscendantBackend {
+        func start(
+            slowRequest: String? = nil, slowMilliseconds: Int = 3_000, extra: [String: ManifestJSONValue] = [:],
+            workspace: (any AscendantBackendWorkspaceService)? = nil
+        ) async throws -> ACPAscendantBackend {
             var settings = try tests.fixtureSettings(stateHome: stateHome, wireLogFile: wireLog).merging(extra) { $1 }
             settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
             if let slowRequest {
                 settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string(slowRequest)
                 settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
-                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
+                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string(String(slowMilliseconds))
             }
             try await admit(first.id, first.title)
             let instance = try tests.backend(
-                settings: settings, timelines: [first], ascendantID: runtimeID,
+                settings: settings, timelines: [first], ascendantID: runtimeID, workspace: workspace,
                 optionalCapabilities: [TimelineJournalRecorder(journals: store)]
             )
             _ = try await instance.operatedTimelines()
@@ -63,6 +75,14 @@ extension ACPAscendantBackendTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try #require(FileManager.default.fileExists(atPath: slow.path))
+        }
+
+        /// Makes the next append to an open journal fail. The next open drops the partial line.
+        func breakJournal(of id: UUID) throws {
+            let file = try FileHandle(forWritingTo: TimelineJournalStore.fileURL(for: id, in: journals))
+            try file.seekToEnd()
+            try file.write(contentsOf: Data("x".utf8))
+            try file.close()
         }
 
         var openedSessions: Int { (try? String(contentsOf: newSessions, encoding: .utf8))?.split(separator: "\n").count ?? 0 }
@@ -280,6 +300,163 @@ extension ACPAscendantBackendTests {
         }
         try await instance.setProject(.local(runtime.project.path), for: runtime.first.id)
         #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
+        await instance.shutdown()
+    }
+
+    @Test("a Session replacement that meets a shutdown starts no gateway")
+    @MainActor
+    func shutdownDuringReplacementStartsNoGateway() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let log = stateHome.url.appendingPathComponent("gateways")
+        // The Runtime answers the close after the shutdown began, and then still accepts requests.
+        let instance = try await runtime.start(slowRequest: "close", slowMilliseconds: 300, extra: [
+            "env.GNOSTIC_ACP_FIXTURE_MCP": .string("1"),
+            "env.GNOSTIC_ACP_FIXTURE_GATEWAY_URLS": .string(log.path),
+            "env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM": .string("1"),
+        ], workspace: GatewayWorkspaceService(workspaceReference: .init(
+            id: UUID(), uri: "workspace://replacement", status: .available, tools: []
+        )))
+        _ = try await runtime.turn("one", on: runtime.first.id, instance)
+        // Without its scratch folder, the Session is replaced before the next prompt.
+        try FileManager.default.removeItem(atPath: try #require(instance.sessionBinding(for: runtime.first.id)).cwd)
+
+        let turn = Task { try await runtime.turn("two", on: runtime.first.id, instance) }
+        try await runtime.waitForSlowRequest()
+        let first = Task { await instance.shutdown() }
+        let second = Task { await instance.shutdown() }
+        for shutdown in [first, second] { await shutdown.value }
+        await #expect(throws: AscendantBackendError.self) { try await turn.value }
+
+        let gateways = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        #expect(gateways.count == 1, "Only the gateway from before the shutdown.")
+        try await expectClosedGateway(try #require(URL(string: String(gateways[0]))))
+    }
+
+    @Test("a new Session with more updates than its queue holds fails alone", arguments: [true, false])
+    @MainActor
+    func fullQueueFailsOnlyTheNewSession(_ journalAccepts: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(extra: [
+            "env.GNOSTIC_ACP_FIXTURE_HISTORY_AFTER_LATER_SESSION": .string("1100"),
+        ])
+        let created = UUID()
+        try await runtime.admit(created, "Created")
+        _ = try await instance.createTimeline(id: created, title: "Created")
+        let journal = try await runtime.store.journal(for: created)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        await withCheckedContinuation { held in
+            Task.detached { await journal.hold(until: release) { held.resume() } }
+        }
+
+        // The journal cannot record the new Session while its updates arrive. The
+        // Runtime sends an update of the first Session after them.
+        let turn = Task { try await runtime.turn("one", on: created, instance) }
+        let first = try await runtime.store.journal(for: runtime.first.id)
+        func sawLastUpdate() async throws -> Bool {
+            try await first.replay().contains {
+                guard case let .rawACPUpdate(_, _, update) = $0.payload, case .stateUpdate(.requiresAction)? = update.update else { return false }
+                return true
+            }
+        }
+        for _ in 0..<200 {
+            if try await sawLastUpdate() { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if !journalAccepts { try runtime.breakJournal(of: created) }
+        release.signal()
+
+        do {
+            _ = try await turn.value
+            Issue.record("A Session that lost an update was used.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.message.contains(journalAccepts ? "Too many ACP updates arrived" : "could not commit"))
+        }
+        #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
+        if journalAccepts {
+            #expect(try await runtime.turn("three", on: created, instance) == "fixture reply: three")
+        }
+        await instance.shutdown()
+    }
+
+    @Test("a failed Project change at startup leaves no scratch folder behind")
+    @MainActor
+    func failedStartupReplacementLeavesNoScratch() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let timeline = NodeManifest.Timeline(id: runtime.first.id, title: "First", project: .scratch)
+        let scratch = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
+        let kept = ProjectDirectoryResolver.scratchDirectoryPrefix + "kept"
+        try FileManager.default.createDirectory(
+            at: scratch.appendingPathComponent(kept), withIntermediateDirectories: true
+        )
+        try await runtime.admit(timeline.id, timeline.title)
+        try await TimelineJournalRecorder(journals: runtime.store).appendSessionTransition(
+            timelineID: timeline.id, sessionID: "ambiguous", runtimeInstanceID: runtime.runtimeID,
+            state: .ambiguous, projectKind: .local, cwd: runtime.project.path
+        )
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["scratchRoot"] = .string(scratch.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(runtime.newSessions.path)
+        // One file for every request that must not be sent.
+        let requests = stateHome.url.appendingPathComponent("requests")
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(requests.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(requests.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("close")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(requests.path)
+
+        for attempt in 1...3 {
+            // Each attempt is a new start of the Node, which opens the journal again.
+            let store = TimelineJournalStore(directoryURL: runtime.journals)
+            #expect(try await store.timelineProjection(for: timeline.id)?.latestSession?.state == .ambiguous)
+            if attempt < 3 { try runtime.breakJournal(of: timeline.id) }
+            let instance = try backend(
+                settings: settings, timelines: [timeline], ascendantID: runtime.runtimeID,
+                optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+            )
+            if attempt < 3 {
+                do {
+                    _ = try await instance.operatedTimelines()
+                    Issue.record("The Project change was not recorded.")
+                } catch let AscendantBackendError.terminal(failure) {
+                    #expect(failure.message.contains("something else changed the event log"))
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path) == [kept])
+                #expect(runtime.openedSessions == 0)
+                #expect(!FileManager.default.fileExists(atPath: requests.path))
+            } else {
+                _ = try await instance.operatedTimelines()
+                let cwd = try #require(instance.sessionBinding(for: timeline.id)).cwd
+                #expect(FileManager.default.fileExists(atPath: cwd))
+                #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).count == 2)
+            }
+            await instance.shutdown()
+        }
+    }
+
+    @Test("a Turn that cannot record the end of its old Session leaves no scratch folder behind")
+    @MainActor
+    func failedRetirementLeavesNoScratch() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let scratch = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
+        let instance = try await runtime.start(extra: ["scratchRoot": .string(scratch.path)])
+        _ = try await runtime.turn("one", on: runtime.first.id, instance)
+        try FileManager.default.removeItem(atPath: try #require(instance.sessionBinding(for: runtime.first.id)).cwd)
+        try runtime.breakJournal(of: runtime.first.id)
+        for _ in 1...2 {
+            await #expect(throws: AscendantBackendError.self) {
+                _ = try await runtime.turn("two", on: runtime.first.id, instance)
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        }
+        #expect(runtime.openedSessions == 1)
         await instance.shutdown()
     }
 }
