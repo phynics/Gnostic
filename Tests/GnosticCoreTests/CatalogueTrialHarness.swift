@@ -291,10 +291,14 @@ final class Trial {
         }
     }
 
+    /// A poll takes 300 real microseconds or more. Raise `TRIAL_QUIET_POLLS`
+    /// on a busy host, when a sample could be taken before all work is done.
+    private static let quietPolls = ProcessInfo.processInfo.environment["TRIAL_QUIET_POLLS"].flatMap(Int.init) ?? 3
+
     /// Waits until no task makes progress at this virtual time.
-    func settle(_ polls: Int = 3) async {
+    func settle() async {
         var quiet = 0, last = -1
-        while quiet < polls {
+        while quiet < Self.quietPolls {
             try? await Task.sleep(for: .microseconds(300))
             serveDiscovers()
 #if ORDERED_READER

@@ -26,7 +26,7 @@ echo "gnostic $(git rev-parse HEAD) axoloty $axoloty" | tee "$out/results.txt"
 status=0
 for case in "${cases[@]}"; do
     SECONDS=0
-    EXTRA_CONTAINER_ENV="-e TRIAL_ARMS=${TRIAL_ARMS:-}" make test-one TEST_SETUP=unit \
+    EXTRA_CONTAINER_ENV="-e TRIAL_ARMS=${TRIAL_ARMS:-} -e TRIAL_QUIET_POLLS=${TRIAL_QUIET_POLLS:-3}" make test-one TEST_SETUP=unit \
         FILTER="CatalogueTrialTests/$case" > "$out/$case.log" 2>&1 || { status=1; echo "INCOMPLETE $case, see $out/$case.log"; }
     grep -ho 'TRIAL | .*' "$out/$case.log" | tee -a "$out/results.txt"
     echo "# $case took ${SECONDS}s"
