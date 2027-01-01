@@ -512,7 +512,7 @@ public final class NodeRuntime {
     /// Runs one Turn against the adapter selected by the
     /// addressed timeline. Unoperated timelines remain observable but cannot
     /// accidentally fall through to an arbitrary Ascendant.
-    public func turn(_ request: TurnRequest) async throws -> TurnResult {
+    package func turn(_ request: TurnRequest) async throws -> TurnResult {
         try await turnService.turn(request)
     }
 

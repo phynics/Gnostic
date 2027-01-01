@@ -286,6 +286,21 @@ struct CLIConfigurationTests {
         #expect(issue?.path == "node.cordonedPaths[1]")
     }
 
+    @Test("An added Workspace has a kind that the default host serves")
+    func addedWorkspaceKind() throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let store = self.store(folder: folder)
+        _ = try store.initializeManifest()
+        try ConfigCommandLogic.addWorkspace(name: "Files", uri: folder.url.path, store: store, writeOutput: { _ in })
+        #expect(throws: CLIConfigurationError.self) {
+            try ConfigCommandLogic.addWorkspace(
+                name: "Echo", uri: folder.url.path, kind: "echo", store: store, writeOutput: { _ in }
+            )
+        }
+        #expect(try store.loadManifest().workspaces.map(\.kind) == ["filesystem"])
+    }
+
     @Test("A Workspace in a cordoned path cannot be added or moved there")
     func cordonAppliesToWorkspaceCommands() throws {
         let folder = try TemporaryFolder()

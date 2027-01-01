@@ -258,7 +258,7 @@ public actor AscendantTurnCoordinator {
     /// and are intentionally not deduplicated, while identified requests share
     /// one task per `(timelineID, clientTurnID)` key. A distinct request is
     /// rejected as busy while another Turn is active on the Timeline.
-    public func execute(
+    package func execute(
         _ request: TurnRequest,
         ascendantID: UUID,
         cancel: @escaping @Sendable () async -> Void = {},

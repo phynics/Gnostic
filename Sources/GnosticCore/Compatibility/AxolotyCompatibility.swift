@@ -1096,7 +1096,9 @@ public final class CommunicationManager {
         emitDeadvertise(event, as: .expired(event, preserving: renewed))
     }
 
-    public func startAndWaitUntilReady() async throws { try start(); try await startTask?.value }
+    public func startAndWaitUntilReady() async throws { try start(); try await finishStart() }
+    /// Waits for a start that already began, and throws the reason when it failed.
+    package func finishStart() async throws { try await startTask?.value }
     public func stop() {
         let runtimeWasReady = isRuntimeReady
         isRuntimeReady = false

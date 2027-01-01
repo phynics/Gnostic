@@ -12,27 +12,41 @@ import Testing
 @Suite("Consumer call channel")
 @MainActor
 struct ConsumerCallChannelTests {
-    private typealias TurnChannel = GnosticCallChannel<GnosticTurnClientError>
-    private typealias WorkspaceChannel = GnosticCallChannel<GnosticWorkspaceClientError>
-    private typealias TimelineChannel = GnosticCallChannel<GnosticTimelineClientError>
-
-    @Test("transport failures normalize to one reason, status, and retry policy for every client")
+    @Test("transport failures normalize to one reason, status, and retry policy")
     func transportFailures() {
         let timedOut = AxolotyError.runtime(code: .timedOut, reason: "deadline")
         let cancelled = AxolotyError.runtime(code: .cancelled, reason: "cancelled")
         let unavailable = AxolotyError.runtime(code: .brokerUnavailable, reason: "offline")
 
-        #expect(TurnChannel.transportFailure(timedOut) == .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true))
-        #expect(TurnChannel.transportFailure(cancelled) == .callFailed(reasonCode: "callCancelled", statusCode: 499, retryable: false))
-        #expect(TurnChannel.transportFailure(unavailable) == .callFailed(reasonCode: "transportFailure", statusCode: 503, retryable: true))
-        #expect(WorkspaceChannel.transportFailure(timedOut) == .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true))
-        #expect(TimelineChannel.transportFailure(cancelled) == .callFailed(reasonCode: "callCancelled", statusCode: 499, retryable: false))
+        #expect(GnosticCallChannel.transportFailure(timedOut) == .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true))
+        #expect(GnosticCallChannel.transportFailure(cancelled) == .callFailed(reasonCode: "callCancelled", statusCode: 499, retryable: false))
+        #expect(GnosticCallChannel.transportFailure(unavailable) == .callFailed(reasonCode: "transportFailure", statusCode: 503, retryable: true))
     }
 
     @Test("a call that was never sent says so, and whether it can be retried")
     func callNotSent() {
-        #expect(TurnChannel.notSent(.init(retryable: true)) == .callFailed(reasonCode: "callNotSent", statusCode: 503, retryable: true))
-        #expect(WorkspaceChannel.notSent(.init(retryable: false)) == .callFailed(reasonCode: "callNotSent", statusCode: 400, retryable: false))
+        #expect(GnosticCallChannel.notSent(.init(retryable: true)) == .callFailed(reasonCode: "callNotSent", statusCode: 503, retryable: true))
+        #expect(GnosticCallChannel.notSent(.init(retryable: false)) == .callFailed(reasonCode: "callNotSent", statusCode: 400, retryable: false))
+    }
+
+    @Test("reason codes are stable and each failure has a description")
+    func reasonCodesAreStable() {
+        let id = UUID()
+        let codes: [(GnosticClientError, String)] = [
+            (.brokerUnreachable("x"), "brokerUnreachable"), (.connectionFailed("x"), "connectionFailed"),
+            (.invalidCredentials, "invalidCredentials"), (.notStarted, "notStarted"), (.alreadyStopped, "alreadyStopped"),
+            (.nodeUnavailable, "nodeUnavailable"), (.nodeAmbiguous, "nodeAmbiguous"),
+            (.runtimeInstanceUnavailable(id), "runtimeInstanceUnavailable"),
+            (.runtimeInstanceAmbiguous(id), "runtimeInstanceAmbiguous"),
+            (.timelineUnavailable(id), "timelineUnavailable"), (.timelineAmbiguous(id), "timelineAmbiguous"),
+            (.workspaceUnavailable(id), "workspaceUnavailable"), (.workspaceAmbiguous(id), "workspaceAmbiguous"),
+            (.workspaceUnsupported(id), "workspaceUnsupported"), (.providerMismatch, "providerMismatch"),
+            (.callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true), "turnConflict"),
+        ]
+        for (error, code) in codes {
+            #expect(error.reasonCode == code)
+            #expect(error.errorDescription?.isEmpty == false)
+        }
     }
 
     @Test("a serve protocol failure keeps its reason, status, and retryability")
@@ -45,8 +59,8 @@ struct ConsumerCallChannelTests {
         ))
         let failure = RemoteCallFailure(code: 500, message: String(decoding: body, as: UTF8.self))
 
-        #expect(TurnChannel.remoteFailure(failure) == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true, message: "conflict"))
-        let workspace = WorkspaceChannel.remoteFailure(failure)
+        #expect(GnosticCallChannel.remoteFailure(failure) == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true, message: "conflict"))
+        let workspace = GnosticCallChannel.remoteFailure(failure)
         #expect(workspace == .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true, message: "conflict"))
         #expect(workspace.errorDescription == "The serve rejected the operation: conflict (turnConflict, status 409).")
     }
@@ -56,7 +70,7 @@ struct ConsumerCallChannelTests {
         let body = try JSONEncoder().encode(GnosticProtocolFailure(
             reasonCode: "x", message: "one\n\u{1B}[31mtwo" + String(repeating: "a", count: 5_000), statusCode: 400, retryable: false
         ))
-        guard case let .callFailed(_, _, _, message?) = TurnChannel.remoteFailure(
+        guard case let .callFailed(_, _, _, message?) = GnosticCallChannel.remoteFailure(
             RemoteCallFailure(code: 400, message: String(decoding: body, as: UTF8.self))
         ) else {
             Issue.record("The message is missing.")
@@ -70,7 +84,7 @@ struct ConsumerCallChannelTests {
     func bareRemoteFailure() {
         let failure = RemoteCallFailure(code: 418, message: "not json")
 
-        #expect(TimelineChannel.remoteFailure(failure) == .callFailed(reasonCode: "callFailed", statusCode: 418, retryable: false))
+        #expect(GnosticCallChannel.remoteFailure(failure) == .callFailed(reasonCode: "callFailed", statusCode: 418, retryable: false))
     }
 
     @Test("provider resolution reports absence, ambiguity, and an unexpected provider")
@@ -83,6 +97,9 @@ struct ConsumerCallChannelTests {
         #expect(GnosticCatalogLookup.provider(of: GnosticObjectType.timeline, id: id, in: two) == .ambiguous)
         #expect(GnosticCatalogLookup.provider(of: GnosticObjectType.timeline, id: id, in: one, expected: "node-b") == .mismatch)
         #expect(GnosticCatalogLookup.provider(of: GnosticObjectType.timeline, id: id, in: one, expected: "node-a") == .provider("Node-A"))
+        // A caller that names a Node gets that Node, also while another one advertises the object too.
+        #expect(GnosticCatalogLookup.provider(of: GnosticObjectType.timeline, id: id, in: two, expected: "NODE-B") == .provider("node-b"))
+        #expect(GnosticCatalogLookup.provider(of: GnosticObjectType.timeline, id: id, in: two, expected: "node-c") == .mismatch)
     }
 
     @Test("Runtime instance checks match the operating Runtime instance on the addressed provider")

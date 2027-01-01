@@ -118,7 +118,7 @@ struct DiagnosticsProviderTests {
             for (input, expected) in [(full, full), (over, without)] {
                 let result = try await provider(node: { input }).handle(
                     operation: DiagnosticsProvider.nodeOperation,
-                    parameters: encoded(DiagnosticsNodeRequest()), codec: codec
+                    parameters: encoded(["protocolMajor": GnosticProtocol.currentMajor]), codec: codec
                 )
                 guard case let .success(value, _) = result else {
                     Issue.record("expected a complete legacy response")
@@ -131,7 +131,7 @@ struct DiagnosticsProviderTests {
         }
         let oversized = snapshot(available + 100, label: label)
         let failure = try await provider(node: { oversized }).handle(
-            operation: DiagnosticsProvider.nodeOperation, parameters: encoded(DiagnosticsNodeRequest())
+            operation: DiagnosticsProvider.nodeOperation, parameters: encoded(["protocolMajor": GnosticProtocol.currentMajor])
         )
         expectDiagnosticsFailure(failure, code: 413, reason: "diagnosticsResultTooLarge")
     }
@@ -189,7 +189,7 @@ struct DiagnosticsProviderTests {
             withUnsafeCurrentTask { $0?.cancel() }
             return sample
         })
-        let parameters = encoded(DiagnosticsNodeRequest())
+        let parameters = encoded(["protocolMajor": GnosticProtocol.currentMajor])
         let task = Task {
             try await handler.handle(operation: DiagnosticsProvider.nodeOperation, parameters: parameters)
         }
@@ -200,7 +200,7 @@ struct DiagnosticsProviderTests {
     func nodeDiagnosticsEncodePayloadFreeSnapshot() async throws {
         let snapshot = nodeSnapshot()
         let result = try await provider(node: { snapshot })
-            .handle(operation: DiagnosticsProvider.nodeOperation, parameters: encoded(DiagnosticsNodeRequest()))
+            .handle(operation: DiagnosticsProvider.nodeOperation, parameters: encoded(["protocolMajor": GnosticProtocol.currentMajor]))
 
         guard case let .success(payload, _) = result else {
             Issue.record("expected success, got \(result)")

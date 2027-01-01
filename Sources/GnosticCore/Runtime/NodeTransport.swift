@@ -91,7 +91,7 @@ public final class NodeTransport {
         self.hooks = hooks
     }
 
-    public func turn(_ request: TurnRequest) async throws -> TurnResult {
+    package func turn(_ request: TurnRequest) async throws -> TurnResult {
         guard let operations else { throw NodeRuntimeError.notRunning }
         return try await operations.turn(request)
     }

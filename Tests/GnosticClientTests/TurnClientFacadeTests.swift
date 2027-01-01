@@ -250,7 +250,7 @@ struct TurnClientFacadeTests {
             #expect(observed.streamEnded)
             #expect(observed.received.allSatisfy { !$0.terminal })
             #expect(
-                observed.observationError as? GnosticTurnClientError
+                observed.observationError as? GnosticClientError
                     == .callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true)
             )
             let cursor = observed.received.map(\.sequence).max() ?? 0
@@ -439,7 +439,7 @@ struct TurnClientFacadeTests {
                     providerID: provider.providerID
                 )
                 Issue.record("a converged Turn conflict did not throw")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .callFailed(
                     reasonCode: "turnConflict", statusCode: 409, retryable: false,
                     message: "clientTurnID was already used with different content"
@@ -466,7 +466,7 @@ struct TurnClientFacadeTests {
                     providerID: provider.providerID
                 )
                 Issue.record("a Turn with no responder did not time out")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true))
             }
         }
@@ -481,7 +481,7 @@ struct TurnClientFacadeTests {
             do {
                 _ = try await client.run(message: "hi", timelineID: timelineID, clientTurnID: "missing-1")
                 Issue.record("an unadvertised Timeline was accepted")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .timelineUnavailable(timelineID))
             }
         }
@@ -504,14 +504,14 @@ struct TurnClientFacadeTests {
                     providerID: UUID().uuidString
                 )
                 Issue.record("a provider that does not own the Timeline was accepted")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .providerMismatch)
             }
         }
     }
 
-    @Test("rejects a timeline advertised by two providers")
-    func rejectsAmbiguousTimeline() async throws {
+    @Test("a Timeline advertised by two providers needs the name of one, and reaches that one")
+    func namedProviderResolvesAmbiguousTimeline() async throws {
         let namespace = namespaced("ambiguous")
         let timelineID = UUID()
         let ascendantID = UUID()
@@ -529,21 +529,55 @@ struct TurnClientFacadeTests {
             timelineID: timelineID
         )
         defer { second.manager.stop() }
+        let answers = [
+            try await answerTurns(on: first.manager, text: "first"),
+            try await answerTurns(on: second.manager, text: "second"),
+        ]
+        defer { answers.forEach { $0.cancel() } }
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             try await session.discover()
-            let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(1))
+            let client = try session.turnClient(timeout: .seconds(1), promptTimeout: .seconds(3))
+            for (provider, text) in [(first, "first"), (second, "second")] {
+                let result = try await client.run(message: "hi", timelineID: timelineID, providerID: provider.providerID)
+                #expect(result.text == text)
+            }
             do {
-                _ = try await client.run(
-                    message: "hi",
-                    timelineID: timelineID,
-                    clientTurnID: "ambiguous-1",
-                    providerID: first.providerID
-                )
+                _ = try await client.run(message: "hi", timelineID: timelineID)
                 Issue.record("an ambiguous Timeline was accepted")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .timelineAmbiguous(timelineID))
             }
+        }
+    }
+
+    @Test("a Turn without an identifier gets one, and the result names it")
+    func runMakesAnIdentifier() async throws {
+        let namespace = namespaced("generated-id")
+        let provider = try await startProvider(namespace: namespace)
+        defer { provider.manager.stop() }
+        let answers = try await answerTurns(on: provider.manager, text: "done")
+        defer { answers.cancel() }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+            let first = try await client.run(message: "hi", timelineID: provider.timelineID).clientTurnID
+            let second = try await client.run(message: "hi", timelineID: provider.timelineID).clientTurnID
+            #expect(first != nil)
+            #expect(second != nil)
+            #expect(first != second)
+        }
+    }
+
+    /// Answers every Turn of a provider with `text` and the identifier of the request.
+    private func answerTurns(on manager: CommunicationManager, text: String) async throws -> CallHandlerRegistration {
+        try await manager.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { snapshot in
+            guard let parameters = snapshot.parameters,
+                  let request = try? JSONDecoder().decode(TurnRequest.self, from: Data(parameters.utf8)),
+                  let result = try? GnosticWirePayload.encode(
+                      TurnResult(clientTurnID: request.clientTurnID, text: text), context: "test turn result"
+                  ) else { return .failure(code: 400, message: "Invalid test turn request") }
+            return .success(result: String(decoding: result, as: UTF8.self))
         }
     }
 
@@ -564,7 +598,7 @@ struct TurnClientFacadeTests {
                     providerID: provider.providerID
                 )
                 Issue.record("a Turn on a Timeline with an unadvertised Runtime instance was accepted")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .runtimeInstanceUnavailable(provider.ascendantID))
                 #expect(error.reasonCode == "runtimeInstanceUnavailable")
             }
@@ -582,21 +616,9 @@ struct TurnClientFacadeTests {
         do {
             _ = try session.turnClient()
             Issue.record("a turn client was created without a running session")
-        } catch let error as GnosticConsumerSessionError {
+        } catch let error as GnosticClientError {
             #expect(error == .notStarted)
         }
-    }
-
-    @Test("reason codes are stable")
-    func reasonCodesAreStable() {
-        let id = UUID()
-        #expect(GnosticTurnClientError.timelineUnavailable(id).reasonCode == "timelineUnavailable")
-        #expect(GnosticTurnClientError.timelineAmbiguous(id).reasonCode == "timelineAmbiguous")
-        #expect(GnosticTurnClientError.providerMismatch.reasonCode == "providerMismatch")
-        #expect(GnosticTurnClientError.runtimeInstanceUnavailable(id).reasonCode == "runtimeInstanceUnavailable")
-        #expect(GnosticTurnClientError
-            .callFailed(reasonCode: "turnConflict", statusCode: 409, retryable: true)
-            .reasonCode == "turnConflict")
     }
 
     private struct AdvertisedProvider {

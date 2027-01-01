@@ -18,7 +18,8 @@ struct ACPQuarantinedTimelineTests {
             handler: { _ in
                 // The error the Turn client throws for the Node's wire rejection.
                 throw await RemoteTurnClient.remoteError(
-                    GnosticTurnClientError.callFailed(reasonCode: "timelineQuarantined", statusCode: 423, retryable: false)
+                    GnosticClientError.callFailed(reasonCode: "timelineQuarantined", statusCode: 423, retryable: false),
+                    ofTurn: true
                 )
             },
             output: { data in wire.record(frame: data) }
@@ -43,13 +44,13 @@ struct ACPQuarantinedTimelineTests {
     @MainActor
     func runtimeInstanceErrorCodes() throws {
         let id = UUID()
-        let errors: [(any Error, String)] = [
-            (GnosticTimelineClientError.runtimeInstanceUnavailable(id), "runtimeUnavailable"),
-            (GnosticTurnClientError.runtimeInstanceUnavailable(id), "runtimeUnavailable"),
-            (GnosticTimelineClientError.runtimeInstanceAmbiguous(id), "ambiguousRuntime"),
+        let errors: [(GnosticClientError, Bool, String)] = [
+            (.runtimeInstanceUnavailable(id), false, "runtimeUnavailable"),
+            (.runtimeInstanceUnavailable(id), true, "runtimeUnavailable"),
+            (.runtimeInstanceAmbiguous(id), false, "ambiguousRuntime"),
         ]
-        for (error, code) in errors {
-            let mapped = try #require(RemoteTurnClient.remoteError(error) as? RemoteTurnClientError)
+        for (error, ofTurn, code) in errors {
+            let mapped = try #require(RemoteTurnClient.remoteError(error, ofTurn: ofTurn) as? RemoteTurnClientError)
             #expect(mapped.gnosticCode == code)
             #expect(mapped.errorDescription?.contains("Ascendant") == false)
         }

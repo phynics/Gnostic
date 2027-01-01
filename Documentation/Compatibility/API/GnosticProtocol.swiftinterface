@@ -8,21 +8,6 @@ import Swift
 import _Concurrency
 import _StringProcessing
 import _SwiftConcurrencyShims
-public struct DiagnosticsNodeRequest : Swift::Codable, Swift::Sendable, Swift::Equatable {
-  public let protocolMajor: Swift::Int
-  public init(protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public init(from decoder: any Swift::Decoder) throws
-  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::DiagnosticsNodeRequest, _ b: GnosticProtocol::DiagnosticsNodeRequest) -> Swift::Bool
-  public func encode(to encoder: any Swift::Encoder) throws
-}
-public struct DiagnosticsTargetRequest : Swift::Codable, Swift::Sendable, Swift::Equatable {
-  public let protocolMajor: Swift::Int
-  public let id: FoundationEssentials::UUID
-  public init(id: FoundationEssentials::UUID, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public init(from decoder: any Swift::Decoder) throws
-  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::DiagnosticsTargetRequest, _ b: GnosticProtocol::DiagnosticsTargetRequest) -> Swift::Bool
-  public func encode(to encoder: any Swift::Encoder) throws
-}
 public struct DiagnosticsRuntimeInstanceSummary : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let id: FoundationEssentials::UUID
   public let name: Swift::String
@@ -306,7 +291,6 @@ public enum GnosticTransport : Swift::String, Swift::Codable, Swift::Sendable {
 }
 public enum GnosticWirePayload {
   @_hasInitialValue public static let maximumBytes: Swift::Int
-  @_hasInitialValue public static let maximumTopicBytes: Swift::Int
   @_hasInitialValue public static let maximumEmbeddedValueBytes: Swift::Int
   @_hasInitialValue public static let maximumTurnResultTextBytes: Swift::Int
   @_hasInitialValue public static let maximumTurnMessageBytes: Swift::Int
@@ -558,13 +542,6 @@ public struct TimelineSnapshot : Swift::Sendable, Swift::Equatable {
   public init(id: FoundationEssentials::UUID, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, title: Swift::String, isArchived: Swift::Bool = false, isPrivate: Swift::Bool = false, runtimeInstanceID: FoundationEssentials::UUID? = nil, attachedWorkspaceIDs: [FoundationEssentials::UUID] = [], nodeID: FoundationEssentials::UUID? = nil, createdAt: FoundationEssentials::Date, updatedAt: FoundationEssentials::Date)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TimelineSnapshot, _ b: GnosticProtocol::TimelineSnapshot) -> Swift::Bool
 }
-public struct TimelineStatusRequest : Swift::Codable, Swift::Sendable {
-  public let protocolMajor: Swift::Int
-  public let timelineID: FoundationEssentials::UUID
-  public init(timelineID: FoundationEssentials::UUID, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public init(from decoder: any Swift::Decoder) throws
-  public func encode(to encoder: any Swift::Encoder) throws
-}
 public enum TimelineActivity : Swift::String, Swift::Codable, Swift::Sendable, Swift::Equatable {
   case idle
   case running
@@ -780,46 +757,12 @@ public struct TurnReplay : Swift::Codable, Swift::Sendable, Swift::Equatable {
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnReplay, _ b: GnosticProtocol::TurnReplay) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
 }
-public struct TurnRequest : Swift::Codable, Swift::Sendable {
-  public let protocolMajor: Swift::Int
-  public let message: Swift::String
-  public let timelineID: FoundationEssentials::UUID
-  public let clientTurnID: Swift::String?
-  public init(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public func encode(to encoder: any Swift::Encoder) throws
-  public init(from decoder: any Swift::Decoder) throws
-}
 public struct TurnResult : Swift::Codable, Swift::Sendable {
   public let protocolMajor: Swift::Int
   public let clientTurnID: Swift::String?
   public let text: Swift::String
   public let replayed: Swift::Bool
   public init(clientTurnID: Swift::String? = nil, text: Swift::String, replayed: Swift::Bool = false, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public func encode(to encoder: any Swift::Encoder) throws
-  public init(from decoder: any Swift::Decoder) throws
-}
-public struct TurnReplayRequest : Swift::Codable, Swift::Sendable {
-  public let protocolMajor: Swift::Int
-  public let timelineID: FoundationEssentials::UUID
-  public let clientTurnID: Swift::String
-  public let message: Swift::String?
-  public let afterSequence: Swift::Int
-  public init(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, message: Swift::String? = nil, afterSequence: Swift::Int = 0, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public func encode(to encoder: any Swift::Encoder) throws
-  public init(from decoder: any Swift::Decoder) throws
-}
-public struct TurnCancellationRequest : Swift::Codable, Swift::Sendable {
-  public let protocolMajor: Swift::Int
-  public let timelineID: FoundationEssentials::UUID
-  public let clientTurnID: Swift::String
-  public init(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
-  public init(from decoder: any Swift::Decoder) throws
-  public func encode(to encoder: any Swift::Encoder) throws
-}
-public struct TurnCancellationResult : Swift::Codable, Swift::Sendable {
-  public let protocolMajor: Swift::Int
-  public let cancelled: Swift::Bool
-  public init(cancelled: Swift::Bool, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
   public func encode(to encoder: any Swift::Encoder) throws
   public init(from decoder: any Swift::Decoder) throws
 }

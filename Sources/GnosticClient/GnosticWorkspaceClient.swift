@@ -14,14 +14,13 @@ import GnosticProtocol
 /// hosts no Node, and advertises nothing. Every call resolves its target from
 /// the session catalog; discovery is refreshed only when the target is absent.
 ///
-/// ## Approved attach
+/// ## Consent
 ///
-/// Attachment is a user-approved operation. ``attach(workspaceID:to:approved:providerID:)``
-/// refuses an unapproved request with
-/// ``GnosticWorkspaceClientError/approvalRequired`` before touching the
-/// transport, and it requires the Workspace to be uniquely advertised as
-/// available. The attach and detach calls run on the provider that advertised
-/// the addressed Timeline, which is the Node that owns attachment intent.
+/// To attach a Workspace is to consent to its use: the Runtime of the Timeline can
+/// then read all of it (ADR 0023). Ask the user before you call
+/// ``attach(workspaceID:to:providerID:)``. It requires the Workspace to be uniquely
+/// advertised as available. The attach and detach calls run on the provider that
+/// advertised the addressed Timeline, which is the Node that owns attachment intent.
 ///
 /// ## Lifetime
 ///
@@ -34,7 +33,7 @@ public final class GnosticWorkspaceClient {
     private let catalog: NetworkCatalog
     private let lookup: GnosticCatalogLookup
     private let resolver: CatalogTargetResolver
-    private let channel: GnosticCallChannel<GnosticWorkspaceClientError>
+    private let channel: GnosticCallChannel
     /// The bound of an attach or a detach, for which the Node may first start a
     /// stopped Runtime again.
     private let runtimeStartTimeout: Duration
@@ -69,25 +68,21 @@ public final class GnosticWorkspaceClient {
         Self.effectiveStatus(await attachmentStatus(workspaceID: workspaceID))
     }
 
-    /// Attaches a discovered Workspace to a Timeline through the approved path.
+    /// Attaches a discovered Workspace to a Timeline. This is the user's consent.
     ///
     /// - Parameters:
     ///   - workspaceID: The discovered Workspace identifier.
     ///   - timelineID: The Timeline that will own the attachment.
-    ///   - approved: The caller's explicit user approval. `false` is refused
-    ///     locally without a wire call.
     ///   - providerID: The expected provider that owns the Timeline, or `nil` to
     ///     resolve it from the session catalog.
-    /// - Throws: ``GnosticWorkspaceClientError`` when approval is missing, the
-    ///   Workspace or Timeline cannot be resolved, the addressed provider does
+    /// - Throws: ``GnosticClientError`` when the Workspace
+    ///   or Timeline cannot be resolved, the addressed provider does
     ///   not own the Timeline, or the Node rejected the attach.
     public func attach(
         workspaceID: UUID,
         to timelineID: UUID,
-        approved: Bool,
         providerID: String? = nil
     ) async throws {
-        guard approved else { throw GnosticWorkspaceClientError.approvalRequired }
         try await requireAvailable(workspaceID)
         let target = try await resolvedTimelineProvider(
             providerID,
@@ -102,7 +97,7 @@ public final class GnosticWorkspaceClient {
             returning: WorkspaceMutationResult.self
         )
         guard result.accepted else {
-            throw GnosticWorkspaceClientError.callFailed(
+            throw GnosticClientError.callFailed(
                 reasonCode: "workspaceAttachRejected",
                 statusCode: 409,
                 retryable: false
@@ -117,7 +112,7 @@ public final class GnosticWorkspaceClient {
     ///   - timelineID: The Timeline that owns the attachment.
     ///   - providerID: The expected provider that owns the Timeline, or `nil` to
     ///     resolve it from the session catalog.
-    /// - Throws: ``GnosticWorkspaceClientError`` when the Timeline cannot be
+    /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved, the addressed provider does not own it, or the Node
     ///   rejected the detach.
     public func detach(
@@ -138,7 +133,7 @@ public final class GnosticWorkspaceClient {
             returning: WorkspaceMutationResult.self
         )
         guard result.accepted else {
-            throw GnosticWorkspaceClientError.callFailed(
+            throw GnosticClientError.callFailed(
                 reasonCode: "workspaceDetachRejected",
                 statusCode: 409,
                 retryable: false
@@ -157,11 +152,11 @@ public final class GnosticWorkspaceClient {
         case .available:
             return
         case .unavailable:
-            throw GnosticWorkspaceClientError.workspaceUnavailable(workspaceID)
+            throw GnosticClientError.workspaceUnavailable(workspaceID)
         case .ambiguous:
-            throw GnosticWorkspaceClientError.workspaceAmbiguous(workspaceID)
+            throw GnosticClientError.workspaceAmbiguous(workspaceID)
         case .malformed, .unsupported:
-            throw GnosticWorkspaceClientError.workspaceUnsupported(workspaceID)
+            throw GnosticClientError.workspaceUnsupported(workspaceID)
         }
     }
 
@@ -182,7 +177,7 @@ public final class GnosticWorkspaceClient {
 
     /// The one mapping from catalog target failures to Workspace client errors
     /// addressed by Timeline.
-    static func error(for failure: CatalogTargetFailure, timeline timelineID: UUID) -> GnosticWorkspaceClientError {
+    static func error(for failure: CatalogTargetFailure, timeline timelineID: UUID) -> GnosticClientError {
         switch failure {
         // Workspace operations do not require the operating Runtime instance, so
         // the resolver never reports it; the case maps to the Timeline anyway.

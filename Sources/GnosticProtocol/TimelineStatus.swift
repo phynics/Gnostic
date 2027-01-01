@@ -3,18 +3,18 @@
 import Foundation
 
 /// The wire payload requesting timeline state.
-public struct TimelineStatusRequest: Codable, Sendable {
-    public let protocolMajor: Int
-    public let timelineID: UUID
+package struct TimelineStatusRequest: Codable, Sendable {
+    package let protocolMajor: Int
+    package let timelineID: UUID
 
-    public init(timelineID: UUID, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    package init(timelineID: UUID, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.timelineID = timelineID
     }
 
     private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID }
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         timelineID = try container.decode(UUID.self, forKey: .timelineID)

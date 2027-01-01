@@ -197,7 +197,7 @@ struct ACPUnadvertisedTimelineTests {
             #expect(current?.providerID == selected.providerID)
 
             client.apply(.providerEvicted(selected.providerID))
-            let admitted = try await client.tracked(selected.providerID) { true }
+            let admitted = try await client.tracked(selected.providerID, isTurn: false) { true }
             #expect(admitted)
             #expect(!client.evictedProviderIDs.contains(selected.providerID.lowercased()))
         } catch {

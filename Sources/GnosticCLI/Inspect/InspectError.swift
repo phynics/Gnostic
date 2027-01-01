@@ -47,11 +47,17 @@ public enum InspectError: Error, Sendable, LocalizedError {
 }
 
 extension InspectError {
-    /// Maps a live-diagnostics client failure to its CLI form.
+    /// Maps a client failure to its CLI form.
     ///
     /// - Parameter error: The client failure.
-    public init(_ error: GnosticDiagnosticsClientError) {
+    public init(_ error: GnosticClientError) {
         switch error {
+        case let .brokerUnreachable(detail): self = .brokerUnreachable(detail)
+        case let .connectionFailed(detail): self = .connectionFailed(detail)
+        case .invalidCredentials, .notStarted, .alreadyStopped:
+            self = .connectionFailed(error.errorDescription ?? error.reasonCode)
+        case .workspaceUnavailable, .workspaceAmbiguous, .workspaceUnsupported:
+            self = .diagnosticsUnavailable(error.errorDescription ?? error.reasonCode)
         case .nodeUnavailable: self = .diagnosticsUnavailable("no discovered Node advertises a Runtime instance")
         case .nodeAmbiguous: self = .diagnosticsAmbiguous("node")
         case let .runtimeInstanceUnavailable(id): self = .runtimeInstanceUnavailable(id)

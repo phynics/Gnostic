@@ -28,7 +28,7 @@ struct ACPProviderReturnTests {
         let client = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: "provider-return", transport: .mqtt)
         let (started, start) = AsyncStream<Void>.makeStream()
         let call = Task { @MainActor in
-            try await client.tracked("node-a") {
+            try await client.tracked("node-a", isTurn: true) {
                 start.finish()
                 try await Task.sleep(for: .seconds(60))
             }
@@ -50,8 +50,8 @@ struct ACPProviderReturnTests {
     func turnClientSeesTheLossFirst(nodeMessage: String?) async throws {
         let client = try RemoteTurnClient(host: "127.0.0.1", port: 1883, namespace: "provider-return", transport: .mqtt)
         await #expect {
-            try await client.tracked("node-a") {
-                throw GnosticTurnClientError.callFailed(
+            try await client.tracked("node-a", isTurn: true) {
+                throw GnosticClientError.callFailed(
                     reasonCode: "providerOffline", statusCode: 503, retryable: true, message: nodeMessage
                 )
             }
@@ -65,10 +65,10 @@ struct ACPProviderReturnTests {
     @MainActor
     func leftProviderGaveNoAnswer() {
         #expect(RemoteTurnClient.gaveNoAnswer(RemoteTurnClientError.providerOffline("node-a")))
-        #expect(RemoteTurnClient.gaveNoAnswer(GnosticTimelineClientError.callFailed(
+        #expect(RemoteTurnClient.gaveNoAnswer(GnosticClientError.callFailed(
             reasonCode: "callTimedOut", statusCode: 504, retryable: true, message: nil
         )))
-        #expect(!RemoteTurnClient.gaveNoAnswer(GnosticTimelineClientError.callFailed(
+        #expect(!RemoteTurnClient.gaveNoAnswer(GnosticClientError.callFailed(
             reasonCode: "missingTimeline", statusCode: 404, retryable: false, message: nil
         )))
     }

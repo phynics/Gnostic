@@ -3,7 +3,7 @@
 Gnostic hosts Runtime processes and exposes Timeline orchestration over
 Axoloty. Every Runtime is a separate process that uses ACP v2 over stdio. This
 repository contains no Runtime. Version 0.6.0 is at the release candidate
-`0.6.0-rc.4` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
+`0.6.0-rc.5` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
 stopped at `0.5.0-rc.1`.
 
 The [0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
@@ -89,9 +89,14 @@ Workspace entries require a matching local Workspace adapter in the host. The
 default `gnostic` CLI build registers one kind, `filesystem`, so its fresh
 configuration leaves `workspaces` empty until you add an entry.
 
-The `filesystem` kind serves a local directory as a read-only Workspace. Edit
-the manifest to add an entry; `config workspace add` writes the default kind, so
-set `kind` by hand:
+The `filesystem` kind serves a local directory as a read-only Workspace. Add one
+with its absolute path:
+
+```sh
+gnostic config workspace add "Project files" --uri /srv/project
+```
+
+The command writes this entry to the manifest:
 
 ```json
 {
@@ -259,9 +264,13 @@ for await change in updates {
 await session.stop()
 ```
 
-`connectTimeout` bounds the wait for the transport to report online. When it
-elapses, `start` tears the session down and throws
-`GnosticConsumerSessionError.brokerUnreachable`. `discoverTimeout` bounds how
+The session and all its clients throw one error type, `GnosticClientError`. Its
+`reasonCode` is stable, and its `errorDescription` explains the failure to a person.
+
+`connectTimeout` bounds the wait for the transport to report online. A start that
+fails at once, such as a refused connection or a rejected login, does not wait for
+it. `start` tears the session down and throws an error that gives the cause:
+`brokerUnreachable` for MQTT, `connectionFailed` for Zenoh. `discoverTimeout` bounds how
 long `discover(timeout:)` collects resolve responses; a per-call timeout
 overrides it. Empty credential strings are treated as absent, and a password
 without a username is rejected before connecting.
@@ -321,8 +330,9 @@ explicitly. A stable `clientTurnID` names the Turn so the serve deduplicates
 retries and retains its updates: `replay` re-reads them, `updates` streams
 them, and a retry of `run` with the same `clientTurnID` and message attaches to
 or replays the existing Turn instead of starting a second one (a different
-message fails with a conflict). Omitting `clientTurnID` leaves the Turn unnamed
-and non-idempotent. Cancelling the surrounding Swift `Task` stops only the
+message fails with a conflict). Without a `clientTurnID`, `run` makes a new one
+and the result names it. Supply your own when you want to retry or replay the Turn
+after an error, or to subscribe to its updates first. Cancelling the surrounding Swift `Task` stops only the
 local wait; call `turns.cancel(timelineID:clientTurnID:providerID:)` to send
 an explicit `me.atkn.gnostic.turn.cancel` request to the owning Node. See
 [Observe a Turn and reconnect](Documentation/Compatibility/0.5.0.md#observe-a-turn-and-reconnect).
@@ -336,8 +346,7 @@ Workspace lifecycle a consumer drives.
 let workspaces = try session.workspaceClient()
 try await workspaces.attach(
     workspaceID: workspaceID,
-    to: timelineID,
-    approved: userApproved
+    to: timelineID
 )
 
 let status = await workspaces.effectiveStatus(workspaceID: workspaceID)
@@ -345,7 +354,8 @@ let status = await workspaces.effectiveStatus(workspaceID: workspaceID)
 try await workspaces.detach(workspaceID: workspaceID, from: timelineID)
 ```
 
-`attach` refuses `approved: false` locally without a wire call. Attach and
+To attach is to consent: the Timeline's Runtime can then read everything in the
+Workspace. Ask the user before you call `attach`. Attach and
 detach address the Timeline's serving provider. A consumer cannot call the tools
 of a Workspace. Only a Runtime can, through the gateway of its Node.
 `attachmentStatus(workspaceID:)` reports the Node's durable attachment intent;
@@ -409,7 +419,7 @@ The error is the same if the Node of such a Timeline is visible but does not ans
 | Client | Failure | Public error |
 | --- | --- | --- |
 | Turn | Timeline absent, or no single operating Runtime instance | `timelineUnavailable` |
-| Turn | Timeline advertised by two providers | `timelineAmbiguous` |
+| Turn | Timeline advertised by two providers, and none pinned | `timelineAmbiguous` |
 | Turn | Pinned provider does not own the Timeline | `providerMismatch` |
 | Turn | Operating Runtime instance not advertised by the Timeline's provider | `runtimeInstanceUnavailable` |
 | Workspace attach, detach | Timeline absent, or advertised by two providers | `timelineUnavailable`, `timelineAmbiguous` |

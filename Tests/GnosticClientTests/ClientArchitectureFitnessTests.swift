@@ -16,14 +16,11 @@ struct ClientArchitectureFitnessTests {
     private static let consumerFiles = [
         "GnosticConsumerSession.swift",
         "GnosticConsumerCalls.swift",
+        "GnosticClientError.swift",
         "GnosticTurnClient.swift",
-        "GnosticTurnClientError.swift",
         "GnosticTimelineClient.swift",
-        "GnosticTimelineClientError.swift",
         "GnosticWorkspaceClient.swift",
-        "GnosticWorkspaceClientError.swift",
         "GnosticDiagnosticsClient.swift",
-        "GnosticDiagnosticsClientError.swift",
     ]
 
     @Test("the consumer SDK lives in GnosticClient and not in GnosticCore")

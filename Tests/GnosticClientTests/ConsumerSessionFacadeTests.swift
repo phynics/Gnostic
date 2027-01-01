@@ -77,23 +77,43 @@ struct ConsumerSessionFacadeTests {
         }
     }
 
-    @Test("facade surfaces a structured error when broker credentials are rejected")
-    func rejectsInvalidBrokerCredentials() async throws {
+    @Test("a start that fails at once reports its cause before the timeout", arguments: [true, false])
+    func reportsTheCauseOfAFailedStart(rejected: Bool) async throws {
         let session = try GnosticConsumerSession(
             broker: .init(
                 host: host,
-                port: authenticatedPort,
+                // Nothing listens on port 1.
+                port: rejected ? authenticatedPort : 1,
                 namespace: namespaced("rejected"),
                 transport: .mqtt,
                 username: authUsername,
                 password: "wrong-secret"
             ),
-            connectTimeout: .seconds(2)
+            connectTimeout: .seconds(20)
         )
-        await #expect(throws: GnosticConsumerSessionError.self) {
+        let clock = ContinuousClock()
+        let started = clock.now
+        let error = await #expect(throws: GnosticClientError.self) {
             try await session.start()
         }
+        #expect(started.duration(to: clock.now) < .seconds(10))
+        #expect(error?.reasonCode == "brokerUnreachable")
+        let text = try #require(error?.errorDescription)
+        #expect(text.contains(rejected ? "notAuthorized" : "refused"), "\(text)")
+        #expect(!text.contains("wrong-secret"))
+        #expect(!text.contains("AxolotyError") && !text.contains("\n"), "\(text)")
         await session.stop()
+    }
+
+    @Test("the cause of a failed start is one line without the error type", arguments: [
+        (#"AxolotyError.network(error: refused (errno: 111), reason: "MQTT connection failed")"# + "\n└─ more",
+         "MQTT connection failed: refused (errno: 111)"),
+        (#"AxolotyError.runtime(code: X.brokerUnavailable, reason: "Zenoh session open failed")"# + "\n└─ more",
+         "Zenoh session open failed"),
+        ("some other text", "some other text")
+    ])
+    func plainCause(text: String, expected: String) {
+        #expect(GnosticConsumerSession.plainCause(text) == expected)
     }
 
     @Test("facade rejects a password without a username before connecting")
@@ -105,7 +125,7 @@ struct ConsumerSessionFacadeTests {
         do {
             try await session.start()
             Issue.record("expected an invalidCredentials failure")
-        } catch let error as GnosticConsumerSessionError {
+        } catch let error as GnosticClientError {
             #expect(error == .invalidCredentials)
         }
         await session.stop()

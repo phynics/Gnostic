@@ -202,7 +202,7 @@ struct StableSurfaceFitnessTests {
         let names = Set(enums.map(\.name))
         for name in [
             "GnosticRuntimeInstanceHealth", "NetworkDynamicValue", "Project.Kind", "GnosticWirePayload.Error",
-            "GnosticTurnClientError", "GnosticJSONValue", "WorkspaceAttachmentStatus", "GnosticRawWireEventKind",
+            "GnosticClientError", "GnosticJSONValue", "WorkspaceAttachmentStatus", "GnosticRawWireEventKind",
         ] {
             #expect(names.contains(name), "The scan did not find \(name): \(names.sorted())")
         }

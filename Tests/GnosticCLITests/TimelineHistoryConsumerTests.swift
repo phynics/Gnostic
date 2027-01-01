@@ -169,7 +169,10 @@ struct TimelineHistoryConsumerTests {
                     #expect(!text.isEmpty)
                     #expect(text == live[id], "Turn \(id) reads differently from history.")
                 }
-                return entries
+                // A Node with a journal needs an identifier, so the client makes one.
+                let unnamed = try await turns.run(message: "no identifier", timelineID: node.timelineID)
+                #expect(UUID(uuidString: unnamed.clientTurnID ?? "") != nil)
+                return try await Self.history(session, node.timelineID)
             }
 
             await node.stop()

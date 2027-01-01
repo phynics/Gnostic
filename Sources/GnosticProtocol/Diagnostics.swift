@@ -2,35 +2,19 @@
 
 import Foundation
 
-/// The protocol-bearing request for the node-wide diagnostics operation.
-public struct DiagnosticsNodeRequest: Codable, Sendable, Equatable {
-    public let protocolMajor: Int
-
-    public init(protocolMajor: Int = GnosticProtocol.currentMajor) {
-        self.protocolMajor = protocolMajor
-    }
-
-    private enum CodingKeys: String, CodingKey { case protocolMajor }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
-    }
-}
-
 /// The protocol-bearing request for a Runtime-instance- or Timeline-scoped diagnostics operation.
-public struct DiagnosticsTargetRequest: Codable, Sendable, Equatable {
-    public let protocolMajor: Int
-    public let id: UUID
+package struct DiagnosticsTargetRequest: Codable, Sendable, Equatable {
+    package let protocolMajor: Int
+    package let id: UUID
 
-    public init(id: UUID, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    package init(id: UUID, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.id = id
     }
 
     private enum CodingKeys: String, CodingKey { case protocolMajor, id }
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         id = try container.decode(UUID.self, forKey: .id)

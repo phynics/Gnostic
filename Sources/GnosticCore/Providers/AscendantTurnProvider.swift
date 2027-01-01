@@ -15,15 +15,15 @@ public struct AscendantTurnProvider: Sendable {
     public static let replayOperation = "me.atkn.gnostic.turn.replay"
     public static let updateChannel = "me.atkn.gnostic.turn.update"
 
-    public typealias TurnExecutor = @Sendable (TurnRequest) async throws -> TurnResult
-    public typealias TurnCancellation = @Sendable (TurnCancellationRequest) async -> Bool
+    package typealias TurnExecutor = @Sendable (TurnRequest) async throws -> TurnResult
+    package typealias TurnCancellation = @Sendable (TurnCancellationRequest) async -> Bool
 
     private let executor: TurnExecutor
     private let cancellation: TurnCancellation
     private let replayStore: AscendantTurnUpdateStore?
     private let isAvailable: @Sendable () async -> Bool
 
-    public init(
+    package init(
         execute: @escaping TurnExecutor,
         cancel: @escaping TurnCancellation = { _ in false },
         replayStore: AscendantTurnUpdateStore? = nil,

@@ -74,14 +74,14 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.node(providerID: provider.providerID)
                 Issue.record("a Node without a Runtime instance was accepted")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .nodeUnavailable)
                 #expect(error.reasonCode == "nodeUnavailable")
             }
             do {
                 _ = try await client.node(providerID: provider.providerID)
                 Issue.record("a pinned Node without a Runtime instance was accepted")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .nodeUnavailable)
             }
         }
@@ -99,7 +99,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.timeline(provider.timelineID)
                 Issue.record("a Timeline with an unadvertised Runtime instance was accepted")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .runtimeInstanceUnavailable(provider.ascendantID))
                 #expect(error.reasonCode == "runtimeInstanceUnavailable")
             }
@@ -143,7 +143,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.node()
                 Issue.record("an ambiguous Node diagnostics target was accepted")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .nodeAmbiguous)
             }
         }
@@ -158,7 +158,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.runtimeInstance(ascendantID)
                 Issue.record("an unadvertised Ascendant was accepted")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .runtimeInstanceUnavailable(ascendantID))
             }
         }
@@ -176,7 +176,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.runtimeInstance(provider.ascendantID, providerID: UUID().uuidString)
                 Issue.record("a provider that does not own the Ascendant was accepted")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .providerMismatch)
             }
         }
@@ -203,7 +203,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.node(providerID: provider.providerID)
                 Issue.record("accepted a legacy snapshot with unknown completeness")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error.reasonCode == "diagnosticsPagingUnavailable")
             }
         }
@@ -252,7 +252,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.node(providerID: provider.providerID)
                 Issue.record("accepted a malformed diagnostics traversal")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error.reasonCode == "invalidDiagnosticsPage")
             }
         }
@@ -283,7 +283,7 @@ struct DiagnosticsClientFacadeTests {
             do {
                 _ = try await client.node(providerID: provider.providerID)
                 Issue.record("a failed diagnostics read did not throw")
-            } catch let error as GnosticDiagnosticsClientError {
+            } catch let error as GnosticClientError {
                 #expect(error == .callFailed(
                     reasonCode: "diagnosticsConflict", statusCode: 409, retryable: false,
                     message: "The diagnostics read conflicted with a lifecycle change."
@@ -304,24 +304,9 @@ struct DiagnosticsClientFacadeTests {
         do {
             _ = try session.diagnosticsClient()
             Issue.record("a diagnostics client was created without a running session")
-        } catch let error as GnosticConsumerSessionError {
+        } catch let error as GnosticClientError {
             #expect(error == .notStarted)
         }
-    }
-
-    @Test("reason codes are stable")
-    func reasonCodesAreStable() {
-        let id = UUID()
-        #expect(GnosticDiagnosticsClientError.nodeUnavailable.reasonCode == "nodeUnavailable")
-        #expect(GnosticDiagnosticsClientError.nodeAmbiguous.reasonCode == "nodeAmbiguous")
-        #expect(GnosticDiagnosticsClientError.runtimeInstanceUnavailable(id).reasonCode == "runtimeInstanceUnavailable")
-        #expect(GnosticDiagnosticsClientError.runtimeInstanceAmbiguous(id).reasonCode == "runtimeInstanceAmbiguous")
-        #expect(GnosticDiagnosticsClientError.timelineUnavailable(id).reasonCode == "timelineUnavailable")
-        #expect(GnosticDiagnosticsClientError.timelineAmbiguous(id).reasonCode == "timelineAmbiguous")
-        #expect(GnosticDiagnosticsClientError.providerMismatch.reasonCode == "providerMismatch")
-        #expect(GnosticDiagnosticsClientError
-            .callFailed(reasonCode: "diagnosticsConflict", statusCode: 409, retryable: true)
-            .reasonCode == "diagnosticsConflict")
     }
 
     private struct AdvertisedProvider {

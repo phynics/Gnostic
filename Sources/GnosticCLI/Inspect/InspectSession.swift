@@ -52,16 +52,13 @@ final class InspectSession {
 
     /// Runs one body against a started consumer session and always stops it.
     ///
-    /// Session and cancellation failures map to ``InspectError``; every other
-    /// failure, including ``GnosticDiagnosticsClientError`` and
-    /// ``InspectError``, propagates unchanged so a caller can map it at its
-    /// own seam.
+    /// Every failure maps to ``InspectError``.
     ///
     /// - Parameters:
     ///   - values: The resolved broker connection values.
     ///   - body: The work to run against the running session.
     /// - Returns: The body's value.
-    /// - Throws: ``InspectError`` for connection failures, or the body's error.
+    /// - Throws: ``InspectError``.
     static func withRunningSession<T>(
         values: InspectConnectionValues,
         _ body: (GnosticConsumerSession) async throws -> T
@@ -78,23 +75,13 @@ final class InspectSession {
             let result = try await body(session)
             await session.stop()
             return result
-        } catch let error as GnosticConsumerSessionError {
+        } catch let error as GnosticClientError {
             await session.stop()
-            switch error {
-            case .brokerUnreachable:
-                throw InspectError.brokerUnreachable("timed out connecting")
-            case let .connectionFailed(detail):
-                throw InspectError.connectionFailed(detail)
-            case .invalidCredentials, .notStarted, .alreadyStopped:
-                throw InspectError.connectionFailed(error.errorDescription ?? error.reasonCode)
-            }
+            throw InspectError(error)
         } catch is CancellationError {
             await session.stop()
             throw InspectError.brokerUnreachable("timed out")
         } catch let error as InspectError {
-            await session.stop()
-            throw error
-        } catch let error as GnosticDiagnosticsClientError {
             await session.stop()
             throw error
         } catch {

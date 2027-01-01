@@ -8,6 +8,31 @@ import Swift
 import _Concurrency
 import _StringProcessing
 import _SwiftConcurrencyShims
+public enum GnosticClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {
+  case brokerUnreachable(Swift::String)
+  case connectionFailed(Swift::String)
+  case invalidCredentials
+  case notStarted
+  case alreadyStopped
+  case nodeUnavailable
+  case nodeAmbiguous
+  case runtimeInstanceUnavailable(FoundationEssentials::UUID)
+  case runtimeInstanceAmbiguous(FoundationEssentials::UUID)
+  case timelineUnavailable(FoundationEssentials::UUID)
+  case timelineAmbiguous(FoundationEssentials::UUID)
+  case workspaceUnavailable(FoundationEssentials::UUID)
+  case workspaceAmbiguous(FoundationEssentials::UUID)
+  case workspaceUnsupported(FoundationEssentials::UUID)
+  case providerMismatch
+  case callFailed(reasonCode: Swift::String, statusCode: Swift::Int, retryable: Swift::Bool, message: Swift::String? = nil)
+  public var reasonCode: Swift::String {
+    get
+  }
+  public var errorDescription: Swift::String? {
+    get
+  }
+  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticClientError, _ b: GnosticClient::GnosticClientError) -> Swift::Bool
+}
 public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   public let host: Swift::String
   public let port: Swift::Int
@@ -17,20 +42,6 @@ public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   public let transport: GnosticProtocol::GnosticTransport
   public init(host: Swift::String, port: Swift::Int, namespace: Swift::String, transport: GnosticProtocol::GnosticTransport, username: Swift::String? = nil, password: Swift::String? = nil)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticBrokerSettings, _ b: GnosticClient::GnosticBrokerSettings) -> Swift::Bool
-}
-public enum GnosticConsumerSessionError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {
-  case brokerUnreachable(Swift::String)
-  case connectionFailed(Swift::String)
-  case invalidCredentials
-  case notStarted
-  case alreadyStopped
-  public var reasonCode: Swift::String {
-    get
-  }
-  public var errorDescription: Swift::String? {
-    get
-  }
-  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticConsumerSessionError, _ b: GnosticClient::GnosticConsumerSessionError) -> Swift::Bool
 }
 @_Concurrency::MainActor final public class GnosticConsumerSession {
   @_Concurrency::MainActor final public let broker: GnosticClient::GnosticBrokerSettings
@@ -45,8 +56,6 @@ public enum GnosticConsumerSessionError : Swift::Error, Swift::Sendable, Swift::
   @_Concurrency::MainActor final public func discover(timeout: Swift::Duration? = nil) async throws
   @_Concurrency::MainActor final public func networkObjects(includeIncompatible: Swift::Bool = false) async -> [GnosticProtocol::NetworkCatalogEntry]
   @_Concurrency::MainActor final public func object(id: FoundationEssentials::UUID, providerID: Swift::String) async -> GnosticProtocol::NetworkCatalogEntry?
-  @_Concurrency::MainActor final public func workspaceDescriptor(id: FoundationEssentials::UUID, providerID: Swift::String) async -> GnosticProtocol::NetworkWorkspaceDescriptor?
-  @_Concurrency::MainActor final public func workspaceAttachmentStatus(id: FoundationEssentials::UUID) async -> GnosticProtocol::WorkspaceAttachmentStatus
   @_Concurrency::MainActor final public func catalogUpdates() async -> _Concurrency::AsyncStream<GnosticProtocol::NetworkCatalogChange>
   @_Concurrency::MainActor final public func rawEvents() async -> _Concurrency::AsyncStream<GnosticProtocol::GnosticRawWireEvent>
   @_Concurrency::MainActor final public func turnClient(timeout: Swift::Duration = .seconds(5), promptTimeout: Swift::Duration? = nil) throws -> GnosticClient::GnosticTurnClient
@@ -62,23 +71,6 @@ public enum GnosticConsumerSessionError : Swift::Error, Swift::Sendable, Swift::
   @_Concurrency::MainActor final public func timeline(_ timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineDiagnostics
   deinit
 }
-public enum GnosticDiagnosticsClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {
-  case nodeUnavailable
-  case nodeAmbiguous
-  case runtimeInstanceUnavailable(FoundationEssentials::UUID)
-  case runtimeInstanceAmbiguous(FoundationEssentials::UUID)
-  case timelineUnavailable(FoundationEssentials::UUID)
-  case timelineAmbiguous(FoundationEssentials::UUID)
-  case providerMismatch
-  case callFailed(reasonCode: Swift::String, statusCode: Swift::Int, retryable: Swift::Bool, message: Swift::String? = nil)
-  public var reasonCode: Swift::String {
-    get
-  }
-  public var errorDescription: Swift::String? {
-    get
-  }
-  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticDiagnosticsClientError, _ b: GnosticClient::GnosticDiagnosticsClientError) -> Swift::Bool
-}
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticTimelineClient {
   @_Concurrency::MainActor final public func create(title: Swift::String, runtimeInstanceID: FoundationEssentials::UUID, project: GnosticProtocol::Project? = nil, providerID expectedProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineStatus
   @_Concurrency::MainActor final public func projectRoots(runtimeInstanceID: FoundationEssentials::UUID, providerID expectedProviderID: Swift::String? = nil) async throws -> [Swift::String]
@@ -88,68 +80,20 @@ public enum GnosticDiagnosticsClientError : Swift::Error, Swift::Sendable, Swift
   @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, providerID explicitProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineHistoryPage
   deinit
 }
-public enum GnosticTimelineClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {
-  case runtimeInstanceUnavailable(FoundationEssentials::UUID)
-  case runtimeInstanceAmbiguous(FoundationEssentials::UUID)
-  case timelineUnavailable(FoundationEssentials::UUID)
-  case timelineAmbiguous(FoundationEssentials::UUID)
-  case providerMismatch
-  case callFailed(reasonCode: Swift::String, statusCode: Swift::Int, retryable: Swift::Bool, message: Swift::String? = nil)
-  public var reasonCode: Swift::String {
-    get
-  }
-  public var errorDescription: Swift::String? {
-    get
-  }
-  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticTimelineClientError, _ b: GnosticClient::GnosticTimelineClientError) -> Swift::Bool
-}
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticTurnClient {
-  @_Concurrency::MainActor final public func run(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String? = nil, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnResult
-  @_Concurrency::MainActor final public func runRouted(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, routerID: Swift::String) async throws -> GnosticProtocol::TurnResult
-  @_Concurrency::MainActor final public func cancelRouted(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, routerID: Swift::String) async throws -> Swift::Bool
+  @_Concurrency::MainActor final public func run(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String = UUID().uuidString, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnResult
   @_Concurrency::MainActor final public func cancel(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, providerID: Swift::String? = nil) async throws -> Swift::Bool
   @_Concurrency::MainActor final public func replay(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, message: Swift::String? = nil, afterSequence: Swift::Int = 0, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnReplay
   @_Concurrency::MainActor final public func updates(for clientTurnID: Swift::String, timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws -> _Concurrency::AsyncThrowingStream<GnosticProtocol::TurnUpdate, any Swift::Error>
   @_Concurrency::MainActor final public func respond(to permission: GnosticProtocol::TurnPermissionResponse, providerID: Swift::String) throws
   deinit
 }
-public enum GnosticTurnClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {
-  case timelineUnavailable(FoundationEssentials::UUID)
-  case timelineAmbiguous(FoundationEssentials::UUID)
-  case providerMismatch
-  case runtimeInstanceUnavailable(FoundationEssentials::UUID)
-  case callFailed(reasonCode: Swift::String, statusCode: Swift::Int, retryable: Swift::Bool, message: Swift::String? = nil)
-  public var reasonCode: Swift::String {
-    get
-  }
-  public var errorDescription: Swift::String? {
-    get
-  }
-  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticTurnClientError, _ b: GnosticClient::GnosticTurnClientError) -> Swift::Bool
-}
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticWorkspaceClient {
   @_Concurrency::MainActor final public func attachmentStatus(workspaceID: FoundationEssentials::UUID) async -> GnosticProtocol::WorkspaceAttachmentStatus
   @_Concurrency::MainActor final public func effectiveStatus(workspaceID: FoundationEssentials::UUID) async -> GnosticProtocol::GnosticWorkspaceEffectiveStatus
-  @_Concurrency::MainActor final public func attach(workspaceID: FoundationEssentials::UUID, to timelineID: FoundationEssentials::UUID, approved: Swift::Bool, providerID: Swift::String? = nil) async throws
+  @_Concurrency::MainActor final public func attach(workspaceID: FoundationEssentials::UUID, to timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws
   @_Concurrency::MainActor final public func detach(workspaceID: FoundationEssentials::UUID, from timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws
   deinit
-}
-public enum GnosticWorkspaceClientError : Swift::Error, Swift::Sendable, Swift::Equatable, FoundationEssentials::LocalizedError {
-  case approvalRequired
-  case workspaceUnavailable(FoundationEssentials::UUID)
-  case workspaceAmbiguous(FoundationEssentials::UUID)
-  case workspaceUnsupported(FoundationEssentials::UUID)
-  case timelineUnavailable(FoundationEssentials::UUID)
-  case timelineAmbiguous(FoundationEssentials::UUID)
-  case providerMismatch
-  case callFailed(reasonCode: Swift::String, statusCode: Swift::Int, retryable: Swift::Bool, message: Swift::String? = nil)
-  public var reasonCode: Swift::String {
-    get
-  }
-  public var errorDescription: Swift::String? {
-    get
-  }
-  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticWorkspaceClientError, _ b: GnosticClient::GnosticWorkspaceClientError) -> Swift::Bool
 }
 extension GnosticClient::GnosticConsumerSession : Swift::Sendable {}
 extension GnosticClient::GnosticDiagnosticsClient : Swift::Sendable {}
