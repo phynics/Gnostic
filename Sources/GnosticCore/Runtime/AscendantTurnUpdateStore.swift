@@ -308,6 +308,8 @@ public actor AscendantTurnUpdateStore {
     /// Rebuilds the last update of each Turn whose log has the outcome but not that
     /// update, because its write failed. The log keeps the reason of a failure only
     /// for `insertionUnknown`. Any other failure replays as `replayUnavailable`.
+    /// A lost answer is not sent as a new text update, because a client can have shown
+    /// it already. The last update carries its text, up to the 800 bytes that the log keeps.
     private func rebuildTerminalUpdates() {
         for (key, var entry) in entries {
             guard case let .recovered(journaled)? = entry.outcome,
@@ -319,18 +321,8 @@ public actor AscendantTurnUpdateStore {
             } else {
                 .failed(.replayUnavailable(timelineID: key.timelineID, clientTurnID: key.clientTurnID))
             }
-            let limit = min(maxBytes / 2, 1_200)
-            if let text = journaled.text, !text.isEmpty, !entry.updates.contains(where: \.carriesAssistantText) {
-                let kind = TurnUpdateKind.assistantText.rawValue
-                let answer = journaled.truncated ? text + Self.truncationMarker : text
-                let pieces = Self.assistantTextPieces(answer, kind: kind, maxBytes: limit)
-                for (index, piece) in pieces.enumerated() {
-                    let sequence = Self.rebuiltTerminalSequence - pieces.count + index
-                    apply(TurnUpdate(sequence: sequence, kind: kind, text: piece), into: &entry)
-                }
-            }
             let update = Self.terminalUpdate(for: outcome, sequence: Self.rebuiltTerminalSequence)
-            apply(Self.bounded(update, maxBytes: limit), into: &entry)
+            apply(Self.bounded(update, maxBytes: min(maxBytes / 2, 1_200)), into: &entry)
             entries[key] = entry
         }
         evictIfNeeded()

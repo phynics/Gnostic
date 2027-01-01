@@ -565,29 +565,28 @@ struct AscendantTurnUpdateStoreJournalTests {
         }
     }
 
-    @Test("a Turn whose answer and last update were not written returns both after a restart", arguments: [4, 2_000])
-    func lostAnswerIsRebuilt(size: Int) async throws {
+    @Test("a client that saw a lost answer does not get it twice after a restart")
+    func lostAnswerIsNotRepeated() async throws {
         let url = makeURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let timelineID = UUID()
-        let answer = String(repeating: "a", count: size)
         let writer = AscendantTurnUpdateStore()
         try await writer.enableDurability(at: url)
         let id = try await writer.validatedClientTurnID("turn")
         #expect(try await writer.admit(timelineID: timelineID, clientTurnID: id, message: "hello") == .new)
-        try await writer.recordOutcome(timelineID: timelineID, clientTurnID: id, outcome: .succeeded(text: answer))
+        try await writer.recordOutcome(timelineID: timelineID, clientTurnID: id, outcome: .succeeded(text: "done"))
         let live = await writer.replay(timelineID: timelineID, clientTurnID: id).updates
+        let answer = try #require(live.first { $0.carriesAssistantText })
+        #expect(answer.text == "done")
         try dropLastRecords(live.count, at: url)
 
         let reader = AscendantTurnUpdateStore()
         try await reader.enableDurability(at: url)
-        let updates = await reader.replay(timelineID: timelineID, clientTurnID: id).updates
-        #expect(updates.last?.terminal == true)
-        #expect(updates.map(\.sequence) == updates.map(\.sequence).sorted())
-        #expect(Set(updates.map(\.sequence)).count == updates.count)
-        let text = updates.filter(\.carriesAssistantText).compactMap(\.text).joined()
-        // The outcome keeps 800 bytes. A longer answer says that it was cut.
-        #expect(text == (size > 800 ? String(repeating: "a", count: 800) + TurnUpdate.truncationMarker : answer))
+        let missed = await reader.replay(timelineID: timelineID, clientTurnID: id, afterSequence: answer.sequence).updates
+        #expect(missed.map(\.updateKind) == [.completion])
+        #expect(missed.first?.terminal == true)
+        // A client that saw nothing finds the answer in the last update.
+        #expect(missed.first?.text == "done")
     }
 
     @Test("turn event records round trip through JSON")

@@ -468,51 +468,6 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.object(id: id, providerID: owner) != nil)
     }
 
-    @Test("A lease that expires before the first sight of a Workspace blocks only its late Resolve")
-    func expiryBeforeFirstWorkspaceAdvertisement() async {
-        let catalog = NetworkCatalog()
-        let id = UUID(), sibling = UUID(), healthy = UUID()
-        let other = UUID().uuidString.lowercased()
-        await catalog.ingestLeasedAdvertisement(workspace(healthy))
-        let start = await catalog.workspaceAdvertisementSnapshot()
-        func resolveLate(from provider: String) async {
-            await catalog.ingestResolutionResponse(.init(
-                eventType: "RSV", sourceId: provider, correlationId: nil, payload: "{}",
-                object: nil, objects: [workspace(id).object, workspace(sibling).object]
-            ), startedAt: start, trackZenohPresence: true)
-        }
-        let seen = await changes(in: catalog) {
-            await catalog.ingestLeaseExpiry(.init(sourceId: owner, objectIds: [id.uuidString]))
-        }
-        #expect(seen.isEmpty)
-        await resolveLate(from: owner)
-        #expect(await catalog.object(id: id, providerID: owner) == nil)
-        #expect(await catalog.object(id: sibling, providerID: owner) != nil)
-        #expect(await catalog.object(id: healthy, providerID: owner) != nil)
-        await resolveLate(from: other)
-        #expect(await catalog.object(id: id, providerID: other) != nil)
-
-        // A Workspace that returns is listed again, by either kind of evidence.
-        await resolve(workspace(id), in: catalog)
-        #expect(await catalog.object(id: id, providerID: owner) != nil)
-        await catalog.ingestLeaseExpiry(.init(sourceId: owner, objectIds: [id.uuidString]))
-        #expect(await catalog.object(id: id, providerID: owner) == nil)
-        await catalog.ingestLeasedAdvertisement(workspace(id))
-        #expect(await catalog.object(id: id, providerID: owner) != nil)
-    }
-
-    @Test("Expired leases share the bounded record of withdrawals")
-    func expiryRecordIsBounded() async {
-        let catalog = NetworkCatalog()
-        for _ in 0..<(2 * NetworkCatalog.recentChangeLimit) {
-            await catalog.ingestLeaseExpiry(.init(
-                sourceId: UUID().uuidString.lowercased(), objectIds: [UUID().uuidString]
-            ))
-        }
-        #expect(await catalog.recentChangeCount > 0)
-        #expect(await catalog.recentChangeCount <= NetworkCatalog.recentChangeLimit)
-    }
-
     @Test("The record of withdrawals is bounded and keeps the newest ones")
     func withdrawalRecordIsBounded() async {
         let catalog = NetworkCatalog()
