@@ -382,13 +382,11 @@ itself writes it.
 
 ## Deprecated terms
 
-These terms remain in older records and in code that has not yet migrated. Do
-not use them in new Gnostic-owned identity, contracts, or documentation. A
-deprecated term can still name working code: deprecation does not mean the
-code or its tests are obsolete. Remove them only through the owning issue.
-`make docs-check` flags selected retired names in active guides. Migration
-references, historical records, and supported command spellings can retain
-their original vocabulary.
+Use the replacements below for new Gnostic identities, contracts, and
+documentation. `make docs-check` checks active guides and the current
+compatibility declaration. It allows historical decisions, migration
+references, and exact compatibility keys. Keep old spellings where existing
+files, supported commands, and their regression tests require them.
 
 | Deprecated term | Use instead | Why (decision) |
 | --- | --- | --- |
@@ -401,7 +399,7 @@ their original vocabulary.
 | Positronic contribution (`PositronicContribution`) | ACP Runtime process | Every Runtime uses the ACP v2 stdio boundary (ADR 0021). |
 | Backend hook, as a carrier for Modules in the host | Outer consumer or separate ACP Runtime | Research code has no mandatory host integration (ADR 0021). |
 | Narrative | None | Atlas superseded it and is archived (ADR 0004, #908). |
-| Ascendant | Timeline and Runtime instance | No Agent-like primitive remains (ADR 0020, ADR 0021). Code, wire, and manifest drop it with #629. |
+| Ascendant | Timeline and Runtime instance | The Node owns a Timeline, and the client selects a Runtime instance to operate it (ADR 0020, ADR 0021). #794 retains legacy keys and command aliases. |
 | Ascendant definition | Runtime instance defaults | ADR 0020, O1. |
 | Ascendant Backend, Agent session | ACP Runtime, Session record | ADR 0018, ADR 0020, ADR 0021. |
 | Ascendant private Timeline, Ascendant default Timeline | A Timeline created by the client | Runtime instances do not own Timelines (ADR 0018, ADR 0021). |
