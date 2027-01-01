@@ -138,6 +138,8 @@ public actor TurnUpdateStore {
     /// The Runtime message identifiers that confirmed prompts bound to their
     /// Turns, kept until the Turn's outcome is journaled.
     private var boundMessageIDs: [Key: String] = [:]
+    /// The backends' own final updates, kept until the Turn's end record is stored.
+    private var heldFinalUpdates: [Key: RuntimeBackendUpdate] = [:]
 
     internal var retainedStateCounts: (entries: Int, bytes: Int) {
         (entries.count, entries.values.reduce(0) { $0 + $1.bytes })
@@ -562,23 +564,34 @@ public actor TurnUpdateStore {
         boundMessageIDs[key] = messageID
     }
 
+    /// Keeps a backend's final update until ``recordOutcome(timelineID:clientTurnID:outcome:)``
+    /// has stored the Turn's end record. Nothing is written or published here. The
+    /// first held update of a Turn wins, and a Turn with an outcome takes none.
+    func holdFinalUpdate(timelineID: UUID, clientTurnID: ValidatedClientTurnID, _ update: RuntimeBackendUpdate) {
+        let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
+        guard let entry = entries[key], entry.outcome == nil, heldFinalUpdates[key] == nil else { return }
+        heldFinalUpdates[key] = update
+    }
+
     /// Insertion and a terminal completion together confirm settlement even
     /// if another Timeline retired the backend while updates were draining.
     func hasBoundCompletion(timelineID: UUID, clientTurnID: ValidatedClientTurnID) -> Bool {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
-        guard boundMessageIDs[key] != nil, let last = entries[key]?.updates.last else { return false }
-        return last.terminal && last.updateKind == .completion
+        return boundMessageIDs[key] != nil && heldFinalUpdates[key]?.kind == .completion
     }
 
     /// Records the terminal outcome of one admitted Turn and appends the
     /// bounded terminal update it replays as. The outcome is the replay record:
     /// a restarted node answers the same identity from it.
     ///
-    /// This is the one ledger call the runtime makes to terminalize a Turn. It
-    /// derives the terminal update the wire adapter used to write from its catch
-    /// arms. The append is idempotent because ``append`` returns the retained
-    /// terminal update once an entry holds one, so a terminal the backend already
-    /// emitted is never duplicated.
+    /// This is the one ledger call the runtime makes to terminalize a Turn. Only the
+    /// journal's end record ends a Turn, so that record comes first, then the outcome
+    /// record of the Turn log, and then the final update. The append is idempotent
+    /// because ``append`` returns the retained terminal update once an entry holds
+    /// one, so a Turn never gets two.
+    ///
+    /// - Throws: ``TurnError/insertionUnknown(timelineID:clientTurnID:)`` when the end
+    ///   record cannot be stored. The Turn then ends with that outcome.
     internal func recordOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
@@ -590,6 +603,7 @@ public actor TurnUpdateStore {
         defer {
             persistingOutcomes.remove(key)
             boundMessageIDs.removeValue(forKey: key)
+            heldFinalUpdates.removeValue(forKey: key)
         }
         if let timelineJournals {
             do {
@@ -600,12 +614,24 @@ public actor TurnUpdateStore {
                     messageID: boundMessageIDs[key]
                 ))
             } catch {
-                // The Turn is over, so its entry must not hold an active slot.
-                entries[key]?.finished = true
-                evictIfNeeded()
-                throw error
+                // No reader may take the Turn for ended as the backend said, because
+                // history cannot say so (ADR 0021). An observer still needs an end.
+                heldFinalUpdates.removeValue(forKey: key)
+                let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
+                publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unknown))
+                throw unknown
             }
         }
+        publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+    }
+
+    /// Gives the entry its outcome, publishes its final update and releases its slot.
+    private func publishOutcome(
+        timelineID: UUID,
+        clientTurnID: ValidatedClientTurnID,
+        outcome: TurnLedgerOutcome
+    ) {
+        let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard var entry = entries[key], entry.outcome == nil else { return }
         entry.outcome = .live(Self.retainedOutcome(outcome))
         entry.terminal = true
@@ -644,11 +670,10 @@ public actor TurnUpdateStore {
     }
 
     /// Whether the Runtime ended the Turn with an idle update that carried no stop
-    /// reason. The backend marks that on the Turn's terminal completion update.
+    /// reason. The backend marks that on the Turn's held completion update.
     private func endedUnspecified(_ key: Key) -> Bool {
-        guard let terminal = entries[key]?.updates.last(where: \.terminal) else { return false }
-        return terminal.kind == TurnUpdateKind.completion.rawValue
-            && terminal.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
+        guard let held = heldFinalUpdates[key] else { return false }
+        return held.kind == .completion && held.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
     }
 
     private static func timelineOutcome(
@@ -675,6 +700,27 @@ public actor TurnUpdateStore {
         clientTurnID: ValidatedClientTurnID,
         outcome: TurnLedgerOutcome
     ) {
+        // `append` assigns the real sequence.
+        let built = Self.terminalUpdate(for: outcome, sequence: 0)
+        // The backend's own final update stands when it names the same kind of end.
+        // Its backend also sent the text of the Turn, so none is added here.
+        let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
+        if let held = heldFinalUpdates[key], held.kind.rawValue == built.kind {
+            _ = try? append(
+                timelineID: timelineID,
+                clientTurnID: clientTurnID,
+                kind: held.kind.rawValue,
+                text: held.text,
+                toolState: held.toolState,
+                permissionState: held.permissionState,
+                plan: held.plan,
+                terminal: true,
+                reasonCode: held.reasonCode,
+                statusCode: held.statusCode,
+                retryable: held.retryable
+            )
+            return
+        }
         if case let .succeeded(text) = outcome,
            !replay(timelineID: timelineID, clientTurnID: clientTurnID).updates.contains(where: \.carriesAssistantText) {
             _ = try? append(
@@ -684,17 +730,15 @@ public actor TurnUpdateStore {
                 text: text
             )
         }
-        // `append` assigns the real sequence.
-        let update = Self.terminalUpdate(for: outcome, sequence: 0)
         _ = try? append(
             timelineID: timelineID,
             clientTurnID: clientTurnID,
-            kind: update.kind,
-            text: update.text,
+            kind: built.kind,
+            text: built.text,
             terminal: true,
-            reasonCode: update.reasonCode,
-            statusCode: update.statusCode,
-            retryable: update.retryable
+            reasonCode: built.reasonCode,
+            statusCode: built.statusCode,
+            retryable: built.retryable
         )
     }
 

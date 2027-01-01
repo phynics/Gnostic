@@ -6,7 +6,9 @@ repository contains no Runtime. Version 0.6.0 is at the release candidate
 `0.6.0-rc.5` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
 stopped at `0.5.0-rc.1`.
 
-The [0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
+The [0.7.0 compatibility page](Documentation/Compatibility/0.7.0.md), in
+development, records what changes after 0.6.0. The
+[0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
 records what changes from `0.5.0-rc.1`. The
 [0.5.0 compatibility declaration](Documentation/Compatibility/0.5.0.md) is its
 base contract and records what changes from 0.4.2. It is a source-breaking minor for Swift

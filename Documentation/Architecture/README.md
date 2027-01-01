@@ -58,7 +58,7 @@ a Gnostic Timeline.
 ADR 0010 records the retired Letta backend prototype. Its implementation and
 target were removed by #611; Letta can return only as an ACP Runtime.
 
-The current compatibility declaration is [0.6.0](../Compatibility/0.6.0.md). It lists the changes after `0.5.0-rc.1`, whose contract is [0.5.0](../Compatibility/0.5.0.md), a source-breaking minor over [0.4.2](../Compatibility/0.4.2.md). The earlier declarations are [0.4.2](../Compatibility/0.4.2.md), [0.4.1](../Compatibility/0.4.1.md), [0.4.0](../Compatibility/0.4.0.md) and the delivered 0.3 reset baseline [documented here](../Compatibility/0.3.0.md).
+The [0.7.0 page](../Compatibility/0.7.0.md), in development, lists the changes after 0.6.0. The current compatibility declaration is [0.6.0](../Compatibility/0.6.0.md). It lists the changes after `0.5.0-rc.1`, whose contract is [0.5.0](../Compatibility/0.5.0.md), a source-breaking minor over [0.4.2](../Compatibility/0.4.2.md). The earlier declarations are [0.4.2](../Compatibility/0.4.2.md), [0.4.1](../Compatibility/0.4.1.md), [0.4.0](../Compatibility/0.4.0.md) and the delivered 0.3 reset baseline [documented here](../Compatibility/0.3.0.md).
 
 ## Extension guides
 

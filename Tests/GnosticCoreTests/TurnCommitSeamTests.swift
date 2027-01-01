@@ -4,7 +4,7 @@ import Foundation
 import GnosticProtocol
 import Testing
 
-@testable import GnosticCore
+@_spi(RuntimeHost) @testable import GnosticCore
 
 /// Production-seam coverage for what a Turn commits and what a restart or a
 /// concurrent retry may do with it. The tests drive the real coordinator over
@@ -84,6 +84,119 @@ struct TurnCommitSeamTests {
         }
     }
 
+    @Test("the final update follows the end record")
+    func finalUpdateFollowsTheEndRecord() async throws {
+        let directory = makeDirectory("turn-held-final-tests")
+        let timelineID = UUID()
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let store = TurnUpdateStore(timelineJournals: journals)
+        let events = await store.events()
+        let clientTurnID = try await store.validatedClientTurnID("held-final-1")
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "held-final-1")
+
+        _ = try await TurnCoordinator(ledger: store).execute(request, runtimeInstanceID: UUID()) {
+            await store.holdFinalUpdate(
+                timelineID: timelineID, clientTurnID: clientTurnID,
+                RuntimeBackendUpdate(
+                    kind: .completion, terminal: true,
+                    reasonCode: TurnTerminalOutcome.endedUnspecified.rawValue
+                )
+            )
+            let held = await store.replay(timelineID: timelineID, clientTurnID: clientTurnID)
+            #expect(held.updates.isEmpty)
+            #expect(!held.terminal)
+            return "answer"
+        }
+
+        let ends = try await journals.journal(for: timelineID).replay().compactMap { record -> TurnTerminalOutcome? in
+            if case let .turnCompleted(_, outcome, _) = record.payload { return outcome }
+            return nil
+        }
+        #expect(ends == [.endedUnspecified])
+        await store.finish()
+        var published: [TurnUpdate] = []
+        for await event in events { published.append(event.update) }
+        // The backend sent its own completion, so no assistant text is added.
+        #expect(published.map(\.kind) == [TurnUpdateKind.completion.rawValue])
+        #expect(published.first?.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue)
+        #expect(published.first?.sequence == 1)
+    }
+
+    @Test("a held final update that disagrees with the outcome is not published")
+    func heldFinalUpdateThatDisagreesIsReplaced() async throws {
+        let directory = makeDirectory("turn-held-disagrees-tests")
+        let timelineID = UUID()
+        let store = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let clientTurnID = try await store.validatedClientTurnID("held-disagrees-1")
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "held-disagrees-1")
+
+        await #expect(throws: TurnError.cancelled(timelineID: timelineID, clientTurnID: "held-disagrees-1")) {
+            _ = try await TurnCoordinator(ledger: store).execute(request, runtimeInstanceID: UUID()) {
+                await store.holdFinalUpdate(
+                    timelineID: timelineID, clientTurnID: clientTurnID,
+                    RuntimeBackendUpdate(kind: .completion, terminal: true)
+                )
+                throw CancellationError()
+            }
+        }
+
+        let finals = await store.replay(timelineID: timelineID, clientTurnID: clientTurnID).updates.filter(\.terminal)
+        #expect(finals.map(\.kind) == [TurnUpdateKind.cancellation.rawValue])
+    }
+
+    @Test("a backend's completion is not published or logged before the end record")
+    @MainActor
+    func backendCompletionWaitsForTheEndRecord() async throws {
+        let directory = makeDirectory("turn-end-order-tests")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let journalDirectory = directory.appendingPathComponent("journals")
+        let timelineID = UUID()
+        let runtimeInstanceID = UUID()
+        let nodeID = UUID()
+        let journalFile = TimelineJournalStore.fileURL(
+            for: timelineID, in: TimelineJournalStore.nodeDirectory(for: nodeID, in: journalDirectory)
+        )
+        let observed = AtCompletion()
+        var adapters = NodeRuntimeAdapters.default
+        adapters.runtimeInstances.registerBackend(kind: "example-echo") { runtimeInstance, _, _, timelines in
+            let backend = EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
+            backend.onCompletion = {
+                observed.journal = try? String(contentsOf: journalFile, encoding: .utf8)
+                observed.eventLog = try? String(contentsOf: eventLog, encoding: .utf8)
+            }
+            return backend
+        }
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "turn-end-order-\(timelineID)"),
+            node: .init(id: nodeID),
+            runtimeInstances: [.init(
+                id: runtimeInstanceID, name: "Echo", defaultTimelineID: timelineID, kind: "example-echo"
+            )],
+            timelines: [.init(id: timelineID, title: "Order", runtimeInstanceID: runtimeInstanceID)]
+        )
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters,
+            turnLogURL: eventLog, timelineJournalDirectory: journalDirectory
+        )
+        try await runtime.start()
+        do {
+            _ = try await runtime.turn(.init(message: "go", timelineID: timelineID, clientTurnID: "order-1"))
+        } catch {
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
+
+        let journalAtCompletion = try #require(observed.journal)
+        let logAtCompletion = try #require(observed.eventLog)
+        #expect(!journalAtCompletion.contains("turnCompleted"))
+        #expect(!logAtCompletion.contains(#""terminal":true"#), "The log had the final update before the end record.")
+        #expect(try String(contentsOf: journalFile, encoding: .utf8).contains("turnCompleted"))
+        #expect(try String(contentsOf: eventLog, encoding: .utf8).contains(#""terminal":true"#))
+    }
+
     @Test("concurrent replay and retry of an admitted Turn share recovery and never dispatch it")
     func concurrentReplayAndRetryShareRecovery() async throws {
         let directory = makeDirectory("turn-concurrent-recovery-tests")
@@ -125,6 +238,12 @@ struct TurnCommitSeamTests {
         }
         #expect(await dispatches.value == 0, "Recovery dispatched an admitted Turn.")
     }
+}
+
+@MainActor
+private final class AtCompletion {
+    var journal: String?
+    var eventLog: String?
 }
 
 private actor DispatchCount {
