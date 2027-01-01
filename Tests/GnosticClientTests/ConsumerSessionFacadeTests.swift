@@ -3,6 +3,7 @@
 import Foundation
 import GnosticClient
 import GnosticCore
+import Synchronization
 import Testing
 
 // Consumer-facing tests for the public session facade. This target does not
@@ -137,6 +138,7 @@ struct ConsumerSessionFacadeTests {
         } catch let error as GnosticClientError {
             #expect(error == .invalidCredentials)
         }
+        #expect(session.connectionState == .stopped)
         await session.stop()
     }
 
@@ -171,6 +173,93 @@ struct ConsumerSessionFacadeTests {
         )
         #expect(settings.username == nil)
         #expect(settings.password == nil)
+    }
+
+    /// `make zenoh-smoke FILTER=ConsumerSessionFacadeTests` runs these two over a router.
+    private nonisolated static var connectionTransport: (transport: GnosticTransport, port: Int) {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["GNOSTIC_TEST_TRANSPORT"] == "zenoh",
+              let port = environment["GNOSTIC_TEST_ZENOH_PORT"].flatMap(Int.init) else { return (.mqtt, 1883) }
+        return (.zenoh, port)
+    }
+
+    @Test("a session survives a lost connection and reports each state")
+    func sessionSurvivesALostConnection() async throws {
+        try await withProxiedNode("lost") { session, fixture, proxy in
+            let client = try session.timelineClient(timeout: .seconds(2))
+            #expect(session.connectionState == .online)
+            var states = session.connectionStates().makeAsyncIterator()
+            #expect(await states.next() == .online)
+            #expect(try await client.list().map(\.timelineID) == [fixture.timelineID])
+
+            proxy.dropConnections()
+            #expect(await states.next() == .reconnecting)
+            #expect(await states.next() == .online)
+            #expect(session.connectionState == .online)
+            #expect(session.hasLostConnection)
+            #expect(try await client.list().map(\.timelineID) == [fixture.timelineID])
+        }
+    }
+
+    @Test("a lost connection ends a running Turn and an open updates stream, and sends nothing again")
+    func aLostConnectionEndsRunningWork() async throws {
+        try await withProxiedNode("running") { session, fixture, proxy in
+            let calls = Mutex(0)
+            let registration = try await fixture.manager.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
+                calls.withLock { $0 += 1 }
+                try await Task.sleep(for: .seconds(30))
+                return .failure(code: 500, message: "unused")
+            }
+            defer { registration.cancel() }
+            try await session.discover()
+            let client = try session.turnClient()
+            let updates = try await client.updates(for: "turn-1", timelineID: fixture.timelineID)
+            let turn = Task { try await client.run(message: "Hello", timelineID: fixture.timelineID, clientTurnID: "turn-1") }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while calls.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(calls.withLock { $0 } == 1)
+            var states = session.connectionStates().makeAsyncIterator()
+            #expect(await states.next() == .online)
+
+            proxy.dropConnections()
+            let streamError = await #expect(throws: GnosticClientError.self) {
+                for try await _ in updates {}
+            }
+            #expect(["providerOffline", "observationEnded"].contains(streamError?.reasonCode))
+            let callError = await #expect(throws: GnosticClientError.self) { _ = try await turn.value }
+            #expect(callError?.reasonCode == "providerOffline")
+            #expect(await states.next() == .reconnecting)
+            #expect(await states.next() == .online)
+            // A second copy of the Call would arrive soon after the reconnect.
+            try await Task.sleep(for: .seconds(1))
+            #expect(calls.withLock { $0 } == 1)
+        }
+    }
+
+    @Test("stop ends the connection states with stopped")
+    func stopEndsTheConnectionStates() async throws {
+        let session = try GnosticConsumerSession(
+            broker: .init(host: host, port: anonymousPort, namespace: namespaced("states"), transport: .mqtt)
+        )
+        #expect(session.connectionState == .reconnecting)
+        let unread = session.connectionStates()
+        try await session.start()
+        var states = session.connectionStates().makeAsyncIterator()
+        #expect(await states.next() == .online)
+
+        await session.stop()
+        #expect(session.connectionState == .stopped)
+        #expect(await states.next() == .stopped)
+        #expect(await states.next() == nil)
+        // Only the newest state is kept for a reader that falls behind.
+        var seen: [GnosticConnectionState] = []
+        for await state in unread { seen.append(state) }
+        #expect(seen == [.stopped])
+        var late: [GnosticConnectionState] = []
+        for await state in session.connectionStates() { late.append(state) }
+        #expect(late == [.stopped])
     }
 
     @Test("facade observes deadvertisement and evicts the object")
@@ -461,6 +550,25 @@ struct ConsumerSessionFacadeTests {
             let result = await group.next() ?? nil
             group.cancelAll()
             return result
+        }
+    }
+
+    /// A session behind the proxy, and a fake Node that connects to the server
+    /// directly, so that only the session loses its connection.
+    private func withProxiedNode(
+        _ label: String,
+        _ body: (GnosticConsumerSession, TimelineClientFacadeBridge.Fixture, ConnectionProxy) async throws -> Void
+    ) async throws {
+        let (transport, port) = Self.connectionTransport
+        let namespace = namespaced(label)
+        let fixture = try await TimelineClientFacadeBridge.makeFixture(
+            namespace: namespace, host: host, port: port, options: .init(transport: transport)
+        )
+        defer { fixture.teardown() }
+        let proxy = try await ConnectionProxy.launch(upstream: port)
+        defer { proxy.terminate() }
+        try await withSession(broker: .init(host: host, port: proxy.port, namespace: namespace, transport: transport)) { session in
+            try await body(session, fixture, proxy)
         }
     }
 
