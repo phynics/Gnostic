@@ -31,6 +31,34 @@ struct DoctorRuntimeConfigurationTests {
         #expect(argsFinding.hint?.contains("[]") == true)
     }
 
+    @Test(
+        "validate and doctor name a Project folder setting with which the Node does not start",
+        arguments: [
+            ("projectRoots", "/work"), ("projectRoots", #"["work"]"#), ("projectRoots", #"["/work/../etc"]"#),
+            ("scratchRoot", "scratch"), ("scratchRoot", "/dev/null"), ("scratchRoot", "/dev/null/"),
+        ]
+    )
+    func unusableProjectFolderSetting(key: String, value: String) throws {
+        let folder = try TemporaryFolder()
+        let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
+        try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
+        try store.mutateManifest { manifest in
+            manifest.ascendants[0].backend.settings["command"] = .string("/path/to/acp-agent")
+            manifest.ascendants[0].backend.settings["projectRoots"] = .string(#"["/work"]"#)
+            manifest.ascendants[0].backend.settings["scratchRoot"] = .string(folder.url.path)
+        }
+        #expect(ConfigConsoleLogic.validationReport(store: store).valid)
+
+        try store.mutateManifest { $0.ascendants[0].backend.settings[key] = .string(value) }
+        let validation = ConfigConsoleLogic.validationReport(store: store)
+        #expect(!validation.valid)
+        #expect(validation.issues.map(\.reasonCode) == ["invalidProjectFolderSetting"])
+        #expect(validation.issues.first?.path.hasSuffix(".backend.settings.\(key)") == true)
+        let doctor = DoctorLogic.run(store: store, composition: .default)
+        #expect(!doctor.healthy)
+        #expect(doctor.findings.contains { $0.severity == .error && $0.path?.hasSuffix(".settings.\(key)") == true })
+    }
+
     @Test("the online probe reports a refused connection as unreachable")
     func refusedConnectionIsUnreachable() throws {
         // A bound socket that does not listen refuses connections, and no other

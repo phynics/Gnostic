@@ -74,7 +74,18 @@ public enum ConfigConsoleLogic {
                 do { try cordon.check(workspace) } catch { return issue(for: .cordonedWorkspace(workspace.id)) }
                 return nil
             }
-            return ValidationReport(valid: refused.isEmpty, path: path, issues: refused)
+            let folders = manifest.ascendants.flatMap { runtime in
+                ConfigurationMigration.projectFolderProblems(in: runtime.backend).map { problem in
+                    ValidationIssue(
+                        path: "runtimeInstances[\(runtime.id.uuidString.lowercased())].backend.settings.\(problem.key)",
+                        reasonCode: "invalidProjectFolderSetting",
+                        message: "Runtime instance '\(runtime.name)' has an invalid `\(problem.key)` setting, so the Node does not start.",
+                        hint: "\(problem.hint)."
+                    )
+                }
+            }
+            let issues = refused + folders
+            return ValidationReport(valid: issues.isEmpty, path: path, issues: issues)
         } catch let error as NodeManifestError {
             return ValidationReport(valid: false, path: path, issues: [issue(for: error)])
         } catch {

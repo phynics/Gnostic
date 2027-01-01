@@ -122,6 +122,29 @@ struct ACPSessionRegistryTests {
     }
     #endif
 
+    @Test("A quarantine survives a stderr whose reader has gone")
+    func warningToClosedPipe() async {
+        await #expect(processExitsWith: .success) {
+            _ = signal(SIGPIPE, SIG_DFL)
+            let folder = try TemporaryFolder().url
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appendingPathComponent("acp-sessions-v1.json")
+            try Data("[{".utf8).write(to: url)
+            // The test library writes to stderr after this body, so put it back.
+            let original = dup(STDERR_FILENO)
+            defer { _ = dup2(original, STDERR_FILENO) }
+            let pipe = Pipe()
+            guard dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO) == STDERR_FILENO else {
+                throw POSIXError(.EBADF)
+            }
+            try pipe.fileHandleForReading.close()
+            let records = try await ACPSessionRegistry(url: url).list(cwd: nil)
+            guard records.isEmpty, !FileManager.default.fileExists(atPath: url.path) else {
+                throw POSIXError(.EIO)
+            }
+        }
+    }
+
     private static func canAcquireLock(for url: URL) -> Bool {
         let lock = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).lock")
         let descriptor = open(lock.path, O_RDWR)

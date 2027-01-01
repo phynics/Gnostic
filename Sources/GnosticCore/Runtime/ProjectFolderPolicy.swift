@@ -97,6 +97,15 @@ public struct ProjectFolderPolicy: Sendable {
         return [defaultRoot]
     }
 
+    /// Why no client can choose a Project folder although the operator did not
+    /// forbid it, or `nil` when the default folder is usable or not needed.
+    package var defaultFolderProblem: String? {
+        guard listed == nil else { return nil }
+        guard let defaultRoot else { return "The scratch root is not an absolute path." }
+        guard case .unsafe = Self.ownership(of: defaultRoot) else { return nil }
+        return "\(defaultRoot) is not a folder that only the Node's user can change."
+    }
+
     /// Checks a client's Project and returns it with its canonical path.
     ///
     /// - Parameters:
