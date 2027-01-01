@@ -434,6 +434,58 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().map(\.objectID) == [timelineID])
     }
 
+    private func workspace(_ id: UUID) -> AdvertiseEventSnapshot {
+        .init(sourceId: owner, object: .init(
+            objectId: id.uuidString, coreType: .coatyObject, objectType: GnosticObjectType.workspace,
+            name: "Workspace", payload: #"{"protocolMajor":3,"uri":"workspace://fixture"}"#
+        ))
+    }
+
+    @Test("Loss before the first Workspace advertisement blocks only the affected Resolve", arguments: [false, true])
+    func lossBeforeFirstWorkspaceAdvertisement(identityLost: Bool) async {
+        let catalog = NetworkCatalog()
+        let id = UUID(), sibling = UUID()
+        let other = UUID().uuidString.lowercased()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let delayed = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}",
+            object: nil, objects: [workspace(id).object, workspace(sibling).object]
+        )
+        await catalog.ingest(DeadvertiseEventSnapshot(
+            sourceId: owner, objectIds: [identityLost ? owner : id.uuidString]
+        ))
+        await catalog.ingestResolutionResponse(delayed, startedAt: start)
+        #expect(await catalog.object(id: id, providerID: owner) == nil)
+        let siblingEntry = await catalog.object(id: sibling, providerID: owner)
+        #expect((siblingEntry == nil) == identityLost)
+
+        await catalog.ingestResolutionResponse(.init(
+            eventType: "RSV", sourceId: other, correlationId: nil, payload: "{}",
+            object: workspace(id).object, objects: nil
+        ), startedAt: start)
+        #expect(await catalog.object(id: id, providerID: other) != nil)
+        await resolve(workspace(id), in: catalog)
+        #expect(await catalog.object(id: id, providerID: owner) != nil)
+    }
+
+    @Test("The record of withdrawals is bounded and keeps the newest ones")
+    func withdrawalRecordIsBounded() async {
+        let catalog = NetworkCatalog()
+        for _ in 0..<(2 * NetworkCatalog.recentChangeLimit) {
+            await catalog.ingest(DeadvertiseEventSnapshot(
+                sourceId: UUID().uuidString.lowercased(), objectIds: [UUID().uuidString]
+            ))
+        }
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let late = workspace(UUID())
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [late.object.objectId]))
+        await catalog.ingestResolutionResponse(.init(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: late.object, objects: nil
+        ), startedAt: start)
+        #expect(await catalog.networkObjects(includeIncompatible: true).isEmpty)
+        #expect(await catalog.recentChangeCount <= NetworkCatalog.recentChangeLimit)
+    }
+
     @Test func anUnchangedZenohResolvePreservesTheWorkspaceToolGeneration() async throws {
         let catalog = NetworkCatalog()
         let workspaceID = UUID()
