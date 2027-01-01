@@ -1863,10 +1863,11 @@ public final class CommunicationManager {
         return pair.stream
     }
 
-    private func subscribeResponse(
+    func subscribeResponse(
         correlationID: UUID, onEnd release: (@Sendable () async -> Void)? = nil
     ) -> AsyncStream<ResponseEventSnapshot> {
-        let pair = AsyncStream<ResponseEventSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(64)); let id = UUID()
+        // A Discover gets one answer for each object, and they can arrive at once.
+        let pair = AsyncStream<ResponseEventSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1_024)); let id = UUID()
         responseContinuations[id] = (correlationID.uuidString.lowercased(), pair.continuation)
         pair.continuation.onTermination = { [weak self] _ in
             Task { @MainActor in

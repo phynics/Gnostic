@@ -103,6 +103,8 @@ public actor NetworkCatalog {
     private struct ProviderEvidence {
         var deadline: SuspendingClock.Instant
         var armed: Bool
+        /// When the lease of the provider's identity ended while its objects stayed.
+        var identityExpiredAt: SuspendingClock.Instant?
     }
     private var providerEvidence: [String: ProviderEvidence] = [:]
     private var zenohTablePressure = ZenohTablePressure.none
@@ -111,6 +113,8 @@ public actor NetworkCatalog {
     /// How long a provider without a recent sign of life stays once the table is
     /// full. Together with the lease, it removes a lost one within 55 seconds.
     private static let fullTableGrace = Duration.seconds(5)
+    /// Leases of one provider that end within this time end for the same reason.
+    private static let sameLoss = Duration.seconds(1)
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -446,7 +450,9 @@ public actor NetworkCatalog {
     ///
     /// A provider that withdraws its last object can still be online. A
     /// provider whose last lease ran out is lost.
-    func ingestLeaseExpiry(_ event: DeadvertiseEventSnapshot, preserving renewed: Set<UUID> = []) {
+    func ingestLeaseExpiry(
+        _ event: DeadvertiseEventSnapshot, preserving renewed: Set<UUID> = [], now: SuspendingClock.Instant = .now
+    ) {
         if let source = event.sourceId, !renewed.isEmpty,
            event.objectIds.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }),
            renewed.contains(where: { id in
@@ -465,9 +471,17 @@ public actor NetworkCatalog {
         // of a provider that showed life within a lease can still be current.
         // Without another sign of life, `expireZenohResolutions` removes them.
         if let source = event.sourceId, event.objectIds.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }),
-           let evidence = providerEvidence[source], evidence.deadline > .now,
+           let evidence = providerEvidence[source], evidence.deadline > now,
            records.values.contains(where: { if case .leased? = $0[source] { true } else { false } }) {
             providerEvidence[source]?.armed = true
+            providerEvidence[source]?.identityExpiredAt = now
+            return
+        }
+        // A lost host ends all its leases at once, its identity first. An object
+        // known only from a Resolve has no lease that could report the loss.
+        if let source = event.sourceId, let expiredAt = providerEvidence[source]?.identityExpiredAt,
+           now - expiredAt <= Self.sameLoss {
+            expireProvider(source)
             return
         }
         apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
