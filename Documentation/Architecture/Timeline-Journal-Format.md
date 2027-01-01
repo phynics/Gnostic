@@ -128,6 +128,11 @@ that holds the update. It reads that object as a typed update with no frame.
 The committed fixture `timeline-v1.golden.jsonl` has both ACP payloads in this
 shape.
 
+An ACP update record also has a `protocolMajor` field. So has each record of the
+Turn event log, and each update in it, a checkpoint included. Gnostic writes the
+number `3` there. A reader ignores the field, whatever its value, also when it is
+absent (see [Schema changes](#schema-changes)).
+
 A frame is part of its record, so the record is as large as the frame plus its
 JSON escapes. The journal sets no limit on the size of a record. The transport
 sets none on the size of a line, so a large frame is journaled whole. A frame
@@ -287,6 +292,12 @@ layout and the format version did not change. A journal that an earlier
 development build wrote still opens and replays in its stored shape.
 
 ## Schema changes
+
+`formatVersion` is the only version of stored data. The protocol major versions
+the network contract and not a file, so a new protocol major does not change what
+a Node can read. A writer still stores the `protocolMajor` number `3`, a constant
+of the format. A 0.6.0 binary requires that number, so it can read the field in a
+file that a later major wrote.
 
 Readers support only the format versions they name. Do not reinterpret an
 unknown version or silently rewrite the source file. A migration must read the

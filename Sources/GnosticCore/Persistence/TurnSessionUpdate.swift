@@ -4,6 +4,14 @@ import Foundation
 import GnosticACPWire
 import GnosticProtocol
 
+/// Constants of the stored record formats: the Timeline journal and the Turn event log.
+enum StoredRecord {
+    /// The `protocolMajor` that a writer stores. It is not ``GnosticProtocol/currentMajor``:
+    /// only `formatVersion` versions stored data, and a reader ignores this field. The writer
+    /// keeps it so that a 0.6.0 binary, which requires 3, reads a file of a later major.
+    static let protocolMajor = 3
+}
+
 /// An incremental or terminal update that the Timeline journal records for a Turn.
 ///
 /// This type lives in `GnosticCore`, outside the stable products, because the
@@ -66,7 +74,7 @@ public struct TurnSessionUpdate: Codable, Sendable, Equatable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(protocolMajor, forKey: .protocolMajor)
+        try container.encode(StoredRecord.protocolMajor, forKey: .protocolMajor)
         try container.encode(timelineID, forKey: .timelineID)
         try container.encode(clientTurnID, forKey: .clientTurnID)
         try container.encode(sequence, forKey: .sequence)
@@ -77,7 +85,7 @@ public struct TurnSessionUpdate: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        protocolMajor = GnosticProtocol.currentMajor
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
         clientTurnID = try container.decode(String.self, forKey: .clientTurnID)
         sequence = try container.decode(Int.self, forKey: .sequence)
