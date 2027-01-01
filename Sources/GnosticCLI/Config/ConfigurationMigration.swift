@@ -247,9 +247,10 @@ public enum ConfigurationMigration {
         }
         if let scratchRoot = backend.settings["scratchRoot"] {
             let path = scratchRoot.stringValue ?? ""
+            let isAbsolute = path.hasPrefix("/") && !path.contains("\0")
+            let folder = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
             var isDirectory: ObjCBool = false
-            let isFile = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
-            if !path.hasPrefix("/") || path.contains("\0") || isFile {
+            if !isAbsolute || FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory) && !isDirectory.boolValue {
                 problems.append(("scratchRoot", "Set `scratchRoot` to an absolute directory path"))
             }
         }

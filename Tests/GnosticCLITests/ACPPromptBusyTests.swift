@@ -287,8 +287,8 @@ struct ACPPromptBusyTests {
     }
 
     /// ACP v2 names the request `requestId`. Gnostic read `id` up to 0.6.0-rc.5.
-    @Test("a cancel request ends the request it names", arguments: ["requestId", "id"])
-    func cancelRequestNamesARequest(key: String) async {
+    @Test("a cancel request ends the request it names", arguments: ["requestId", "id"], [JSONRPCIdentifier.number(2), .string("two")])
+    func cancelRequestNamesARequest(key: String, id: JSONRPCIdentifier) async throws {
         let wire = ACPWireCapture()
         let session = JSONRPCSession(
             handler: { _ in
@@ -298,13 +298,14 @@ struct ACPPromptBusyTests {
             output: { data in wire.record(frame: data) },
             initialize: { .dictionary([:]) }
         )
+        let requestID = String(decoding: try JSONEncoder().encode(id), as: UTF8.self)
         let frames = [
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"#,
-            #"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{}}"#,
-            #"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"\#(key)":2}}"#,
+            #"{"jsonrpc":"2.0","id":\#(requestID),"method":"session/prompt","params":{}}"#,
+            #"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"\#(key)":\#(requestID)}}"#,
         ]
         for frame in frames { await session.receive(Data(frame.utf8 + [0x0A])) }
-        #expect(await wire.response(id: 2, timeout: .seconds(3))?.error?.code == -32800)
+        #expect(await wire.response(id: id, timeout: .seconds(3))?.error?.code == -32800)
         await session.finish()
     }
 }

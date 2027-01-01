@@ -445,7 +445,7 @@ final class ACPDispatcher: Sendable {
             publishState(
                 sessionID: record.id,
                 state: "idle",
-                stopReason: Self.endedUnspecified(updates) ? nil : "end_turn",
+                stopReason: Self.stopReason(of: updates.last(where: \.terminal)),
                 turnID: turnID
             )
             return .dictionary(["messageId": .string(messageID)])
@@ -505,8 +505,9 @@ final class ACPDispatcher: Sendable {
             after = last.sequence
         }
         let mayMissText: Bool
-        if updates.isEmpty, lastSequence == 0 {
-            updates = [TurnUpdate(sequence: 1, kind: .assistantText, text: result.text)]
+        let lacksAnswer = !hasAllUpdates && !result.text.isEmpty && !updates.contains(where: \.carriesAssistantText)
+        if lastSequence == 0, updates.isEmpty || lacksAnswer {
+            updates.append(TurnUpdate(sequence: updates.last?.sequence ?? 1, kind: .assistantText, text: result.text))
             mayMissText = Self.mayBeCut(result)
         } else {
             mayMissText = !updates.isEmpty && !hasAllUpdates
@@ -530,8 +531,7 @@ final class ACPDispatcher: Sendable {
         // The result does not say how the Turn ended, so without its last update
         // no reason is known either.
         let end = streamed.end ?? updates.last(where: \.terminal)
-        let isNormal = end.map { !Self.endedUnspecified([$0]) } ?? false
-        publishState(sessionID: record.id, state: "idle", stopReason: isNormal ? "end_turn" : nil, turnID: turnID)
+        publishState(sessionID: record.id, state: "idle", stopReason: Self.stopReason(of: end), turnID: turnID)
         return .dictionary(["messageId": .string(messageID)])
     }
 
@@ -745,10 +745,12 @@ final class ACPDispatcher: Sendable {
         result.text.utf8.count > GnosticWirePayload.maximumTurnResultTextBytes - 4
     }
 
-    /// Whether the Turn's terminal update records an idle without a stop reason.
-    private static func endedUnspecified(_ updates: [TurnUpdate]) -> Bool {
-        guard let terminal = updates.last(where: \.terminal) else { return false }
-        return terminal.updateKind == .completion && terminal.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
+    /// The stop reason of a completed Turn, or `nil` when its last update is
+    /// missing or records an idle without a stop reason.
+    private static func stopReason(of end: TurnUpdate?) -> String? {
+        guard let end else { return nil }
+        let isUnspecified = end.updateKind == .completion && end.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
+        return isUnspecified ? nil : "end_turn"
     }
 
     fileprivate enum PromptWaitOutcome: Sendable {

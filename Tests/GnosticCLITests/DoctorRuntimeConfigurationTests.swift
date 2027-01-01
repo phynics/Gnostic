@@ -35,7 +35,7 @@ struct DoctorRuntimeConfigurationTests {
         "validate and doctor name a Project folder setting with which the Node does not start",
         arguments: [
             ("projectRoots", "/work"), ("projectRoots", #"["work"]"#), ("projectRoots", #"["/work/../etc"]"#),
-            ("scratchRoot", "scratch"), ("scratchRoot", "/dev/null"),
+            ("scratchRoot", "scratch"), ("scratchRoot", "/dev/null"), ("scratchRoot", "/dev/null/"),
         ]
     )
     func unusableProjectFolderSetting(key: String, value: String) throws {

@@ -28,6 +28,8 @@ struct ACPPromptReplayTests {
         case replayAfterTheMarker
         /// Only a thought arrives live, and replay fails.
         case onlyAThought
+        /// Nothing arrives live. Replay answers late with a thought, and then fails.
+        case lateThoughtOnly
         /// The client repeats an ended Turn. The Node drops it between two pages.
         case repeatedTurnIsDropped
 
@@ -48,7 +50,7 @@ struct ACPPromptReplayTests {
         var expected: String {
             switch self {
             case .repeatedTurnIsDropped: ""
-            case .endArrives, .onlyTheResult, .lateReplay, .onlyAThought: "first second"
+            case .endArrives, .onlyTheResult, .lateReplay, .onlyAThought, .lateThoughtOnly: "first second"
             case .endIsLost, .lateReplayBreaks, .replayAfterTheMarker: "first " + TurnUpdate.truncationMarker
             case .onlyACutResult:
                 String(repeating: "x", count: GnosticWirePayload.maximumTurnResultTextBytes) + TurnUpdate.truncationMarker
@@ -60,6 +62,11 @@ struct ACPPromptReplayTests {
         func page(_ count: Int, after sequence: Int) -> TurnReplay? {
             switch self {
             case .endArrives, .onlyTheResult, .onlyACutResult, .onlyAThought: return nil
+            case .lateThoughtOnly:
+                guard count > 3, sequence == 0 else { return nil }
+                return TurnReplay(
+                    updates: [TurnUpdate(sequence: 1, kind: .thought, text: "hm")], compacted: false, terminal: true, nextSequence: 1
+                )
             case .repeatedTurnIsDropped:
                 guard sequence == 0 else { return TurnReplay(updates: [], compacted: false, terminal: false) }
                 return TurnReplay(
