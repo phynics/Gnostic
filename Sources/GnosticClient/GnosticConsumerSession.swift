@@ -176,7 +176,8 @@ public final class GnosticConsumerSession {
     /// advertisements.
     ///
     /// A start that fails at once, such as a refused connection or a rejected
-    /// login, does not wait for `connectTimeout`. The error gives the cause.
+    /// login, does not wait for `connectTimeout`. The error gives the cause. On
+    /// macOS, a refused MQTT connection takes up to 10 seconds and has no cause.
     ///
     /// - Throws: ``GnosticClientError`` when credentials are invalid, the broker
     ///   cannot be reached within `connectTimeout`, or the subscription cannot

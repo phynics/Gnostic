@@ -270,7 +270,9 @@ The session and all its clients throw one error type, `GnosticClientError`. Its
 `connectTimeout` bounds the wait for the transport to report online. A start that
 fails at once, such as a refused connection or a rejected login, does not wait for
 it. `start` tears the session down and throws an error that gives the cause:
-`brokerUnreachable` for MQTT, `connectionFailed` for Zenoh. `discoverTimeout` bounds how
+`brokerUnreachable` for MQTT, `connectionFailed` for Zenoh. On macOS, a refused MQTT
+connection takes up to 10 seconds and its cause is missing
+([axoloty#1411](https://github.com/phynics/axoloty/issues/1411)). `discoverTimeout` bounds how
 long `discover(timeout:)` collects resolve responses; a per-call timeout
 overrides it. Empty credential strings are treated as absent, and a password
 without a username is rejected before connecting.
