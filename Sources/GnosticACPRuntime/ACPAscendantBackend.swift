@@ -1640,7 +1640,9 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
             let queuedCount = isBound
                 ? pendingSessionUpdates[sessionID, default: []].count
                 : pendingSessionUpdates.values.reduce(0) { $0 + $1.count }
-            guard queuedCount < Self.maximumPendingSessionUpdates else {
+            // After a loss the Session fails, so it takes no more updates and the drain ends.
+            let hasLost = isBound && sessionIDsWithLostUpdates.contains(sessionID)
+            guard !hasLost, queuedCount < Self.maximumPendingSessionUpdates else {
                 // The updates can belong to a subagent. Only a new Session that lost one must fail.
                 if sessionIDsWithLostUpdates.count < Self.maximumPendingSessionUpdates {
                     sessionIDsWithLostUpdates.insert(sessionID)
@@ -1828,8 +1830,10 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
         if hasUnnamedLostUpdates || sessionIDsWithLostUpdates.contains(response.sessionId) {
             // The Session accepted no prompt. Without an active Session, the next Turn
-            // resumes or replaces it in the same folder, as after a restart.
+            // resumes or replaces it in the same folder, as after a restart. A lost
+            // update can have changed the options.
             activeSessionIDs.remove(timelineID)
+            sessionConfigurations.removeValue(forKey: timelineID)
             if sessionCapabilities?.supportsClose == true {
                 _ = try? await connection.closeSession(request: ACPCloseSessionRequest(sessionId: response.sessionId))
             }
@@ -2088,6 +2092,8 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if project.kind == .scratch, sessionProjectKinds[id] != .local { continue }
             }
             let resolved: ResolvedProject
+            // The setup refuses a cancelled caller, after this step made a folder.
+            guard !Task.isCancelled else { throw AscendantBackendError.cancelled }
             do {
                 resolved = try resolvedProject(for: id, project: project)
             } catch is ProjectSelectionError {
