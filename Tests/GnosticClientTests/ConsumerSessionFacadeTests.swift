@@ -77,7 +77,16 @@ struct ConsumerSessionFacadeTests {
         }
     }
 
-    @Test("a start that fails at once reports its cause before the timeout", arguments: [true, false])
+    /// On macOS, Network.framework waits after a refused connection (axoloty#1411).
+    private nonisolated static var failuresAtOnce: [Bool] {
+        #if canImport(Network)
+        [true]
+        #else
+        [true, false]
+        #endif
+    }
+
+    @Test("a start that fails at once reports its cause before the timeout", arguments: failuresAtOnce)
     func reportsTheCauseOfAFailedStart(rejected: Bool) async throws {
         let session = try GnosticConsumerSession(
             broker: .init(

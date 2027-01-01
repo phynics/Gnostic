@@ -15,27 +15,28 @@ compatibility pages.
 ## What was proven where
 
 The outputs below come from Zenoh runs of release builds. The latest run used
-`0.6.0-rc.4` (commit `fcfe337` of [#1020](https://github.com/phynics/Gnostic/pull/1020))
+`0.6.0-rc.5` (commit `a20e3da` of [#1025](https://github.com/phynics/Gnostic/pull/1025))
 with Axoloty 1.10.0, on Zenoh with router 1.10.2 and again on MQTT. It ran on Linux on
 2027-01-01 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
 Every drill had the documented outcome on both transports, and no prompt was sent
-twice. In that run, `t4_kill_during_call` killed Node B only after the Workspace call had
-failed. The function was corrected, and step 5 of Drill 4 ran again on both transports
-with the same binary.
+twice.
 
 **How the Linux run was made.** The release binaries were built first. A script then
 took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the end of
 Drill 5 and ran them in order in one container shell, opened with
 `container-shell.sh`. Each transport had its own container. The expected outputs were
 corrected from these runs. [Drill 1 with an external Runtime and a real model](#repeat-drill-1-with-an-external-runtime)
-did not run on Linux for `0.6.0-rc.4`. Its last Linux run, on 2026-12-31, used Zenoh
+did not run on Linux for `0.6.0-rc.5`. Its last Linux run, on 2026-12-31, used Zenoh
 and `main` at `fbb273f` (`0.6.0-dev`).
 
 **How the macOS run was made.** The same commit ran on a Mac (Apple M1, macOS 27.0.1,
-Swift 6.4.4) on 2027-01-01, on MQTT only. `make macos-product-proof` passed with 1,147
-tests. Then Drills 1 and 5 ran with the release build, and Drill 1 ran again with Codex
-ACP and a real model. All had the documented outcome. Drills 3 and 4 last ran on macOS on
-2026-12-31, with `0.6.0-rc.2`.
+Swift 6.4.4) on 2027-01-01. Drills 1 and 5 ran on MQTT and Drill 1 on Zenoh, all with
+the release build and the documented outcome. `make macos-product-proof` ran 1,152
+tests. One failed: on macOS, a refused MQTT connection is reported only after 10 seconds
+and without its cause ([axoloty#1411](https://github.com/phynics/axoloty/issues/1411)).
+The test now expects this only where it works. Drill 1 with Codex ACP and a real model
+last ran on macOS with `0.6.0-rc.4`. Drills 3 and 4 last ran there on 2026-12-31, with
+`0.6.0-rc.2`.
 
 These parts did not run:
 
@@ -171,7 +172,7 @@ metadata for a worktree, so run `git rev-parse HEAD` on the host.
    Expected output:
 
    ```text
-   0.6.0-rc.4
+   0.6.0-rc.5
    ```
 
 3. Install the fixture dependencies. Both packages pin `@agentclientprotocol/sdk`
@@ -1196,7 +1197,7 @@ Paste these into the release issue, which is
 Four findings came out of the first proof runs of this runbook, and four more out of
 the run on `7e2947f` (2026-11-02). The last column gives the state after the runs on
 `fbb273f` and on `0.6.0-rc.2` (2026-12-31). The runs for `0.6.0-rc.2` found the ninth.
-The runs on `0.6.0-rc.4` (2027-01-01) found nothing new.
+The runs on `0.6.0-rc.4` and `0.6.0-rc.5` (2027-01-01) found nothing new in the drills.
 The macOS run on `0.6.0-rc.2` gave the same results for findings 2, 7, 8 and 9.
 The other findings were not checked there.
 
