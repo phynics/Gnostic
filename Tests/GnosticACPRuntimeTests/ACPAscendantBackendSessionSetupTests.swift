@@ -382,4 +382,81 @@ extension ACPAscendantBackendTests {
         }
         await instance.shutdown()
     }
+
+    @Test("a failed Project change at startup leaves no scratch folder behind")
+    @MainActor
+    func failedStartupReplacementLeavesNoScratch() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let timeline = NodeManifest.Timeline(id: runtime.first.id, title: "First", project: .scratch)
+        let scratch = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
+        let kept = ProjectDirectoryResolver.scratchDirectoryPrefix + "kept"
+        try FileManager.default.createDirectory(
+            at: scratch.appendingPathComponent(kept), withIntermediateDirectories: true
+        )
+        try await runtime.admit(timeline.id, timeline.title)
+        try await TimelineJournalRecorder(journals: runtime.store).appendSessionTransition(
+            timelineID: timeline.id, sessionID: "ambiguous", runtimeInstanceID: runtime.runtimeID,
+            state: .ambiguous, projectKind: .local, cwd: runtime.project.path
+        )
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["scratchRoot"] = .string(scratch.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(runtime.newSessions.path)
+        // One file for every request that must not be sent.
+        let requests = stateHome.url.appendingPathComponent("requests")
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(requests.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(requests.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string("close")
+        settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(requests.path)
+
+        for attempt in 1...3 {
+            // Each attempt is a new start of the Node, which opens the journal again.
+            let store = TimelineJournalStore(directoryURL: runtime.journals)
+            #expect(try await store.timelineProjection(for: timeline.id)?.latestSession?.state == .ambiguous)
+            if attempt < 3 { try runtime.breakJournal(of: timeline.id) }
+            let instance = try backend(
+                settings: settings, timelines: [timeline], ascendantID: runtime.runtimeID,
+                optionalCapabilities: [TimelineJournalRecorder(journals: store)]
+            )
+            if attempt < 3 {
+                do {
+                    _ = try await instance.operatedTimelines()
+                    Issue.record("The Project change was not recorded.")
+                } catch let AscendantBackendError.terminal(failure) {
+                    #expect(failure.message.contains("something else changed the event log"))
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path) == [kept])
+                #expect(runtime.openedSessions == 0)
+                #expect(!FileManager.default.fileExists(atPath: requests.path))
+            } else {
+                _ = try await instance.operatedTimelines()
+                let cwd = try #require(instance.sessionBinding(for: timeline.id)).cwd
+                #expect(FileManager.default.fileExists(atPath: cwd))
+                #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).count == 2)
+            }
+            await instance.shutdown()
+        }
+    }
+
+    @Test("a Turn that cannot record the end of its old Session leaves no scratch folder behind")
+    @MainActor
+    func failedRetirementLeavesNoScratch() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let scratch = stateHome.url.appendingPathComponent("scratch", isDirectory: true)
+        let instance = try await runtime.start(extra: ["scratchRoot": .string(scratch.path)])
+        _ = try await runtime.turn("one", on: runtime.first.id, instance)
+        try FileManager.default.removeItem(atPath: try #require(instance.sessionBinding(for: runtime.first.id)).cwd)
+        try runtime.breakJournal(of: runtime.first.id)
+        for _ in 1...2 {
+            await #expect(throws: AscendantBackendError.self) {
+                _ = try await runtime.turn("two", on: runtime.first.id, instance)
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        }
+        #expect(runtime.openedSessions == 1)
+        await instance.shutdown()
+    }
 }

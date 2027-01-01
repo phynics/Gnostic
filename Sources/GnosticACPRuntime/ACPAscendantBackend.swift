@@ -1431,7 +1431,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         }
 
         if sessionIDs[timelineID] != nil {
-            try await closeAndRetireSession(for: timelineID, using: connection)
+            do {
+                try await closeAndRetireSession(for: timelineID, using: connection)
+            } catch {
+                // The old Session has another folder, so this call made this one.
+                if desired.isManagedScratch { try? projectResolver.discard(desired) }
+                throw error
+            }
         }
         return try await createSession(for: timelineID, project: desired, using: connection)
     }
@@ -2102,7 +2108,13 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 if ambiguous {
                     // Retire the old binding durably before best-effort close.
                     // A failed replacement must never make it resumable.
-                    try await replaceProject(of: id, with: project)
+                    do {
+                        try await replaceProject(of: id, with: project)
+                    } catch {
+                        // The old Session has another folder, so this step made this one.
+                        if resolved.isManagedScratch { try? projectResolver.discard(resolved) }
+                        throw error
+                    }
                 } else if sessionIDs[id] != nil {
                     try? await closeAndRetireSession(for: id, using: connection)
                 }
