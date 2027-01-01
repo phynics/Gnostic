@@ -28,17 +28,18 @@ took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the en
 Drill 5 and ran them in order in one container shell, opened with
 `container-shell.sh`. Each transport had its own container. The expected outputs were
 corrected from these runs. [Drill 1 with an external Runtime and a real model](#repeat-drill-1-with-an-external-runtime)
-ran earlier on the same day, on Zenoh only, with `main` at `fbb273f` (`0.6.0-dev`)
-and Axoloty 1.8.0. It was not repeated for `0.6.0-rc.2`.
+did not run on Linux for `0.6.0-rc.4`. Its last Linux run, on 2026-12-31, used Zenoh
+and `main` at `fbb273f` (`0.6.0-dev`).
 
 **How the macOS run was made.** The same commit ran on a Mac (Apple M1, macOS 27.0.1,
-Swift 6.4.4, Mosquitto 2.1.4) on 2026-12-31, on MQTT only. `make macos-product-proof`
-passed with 1,144 tests when the Mosquitto folder was on `PATH`. Then Drills 1, 3 and 4
-and the oversized prompt of Drill 5 ran from a zsh script and had the documented outcome.
+Swift 6.4.4) on 2027-01-01, on MQTT only. `make macos-product-proof` passed with 1,147
+tests. Then Drills 1 and 5 ran with the release build, and Drill 1 ran again with Codex
+ACP and a real model. All had the documented outcome. Drills 3 and 4 last ran on macOS on
+2026-12-31, with `0.6.0-rc.2`.
 
 These parts did not run:
 
-- Drill 2, the external Runtime, and the rest of Drill 5 on macOS;
+- Drill 2 on macOS;
 - the by-hand `gnostic-workspace-attach` command, which has placeholders (the
   `--on-session` hook runs the same command in every drill).
 
@@ -53,11 +54,11 @@ the drills in this order.
 | Release build of `gnostic`, `gnostic-workspace-attach` | Run | Run |
 | Broker, two Nodes, Workspace attach | Run | Run on MQTT |
 | Drill 1 with the fixture Runtime | Run | Run on MQTT |
-| Drill 1 with an external Runtime and a real model | Run on `fbb273f` with Codex ACP and DeepSeek V4.1 Flash | Not run |
+| Drill 1 with an external Runtime and a real model | Run on `fbb273f` with Codex ACP and DeepSeek V4.1 Flash | Run on MQTT with the same Runtime and model |
 | Drill 2 | Run | Not run on current code |
-| Drills 3 and 4 | Run | Run on MQTT |
-| Drill 5 | Run | Only the oversized prompt, on MQTT |
-| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Run on MQTT |
+| Drills 3 and 4 | Run | Run on MQTT with `0.6.0-rc.2` |
+| Drill 5 | Run | Run on MQTT |
+| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Run on MQTT with `0.6.0-rc.2` |
 
 One gap is open. When a Workspace Node dies during a call, the client and the
 journal cannot tell this from a Runtime failure (finding 7,
@@ -1108,18 +1109,46 @@ request for ACP version 2 with version 1.
    ```
 
 2. Write `config.toml` in a directory of its own, `<codex-home>`. Codex also writes
-   its session records there:
+   its session records there. Create an empty directory `<home>` too, so that Codex does
+   not read the skills and settings in your home folder:
 
    ```toml
+   tool_output_token_limit = 25000
    model = "deepseek-v4.1-flash"
    model_provider = "opencode-go"
+   web_search = "disabled"
 
    [model_providers.opencode-go]
    name = "OpenCode Go"
    base_url = "https://opencode.ai/inference/go/openai/v1"
    env_key = "OPENCODE_API_KEY"
    wire_api = "responses"
+
+   [features]
+   shell_tool = false
+   unified_exec = false
+   shell_snapshot = false
+   view_image = false
+   apps = false
+   plugins = false
+   multi_agent = false
+   browser_use = false
+   browser_use_external = false
+   computer_use = false
+   in_app_browser = false
+   image_generation = false
+   hooks = false
+   memories = false
+   external_agent_memory_import = false
+
+   [analytics]
+   enabled = false
    ```
+
+   `tool_output_token_limit` must stand above the first section. Without it, Codex cuts
+   a large Workspace file before the model sees it. `[features]` turns off the tools of
+   Codex itself, so the model can read only what the Workspace shares. The read-only
+   mode below does not do that: it stops changes, but its shell can still read your files.
 
 3. In step 1 of the section above, use these values:
 
@@ -1127,13 +1156,16 @@ request for ACP version 2 with version 1.
    | --- | --- |
    | `command` | The path that `command -v node` prints |
    | `args` | `["<dir>/node_modules/@agentclientprotocol/codex-acp/dist/index.js"]` |
-   | `env` | `{"CODEX_HOME":"<codex-home>","NO_BROWSER":"1","MODEL_PROVIDER":"opencode-go"}` |
+   | `env` | `{"CODEX_HOME":"<codex-home>","HOME":"<home>","NO_BROWSER":"1","MODEL_PROVIDER":"opencode-go","INITIAL_AGENT_MODE":"read-only"}` |
    | `set-secret` | `env-secret.OPENCODE_API_KEY`, with the key on standard input |
 
-The recorded run took 16 seconds. The client printed one permission request, `"Run
-Workspace tool Read file"`, and the answer `T4 note: the remote Workspace answered.`
-The journal ended with `turnCompleted completed`. The session records of Codex
-0.180.0 named only the model `deepseek-v4.1-flash` and the provider `opencode-go`.
+The recorded run used these settings on macOS with `0.6.0-rc.4` and Codex 0.180.0. It
+took 5 seconds. The client printed no permission request, and the answer was `T4 note:
+the remote Workspace answered.` A second Turn read a file of 60,000 bytes, and the model
+named a word from its middle. The session records of Codex named only the model
+`deepseek-v4.1-flash` and the provider `opencode-go`. With `0.6.0-rc.3`, which does not
+mark the tools with `readOnlyHint`, the same version of Codex asked before every call in
+this mode.
 
 ## Clean up
 
@@ -1165,6 +1197,7 @@ Paste these into the release issue, which is
 Four findings came out of the first proof runs of this runbook, and four more out of
 the run on `7e2947f` (2026-11-02). The last column gives the state after the runs on
 `fbb273f` and on `0.6.0-rc.2` (2026-12-31). The runs for `0.6.0-rc.2` found the ninth.
+The runs on `0.6.0-rc.4` (2027-01-01) found nothing new.
 The macOS run on `0.6.0-rc.2` gave the same results for findings 2, 7, 8 and 9.
 The other findings were not checked there.
 
