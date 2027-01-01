@@ -434,6 +434,171 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().map(\.objectID) == [timelineID])
     }
 
+    private func workspace(_ id: UUID) -> AdvertiseEventSnapshot {
+        .init(sourceId: owner, object: .init(
+            objectId: id.uuidString, coreType: .coatyObject, objectType: GnosticObjectType.workspace,
+            name: "Workspace", payload: #"{"protocolMajor":3,"uri":"workspace://fixture"}"#
+        ))
+    }
+
+    @Test("Loss before the first Workspace advertisement blocks only the affected Resolve", arguments: [false, true])
+    func lossBeforeFirstWorkspaceAdvertisement(identityLost: Bool) async {
+        let catalog = NetworkCatalog()
+        let id = UUID(), sibling = UUID()
+        let other = UUID().uuidString.lowercased()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let delayed = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}",
+            object: nil, objects: [workspace(id).object, workspace(sibling).object]
+        )
+        await catalog.ingest(DeadvertiseEventSnapshot(
+            sourceId: owner, objectIds: [identityLost ? owner : id.uuidString]
+        ))
+        await catalog.ingestResolutionResponse(delayed, startedAt: start)
+        #expect(await catalog.object(id: id, providerID: owner) == nil)
+        let siblingEntry = await catalog.object(id: sibling, providerID: owner)
+        #expect((siblingEntry == nil) == identityLost)
+
+        await catalog.ingestResolutionResponse(.init(
+            eventType: "RSV", sourceId: other, correlationId: nil, payload: "{}",
+            object: workspace(id).object, objects: nil
+        ), startedAt: start)
+        #expect(await catalog.object(id: id, providerID: other) != nil)
+        await resolve(workspace(id), in: catalog)
+        #expect(await catalog.object(id: id, providerID: owner) != nil)
+    }
+
+    @Test("The record of withdrawals is bounded and keeps the newest ones")
+    func withdrawalRecordIsBounded() async {
+        let catalog = NetworkCatalog()
+        for _ in 0..<(2 * NetworkCatalog.recentChangeLimit) {
+            await catalog.ingest(DeadvertiseEventSnapshot(
+                sourceId: UUID().uuidString.lowercased(), objectIds: [UUID().uuidString]
+            ))
+        }
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let late = workspace(UUID())
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [late.object.objectId]))
+        await catalog.ingestResolutionResponse(.init(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: late.object, objects: nil
+        ), startedAt: start)
+        #expect(await catalog.networkObjects(includeIncompatible: true).isEmpty)
+        #expect(await catalog.recentChangeCount <= NetworkCatalog.recentChangeLimit)
+    }
+
+    @Test("A burst of changes during a discovery does not bring a withdrawn object back")
+    func withdrawalBeforeABurst() async {
+        let catalog = NetworkCatalog()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let late = workspace(UUID())
+        func resolve(startedAt: NetworkCatalog.DiscoverySnapshot) async {
+            await catalog.ingestResolutionResponse(.init(
+                eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: late.object, objects: nil
+            ), startedAt: startedAt)
+        }
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [late.object.objectId]))
+        for _ in 0..<NetworkCatalog.recentChangeLimit {
+            await catalog.ingest(DeadvertiseEventSnapshot(
+                sourceId: UUID().uuidString.lowercased(), objectIds: [UUID().uuidString]
+            ))
+        }
+        await resolve(startedAt: start)
+        #expect(await catalog.networkObjects(includeIncompatible: true).isEmpty)
+        // The next discovery is current again.
+        await resolve(startedAt: await catalog.workspaceAdvertisementSnapshot())
+        #expect(await catalog.networkObjects(includeIncompatible: true).count == 1)
+    }
+
+    @Test("Two providers can supply the same tool, and one withdraws it")
+    func withdrawnToolOfTwoProviders() async throws {
+        let catalog = NetworkCatalog()
+        let workspaceID = UUID(), other = UUID().uuidString.lowercased()
+        let tool = GnosticWorkspaceToolObject(workspaceID: workspaceID, definition: GnosticWorkspaceToolDefinition(
+            id: "read", name: "Read", description: "Reads a file", parametersSchema: ["type": .string("object")],
+            requiresPermission: false
+        ))
+        let toolObject = CoatyObjectSnapshot(
+            objectId: tool.objectId.string, coreType: .coatyObject,
+            objectType: GnosticObjectType.workspaceTool, name: "Read",
+            payload: String(decoding: try JSONEncoder().encode(tool), as: UTF8.self)
+        )
+        for provider in [owner, other] {
+            await catalog.ingest(AdvertiseEventSnapshot(sourceId: provider, object: CoatyObjectSnapshot(
+                objectId: workspaceID.uuidString, coreType: .coatyObject,
+                objectType: GnosticObjectType.workspace, name: "Workspace",
+                payload: String(decoding: try JSONEncoder().encode(GnosticWorkspaceObject(
+                    workspace: GnosticWorkspaceReference(id: workspaceID, uri: "workspace://fixture")
+                )), as: UTF8.self)
+            )))
+        }
+        for provider in [owner, other] {
+            await catalog.ingest(AdvertiseEventSnapshot(sourceId: provider, object: toolObject))
+        }
+        func tools(_ provider: String) async -> [String]? {
+            await catalog.workspaceDescriptor(id: workspaceID, providerID: provider)?.tools.map(\.id)
+        }
+        try #require(await tools(owner) == ["read"])
+        try #require(await tools(other) == ["read"])
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [tool.objectId.string]))
+        #expect(await tools(owner) == [])
+        #expect(await tools(other) == ["read"])
+    }
+
+    @Test("A provider lost before the table filled is removed within 55 seconds")
+    func lossBeforeTheTableFills() async {
+        let catalog = NetworkCatalog()
+        let lostAt = SuspendingClock.now
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()), receivedAt: lostAt)
+        await catalog.expireZenohResolutions(now: lostAt + .seconds(44))
+        // The table filled just before the lease ended, so no expiry follows.
+        await catalog.expireZenohResolutions(now: lostAt + .seconds(48), tableFull: true)
+        await catalog.expireZenohResolutions(now: lostAt + .seconds(54), tableFull: true)
+        #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("An expired identity does not hide an object of a provider that still answers")
+    func identityExpiryWithLiveSibling() async {
+        let catalog = NetworkCatalog()
+        let timeline = advertised(UUID())
+        let now = SuspendingClock.now
+        let identityExpiry = DeadvertiseEventSnapshot(sourceId: owner, objectIds: [owner])
+        await catalog.ingestLeasedAdvertisement(timeline, receivedAt: now - .seconds(45))
+        await resolve(timeline, in: catalog)
+        let seen = await changes(in: catalog) { await catalog.ingestLeaseExpiry(identityExpiry) }
+        #expect(seen.isEmpty)
+        #expect(await catalog.networkObjects().count == 1)
+
+        // A provider that then goes silent is lost, also without another expiry.
+        await catalog.expireZenohResolutions(now: now + .seconds(40))
+        #expect(await catalog.networkObjects().count == 1)
+        await catalog.expireZenohResolutions(now: now + .seconds(46))
+        #expect(await catalog.networkObjects().isEmpty)
+        // The expiry of a provider without a recent sign of life removes it at once.
+        await catalog.ingestLeasedAdvertisement(timeline, receivedAt: now - .seconds(45))
+        await catalog.ingestLeaseExpiry(identityExpiry)
+        #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("A Resolve from an older discovery does not replace a newer Timeline")
+    func olderResolveKeepsTheNewTimeline() async throws {
+        let catalog = NetworkCatalog()
+        let old = advertised(UUID())
+        let id = try #require(UUID(uuidString: old.object.objectId))
+        let new = advertised(id)
+        await catalog.ingestLeasedAdvertisement(old)
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        await catalog.ingestLeasedAdvertisement(new)
+        let current = await catalog.object(id: id, providerID: owner)?.knownProperties
+        let delayed = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: old.object, objects: nil
+        )
+        await catalog.ingestResolutionResponse(delayed, startedAt: start, trackZenohPresence: true)
+        #expect(await catalog.object(id: id, providerID: owner)?.knownProperties == current)
+        // A later discovery counts again.
+        await resolve(old, in: catalog)
+        #expect(await catalog.object(id: id, providerID: owner)?.knownProperties != current)
+    }
+
     @Test func anUnchangedZenohResolvePreservesTheWorkspaceToolGeneration() async throws {
         let catalog = NetworkCatalog()
         let workspaceID = UUID()

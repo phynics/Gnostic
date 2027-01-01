@@ -148,6 +148,64 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
+    @Test("only a new drop shortens the recovery from a loss right after another one", .enabled(if: zenohPort != nil), arguments: [false, true])
+    func lossRightAfterARecovery(dropsAgain: Bool) async throws {
+        let transports = FloodableTransports()
+        let owner = try Self.manager("owner", namespace: "gnostic-again-\(UUID().uuidString.lowercased())", transports: transports)
+        try await owner.startAndWaitUntilReady()
+        let transport = try #require(transports.current)
+        let states = await owner.observeCommunicationStateStream()
+        let wait = owner.waitForPresence
+        // This runs after the first recovery and before Gnostic reports it.
+        owner.waitForPresence = { task in
+            owner.waitForPresence = wait
+            await task.value
+            if dropsAgain { transport.recordDrop() }
+            transport.fail(.brokerUnavailable)
+            while await owner.runtimeDiagnosticsForTesting().lifecycle.current != .reconnecting {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        transport.recordDrop()
+        transport.fail(.brokerUnavailable)
+        for await state in states where state == .offline { break }
+        transport.recover()
+        for await state in states where state == .online { break }
+        for await state in states where state == .offline { break }
+        // A router that is away for 3 seconds comes back in time. A full queue does not.
+        try await Task.sleep(for: .seconds(3))
+        #expect(transports.count == (dropsAgain ? 2 : 1))
+        transport.recover()
+        await owner.stopAndWait()
+    }
+
+    @Test("every object becomes visible after the main actor was busy", .enabled(if: zenohPort != nil))
+    func objectsAnnouncedWhileBusy() async throws {
+        let namespace = "gnostic-busy-\(UUID().uuidString.lowercased())"
+        let peer = try Self.manager("peer", namespace: namespace)
+        try await peer.startAndWaitUntilReady()
+        let catalog = NetworkCatalog()
+        let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+        try await subscription.start()
+        let sent = DispatchSemaphore(value: 0)
+        let nodes = Task.detached {
+            defer { sent.signal() }
+            return try await Self.announceNodes(3, objects: 84, namespace: namespace)
+        }
+        Self.blockMainActor(until: sent)
+        let freed = ContinuousClock.now
+        let runtimes = try await nodes.value
+        var visible = 0
+        while visible < 252, ContinuousClock.now - freed < .seconds(10) {
+            try await Task.sleep(for: .milliseconds(100))
+            visible = await catalog.networkObjects(includeIncompatible: true).count
+        }
+        #expect(visible == 252)
+        await subscription.stopAndWait()
+        for runtime in runtimes { await runtime.stop() }
+        await peer.stopAndWait()
+    }
+
     @Test("a peer gets each change of an object that it knows", .enabled(if: brokerIsConfigured))
     func changedObjectReachesPeers() async throws {
         let namespace = "gnostic-changed-\(UUID().uuidString.lowercased())"
@@ -978,6 +1036,42 @@ struct EventBurstTests {
         }
         await runtime.stop()
         return accepted
+    }
+
+    /// Starts participants that announce Timelines. They answer no Discover, so
+    /// only their advertisements can show the Timelines to a peer.
+    private nonisolated static func announceNodes(
+        _ count: Int, objects: Int, namespace: String
+    ) async throws -> [AxolotyRuntime] {
+        var runtimes: [AxolotyRuntime] = []
+        for node in 0..<count {
+            let transport = try transport()
+            let codec = AxolotyPayloadCodec(profile: transport.wireProfile)
+            var timelines: [(UUID, [UInt8])] = []
+            for index in 0..<objects {
+                let id = UUID.makeVersion4()
+                let timeline = GnosticTimelineObject(id: id, title: "\(node)-\(index)", createdAt: .now, updatedAt: .now)
+                let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(timeline))
+                timelines.append((id, try codec.encode(["object": json], family: .advertise)))
+            }
+            let builder = try RuntimeBuilder(
+                identity: RuntimeIdentity(id: UUID16(bytes: UUID().uuid), name: "node"), namespace: namespace,
+                capacities: RuntimeCapacities(),
+                presence: RuntimePresenceConfiguration(leaseMS: CommunicationManager.zenohLeaseMS)
+            )
+            let runtime = AxolotyRuntime(definition: try builder.finish(), transport: transport)
+            try await runtime.start()
+            runtimes.append(runtime)
+            for (id, payload) in timelines {
+                let object = try #require(codec.advertisedObject(in: payload))
+                while await runtime.advertise(
+                    objectID: UUID16(bytes: id.uuid), object: object, leaseMS: CommunicationManager.zenohLeaseMS
+                ) == .rejected(.capacityExceeded) {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+        }
+        return runtimes
     }
 
     private nonisolated static var zenohPort: Int? {

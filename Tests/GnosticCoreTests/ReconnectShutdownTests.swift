@@ -3,6 +3,7 @@
 import Foundation
 import Testing
 @testable import GnosticCore
+import GnosticProtocol
 
 #if os(Linux)
 import Glibc
@@ -478,6 +479,111 @@ struct ReconnectCallTests {
                 let reading = Task { @MainActor in for await event in advertised { returned.insert(event.object.name) } }
                 defer { reading.cancel() }
                 try await poll("every object is announced again", timeout: .seconds(15)) { returned.count == 63 }
+                try await within("owner stop") { await owner.stopAndWait() }
+            }
+        }
+    }
+
+    @Test("an object that Axoloty dropped after an outage does not block the others")
+    func droppedObjectDoesNotBlockOthers() async throws {
+        try await watched("droppedObjectDoesNotBlockOthers") {
+            try await withProxy("droppedObjectDoesNotBlockOthers") { proxy in
+                let namespace = "reconnect-\(UUID().uuidString)"
+                let peer = try makeManager(port: 1883, namespace: namespace)
+                let owner = try makeManager(port: proxy.port, namespace: namespace)
+                defer { owner.stop(); peer.stop() }
+                try await start(peer)
+                try await start(owner)
+                let advertised = try await peer.observeAdvertiseStream(withObjectType: "gnostic.test")
+                var names: Set<String> = []
+                let reading = Task { @MainActor in for await event in advertised { names.insert(event.object.name) } }
+                defer { reading.cancel() }
+                func object(_ name: String, id: CoatyUUID = .init()) -> CoatyObject {
+                    CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: id, name: name)
+                }
+                // With the identity, these fill the table. None of them is a
+                // Timeline, so no other object gives up its place.
+                let objects = (0..<63).map { object("\($0)") }
+                for object in objects { await owner.readvertiseDiscoverableObjectAndWait(object) }
+
+                // The second loss comes while Gnostic still announces after the
+                // first one, so Axoloty queues the next object without a check.
+                let wait = owner.waitForPresence
+                owner.waitForPresence = { task in
+                    owner.waitForPresence = wait
+                    await task.value
+                    proxy.dropConnections()
+                    while await owner.runtimeDiagnosticsForTesting().lifecycle.current != .reconnecting {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    await owner.readvertiseDiscoverableObjectAndWait(object("one too many"))
+                }
+                let states = await owner.observeCommunicationStateStream()
+                proxy.dropConnections()
+                try await within("two outages") {
+                    var returns = 0
+                    for await state in states where state == .online {
+                        returns += 1
+                        if returns == 2 { break }
+                    }
+                }
+                owner.publishAdvertise(object("changed", id: objects[0].objectId))
+                try await poll("the change of another object", timeout: .seconds(8)) { names.contains("changed") }
+                try await within("owner stop") { await owner.stopAndWait() }
+            }
+        }
+    }
+
+    enum ChangeTime: CaseIterable { case duringThePeersOutage, duringTheOwnersOutage }
+
+    @Test("a peer sees the newest title, attachments and Runtime health after a reconnect", arguments: ChangeTime.allCases)
+    func newestValuesAfterReconnect(change: ChangeTime) async throws {
+        try await watched("newestValuesAfterReconnect") {
+            try await withProxy("newestValuesAfterReconnect") { proxy in
+                let namespace = "reconnect-\(UUID().uuidString)"
+                let peer = try makeManager(port: change == .duringThePeersOutage ? proxy.port : 1883, namespace: namespace)
+                let owner = try makeManager(port: change == .duringTheOwnersOutage ? proxy.port : 1883, namespace: namespace)
+                defer { owner.stop(); peer.stop() }
+                try await start(peer)
+                try await start(owner)
+                let catalog = NetworkCatalog()
+                let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+                try await subscription.start()
+                let timelineID = UUID.makeVersion4(), runtimeID = UUID.makeVersion4(), workspaceID = UUID.makeVersion4()
+                @MainActor func publish(_ title: String, _ attachments: [UUID], _ health: GnosticRuntimeInstanceHealth) {
+                    owner.publishAdvertise(GnosticTimelineObject(
+                        id: timelineID, title: title, attachedWorkspaceIDs: attachments, createdAt: .now, updatedAt: .now
+                    ))
+                    owner.publishAdvertise(GnosticRuntimeInstanceObject(
+                        id: runtimeID, name: "Runtime", kind: "fixture", health: health
+                    ))
+                }
+                func sees(_ title: String, _ attachments: [UUID], _ health: GnosticRuntimeInstanceHealth) async -> Bool {
+                    let objects = await catalog.networkObjects()
+                    let timeline = objects.first { $0.objectID == timelineID }
+                    guard case let .array(attached)? = timeline?.knownProperties["attachedWorkspaceIDs"] else { return false }
+                    let ids = attached.map { if case let .string(id) = $0 { UUID(uuidString: id) } else { nil as UUID? } }
+                    return timeline?.name == title && ids == attachments
+                        && objects.first { $0.objectID == runtimeID }?.knownProperties["health"] == .string(health.rawValue)
+                }
+                publish("old", [], .healthy)
+                try await poll("the first values") { await sees("old", [], .healthy) }
+                let attempt = AttemptProbe()
+                let lost = change == .duringThePeersOutage ? peer : owner
+                lost.reconnectAttempt = { controls in
+                    attempt.begin(controls)
+                    await attempt.gate.wait()
+                    await controls.reconnect()
+                    attempt.end()
+                }
+                proxy.dropConnections()
+                try await poll("reconnect attempt began") { attempt.began }
+                publish("new", [workspaceID], .failed)
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(!(await sees("new", [workspaceID], .failed)))
+                await attempt.gate.open()
+                try await poll("the newest values") { await sees("new", [workspaceID], .failed) }
+                await subscription.stopAndWait()
                 try await within("owner stop") { await owner.stopAndWait() }
             }
         }

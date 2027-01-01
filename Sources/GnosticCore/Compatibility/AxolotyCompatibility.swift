@@ -810,7 +810,13 @@ public final class CommunicationManager {
                     let recovers = await transportRecovers(after: diagnostic)
                     guard isStarted, !Task.isCancelled else { return false }
                     guard recovers else { return true }
+                    // The transport survived these drops. Read them with the
+                    // state: the next loss can come before `noteLosses()` does.
+                    let snapshot = await runtime.diagnosticsSnapshot()
                     state = await runtime.state()
+                    if snapshot.lifecycle.current == .running {
+                        knownReceiveDrops = max(knownReceiveDrops, snapshot.receiveDrops)
+                    }
                 }
                 if !isRuntimeReady, state == .running {
                     isRuntimeReady = true
@@ -987,21 +993,24 @@ public final class CommunicationManager {
     /// The unread events of all streams share a limited number of bytes in
     /// Axoloty, and the main actor can be busy for a while. The relays don't run
     /// on it, so they free these bytes at once. A relay keeps the newest 64
-    /// events, as a stream of Axoloty does. It also notes the delivery time,
-    /// which must not include the time that the main actor was busy.
+    /// events, as a stream of Axoloty does, and more of those that describe the
+    /// objects of peers. It also notes the delivery time, which must not include
+    /// the time that the main actor was busy.
     private func startEventRelays() {
         guard relayedEvents.isEmpty else { return }
-        for stream in link.eventStreams {
-            let relay = Self.relay(stream)
+        for (index, stream) in link.eventStreams.enumerated() {
+            // Axoloty reports an object that it tracks only once, so a lost
+            // Advertise, Deadvertise or Resolve leaves the catalog incomplete.
+            let relay = Self.relay(stream, capacity: index < 3 ? 1_024 : 64)
             relayedEvents.append(relay.events)
             relayTasks.append(relay.task)
         }
     }
 
     nonisolated static func relay(
-        _ stream: some AsyncSequence<RuntimeEventValue, Never> & Sendable
+        _ stream: some AsyncSequence<RuntimeEventValue, Never> & Sendable, capacity: Int = 64
     ) -> (events: AsyncStream<RelayedEvent>, task: Task<Void, Never>) {
-        let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(capacity))
         let task = Task.detached {
             for await value in stream {
                 relay.continuation.yield(RelayedEvent(value: value))
@@ -1445,6 +1454,8 @@ public final class CommunicationManager {
         unplacedAnnouncements.remove(id)
         var isDuplicate = false
         var leftPlace = false
+        var refusals = 0
+        var isInDoubt = false
         while isRuntimeReady, !Task.isCancelled {
             let desired = currentAdvertisements[id]
             let held = announcedPayloads[id]
@@ -1456,7 +1467,8 @@ public final class CommunicationManager {
                 if leftPlace, let next = unplacedAnnouncements.popFirst() { pendingAnnouncements.insert(next) }
                 return true
             case (nil, _): withdraws = true
-            case (_, nil), (_, .some(nil)): withdraws = isDuplicate
+            case (_, nil): withdraws = isDuplicate
+            case (_, .some(nil)): withdraws = isDuplicate || isInDoubt
             case let (desired?, .some(known?)):
                 if desired == known { return true }
                 withdraws = true
@@ -1497,6 +1509,11 @@ public final class CommunicationManager {
                 ServeLogging.warn("object \(id) is not advertised until another one goes: a Node can advertise \(projectionCapacity)", component: "transport")
                 return true
             case .rejected(.capacityExceeded), .rejected(.staleTransport):
+                // Axoloty can drop an object that it accepted during an outage.
+                // With more objects than places, one of them has none. The
+                // answer to a withdrawal tells whether it is this one.
+                refusals += 1
+                isInDoubt = refusals >= 50 && announcedPayloads.count > projectionCapacity
                 // A full send queue drains soon.
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
             default:
