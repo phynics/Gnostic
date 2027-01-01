@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-@testable import GnosticACPRuntime
+import GnosticACPWire
 import Testing
 
 #if os(Linux)

@@ -207,9 +207,10 @@ public actor JSONRPCSession {
     private func cancel(_ request: JSONRPCRequest, respond: Bool) {
         guard let params = request.params,
               case let .dictionary(fields) = params,
-              let idValue = fields["id"],
+              // ACP v2 names it `requestId`. Gnostic read `id` before 0.6.0.
+              let idValue = fields["requestId"] ?? fields["id"],
               let id = identifier(from: idValue) else {
-            respondIfNeeded(to: request, error: errorObject(code: .invalidParams, message: "cancel request requires an id"))
+            respondIfNeeded(to: request, error: errorObject(code: .invalidParams, message: "cancel request requires a requestId"))
             return
         }
         guard let task = requests.removeValue(forKey: id) else { return }
@@ -331,7 +332,7 @@ public actor JSONRPCSession {
         let code: JSONRPCErrorCode = switch error {
         case .brokerUnreachable: .internalError
         case .noRuntime, .workspaceUnavailable, .workspaceAmbiguous, .timelineNotAttached,
-             .ambiguousRuntime, .runtimeUnavailable, .providerUnavailable, .providerOffline,
+             .ambiguousRuntime, .runtimeUnavailable, .providerUnavailable, .providerOffline, .timelineCreationInterrupted,
              .nodeUnavailable, .timelineUnavailable, .timelineAmbiguous, .providerMismatch,
              .insertionUnknown, .timelineQuarantined, .timelineBusy, .sessionOptionsChanged: .invalidState
         case .approvalRequired, .toolNotAdvertised, .invalidWorkspaceURI, .promptTooLarge: .invalidParams

@@ -16,6 +16,9 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     case runtimeUnavailable(UUID)
     case providerUnavailable(String)
     case providerOffline(String)
+    /// The provider went offline after it was asked to create a Timeline, so the
+    /// Timeline may exist.
+    case timelineCreationInterrupted(String)
     case nodeUnavailable(UUID)
     case timelineUnavailable(UUID)
     case timelineAmbiguous(UUID)
@@ -47,6 +50,8 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case let .runtimeUnavailable(id): "Runtime instance \(id.uuidString.lowercased()) was not discovered."
         case let .providerUnavailable(id): "Provider \(id.lowercased()) was not discovered."
         case let .providerOffline(id): "Provider \(id.lowercased()) went offline."
+        case let .timelineCreationInterrupted(id):
+            "Provider \(id.lowercased()) went offline during Timeline creation. The Timeline may already exist. Check before retrying."
         case let .nodeUnavailable(id): "Node \(id.uuidString.lowercased()) was not discovered."
         case let .timelineUnavailable(id): "Timeline \(id.uuidString.lowercased()) was not discovered."
         case let .timelineAmbiguous(id): "Timeline \(id.uuidString.lowercased()) is advertised by more than one Node."
@@ -77,7 +82,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case .ambiguousRuntime: "ambiguousRuntime"
         case .runtimeUnavailable: "runtimeUnavailable"
         case .providerUnavailable: "providerUnavailable"
-        case .providerOffline: "providerOffline"
+        case .providerOffline, .timelineCreationInterrupted: "providerOffline"
         case .nodeUnavailable: "nodeUnavailable"
         case .timelineUnavailable: "timelineUnavailable"
         case .timelineAmbiguous: "timelineAmbiguous"

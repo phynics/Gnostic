@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
 import GnosticProtocol
 import GnosticCore
 
@@ -100,11 +101,13 @@ final class ACPDispatcher: Sendable {
         do {
             return try await route(request)
         } catch let error as RemoteTurnClientError {
-            if case .providerOffline = error {
+            switch error {
+            case .providerOffline, .timelineCreationInterrupted:
                 // The cached selection points at a provider that is gone. Drop
                 // it so the next request re-resolves the Runtime instance instead of
                 // reusing the dead binding.
                 runtime = nil
+            default: break
             }
             throw error
         }
@@ -343,7 +346,7 @@ final class ACPDispatcher: Sendable {
         client.requestCancellation(
             timelineID: prompt.timelineID, clientTurnID: prompt.clientTurnID, providerID: prompt.providerID
         ) {
-            FileHandle.standardError.write(Data(
+            BrokenPipeSignal.writeToStandardError(Data(
                 "ACP session cancellation could not be forwarded to the serving runtime.\n".utf8
             ))
         }
@@ -417,6 +420,10 @@ final class ACPDispatcher: Sendable {
                     afterSequence: after,
                     providerID: try await boundProviderID(for: record)
                 )
+                // The Node dropped the Turn since the first page.
+                guard page.terminal else {
+                    throw JSONRPCMethodError.invalidState("The Node no longer holds the whole Turn. Read its history instead.")
+                }
                 updates += page.updates
                 nextSequence = page.updates.isEmpty ? nil : page.nextSequence
             }
@@ -453,7 +460,7 @@ final class ACPDispatcher: Sendable {
             publishUserMessage(sessionID: record.id, messageID: messageID, text: text, turnID: turnID)
             publishState(sessionID: record.id, state: "running", stopReason: nil, turnID: turnID)
         }
-        let streamed: (result: TurnResult, lastSequence: Int, endedUnspecified: Bool)
+        let streamed: (result: TurnResult, lastSequence: Int, end: TurnUpdate?)
         do {
             streamed = try await streamPrompt(
                 message: text,
@@ -500,9 +507,7 @@ final class ACPDispatcher: Sendable {
         let mayMissText: Bool
         if updates.isEmpty, lastSequence == 0 {
             updates = [TurnUpdate(sequence: 1, kind: .assistantText, text: result.text)]
-            // A result holds a bounded prefix, cut between two scalars. It does
-            // not say whether it was cut, so a text this long gets the marker.
-            mayMissText = result.text.utf8.count > GnosticWirePayload.maximumTurnResultTextBytes - 4
+            mayMissText = Self.mayBeCut(result)
         } else {
             mayMissText = !updates.isEmpty && !hasAllUpdates
         }
@@ -522,8 +527,11 @@ final class ACPDispatcher: Sendable {
         try await registry.touch(id: record.id)
         // An idle update without a stop reason reaches the client as it came:
         // the Turn ended, and the Runtime named no reason (ADR 0019 section 2).
-        let unspecified = streamed.endedUnspecified || Self.endedUnspecified(updates)
-        publishState(sessionID: record.id, state: "idle", stopReason: unspecified ? nil : "end_turn", turnID: turnID)
+        // The result does not say how the Turn ended, so without its last update
+        // no reason is known either.
+        let end = streamed.end ?? updates.last(where: \.terminal)
+        let isNormal = end.map { !Self.endedUnspecified([$0]) } ?? false
+        publishState(sessionID: record.id, state: "idle", stopReason: isNormal ? "end_turn" : nil, turnID: turnID)
         return .dictionary(["messageId": .string(messageID)])
     }
 
@@ -535,7 +543,7 @@ final class ACPDispatcher: Sendable {
         record: ACPSessionRecord,
         turnID: String,
         announce: () -> Void
-    ) async throws -> (result: TurnResult, lastSequence: Int, endedUnspecified: Bool) {
+    ) async throws -> (result: TurnResult, lastSequence: Int, end: TurnUpdate?) {
         let providerID = try await boundProviderID(for: record)
         let channel = try await client.turnUpdates(for: turnID, timelineID: record.timelineID, providerID: providerID)
         // The last suspension before the Turn starts is above.
@@ -596,8 +604,7 @@ final class ACPDispatcher: Sendable {
             }
         }
         var lastSequence = 0
-        var endedUnspecified = false
-        var deliveredEnd = false
+        var deliveredEnd: TurnUpdate?
 
         var deliveredTextBytes = 0
         // The Node decides how long a permission request stays open.
@@ -624,8 +631,7 @@ final class ACPDispatcher: Sendable {
                 isWithdrawn: isWithdrawn
             )
             lastSequence = max(lastSequence, update.sequence)
-            endedUnspecified = endedUnspecified || Self.endedUnspecified([update])
-            deliveredEnd = deliveredEnd || update.terminal
+            if update.terminal { deliveredEnd = update }
         }
 
         // Live events are best effort: a burst can overflow a buffer, and a
@@ -650,7 +656,7 @@ final class ACPDispatcher: Sendable {
                     replayFailed = true
                     break
                 }
-                if turnEnded, !deliveredEnd, ACPReplayCatchUp.missesTheEnd(page) { replayFailed = true }
+                if turnEnded, deliveredEnd == nil, ACPReplayCatchUp.missesTheEnd(page) { replayFailed = true }
                 guard let last = page.updates.last, last.sequence > after else { break }
                 missed += page.updates.filter { $0.sequence > after }
                 after = last.sequence
@@ -703,21 +709,24 @@ final class ACPDispatcher: Sendable {
                 // failure is retried before the client is told text may be missing.
                 // The last live updates can also still be in transit. Delivery never
                 // skips a gap, so a client that has the end has everything.
-                var replayed = try await catchUp(turnEnded: true) || deliveredEnd
+                var replayed = try await catchUp(turnEnded: true) || deliveredEnd != nil
                 for _ in 0..<2 where !replayed {
                     try await Task.sleep(for: .milliseconds(500))
                     try await deliverLive(turnEnded: true)
-                    replayed = try await catchUp(turnEnded: true) || deliveredEnd
+                    replayed = try await catchUp(turnEnded: true) || deliveredEnd != nil
                 }
                 // A client that got no update receives the result text from `prompt`.
+                // One that got only thoughts or tool states receives it here.
                 if !replayed, lastSequence > 0 {
+                    let text = deliveredTextBytes > 0 || result.text.isEmpty ? "" : result.text
+                    let isWhole = !text.isEmpty && !Self.mayBeCut(result)
                     try await deliver(TurnUpdate(
                         sequence: lastSequence,
                         kind: .assistantText,
-                        text: TurnUpdate.truncationMarker
+                        text: isWhole ? text : text + TurnUpdate.truncationMarker
                     ))
                 }
-                return (result, lastSequence, endedUnspecified)
+                return (result, lastSequence, deliveredEnd)
             case .failed(let failure):
                 _ = try await catchUp(turnEnded: true)
                 throw failure.thrown
@@ -729,6 +738,12 @@ final class ACPDispatcher: Sendable {
 
     /// Replay pages one catch-up pass reads while a Turn is still running.
     private static let catchUpPagesPerPass = 64
+
+    /// A result holds a bounded prefix, cut between two scalars. It does not say
+    /// whether it was cut, so a text this long gets the marker.
+    private static func mayBeCut(_ result: TurnResult) -> Bool {
+        result.text.utf8.count > GnosticWirePayload.maximumTurnResultTextBytes - 4
+    }
 
     /// Whether the Turn's terminal update records an idle without a stop reason.
     private static func endedUnspecified(_ updates: [TurnUpdate]) -> Bool {

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+@testable import GnosticACPFrontend
 import GnosticProtocol
 import Testing
 
@@ -204,7 +205,7 @@ struct ACPPromptBusyTests {
         await waitForUpdates(#""state":"running""#, count: 2)
 
         let (ended, remaining) = cancelOriginal ? (original, retry) : (retry, original)
-        await harness.notify("$/cancel_request", #"{"id":\#(ended)}"#)
+        await harness.notify("$/cancel_request", #"{"requestId":\#(ended)}"#)
         #expect(await wire.response(id: ended, timeout: .seconds(5))?.error?.code == -32800)
         // The JSON-RPC reply precedes handler cleanup. Observe further progress
         // on the surviving request before ending the session.
@@ -283,5 +284,27 @@ struct ACPPromptBusyTests {
         await harness.send("session/cancel", #"{"sessionId":"\#(harness.sessionID)"}"#)
         _ = await harness.wire.response(id: activeID, timeout: .seconds(20))
         await harness.tearDown()
+    }
+
+    /// ACP v2 names the request `requestId`. Gnostic read `id` up to 0.6.0-rc.5.
+    @Test("a cancel request ends the request it names", arguments: ["requestId", "id"])
+    func cancelRequestNamesARequest(key: String) async {
+        let wire = ACPWireCapture()
+        let session = JSONRPCSession(
+            handler: { _ in
+                try await Task.sleep(for: .seconds(30))
+                return .dictionary([:])
+            },
+            output: { data in wire.record(frame: data) },
+            initialize: { .dictionary([:]) }
+        )
+        let frames = [
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{}}"#,
+            #"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"\#(key)":2}}"#,
+        ]
+        for frame in frames { await session.receive(Data(frame.utf8 + [0x0A])) }
+        #expect(await wire.response(id: 2, timeout: .seconds(3))?.error?.code == -32800)
+        await session.finish()
     }
 }

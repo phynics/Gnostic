@@ -26,20 +26,29 @@ struct ACPPromptReplayTests {
         case lateReplayBreaks
         /// The first update arrives live, and replay answers only after the marker.
         case replayAfterTheMarker
+        /// Only a thought arrives live, and replay fails.
+        case onlyAThought
+        /// The client repeats an ended Turn. The Node drops it between two pages.
+        case repeatedTurnIsDropped
 
         var live: [TurnUpdate] {
             switch self {
             case .endArrives: ACPPromptReplayTests.updates
             case .endIsLost, .replayAfterTheMarker: Array(ACPPromptReplayTests.updates.prefix(1))
+            case .onlyAThought: [TurnUpdate(sequence: 1, kind: .thought, text: "hm")]
             default: []
             }
         }
 
         var answer: String { self == .onlyACutResult ? String(repeating: "x", count: 70_000) : "first second" }
 
+        /// Only an update can say how the Turn ended. The result does not.
+        var clientSeesTheEnd: Bool { self == .endArrives || self == .lateReplay }
+
         var expected: String {
             switch self {
-            case .endArrives, .onlyTheResult, .lateReplay: "first second"
+            case .repeatedTurnIsDropped: ""
+            case .endArrives, .onlyTheResult, .lateReplay, .onlyAThought: "first second"
             case .endIsLost, .lateReplayBreaks, .replayAfterTheMarker: "first " + TurnUpdate.truncationMarker
             case .onlyACutResult:
                 String(repeating: "x", count: GnosticWirePayload.maximumTurnResultTextBytes) + TurnUpdate.truncationMarker
@@ -50,7 +59,12 @@ struct ACPPromptReplayTests {
         /// The first three belong to the prompt loop.
         func page(_ count: Int, after sequence: Int) -> TurnReplay? {
             switch self {
-            case .endArrives, .onlyTheResult, .onlyACutResult: return nil
+            case .endArrives, .onlyTheResult, .onlyACutResult, .onlyAThought: return nil
+            case .repeatedTurnIsDropped:
+                guard sequence == 0 else { return TurnReplay(updates: [], compacted: false, terminal: false) }
+                return TurnReplay(
+                    updates: Array(ACPPromptReplayTests.updates.prefix(1)), compacted: false, terminal: true, nextSequence: 1
+                )
             case .endIsLost: return TurnReplay(updates: [], compacted: false, terminal: false)
             case .lateReplay, .lateReplayBreaks, .replayAfterTheMarker:
                 guard count > 3, self != .lateReplayBreaks || sequence == 0 else { return nil }
@@ -141,15 +155,18 @@ struct ACPPromptReplayTests {
             output: { data in wire.record(frame: data) },
             initialize: { try await dispatcher.initialize() }
         )
+        let meta = state == .repeatedTurnIsDropped ? #","_meta":{"\#(ACPProtocol.turnIDMetadataKey)":"again"}"# : ""
         await connection.receive(Data((
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n"
                 + #"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"\#(session)","#
-                + #""prompt":[{"type":"text","text":"go"}]}}"# + "\n"
+                + #""prompt":[{"type":"text","text":"go"}]\#(meta)}}"# + "\n"
         ).utf8))
         let response = await wire.response(id: 2, timeout: .seconds(30))
-        #expect(response != nil && response?.error == nil, "\(String(describing: response))")
+        #expect(response != nil && (response?.error != nil) == (state == .repeatedTurnIsDropped), "\(String(describing: response))")
+        let notifications = await wire.notificationsAfterBoundary()
+        #expect(notifications.contains { $0.contains(#""stopReason":"end_turn""#) } == state.clientSeesTheEnd)
         let text = ACPThoughtAndPlanTests.rendered(
-            await wire.notificationsAfterBoundary(), sessionUpdate: "agent_message_chunk"
+            notifications, sessionUpdate: "agent_message_chunk"
         ).compactMap(\.text).joined()
         #expect(text == state.expected, "got \(text.utf8.count) bytes: \(text.prefix(60))…\(text.suffix(30))")
 

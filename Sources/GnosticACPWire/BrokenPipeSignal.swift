@@ -11,10 +11,10 @@ import Glibc
 ///
 /// The process-wide signal disposition stays unchanged, so a spawned Runtime
 /// never inherits an ignored `SIGPIPE`.
-enum BrokenPipeSignal {
+package enum BrokenPipeSignal {
     /// Darwin raises `SIGPIPE` on the whole process, so a thread mask can't
     /// contain it there. This per-descriptor flag does.
-    static func disable(onWriteEnd descriptor: Int32) {
+    package static func disable(onWriteEnd descriptor: Int32) {
         #if canImport(Darwin)
         _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
         #endif
@@ -25,7 +25,7 @@ enum BrokenPipeSignal {
     /// mask returns; otherwise it would end the process then. Only a `SIGPIPE`
     /// this write raised is removed, and removing it never waits, because another
     /// thread may already have taken one pending for the process.
-    static func suppressed<T>(_ operation: () throws -> T) rethrows -> T {
+    package static func suppressed<T>(_ operation: () throws -> T) rethrows -> T {
         #if os(Linux)
         var onlyBrokenPipe = sigset_t()
         sigemptyset(&onlyBrokenPipe)
@@ -48,7 +48,7 @@ enum BrokenPipeSignal {
 
     /// Writes to this process's stderr. A reader that has gone away loses the
     /// output, and must not end the host.
-    static func writeToStandardError(_ data: Data) {
+    package static func writeToStandardError(_ data: Data) {
         let handle = FileHandle.standardError
         disable(onWriteEnd: handle.fileDescriptor)
         suppressed { try? handle.write(contentsOf: data) }
