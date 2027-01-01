@@ -483,6 +483,56 @@ struct ReconnectCallTests {
         }
     }
 
+    @Test("an object that Axoloty dropped after an outage does not block the others")
+    func droppedObjectDoesNotBlockOthers() async throws {
+        try await watched("droppedObjectDoesNotBlockOthers") {
+            try await withProxy("droppedObjectDoesNotBlockOthers") { proxy in
+                let namespace = "reconnect-\(UUID().uuidString)"
+                let peer = try makeManager(port: 1883, namespace: namespace)
+                let owner = try makeManager(port: proxy.port, namespace: namespace)
+                defer { owner.stop(); peer.stop() }
+                try await start(peer)
+                try await start(owner)
+                let advertised = try await peer.observeAdvertiseStream(withObjectType: "gnostic.test")
+                var names: Set<String> = []
+                let reading = Task { @MainActor in for await event in advertised { names.insert(event.object.name) } }
+                defer { reading.cancel() }
+                func object(_ name: String, id: CoatyUUID = .init()) -> CoatyObject {
+                    CoatyObject(coreType: .coatyObject, objectType: "gnostic.test", objectId: id, name: name)
+                }
+                // With the identity, these fill the table. None of them is a
+                // Timeline, so no other object gives up its place.
+                let objects = (0..<63).map { object("\($0)") }
+                for object in objects { await owner.readvertiseDiscoverableObjectAndWait(object) }
+
+                // The second loss comes while Gnostic still announces after the
+                // first one, so Axoloty queues the next object without a check.
+                let wait = owner.waitForPresence
+                owner.waitForPresence = { task in
+                    owner.waitForPresence = wait
+                    await task.value
+                    proxy.dropConnections()
+                    while await owner.runtimeDiagnosticsForTesting().lifecycle.current != .reconnecting {
+                        try? await Task.sleep(for: .milliseconds(5))
+                    }
+                    await owner.readvertiseDiscoverableObjectAndWait(object("one too many"))
+                }
+                let states = await owner.observeCommunicationStateStream()
+                proxy.dropConnections()
+                try await within("two outages") {
+                    var returns = 0
+                    for await state in states where state == .online {
+                        returns += 1
+                        if returns == 2 { break }
+                    }
+                }
+                owner.publishAdvertise(object("changed", id: objects[0].objectId))
+                try await poll("the change of another object", timeout: .seconds(8)) { names.contains("changed") }
+                try await within("owner stop") { await owner.stopAndWait() }
+            }
+        }
+    }
+
     @MainActor
     private final class Received { var count = 0 }
 

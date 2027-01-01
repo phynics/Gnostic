@@ -1454,6 +1454,7 @@ public final class CommunicationManager {
         unplacedAnnouncements.remove(id)
         var isDuplicate = false
         var leftPlace = false
+        var refusals = 0
         while isRuntimeReady, !Task.isCancelled {
             let desired = currentAdvertisements[id]
             let held = announcedPayloads[id]
@@ -1506,6 +1507,13 @@ public final class CommunicationManager {
                 ServeLogging.warn("object \(id) is not advertised until another one goes: a Node can advertise \(projectionCapacity)", component: "transport")
                 return true
             case .rejected(.capacityExceeded), .rejected(.staleTransport):
+                // Axoloty can drop an object that it accepted during an outage.
+                // With more objects than places, one of them has none. A send
+                // queue that stays full for a second says that it is this one.
+                refusals += 1
+                if !withdraws, refusals >= 50, announcedPayloads.count > projectionCapacity, case .some(nil) = held {
+                    announcedPayloads[id] = nil
+                }
                 // A full send queue drains soon.
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
             default:
