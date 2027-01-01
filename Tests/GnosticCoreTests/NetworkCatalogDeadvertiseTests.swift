@@ -579,6 +579,24 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.networkObjects().isEmpty)
     }
 
+    @Test("A Node whose leases end together is lost at once, also with an object known only from a Resolve", arguments: [true, false])
+    func lostHostWithAResolvedObject(together: Bool) async {
+        let catalog = NetworkCatalog()
+        let tracked = advertised(UUID()), resolved = advertised(UUID())
+        await catalog.ingestLeasedAdvertisement(tracked)
+        await resolve(resolved, in: catalog)
+        let now = SuspendingClock.now
+        let seen = await changes(in: catalog) {
+            await catalog.ingestLeaseExpiry(.init(sourceId: owner, objectIds: [owner]), now: now)
+            await catalog.ingestLeaseExpiry(
+                .init(sourceId: owner, objectIds: [tracked.object.objectId]), now: now + .seconds(together ? 0 : 10)
+            )
+        }
+        #expect(seen.contains { if case .providerEvicted(owner) = $0 { true } else { false } } == together)
+        // An object that expires on its own takes no other object with it.
+        #expect(await catalog.networkObjects().count == (together ? 0 : 1))
+    }
+
     @Test("A Resolve from an older discovery does not replace a newer Timeline")
     func olderResolveKeepsTheNewTimeline() async throws {
         let catalog = NetworkCatalog()

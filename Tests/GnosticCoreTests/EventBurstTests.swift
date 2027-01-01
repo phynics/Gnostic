@@ -757,6 +757,31 @@ struct EventBurstTests {
         #expect(first.payload == String(decoding: expected, as: UTF8.self))
     }
 
+    @Test("a discovery keeps the answers of more than 64 objects that arrive at once")
+    func largeDiscoveryKeepsItsAnswers() async throws {
+        let client = try Self.manager("client", namespace: "gnostic-answers-\(UUID())")
+        let request = UUID()
+        let answers = client.subscribeResponse(correlationID: request)
+        let context = RuntimeEventContext(
+            sourceID: UUID16(bytes: UUID().uuid), correlationID: UUID16(bytes: request.uuid),
+            namespace: client.namespace, receiptTimeMS: 1
+        )
+        for index in 0..<200 {
+            let object = ["objectId": UUID().uuidString, "objectType": "gnostic.test", "name": "\(index)"]
+            let bytes = try client.codec.encode(["object": object], family: .resolve)
+            client.emit(.init(family: .resolve, context: context, value: bytes), family: .resolve, deliveredAtMS: 1)
+        }
+        let reading = Task { @MainActor in
+            var names: [String] = []
+            for await answer in answers {
+                names.append(answer.object?.name ?? "")
+                if answer.object?.name == "199" { break }
+            }
+            return names
+        }
+        #expect(await reading.value == (0..<200).map(String.init))
+    }
+
     enum RoutedTurn { case gap, permissionGap, gapWithSlowReplay, gapWithFailedReplay, gapWithoutReplay, refused }
 
     @Test("a routed Turn relays the updates that its live events skipped", .enabled(if: brokerIsConfigured), arguments: [RoutedTurn.gap, .permissionGap, .gapWithSlowReplay, .gapWithFailedReplay, .gapWithoutReplay, .refused])
