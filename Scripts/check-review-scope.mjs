@@ -9,7 +9,7 @@ const reviewPaths = [
   /^Sources\/.*\/Persistence\//,
   /^Sources\/GnosticEventLog\//,
   /^Sources\/GnosticCore\/Manifest\//,
-  /^Sources\/GnosticCore\/Runtime\/AscendantTurn(UpdateStore|Coordinator)\.swift$/,
+  /^Sources\/GnosticCore\/Runtime\/(?:Ascendant)?Turn(UpdateStore|Coordinator)\.swift$/,
   /^Sources\/GnosticACPFrontend\/ACP(SessionRegistry|ProfileCache)\.swift$/,
   /^Sources\/GnosticCLI\/Config\/(CLIConfigurationStore|ConfigurationMigration)\.swift$/,
 ];
@@ -61,6 +61,13 @@ if (process.argv[2] === "--self-test") {
     "flake.lock",
   ]) {
     assert.deepEqual(reviewRequiredPaths([{ filename }]), [filename]);
+  }
+  // A move and a later edit to either Turn file both need review.
+  for (const stem of ["TurnUpdateStore", "TurnCoordinator"]) {
+    const filename = `Sources/GnosticCore/Runtime/${stem}.swift`;
+    const previous_filename = `Sources/GnosticCore/Runtime/Ascendant${stem}.swift`;
+    assert.deepEqual(reviewRequiredPaths([{ filename }]), [filename]);
+    assert.deepEqual(reviewRequiredPaths([{ filename, previous_filename }]), [previous_filename, filename]);
   }
   const response = (paths) => ({ ok: true, json: async () => paths });
   const pages = [
