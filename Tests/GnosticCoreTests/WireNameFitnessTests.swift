@@ -55,6 +55,18 @@ struct WireNameFitnessTests {
         #expect(Set(names).count == names.count)
     }
 
+    @Test("the launch plan keeps its original Ascendant key independently of manifest v2")
+    func launchPlanCodingKeys() throws {
+        let manifest = NodeManifest.makeDefault(broker: .init(host: "localhost", port: 1883, namespace: "test"))
+        let plan = try manifest.compileLaunchPlan()
+        let data = try JSONEncoder().encode(plan)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["runtimeInstances"] == nil)
+        let instances = try #require(object["ascendants"] as? [[String: Any]])
+        #expect(instances.first?["id"] as? String == manifest.ascendants[0].id.uuidString)
+        #expect(try JSONDecoder().decode(NodeLaunchPlan.self, from: data) == plan)
+    }
+
     @Test("the Runtime instance wire type and manifest keys carry no Ascendant name")
     func runtimeInstanceTypeAndManifestKeys() throws {
         #expect(GnosticObjectType.runtimeInstance == "me.atkn.gnostic.RuntimeInstance")
