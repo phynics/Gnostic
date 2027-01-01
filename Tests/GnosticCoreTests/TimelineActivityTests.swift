@@ -131,7 +131,10 @@ struct TimelineActivityTests {
             }
         }
         if resolution == .failedWrite {
-            await #expect(throws: TimelineJournalError.self) { _ = try await turn.value }
+            // The end record cannot be stored, so the Turn ends insertionUnknown.
+            await #expect(throws: TurnError.insertionUnknown(timelineID: id, clientTurnID: "first")) {
+                _ = try await turn.value
+            }
             #expect(await activity() == nil)
         } else {
             _ = try await turn.value
