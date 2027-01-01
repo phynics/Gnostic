@@ -108,6 +108,9 @@ public actor NetworkCatalog {
     private var zenohTablePressure = ZenohTablePressure.none
     private var lastTransportLoss: SuspendingClock.Instant?
     private static let lease = Duration.milliseconds(Int64(CommunicationManager.zenohLeaseMS))
+    /// How long a provider without a recent sign of life stays once the table is
+    /// full. Together with the lease, it removes a lost one within 55 seconds.
+    private static let fullTableGrace = Duration.seconds(5)
     private var workspaceTools: [UUID: [String: [String: GnosticWorkspaceTool]]] = [:]
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
@@ -232,6 +235,10 @@ public actor NetworkCatalog {
             retain(existing, observedAs: observation)
             return // Refresh evidence without a catalog change or loss of Workspace tools.
         }
+        // A Resolve can still complete an advertisement without a projection.
+        if isLiveAdvertisement, snapshot.objectType != GnosticObjectType.workspaceTool, !Self.isMetadataOnly(snapshot) {
+            recordChange(of: objectID, providerID: providerID)
+        }
         if snapshot.objectType == GnosticObjectType.workspace {
             advanceWorkspaceToolCatalogGeneration(workspaceID: objectID, providerID: providerID)
             removeWorkspaceToolPages(workspaceID: objectID, providerID: providerID)
@@ -342,8 +349,8 @@ public actor NetworkCatalog {
         }
     }
 
-    /// Ingests Resolve snapshots unless a live Workspace advertisement or a
-    /// withdrawal from that provider arrived after the correlated sweep started.
+    /// Ingests Resolve snapshots unless a live advertisement or a withdrawal
+    /// from that provider arrived after the correlated sweep started.
     func ingestResolutionResponse(
         _ event: ResponseEventSnapshot,
         startedAt snapshot: DiscoverySnapshot,
@@ -447,6 +454,15 @@ public actor NetworkCatalog {
             withdrawObjects(stale, from: source)
             return
         }
+        // Axoloty renews a tracked object without an event, so the other objects
+        // of a provider that showed life within a lease can still be current.
+        // Without another sign of life, `expireZenohResolutions` removes them.
+        if let source = event.sourceId, event.objectIds.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }),
+           let evidence = providerEvidence[source], evidence.deadline > .now,
+           records.values.contains(where: { if case .leased? = $0[source] { true } else { false } }) {
+            providerEvidence[source]?.armed = true
+            return
+        }
         apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
     }
 
@@ -526,7 +542,9 @@ public actor NetworkCatalog {
             if let evidence = providerEvidence[provider], evidence.armed {
                 if evidence.deadline <= now { expireProvider(provider) }
             } else if tableFull {
-                providerEvidence[provider] = ProviderEvidence(deadline: now + Self.lease, armed: true)
+                // Its last sign of life can be older than the full table.
+                let deadline = max(providerEvidence[provider]?.deadline ?? now, now + Self.fullTableGrace)
+                providerEvidence[provider] = ProviderEvidence(deadline: deadline, armed: true)
             }
         }
     }

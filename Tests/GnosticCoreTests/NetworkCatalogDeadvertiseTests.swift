@@ -486,6 +486,61 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.recentChangeCount <= NetworkCatalog.recentChangeLimit)
     }
 
+    @Test("A provider lost before the table filled is removed within 55 seconds")
+    func lossBeforeTheTableFills() async {
+        let catalog = NetworkCatalog()
+        let lostAt = SuspendingClock.now
+        await catalog.ingestLeasedAdvertisement(advertised(UUID()), receivedAt: lostAt)
+        await catalog.expireZenohResolutions(now: lostAt + .seconds(44))
+        // The table filled just before the lease ended, so no expiry follows.
+        await catalog.expireZenohResolutions(now: lostAt + .seconds(48), tableFull: true)
+        await catalog.expireZenohResolutions(now: lostAt + .seconds(54), tableFull: true)
+        #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("An expired identity does not hide an object of a provider that still answers")
+    func identityExpiryWithLiveSibling() async {
+        let catalog = NetworkCatalog()
+        let timeline = advertised(UUID())
+        let now = SuspendingClock.now
+        let identityExpiry = DeadvertiseEventSnapshot(sourceId: owner, objectIds: [owner])
+        await catalog.ingestLeasedAdvertisement(timeline, receivedAt: now - .seconds(45))
+        await resolve(timeline, in: catalog)
+        let seen = await changes(in: catalog) { await catalog.ingestLeaseExpiry(identityExpiry) }
+        #expect(seen.isEmpty)
+        #expect(await catalog.networkObjects().count == 1)
+
+        // A provider that then goes silent is lost, also without another expiry.
+        await catalog.expireZenohResolutions(now: now + .seconds(40))
+        #expect(await catalog.networkObjects().count == 1)
+        await catalog.expireZenohResolutions(now: now + .seconds(46))
+        #expect(await catalog.networkObjects().isEmpty)
+        // The expiry of a provider without a recent sign of life removes it at once.
+        await catalog.ingestLeasedAdvertisement(timeline, receivedAt: now - .seconds(45))
+        await catalog.ingestLeaseExpiry(identityExpiry)
+        #expect(await catalog.networkObjects().isEmpty)
+    }
+
+    @Test("A Resolve from an older discovery does not replace a newer Timeline")
+    func olderResolveKeepsTheNewTimeline() async throws {
+        let catalog = NetworkCatalog()
+        let old = advertised(UUID())
+        let id = try #require(UUID(uuidString: old.object.objectId))
+        let new = advertised(id)
+        await catalog.ingestLeasedAdvertisement(old)
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        await catalog.ingestLeasedAdvertisement(new)
+        let current = await catalog.object(id: id, providerID: owner)?.knownProperties
+        let delayed = ResponseEventSnapshot(
+            eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: old.object, objects: nil
+        )
+        await catalog.ingestResolutionResponse(delayed, startedAt: start, trackZenohPresence: true)
+        #expect(await catalog.object(id: id, providerID: owner)?.knownProperties == current)
+        // A later discovery counts again.
+        await resolve(old, in: catalog)
+        #expect(await catalog.object(id: id, providerID: owner)?.knownProperties != current)
+    }
+
     @Test func anUnchangedZenohResolvePreservesTheWorkspaceToolGeneration() async throws {
         let catalog = NetworkCatalog()
         let workspaceID = UUID()

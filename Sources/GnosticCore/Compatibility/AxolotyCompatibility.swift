@@ -987,21 +987,24 @@ public final class CommunicationManager {
     /// The unread events of all streams share a limited number of bytes in
     /// Axoloty, and the main actor can be busy for a while. The relays don't run
     /// on it, so they free these bytes at once. A relay keeps the newest 64
-    /// events, as a stream of Axoloty does. It also notes the delivery time,
-    /// which must not include the time that the main actor was busy.
+    /// events, as a stream of Axoloty does, and more of those that describe the
+    /// objects of peers. It also notes the delivery time, which must not include
+    /// the time that the main actor was busy.
     private func startEventRelays() {
         guard relayedEvents.isEmpty else { return }
-        for stream in link.eventStreams {
-            let relay = Self.relay(stream)
+        for (index, stream) in link.eventStreams.enumerated() {
+            // Axoloty reports an object that it tracks only once, so a lost
+            // Advertise, Deadvertise or Resolve leaves the catalog incomplete.
+            let relay = Self.relay(stream, capacity: index < 3 ? 1_024 : 64)
             relayedEvents.append(relay.events)
             relayTasks.append(relay.task)
         }
     }
 
     nonisolated static func relay(
-        _ stream: some AsyncSequence<RuntimeEventValue, Never> & Sendable
+        _ stream: some AsyncSequence<RuntimeEventValue, Never> & Sendable, capacity: Int = 64
     ) -> (events: AsyncStream<RelayedEvent>, task: Task<Void, Never>) {
-        let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let relay = AsyncStream<RelayedEvent>.makeStream(bufferingPolicy: .bufferingNewest(capacity))
         let task = Task.detached {
             for await value in stream {
                 relay.continuation.yield(RelayedEvent(value: value))
