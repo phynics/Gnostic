@@ -19,6 +19,8 @@ final class EchoRuntimeBackend: RuntimeBackend {
     private var cancelled = false
     /// Runs before the backend answers a Turn.
     var onTurn: (@MainActor (_ timelineID: UUID) async -> Void)?
+    /// Runs after the sink took the completion and before the Turn returns.
+    var onCompletion: (@MainActor () async -> Void)?
 
     init(runtimeInstance: NodeManifest.RuntimeInstance, timelines: [NodeManifest.Timeline]) {
         let now = Date()
@@ -96,6 +98,7 @@ final class EchoRuntimeBackend: RuntimeBackend {
         try await updates.append(
             RuntimeBackendUpdate(kind: .completion, terminal: true)
         )
+        await onCompletion?()
         return reply
     }
 

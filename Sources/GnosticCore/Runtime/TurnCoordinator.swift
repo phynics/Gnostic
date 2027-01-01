@@ -564,6 +564,16 @@ public actor TurnCoordinator {
                 )
             } catch {
                 inFlight.removeValue(forKey: key)
+                // The ledger ended the Turn with this error, so the observers hear of that end.
+                if let end = error as? TurnError {
+                    await scheduleObservation(TerminalTurnRecord(
+                        operationID: committedOperationID,
+                        runtimeInstanceID: runtimeInstanceID,
+                        timelineID: request.timelineID,
+                        clientTurnID: request.clientTurnID,
+                        outcome: Self.observationOutcome(for: end)
+                    ))
+                }
                 throw error
             }
             inFlight.removeValue(forKey: key)
