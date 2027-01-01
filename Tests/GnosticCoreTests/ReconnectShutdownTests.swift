@@ -558,15 +558,16 @@ struct ReconnectCallTests {
                         id: runtimeID, name: "Runtime", kind: "fixture", health: health
                     ))
                 }
-                func sees(_ title: String, _ attachments: Int, _ health: GnosticRuntimeInstanceHealth) async -> Bool {
+                func sees(_ title: String, _ attachments: [UUID], _ health: GnosticRuntimeInstanceHealth) async -> Bool {
                     let objects = await catalog.networkObjects()
                     let timeline = objects.first { $0.objectID == timelineID }
                     guard case let .array(attached)? = timeline?.knownProperties["attachedWorkspaceIDs"] else { return false }
-                    return timeline?.name == title && attached.count == attachments
+                    let ids = attached.map { if case let .string(id) = $0 { UUID(uuidString: id) } else { nil as UUID? } }
+                    return timeline?.name == title && ids == attachments
                         && objects.first { $0.objectID == runtimeID }?.knownProperties["health"] == .string(health.rawValue)
                 }
                 publish("old", [], .healthy)
-                try await poll("the first values") { await sees("old", 0, .healthy) }
+                try await poll("the first values") { await sees("old", [], .healthy) }
                 let attempt = AttemptProbe()
                 let lost = change == .duringThePeersOutage ? peer : owner
                 lost.reconnectAttempt = { controls in
@@ -579,9 +580,9 @@ struct ReconnectCallTests {
                 try await poll("reconnect attempt began") { attempt.began }
                 publish("new", [workspaceID], .failed)
                 try await Task.sleep(for: .milliseconds(500))
-                #expect(!(await sees("new", 1, .failed)))
+                #expect(!(await sees("new", [workspaceID], .failed)))
                 await attempt.gate.open()
-                try await poll("the newest values") { await sees("new", 1, .failed) }
+                try await poll("the newest values") { await sees("new", [workspaceID], .failed) }
                 await subscription.stopAndWait()
                 try await within("owner stop") { await owner.stopAndWait() }
             }

@@ -131,6 +131,8 @@ public actor NetworkCatalog {
     private var recentChanges: [ChangeKey: UInt64] = [:]
     var recentChangeCount: Int { recentChanges.count }
     private var changeCount: UInt64 = 0
+    /// Changes up to this one can be missing from `recentChanges`.
+    private var forgottenChanges: UInt64 = 0
     private struct EvictionObserver {
         let providerID: String?
         let continuation: AsyncStream<String>.Continuation
@@ -343,12 +345,13 @@ public actor NetworkCatalog {
         recentChanges[ChangeKey(providerID: providerID.lowercased(), objectID: objectID)] = changeCount
         guard recentChanges.count > Self.recentChangeLimit else { return }
         // A discovery takes seconds, so only the newest changes matter.
-        let oldest = changeCount - UInt64(Self.recentChangeLimit / 2)
-        recentChanges = recentChanges.filter { $0.value > oldest }
+        forgottenChanges = changeCount - UInt64(Self.recentChangeLimit / 2)
+        recentChanges = recentChanges.filter { $0.value > forgottenChanges }
     }
 
     private func hasChanged(_ objectID: String, providerID: String, since snapshot: DiscoverySnapshot) -> Bool {
-        [nil, UUID(uuidString: objectID)].contains {
+        // After a burst, the record no longer covers an older discovery. The next one does.
+        snapshot.changeCount < forgottenChanges || [nil, UUID(uuidString: objectID)].contains {
             (recentChanges[ChangeKey(providerID: providerID, objectID: $0)] ?? 0) > snapshot.changeCount
         }
     }

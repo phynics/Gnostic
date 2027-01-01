@@ -486,6 +486,29 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.recentChangeCount <= NetworkCatalog.recentChangeLimit)
     }
 
+    @Test("A burst of changes during a discovery does not bring a withdrawn object back")
+    func withdrawalBeforeABurst() async {
+        let catalog = NetworkCatalog()
+        let start = await catalog.workspaceAdvertisementSnapshot()
+        let late = workspace(UUID())
+        func resolve(startedAt: NetworkCatalog.DiscoverySnapshot) async {
+            await catalog.ingestResolutionResponse(.init(
+                eventType: "RSV", sourceId: owner, correlationId: nil, payload: "{}", object: late.object, objects: nil
+            ), startedAt: startedAt)
+        }
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [late.object.objectId]))
+        for _ in 0..<NetworkCatalog.recentChangeLimit {
+            await catalog.ingest(DeadvertiseEventSnapshot(
+                sourceId: UUID().uuidString.lowercased(), objectIds: [UUID().uuidString]
+            ))
+        }
+        await resolve(startedAt: start)
+        #expect(await catalog.networkObjects(includeIncompatible: true).isEmpty)
+        // The next discovery is current again.
+        await resolve(startedAt: await catalog.workspaceAdvertisementSnapshot())
+        #expect(await catalog.networkObjects(includeIncompatible: true).count == 1)
+    }
+
     @Test("Two providers can supply the same tool, and one withdraws it")
     func withdrawnToolOfTwoProviders() async throws {
         let catalog = NetworkCatalog()

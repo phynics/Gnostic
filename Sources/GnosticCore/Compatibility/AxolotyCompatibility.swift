@@ -1455,6 +1455,7 @@ public final class CommunicationManager {
         var isDuplicate = false
         var leftPlace = false
         var refusals = 0
+        var isInDoubt = false
         while isRuntimeReady, !Task.isCancelled {
             let desired = currentAdvertisements[id]
             let held = announcedPayloads[id]
@@ -1466,7 +1467,8 @@ public final class CommunicationManager {
                 if leftPlace, let next = unplacedAnnouncements.popFirst() { pendingAnnouncements.insert(next) }
                 return true
             case (nil, _): withdraws = true
-            case (_, nil), (_, .some(nil)): withdraws = isDuplicate
+            case (_, nil): withdraws = isDuplicate
+            case (_, .some(nil)): withdraws = isDuplicate || isInDoubt
             case let (desired?, .some(known?)):
                 if desired == known { return true }
                 withdraws = true
@@ -1508,12 +1510,10 @@ public final class CommunicationManager {
                 return true
             case .rejected(.capacityExceeded), .rejected(.staleTransport):
                 // Axoloty can drop an object that it accepted during an outage.
-                // With more objects than places, one of them has none. A send
-                // queue that stays full for a second says that it is this one.
+                // With more objects than places, one of them has none. The
+                // answer to a withdrawal tells whether it is this one.
                 refusals += 1
-                if !withdraws, refusals >= 50, announcedPayloads.count > projectionCapacity, case .some(nil) = held {
-                    announcedPayloads[id] = nil
-                }
+                isInDoubt = refusals >= 50 && announcedPayloads.count > projectionCapacity
                 // A full send queue drains soon.
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
             default:
