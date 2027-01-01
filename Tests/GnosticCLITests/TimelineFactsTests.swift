@@ -181,7 +181,8 @@ struct TimelineFactsTests {
     }
 
     // ADR 0019 section 2 gives an update before a refused prompt to the open span of the
-    // Timeline. The expectations below record what the readers show today.
+    // Timeline. History shows it as the failed Turn's answer instead (#1063). The
+    // expectations below record what the readers show today.
     @Test(
         "an update before a refused prompt reads the same after a restart",
         .timeLimit(.minutes(2)),
@@ -207,6 +208,7 @@ struct TimelineFactsTests {
             #expect(before.outcomes == [.failed])
             #expect(before.text(of: "refused", .prompt) == "[fixture:refuse-after-progress]")
             #expect(before.text(of: "refused", .assistantText) == "progress before refusal")
+            #expect(before.recovery == .init(state: .live, contextWasLost: false))
             try await TimelineFacts.expectUnchangedByRestart(of: node, before)
             // Neither the refusal nor the restart sends the prompt again.
             #expect(try String(contentsOf: prompts, encoding: .utf8).split(separator: "\n").count == 1)
