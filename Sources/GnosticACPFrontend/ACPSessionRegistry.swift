@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
 #if os(Linux)
 import Glibc
 #elseif canImport(Darwin)
@@ -17,7 +18,7 @@ public actor ACPSessionRegistry {
 
     public init(url: URL? = nil) {
         self.init(url: url ?? Self.defaultURL(), publish: Self.replaceFile) { warning in
-            try? FileHandle.standardError.write(contentsOf: Data(warning.utf8))
+            BrokenPipeSignal.writeToStandardError(Data(warning.utf8))
         }
     }
 

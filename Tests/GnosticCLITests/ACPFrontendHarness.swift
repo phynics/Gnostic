@@ -421,7 +421,10 @@ final class ACPWireCapture: @unchecked Sendable { // SAFETY: `lock` guards every
     }
 
     func response(id: Int, timeout: Duration) async -> JSONRPCResponse? {
-        let key = JSONRPCIdentifier.number(Int64(id))
+        await response(id: JSONRPCIdentifier.number(Int64(id)), timeout: timeout)
+    }
+
+    func response(id key: JSONRPCIdentifier, timeout: Duration) async -> JSONRPCResponse? {
         let deadline = ContinuousClock.now + timeout
         repeat {
             if let found = locked({ responses[key] }) { return found }

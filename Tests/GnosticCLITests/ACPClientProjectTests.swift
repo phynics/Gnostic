@@ -154,20 +154,25 @@ struct ACPClientProjectTests {
     @Test(
         .timeLimit(.minutes(2)),
         .enabled(if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil),
-        arguments: MissingReply.allCases
+        arguments: MissingReply.allCases, [false, true]
     )
-    func sessionCreationTimeout(missing: MissingReply) async throws {
+    func sessionCreationWithoutReply(missing: MissingReply, providerLeaves: Bool) async throws {
         let namespace = "acp-create-\(UUID().uuidString.lowercased())"
         let runtimeID = UUID.makeVersion4()
         let node = try TestBroker.makeManager(name: "provider", namespace: namespace)
         defer { node.stop() }
         // A pre-D40 Node handles create but has no project-roots operation.
         let roots: CallHandlerRegistration?
-        if missing == .localCreate {
+        let (received, receive) = AsyncStream<Void>.makeStream()
+        if missing == .localCreate || (missing == .projectRoots && providerLeaves) {
             roots = try await node.registerCallHandler(
                 operation: TimelineManagementProvider.projectRootsOperation, context: node.identity
             ) { _ in
-                try .encoded(TimelineProjectRootsResult(roots: ["/work"]), context: "roots")
+                if missing == .projectRoots {
+                    receive.finish()
+                    try await Task.sleep(for: .seconds(30))
+                }
+                return try .encoded(TimelineProjectRootsResult(roots: ["/work"]), context: "roots")
             }
         } else {
             roots = nil
@@ -177,7 +182,12 @@ struct ACPClientProjectTests {
         let handler = try await node.registerCallHandler(
             operation: TimelineManagementProvider.createOperation, context: node.identity
         ) { _ in
-            creates.withLock { $0 += 1 }
+            let count = creates.withLock { $0 += 1; return $0 }
+            if missing != .projectRoots, providerLeaves, count == 1 {
+                // The Node has the request, and its reply never arrives.
+                receive.finish()
+                try await Task.sleep(for: .seconds(30))
+            }
             if missing != .projectRoots {
                 // Simulate the client failure for a missing reply after dispatch.
                 return .failure(code: 504, reasonCode: "callTimedOut", message: "Timeout", retryable: true)
@@ -215,10 +225,33 @@ struct ACPClientProjectTests {
                 #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n"
                     + #"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work"}}"# + "\n"
             ).utf8))
+            if providerLeaves {
+                let provider = try await client.selectRuntime().providerID
+                for await _ in received {}
+                client.apply(.providerEvicted(provider))
+            }
             let reply = await wire.response(id: 2, timeout: .seconds(80))
-            await connection.finish()
             let error = try #require(reply?.error)
             #expect(error.code == JSONRPCErrorCode.invalidState.rawValue)
+            if providerLeaves {
+                #expect(error.data == .dictionary(["gnosticCode": .string("providerOffline")]))
+                #expect(error.message.contains("The Timeline may already exist. Check before retrying.") == (missing != .projectRoots))
+                // Nothing is sent again until the person asks. The next request finds the provider.
+                try await Task.sleep(for: .milliseconds(500))
+                let sent = missing == .projectRoots ? 0 : 1
+                #expect(creates.withLock { $0 } == sent)
+                if missing != .projectRoots {
+                    await connection.receive(Data((
+                        #"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/work"}}"# + "\n"
+                    ).utf8))
+                    #expect(await wire.response(id: 3, timeout: .seconds(30)) != nil)
+                    #expect(creates.withLock { $0 } == 2)
+                }
+                await connection.finish()
+                await client.stop()
+                return
+            }
+            await connection.finish()
             if missing == .projectRoots {
                 #expect(error.message == "Could not confirm Project selection support. No Timeline create request was sent.")
                 #expect(creates.withLock { $0 } == 0)

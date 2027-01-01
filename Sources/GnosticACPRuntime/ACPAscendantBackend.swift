@@ -212,6 +212,12 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         self.promptTimeoutSeconds = promptTimeoutSeconds
         self.makeRuntimeOutputPipes = makeRuntimeOutputPipes
         self.diagnosticOutput = diagnosticOutput
+        if let problem = projectPolicy.defaultFolderProblem {
+            diagnosticOutput.warn(
+                "Clients cannot choose a Project folder for Runtime instance '\(ascendant.name)'. \(problem) Correct it, or set `scratchRoot` or `projectRoots`.",
+                component: "acp.backend"
+            )
+        }
         self.cancellationSettleSeconds = cancellationSettleSeconds
         permissionService = services.permission
         workspaceService = services.workspace
