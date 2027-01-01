@@ -331,8 +331,9 @@ retries and retains its updates: `replay` re-reads them, `updates` streams
 them, and a retry of `run` with the same `clientTurnID` and message attaches to
 or replays the existing Turn instead of starting a second one (a different
 message fails with a conflict). Without a `clientTurnID`, `run` makes a new one
-and the result names it. Supply your own when you want to retry or replay the Turn
-after an error, or to subscribe to its updates first. Cancelling the surrounding Swift `Task` stops only the
+and the result names it. Supply your own when you want to cancel the Turn, to
+subscribe to its updates first, or to retry or replay it after an error. A second call
+without one is a new Turn, also when only the answer of the first was lost. Cancelling the surrounding Swift `Task` stops only the
 local wait; call `turns.cancel(timelineID:clientTurnID:providerID:)` to send
 an explicit `me.atkn.gnostic.turn.cancel` request to the owning Node. See
 [Observe a Turn and reconnect](Documentation/Compatibility/0.5.0.md#observe-a-turn-and-reconnect).

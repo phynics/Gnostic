@@ -198,25 +198,35 @@ public final class GnosticConsumerSession {
         }
 
         do {
-            let stateStream = await manager.observeCommunicationStateStream()
+            let stateStream = await transportStates()
+            try requireReady()
             try manager.start()
             switch await firstState(in: stateStream, timeout: connectTimeout) {
             case .online: break
             case .offline: throw await failedStart()
             case nil: throw unreachable("did not come online within \(connectTimeout)")
             }
+            try requireReady()
             try await subscription.start()
+            try requireReady()
             state = .running
             monitorConnection()
-        } catch let error as GnosticClientError {
-            state = .stopped
-            await teardown()
-            throw error
         } catch {
+            let wasStopped = state == .stopped
             state = .stopped
             await teardown()
-            throw GnosticClientError.connectionFailed(String(describing: error))
+            if wasStopped { throw GnosticClientError.alreadyStopped }
+            throw error as? GnosticClientError ?? .connectionFailed(String(describing: error))
         }
+    }
+
+    func transportStates() async -> AsyncStream<CommunicationState> {
+        await manager.observeCommunicationStateStream()
+    }
+
+    /// ``stop()`` can run while ``start()`` waits. The start must not go on then.
+    private func requireReady() throws {
+        guard state == .ready else { throw GnosticClientError.alreadyStopped }
     }
 
     /// Publishes one active discover request and ingests its resolve responses.

@@ -3,6 +3,7 @@
 import Foundation
 @testable import GnosticACPFrontend
 import GnosticClient
+import GnosticCore
 import GnosticProtocol
 import Testing
 
@@ -38,6 +39,20 @@ struct ACPQuarantinedTimelineTests {
         #expect(error.data == .dictionary(["gnosticCode": .string("timelineQuarantined")]))
         #expect(error.message == RemoteTurnClientError.timelineQuarantined.errorDescription)
         #expect(!error.message.contains("/"), "The error message names a path.")
+    }
+
+    @Test("a Node's reason code maps to the ACP error of the call that failed")
+    @MainActor
+    func reasonCodesOfTurnsAndTimelineCalls() {
+        func mapped(_ code: String, ofTurn: Bool) -> any Error {
+            RemoteTurnClient.remoteError(
+                GnosticClientError.callFailed(reasonCode: code, statusCode: 409, retryable: false, message: "No."), ofTurn: ofTurn
+            )
+        }
+        #expect(mapped("projectUnavailable", ofTurn: false) as? ProjectSelectionError == .unavailable)
+        #expect(mapped("projectUnavailable", ofTurn: true) is GnosticClientError)
+        #expect((mapped("timelineBusy", ofTurn: true) as? RemoteTurnClientError)?.gnosticCode == "timelineBusy")
+        #expect(mapped("timelineBusy", ofTurn: false) is GnosticClientError)
     }
 
     @Test("a Timeline call and a Turn report a missing Runtime instance with the same codes")

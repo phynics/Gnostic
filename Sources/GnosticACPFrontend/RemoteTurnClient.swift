@@ -589,7 +589,7 @@ public final class RemoteTurnClient: Sendable {
             try ensureProviderOnline(providerID)
             // The Turn client watches for the same loss and can see it first.
             // A Node that rejects a call sends a message, so it has none here.
-            if case GnosticClientError.callFailed("providerOffline", _, _, nil) = error, let providerID {
+            if isTurn, case GnosticClientError.callFailed("providerOffline", _, _, nil) = error, let providerID {
                 throw RemoteTurnClientError.providerOffline(providerID)
             }
             throw Self.remoteError(error, ofTurn: isTurn)

@@ -293,11 +293,12 @@ struct CLIConfigurationTests {
         let store = self.store(folder: folder)
         _ = try store.initializeManifest()
         try ConfigCommandLogic.addWorkspace(name: "Files", uri: folder.url.path, store: store, writeOutput: { _ in })
-        #expect(throws: CLIConfigurationError.self) {
+        let error = #expect(throws: CLIConfigurationError.self) {
             try ConfigCommandLogic.addWorkspace(
                 name: "Echo", uri: folder.url.path, kind: "echo", store: store, writeOutput: { _ in }
             )
         }
+        #expect(String(describing: error).contains("Registered kinds: filesystem."))
         #expect(try store.loadManifest().workspaces.map(\.kind) == ["filesystem"])
     }
 

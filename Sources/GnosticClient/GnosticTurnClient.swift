@@ -76,8 +76,10 @@ public final class GnosticTurnClient {
     ///   - message: The text prompt.
     ///   - timelineID: The addressed Timeline.
     ///   - clientTurnID: The identifier of this Turn, a new one by default. The
-    ///     result names it. Supply your own to retry or replay the Turn after an
-    ///     error, or to subscribe to its updates first.
+    ///     result names it. Supply your own to cancel the Turn, to
+    ///     subscribe to its updates first, or to retry or replay it after an
+    ///     error. A second call without one is a new Turn, also when the first
+    ///     Turn ran and only its answer was lost.
     ///   - providerID: The expected provider, or `nil` to resolve the
     ///     Timeline's provider from the session catalog.
     /// - Returns: The Turn result.

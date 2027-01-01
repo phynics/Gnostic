@@ -167,8 +167,22 @@ struct TimelineClientFacadeTests {
     func listWithoutNode() async throws {
         try await withSession(broker: .init(host: host, port: port, namespace: namespaced("no-node"), transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
-            let error = await #expect(throws: GnosticClientError.self) { _ = try await client.list() }
-            #expect(error?.reasonCode == "nodeUnavailable")
+            await #expect(throws: GnosticClientError.nodeUnavailable) { _ = try await client.list() }
+        }
+    }
+
+    @Test("a list with two visible Nodes needs the name of one")
+    func listWithTwoNodes() async throws {
+        let namespace = namespaced("two-nodes")
+        let first = try await TimelineClientFacadeBridge.makeFixture(namespace: namespace, host: host, port: port)
+        defer { first.teardown() }
+        let second = try await TimelineClientFacadeBridge.makeFixture(namespace: namespace, host: host, port: port)
+        defer { second.teardown() }
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.timelineClient(timeout: .seconds(2))
+            await #expect(throws: GnosticClientError.nodeAmbiguous) { _ = try await client.list() }
+            #expect(try await client.list(providerID: second.providerID).map(\.timelineID) == [second.timelineID])
         }
     }
 
