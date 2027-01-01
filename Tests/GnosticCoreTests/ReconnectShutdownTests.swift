@@ -3,6 +3,7 @@
 import Foundation
 import Testing
 @testable import GnosticCore
+import GnosticProtocol
 
 #if os(Linux)
 import Glibc
@@ -528,6 +529,60 @@ struct ReconnectCallTests {
                 }
                 owner.publishAdvertise(object("changed", id: objects[0].objectId))
                 try await poll("the change of another object", timeout: .seconds(8)) { names.contains("changed") }
+                try await within("owner stop") { await owner.stopAndWait() }
+            }
+        }
+    }
+
+    enum ChangeTime: CaseIterable { case duringThePeersOutage, duringTheOwnersOutage }
+
+    @Test("a peer sees the newest title, attachments and Runtime health after a reconnect", arguments: ChangeTime.allCases)
+    func newestValuesAfterReconnect(change: ChangeTime) async throws {
+        try await watched("newestValuesAfterReconnect") {
+            try await withProxy("newestValuesAfterReconnect") { proxy in
+                let namespace = "reconnect-\(UUID().uuidString)"
+                let peer = try makeManager(port: change == .duringThePeersOutage ? proxy.port : 1883, namespace: namespace)
+                let owner = try makeManager(port: change == .duringTheOwnersOutage ? proxy.port : 1883, namespace: namespace)
+                defer { owner.stop(); peer.stop() }
+                try await start(peer)
+                try await start(owner)
+                let catalog = NetworkCatalog()
+                let subscription = GnosticSubscription(catalog: catalog, communicationManager: peer)
+                try await subscription.start()
+                let timelineID = UUID.makeVersion4(), runtimeID = UUID.makeVersion4(), workspaceID = UUID.makeVersion4()
+                @MainActor func publish(_ title: String, _ attachments: [UUID], _ health: GnosticRuntimeInstanceHealth) {
+                    owner.publishAdvertise(GnosticTimelineObject(
+                        id: timelineID, title: title, attachedWorkspaceIDs: attachments, createdAt: .now, updatedAt: .now
+                    ))
+                    owner.publishAdvertise(GnosticRuntimeInstanceObject(
+                        id: runtimeID, name: "Runtime", kind: "fixture", health: health
+                    ))
+                }
+                func sees(_ title: String, _ attachments: Int, _ health: GnosticRuntimeInstanceHealth) async -> Bool {
+                    let objects = await catalog.networkObjects()
+                    let timeline = objects.first { $0.objectID == timelineID }
+                    guard case let .array(attached)? = timeline?.knownProperties["attachedWorkspaceIDs"] else { return false }
+                    return timeline?.name == title && attached.count == attachments
+                        && objects.first { $0.objectID == runtimeID }?.knownProperties["health"] == .string(health.rawValue)
+                }
+                publish("old", [], .healthy)
+                try await poll("the first values") { await sees("old", 0, .healthy) }
+                let attempt = AttemptProbe()
+                let lost = change == .duringThePeersOutage ? peer : owner
+                lost.reconnectAttempt = { controls in
+                    attempt.begin(controls)
+                    await attempt.gate.wait()
+                    await controls.reconnect()
+                    attempt.end()
+                }
+                proxy.dropConnections()
+                try await poll("reconnect attempt began") { attempt.began }
+                publish("new", [workspaceID], .failed)
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(!(await sees("new", 1, .failed)))
+                await attempt.gate.open()
+                try await poll("the newest values") { await sees("new", 1, .failed) }
+                await subscription.stopAndWait()
                 try await within("owner stop") { await owner.stopAndWait() }
             }
         }
