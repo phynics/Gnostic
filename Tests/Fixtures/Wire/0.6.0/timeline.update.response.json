@@ -1,1 +1,1 @@
-{"activity":"waiting","attachedWorkspaceIDs":["06000000-0000-4000-8000-000000000002"],"isArchived":true,"isPrivate":true,"project":{"kind":"local","path":"/srv/project"},"protocolMajor":3,"runtimeInstanceID":"06000000-0000-4000-8000-000000000003","timelineID":"06000000-0000-4000-8000-000000000001","title":"Daily"}
+{"attachedWorkspaceIDs":["06000000-0000-4000-8000-000000000002"],"isArchived":false,"isPrivate":false,"protocolMajor":3,"runtimeInstanceID":"06000000-0000-4000-8000-000000000003","timelineID":"06000000-0000-4000-8000-000000000001","title":"Weekly"}

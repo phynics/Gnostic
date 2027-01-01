@@ -1,1 +1,1 @@
-{"nextOffset":1,"protocolMajor":3,"workspaces":[{"id":"06000000-0000-4000-8000-000000000002","isAvailable":false,"name":"notes","protocolMajor":3,"status":"unsupported"}]}
+{"protocolMajor":3,"workspaces":[{"id":"06000000-0000-4000-8000-000000000002","isAvailable":true,"name":"notes","protocolMajor":3,"status":"available"}]}

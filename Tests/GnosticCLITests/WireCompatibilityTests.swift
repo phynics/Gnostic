@@ -8,16 +8,21 @@ import Testing
 /// The wire values of each Call operation and channel, as 0.6.0 writes them
 /// (issue #1042).
 ///
-/// `Tests/Fixtures/Wire/0.6.0/` holds one file for each request, answer and
+/// `Tests/Fixtures/Wire/0.6.0/` holds the files of each request, answer and
 /// channel. A channel file holds the Gnostic value of the event, not the Axoloty
 /// envelope. The files never change. A later release adds a folder.
+///
+/// A file without `synthetic` in its name is a value that a 0.6.0 peer can send,
+/// with its own identifiers put in. A `synthetic` file covers decoders only: it
+/// fills fields that no live value carries together, or holds a cursor that a
+/// live Node refuses.
 @Suite("Wire compatibility with 0.6.0")
 struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
     /// `entries.stateCode`. Name each new key here.
     private static let addedKeys: [String: [String]] = [:]
 
-    private static let directory = URL(fileURLWithPath: #filePath)
+    static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("Fixtures/Wire/0.6.0")
@@ -36,7 +41,8 @@ struct WireCompatibilityTests {
         // A file without a sample would never be checked.
         #expect(files.sorted() == WireSample.all.map(\.file).sorted())
         // The Node writes the first answer by hand and no client reads it. The
-        // decoder of the second is private to its invoker.
+        // decoder of the others is private to its invoker, so
+        // `WireCompatibilityBrokerTests` reads them through it.
         #expect(WireSample.all.filter { $0.decode == nil }.map(\.file).sorted() == [
             "permission.respond.response.json", "workspace.invoke.response.json", "workspace.invoke.response.success.json",
         ])
@@ -45,13 +51,7 @@ struct WireCompatibilityTests {
     @Test("The current encoder keeps the recorded keys and values", arguments: WireSample.all)
     func currentEncoderKeepsTheRecordedKeys(_ sample: WireSample) async throws {
         let recorded = try Self.recorded(sample.file)
-        var current = try Self.json(try await sample.encode())
-        for path in Self.addedKeys[sample.file] ?? [] {
-            let keys = path.split(separator: ".")[...]
-            // A listed key must be new, or the list could hide a changed key.
-            #expect(Self.removing(keys, from: recorded) == recorded, "\(path) is in the 0.6.0 file")
-            current = Self.removing(keys, from: current)
-        }
+        let current = Self.withoutAddedKeys(try Self.json(try await sample.encode()), of: sample.file, recorded: recorded)
 
         #expect(try Self.canonical(current) == Self.canonical(recorded))
     }
@@ -61,32 +61,37 @@ struct WireCompatibilityTests {
         let decode = try #require(sample.decode)
         let recorded = try Self.recorded(sample.file)
         // Encoding the decoded value again shows that no recorded key was dropped.
-        let reread = try Self.json(try decode(Data(Self.canonical(recorded).utf8)))
+        let reread = Self.withoutAddedKeys(
+            try Self.json(try decode(Data(Self.canonical(recorded).utf8))), of: sample.file, recorded: recorded
+        )
 
         #expect(try Self.canonical(reread) == Self.canonical(recorded))
     }
 
     @Test("The 0.6.0 decoders read what the current encoder writes")
     func release060DecoderReadsCurrentAnswers() async throws {
-        func read<Value: Decodable>(_ type: Value.Type, _ file: String) async throws {
-            let sample = try #require(WireSample.all.first { $0.file == file })
-            let data = try await sample.encode()
-            #expect(throws: Never.self, "\(file)") { try JSONDecoder().decode(type, from: data) }
+        func read<Value: Decodable>(_ type: Value.Type, _ name: String) async throws {
+            let samples = WireSample.all.filter { $0.file.hasPrefix(name + ".") }
+            #expect(!samples.isEmpty, "\(name)")
+            for sample in samples {
+                let data = try await sample.encode()
+                #expect(throws: Never.self, "\(sample.file)") { try JSONDecoder().decode(type, from: data) }
+            }
         }
-        try await read(Release060.TimelineHistoryPage.self, "timeline.history.response.json")
-        try await read(Release060.TimelineStatus.self, "timeline.status.response.json")
-        try await read(Release060.TimelineStatus.self, "timeline.create.response.json")
-        try await read(Release060.TimelineStatus.self, "timeline.update.response.json")
-        try await read(Release060.TimelineListResult.self, "timeline.list.response.json")
-        try await read(Release060.TurnResult.self, "turn.response.json")
-        try await read(Release060.TurnReplay.self, "turn.replay.response.json")
-        try await read(Release060.TurnUpdateEvent.self, "channel.turn-update.json")
-        try await read(Release060.DiagnosticsPage<Release060.NodeDiagnostics>.self, "diagnostics.node.response.json")
+        try await read(Release060.TimelineHistoryPage.self, "timeline.history.response")
+        try await read(Release060.TimelineStatus.self, "timeline.status.response")
+        try await read(Release060.TimelineStatus.self, "timeline.create.response")
+        try await read(Release060.TimelineStatus.self, "timeline.update.response")
+        try await read(Release060.TimelineListResult.self, "timeline.list.response")
+        try await read(Release060.TurnResult.self, "turn.response")
+        try await read(Release060.TurnReplay.self, "turn.replay.response")
+        try await read(Release060.TurnUpdateEvent.self, "channel.turn-update")
+        try await read(Release060.DiagnosticsPage<Release060.NodeDiagnostics>.self, "diagnostics.node.response")
         try await read(
             Release060.DiagnosticsPage<Release060.RuntimeInstanceDiagnostics>.self,
-            "diagnostics.runtimeInstance.response.json"
+            "diagnostics.runtimeInstance.response"
         )
-        try await read(Release060.TimelineDiagnostics.self, "diagnostics.timeline.response.json")
+        try await read(Release060.TimelineDiagnostics.self, "diagnostics.timeline.response")
 
         func advertisement<Value: Decodable>(_ type: Value.Type, _ object: some Encodable) throws {
             let data = try JSONEncoder().encode(object)
@@ -97,9 +102,23 @@ struct WireCompatibilityTests {
         try advertisement(Release060.WorkspaceAdvertisement.self, WireValues.workspaceObject())
         try advertisement(Release060.WorkspaceToolAdvertisement.self, WireValues.workspaceToolObject())
 
-        let update = try #require(WireSample.all.first { $0.file == "channel.turn-update.json" })
-        let event = try JSONSerialization.jsonObject(with: try await update.encode())
-        #expect(Release060.hasPermissionDetail(["privateData": event]))
+        for file in ["channel.turn-update.json", "channel.turn-update.synthetic.json"] {
+            let update = try #require(WireSample.all.first { $0.file == file })
+            let event = try JSONSerialization.jsonObject(with: try await update.encode())
+            #expect(Release060.hasPermissionDetail(["privateData": event]), "\(file)")
+        }
+    }
+
+    /// Drops the keys that `addedKeys` names for a file from a current value.
+    private static func withoutAddedKeys(
+        _ current: GnosticJSONValue, of file: String, recorded: GnosticJSONValue
+    ) -> GnosticJSONValue {
+        (addedKeys[file] ?? []).reduce(current) { value, path in
+            let keys = path.split(separator: ".")[...]
+            // A listed key must be new, or the list could hide a changed key.
+            #expect(removing(keys, from: recorded) == recorded, "\(path) is in the 0.6.0 file")
+            return removing(keys, from: value)
+        }
     }
 
     private static func recorded(_ file: String) throws -> GnosticJSONValue {
@@ -180,7 +199,11 @@ struct WireSample: Sendable, CustomTestStringConvertible {
             timelineID: WireValues.timelineID, clientTurnID: "turn-1", message: "List the files.", afterSequence: 4
         )),
         value("turn.replay.response.json", TurnReplay(
-            updates: [WireValues.update], compacted: true, terminal: true, conflict: true, nextSequence: 7
+            updates: [WireValues.pendingUpdate, WireValues.selectedUpdate, WireValues.finalUpdate],
+            compacted: false, terminal: true
+        )),
+        value("turn.replay.response.synthetic.json", TurnReplay(
+            updates: [WireValues.fullUpdate], compacted: true, terminal: true, conflict: true, nextSequence: 7
         )),
         value("turn.cancel.request.json", TurnCancellationRequest(timelineID: WireValues.timelineID, clientTurnID: "turn-1")),
         value("turn.cancel.response.json", TurnCancellationResult(cancelled: true)),
@@ -188,7 +211,10 @@ struct WireSample: Sendable, CustomTestStringConvertible {
         handled("permission.respond.response.json") { try await WireValues.respondToPermission() },
         value("workspace.list.request.json", WorkspaceListRequest(offset: 16, limit: 8)),
         value("workspace.list.response.json", WorkspaceListResult(
-            workspaces: [WorkspaceListing(id: WireValues.workspaceID, name: "notes", status: .unsupported)], nextOffset: 1
+            workspaces: [WorkspaceListing(id: WireValues.workspaceID, name: "notes")]
+        )),
+        value("workspace.list.response.synthetic.json", WorkspaceListResult(
+            workspaces: [WorkspaceListing(id: WireValues.workspaceID, name: "notes", status: .unsupported)], nextOffset: 17
         )),
         value("workspace.attach.request.json", WireValues.workspaceOps),
         value("workspace.attach.response.json", WorkspaceMutationResult(accepted: true)),
@@ -202,62 +228,77 @@ struct WireSample: Sendable, CustomTestStringConvertible {
             target: WireValues.sessionTarget, revision: 4, offset: SessionConfigPage.pageBytes
         )),
         value("session.config.response.json", SessionConfigPage(
-            notice: WireValues.sessionNotice, offset: SessionConfigPage.pageBytes,
-            bytes: Data(#"[{"configId":"model","currentValue":"large"}]"#.utf8).base64EncodedString(), more: true
+            notice: WireValues.sessionNotice, offset: 0,
+            bytes: Data(#"[{"configId":"model","currentValue":"large"}]"#.utf8).base64EncodedString(), more: false
         )),
         value("timeline.status.request.json", TimelineStatusRequest(timelineID: WireValues.timelineID)),
-        value("timeline.status.response.json", WireValues.status),
-        value("timeline.history.request.json", TimelineHistoryRequest(
+        value("timeline.status.response.json", WireValues.status()),
+        value("timeline.status.response.synthetic.json", WireValues.fullStatus),
+        value("timeline.history.request.json", TimelineHistoryRequest(timelineID: WireValues.timelineID, limit: 8)),
+        value("timeline.history.request.synthetic.json", TimelineHistoryRequest(
             timelineID: WireValues.timelineID, anchor: .before(cursor: "cursor-start"), limit: 8
         )),
         value("timeline.history.response.json", WireValues.historyPage),
+        value("timeline.history.response.empty.json", TimelineHistoryPage(timelineID: WireValues.timelineID, entries: [])),
         value("timeline.create.request.json", TimelineCreateRequest(
             title: "Daily", runtimeInstanceID: WireValues.runtimeID, project: .local("/srv/project")
         )),
-        value("timeline.create.response.json", WireValues.status),
+        value("timeline.create.response.json", WireValues.status(project: .local("/srv/project"))),
+        value("timeline.create.response.synthetic.json", WireValues.fullStatus),
         value("timeline.list.request.json", TimelineListRequest(offset: 16, limit: 8)),
-        value("timeline.list.response.json", TimelineListResult(timelines: [WireValues.status], nextOffset: 17)),
+        value("timeline.list.response.json", TimelineListResult(timelines: WireValues.listRows)),
+        value("timeline.list.response.synthetic.json", TimelineListResult(timelines: [WireValues.fullStatus], nextOffset: 17)),
         value("timeline.update.request.json", TimelineUpdateRequest(timelineID: WireValues.timelineID, title: "Weekly")),
-        value("timeline.update.response.json", WireValues.status),
+        value("timeline.update.response.json", WireValues.status(title: "Weekly")),
+        value("timeline.update.response.synthetic.json", WireValues.fullStatus),
         value("timeline.project-roots.request.json", TimelineProjectRootsRequest(runtimeInstanceID: WireValues.runtimeID)),
         value("timeline.project-roots.response.json", TimelineProjectRootsResult(roots: ["/srv/projects", "/srv/other"])),
-        // A Node request names no subject.
-        value("diagnostics.node.request.json", DiagnosticsPageRequest(id: nil, cursor: WireValues.diagnosticsCursor)),
+        // A Node request names no subject. A live Node refuses an invented cursor.
+        value("diagnostics.node.request.json", DiagnosticsPageRequest(id: nil, cursor: nil)),
+        value("diagnostics.node.request.synthetic.json", DiagnosticsPageRequest(id: nil, cursor: WireValues.nodeCursor)),
         value("diagnostics.node.response.json", DiagnosticsPage(
-            snapshot: WireValues.nodeDiagnostics, totalItems: 4, nextCursor: WireValues.diagnosticsCursor
+            snapshot: WireValues.nodeDiagnostics, totalItems: 3, nextCursor: nil
         )),
-        value("diagnostics.runtimeInstance.request.json", DiagnosticsPageRequest(
-            id: WireValues.runtimeID, cursor: WireValues.diagnosticsCursor
+        value("diagnostics.node.response.synthetic.json", DiagnosticsPage(
+            snapshot: WireValues.fullNodeDiagnostics, totalItems: 4, nextCursor: WireValues.nodeCursor
+        )),
+        value("diagnostics.runtimeInstance.request.json", DiagnosticsPageRequest(id: WireValues.runtimeID, cursor: nil)),
+        value("diagnostics.runtimeInstance.request.synthetic.json", DiagnosticsPageRequest(
+            id: WireValues.runtimeID, cursor: WireValues.runtimeCursor
         )),
         value("diagnostics.runtimeInstance.response.json", DiagnosticsPage(
-            snapshot: RuntimeInstanceDiagnostics(
-                runtimeInstance: WireValues.runtimeSummary, description: "acp",
-                timelines: [WireValues.timelineSummary]
-            ),
-            totalItems: 2, nextCursor: WireValues.diagnosticsCursor
+            snapshot: WireValues.runtimeDiagnostics, totalItems: 1, nextCursor: nil
+        )),
+        value("diagnostics.runtimeInstance.response.synthetic.json", DiagnosticsPage(
+            snapshot: WireValues.runtimeDiagnostics, totalItems: 2, nextCursor: WireValues.runtimeCursor
         )),
         value("diagnostics.timeline.request.json", DiagnosticsTargetRequest(id: WireValues.timelineID)),
         value("diagnostics.timeline.response.json", TimelineDiagnostics(
+            timeline: WireValues.timelineSummary, workspaces: [],
+            journal: DiagnosticsTimelineJournal(state: .writable)
+        )),
+        value("diagnostics.timeline.response.quarantined.json", TimelineDiagnostics(
             timeline: WireValues.timelineSummary,
             workspaces: [WireValues.workspaceSummary],
             sessionRecovery: DiagnosticsTimelineSessionRecovery(state: .ambiguous, contextWasLost: true, message: "The result is unknown."),
             journal: DiagnosticsTimelineJournal(state: .quarantined, message: "The journal is read-only.")
         )),
         value("channel.permission-response.json", WireValues.permissionResponse),
-        value("channel.turn-update.json", TurnUpdateStore.Event(
-            timelineID: WireValues.timelineID, clientTurnID: "turn-1", update: WireValues.update
-        )),
+        value("channel.turn-update.json", WireValues.event(WireValues.pendingUpdate)),
+        value("channel.turn-update.final.json", WireValues.event(WireValues.finalUpdate)),
+        value("channel.turn-update.synthetic.json", WireValues.event(WireValues.fullUpdate)),
         value("channel.session-config-update.json", WireValues.sessionNotice),
         // The answer of each operation that fails.
         value("failure.json", GnosticProtocolFailure(
-            reasonCode: "turnConflict", message: "clientTurnID was already used with different content",
+            reasonCode: "staleDiagnosticsCursor", message: "Diagnostics changed since the previous page. Restart the read.",
             statusCode: 409, retryable: true
         )),
     ]
 }
 
-/// The values in the golden files. Each optional field has a value, and a field
-/// with a default has another one where the operation permits it.
+/// The values in the golden files. A live value leaves out what a 0.6.0 peer
+/// leaves out. A full value fills each optional field, and gives a field with a
+/// default another one.
 private enum WireValues {
     static let timelineID = UUID(uuidString: "06000000-0000-4000-8000-000000000001")!
     static let workspaceID = UUID(uuidString: "06000000-0000-4000-8000-000000000002")!
@@ -265,8 +306,11 @@ private enum WireValues {
     static let nodeID = UUID(uuidString: "06000000-0000-4000-8000-000000000004")!
     static let providerID = "06000000-0000-4000-8000-000000000005"
     static let toolObjectID = "06000000-0000-4000-8000-000000000006"
+    static let journalEpoch = "06000000-0000-4000-8000-000000000007"
+    static let otherTimelineID = UUID(uuidString: "06000000-0000-4000-8000-000000000008")!
     static let date = Date(timeIntervalSinceReferenceDate: 1000)
-    static let diagnosticsCursor = "16:" + String(repeating: "0123456789abcdef", count: 4)
+    static let nodeCursor = "3:" + String(repeating: "0123456789abcdef", count: 4)
+    static let runtimeCursor = "1:" + String(repeating: "0123456789abcdef", count: 4)
 
     static let invocation = WorkspaceInvocation(
         timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID, providerID: providerID,
@@ -288,7 +332,25 @@ private enum WireValues {
     static let sessionTarget = SessionConfigTarget(timelineID: timelineID, runtimeID: runtimeID)
     static let sessionNotice = SessionConfigNotice(protocolMajor: 3, target: sessionTarget, revision: 4)
 
-    static let status: TimelineStatus = {
+    /// An answer of `status` or `update`, and of `create` when it has a Project.
+    static func status(
+        id: UUID = timelineID, title: String = "Daily", attachedWorkspaceIDs: [UUID] = [workspaceID],
+        project: Project? = nil
+    ) -> TimelineStatus {
+        TimelineStatus(
+            timelineID: id, title: title, attachedWorkspaceIDs: attachedWorkspaceIDs,
+            runtimeInstanceID: runtimeID, project: project
+        )
+    }
+
+    /// Only a list row reports activity, and it can lack one.
+    static let listRows: [TimelineStatus] = {
+        var idle = status()
+        idle.activity = .idle
+        return [idle, status(id: otherTimelineID, title: "Notes", attachedWorkspaceIDs: [])]
+    }()
+
+    static let fullStatus: TimelineStatus = {
         var status = TimelineStatus(
             timelineID: timelineID, title: "Daily", attachedWorkspaceIDs: [workspaceID], isArchived: true,
             isPrivate: true, runtimeInstanceID: runtimeID, project: .local("/srv/project")
@@ -297,12 +359,12 @@ private enum WireValues {
         return status
     }()
 
+    /// The newest page: one finished Turn, then one that still runs.
     static let historyPage = TimelineHistoryPage(
         timelineID: timelineID,
         entries: [
             TimelineHistoryEntry(
-                clientTurnID: "turn-1", turnSequence: 3, part: 0, kind: .prompt, text: "List the files.",
-                timestamp: date, turnIsRunning: true
+                clientTurnID: "turn-1", turnSequence: 3, part: 0, kind: .prompt, text: "List the files.", timestamp: date
             ),
             TimelineHistoryEntry(
                 clientTurnID: "turn-1", turnSequence: 3, part: 1, kind: .assistantText, text: "Two files.",
@@ -311,9 +373,32 @@ private enum WireValues {
             TimelineHistoryEntry(
                 clientTurnID: "turn-1", turnSequence: 3, part: 2, kind: .outcome, outcome: .cancelled, timestamp: date
             ),
+            TimelineHistoryEntry(
+                clientTurnID: "turn-2", turnSequence: 4, part: 0, kind: .prompt, text: "Read the first one.",
+                timestamp: date, turnIsRunning: true
+            ),
         ],
-        startCursor: "cursor-start", endCursor: "cursor-end", hasMore: true, journalState: .quarantined
+        startCursor: "1.\(journalEpoch).12.0", endCursor: "1.\(journalEpoch).20.0", hasMore: true
     )
+
+    private static let permissionDetail = TurnPermissionDetail(kind: .command, text: "ls notes", cwd: "/srv/project")
+
+    static let pendingUpdate = TurnUpdate(
+        sequence: 1,
+        kind: .permissionState,
+        permissionState: TurnPermissionState(
+            correlationID: "permission-1", toolCallID: "tool-1", title: "Run a command", status: "pending",
+            detail: permissionDetail
+        )
+    )
+    static let selectedUpdate = TurnUpdate(
+        sequence: 2,
+        kind: .permissionState,
+        permissionState: TurnPermissionState(
+            correlationID: "permission-1", toolCallID: "tool-1", title: "Run a command", status: .selected
+        )
+    )
+    static let finalUpdate = TurnUpdate(sequence: 3, kind: .completion, text: "Two files.", terminal: true)
 
     private static let plan = TurnPlan(
         planID: "plan-1",
@@ -322,7 +407,7 @@ private enum WireValues {
     )
     private static let tool = TurnToolState(toolCallID: "tool-1", title: "Read", status: .inProgress, content: "reading")
 
-    static let update = TurnUpdate(
+    static let fullUpdate = TurnUpdate(
         sequence: 7,
         kind: .permissionState,
         text: "Waiting.",
@@ -344,13 +429,37 @@ private enum WireValues {
         retryable: true
     )
 
+    static func event(_ update: TurnUpdate) -> TurnUpdateStore.Event {
+        TurnUpdateStore.Event(timelineID: timelineID, clientTurnID: "turn-1", update: update)
+    }
+
     static let runtimeSummary = DiagnosticsRuntimeInstanceSummary(
         id: runtimeID, name: "Reference Runtime", health: .failed, quarantined: true
     )
     static let timelineSummary = DiagnosticsTimelineSummary(id: timelineID, title: "Daily", runtimeInstanceID: runtimeID)
     static let workspaceSummary = DiagnosticsWorkspaceSummary(id: workspaceID, uri: "workspace://notes", status: .unavailable)
 
+    static let runtimeDiagnostics = RuntimeInstanceDiagnostics(
+        runtimeInstance: DiagnosticsRuntimeInstanceSummary(
+            id: runtimeID, name: "Reference Runtime", health: .healthy, quarantined: false
+        ),
+        description: "acp",
+        timelines: [timelineSummary]
+    )
+
+    /// A Node without a label, with all its items on one page.
     static let nodeDiagnostics = NodeDiagnostics(
+        nodeID: nodeID,
+        runtimeInstances: [runtimeSummary],
+        timelines: [timelineSummary],
+        workspaces: [workspaceSummary],
+        turns: DiagnosticsTurnCounters(inFlight: 1, completed: 2, observationPending: 0, observationClosed: false),
+        observer: DiagnosticsObserverDrain(
+            liveObservations: 1, cleanupFailures: 0, retainedInFlight: 3, retainedCompleted: 2, retainedTombstones: 0
+        )
+    )
+
+    static let fullNodeDiagnostics = NodeDiagnostics(
         nodeID: nodeID,
         label: "build host",
         runtimeInstances: [runtimeSummary],
@@ -384,7 +493,11 @@ private enum WireValues {
         )
         let waiting = Task { await coordinator.requestApproval(for: request) }
         defer { waiting.cancel() }
+        let deadline = ContinuousClock.now + .seconds(10)
         while await coordinator.pendingCount == 0 {
+            guard ContinuousClock.now < deadline else {
+                throw NodeRuntimeError.turnFailed("The permission request did not become pending.")
+            }
             try await Task.sleep(for: .milliseconds(1))
         }
         let payload = try GnosticWirePayload.encode(permissionResponse, context: "permission.respond request")
