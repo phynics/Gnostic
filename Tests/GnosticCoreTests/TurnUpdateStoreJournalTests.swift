@@ -620,6 +620,79 @@ struct TurnUpdateStoreJournalTests {
         #expect(replay.updates.map(\.text) == ["done"])
     }
 
+    private func goldenTurnLog() throws -> Data {
+        try Data(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/TurnEventLog/turn-events-v1.golden.jsonl"))
+    }
+
+    @Test("every committed Turn log record re-encodes to the committed JSON")
+    func goldenTurnLogRoundTrips() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for line in try goldenTurnLog().split(separator: 0x0A) {
+            // A frame is the checksum, the time, and the JSON, which can hold spaces.
+            let json = Data(line.split(separator: 0x20, maxSplits: 2)[2])
+            let record = try JSONDecoder().decode(TurnEventRecord.self, from: json)
+            #expect(try encoder.encode(record) == json)
+        }
+    }
+
+    @Test("a Turn log with another protocol major replays", arguments: [2, 4, nil] as [Int?])
+    func otherProtocolMajorReplays(_ major: Int?) async throws {
+        let golden = try goldenTurnLog()
+        try #require(try TimelineJournalGoldenTests.replacingProtocolMajor(in: golden, with: 3) == golden)
+        let changed = try TimelineJournalGoldenTests.replacingProtocolMajor(in: golden, with: major)
+        try #require(changed != golden)
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try changed.write(to: url)
+        let timelineID = try #require(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+
+        let reader = TurnUpdateStore()
+        try await reader.enableDurability(at: url)
+
+        // One Turn is stored as plain records and the other as a checkpoint.
+        for (clientTurnID, text) in [("golden-plain", "plain answer"), ("golden-checkpoint", "folded answer")] {
+            let replay = try await reader.replay(timelineID: timelineID, clientTurnID: clientTurnID)
+            #expect(replay.updates.map(\.text) == [text, text])
+            #expect(replay.updates.map(\.protocolMajor) == Array(repeating: GnosticProtocol.currentMajor, count: 2))
+            #expect(replay.terminal)
+        }
+    }
+
+    @Test("a stored record is written with protocol major 3, whatever the value holds")
+    func storedRecordsAreWrittenWithMajor3() throws {
+        let timelineID = UUID()
+        let update = TurnUpdate(sequence: 1, kind: "assistant_text", text: "hi", protocolMajor: 4)
+        let checkpoint = TurnJournalCheckpoint(
+            messageDigest: nil, nextSequence: 2, updates: [update], compacted: false, terminal: false, finished: true
+        )
+        let records = [TurnEventKind.update(update), .checkpoint(checkpoint)].map {
+            TurnEventRecord(protocolMajor: 4, timelineID: timelineID, clientTurnID: "turn", event: $0)
+        }
+        let sessionUpdate = TurnSessionUpdate(
+            timelineID: timelineID, clientTurnID: "turn", sequence: 1,
+            update: .other(sessionUpdate: "vendor_progress", fields: [:]), protocolMajor: 4
+        )
+        let encoder = JSONEncoder()
+        for data in try records.map({ try encoder.encode($0) }) + [encoder.encode(sessionUpdate)] {
+            let json = String(decoding: data, as: UTF8.self)
+            #expect(json.contains(#""protocolMajor":3"#))
+            #expect(!json.contains(#""protocolMajor":4"#))
+        }
+    }
+
+    @Test("the wire decoder of a Turn update still refuses another major", arguments: [2, 4])
+    func wireDecoderRefusesAnotherMajor(_ major: Int) throws {
+        let data = try JSONEncoder().encode(TurnUpdate(sequence: 1, kind: "assistant_text", protocolMajor: major))
+        #expect(throws: GnosticProtocolError.unsupported(major)) {
+            try JSONDecoder().decode(TurnUpdate.self, from: data)
+        }
+    }
+
     @Test("turn event records round trip through JSON")
     func recordRoundTrip() throws {
         let timelineID = UUID()

@@ -303,6 +303,15 @@ public struct TurnUpdate: Codable, Sendable, Equatable {
 
     /// Omits an empty ``plans`` so an update without a plan encodes as it did before plans existed.
     public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, protocolMajor: protocolMajor)
+    }
+
+    /// Encodes the update for a stored record, whose protocol major the storage code sets.
+    package func encode(storedIn encoder: any Encoder, protocolMajor: Int) throws {
+        try encode(to: encoder, protocolMajor: protocolMajor)
+    }
+
+    private func encode(to encoder: any Encoder, protocolMajor: Int) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(protocolMajor, forKey: .protocolMajor)
         try container.encode(sequence, forKey: .sequence)
@@ -322,7 +331,19 @@ public struct TurnUpdate: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        let protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        try self.init(fields: container, protocolMajor: protocolMajor)
+    }
+
+    /// Decodes an update from a stored record. The stored protocol major has no meaning for a
+    /// reader, and the update gets the major of this build, because replay sends it on the wire.
+    package init(storedIn decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(fields: container, protocolMajor: GnosticProtocol.currentMajor)
+    }
+
+    private init(fields container: KeyedDecodingContainer<CodingKeys>, protocolMajor: Int) throws {
+        self.protocolMajor = protocolMajor
         sequence = try container.decode(Int.self, forKey: .sequence)
         kind = try container.decode(String.self, forKey: .kind)
         text = try container.decodeIfPresent(String.self, forKey: .text)

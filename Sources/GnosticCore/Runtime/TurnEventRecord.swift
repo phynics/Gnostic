@@ -16,6 +16,53 @@ public enum TurnEventKind: Codable, Sendable, Equatable {
     /// The Turn's terminal outcome, journaled when the coordinator commits it.
     /// Recovery replays a successful outcome and never reruns the Turn.
     case outcome(TurnJournalOutcome)
+
+    /// The stored shape. Its synthesized coding is the JSON of a record.
+    private enum Stored: Codable {
+        case started(messageDigest: String?)
+        case update(StoredTurnUpdate)
+        case finished
+        case checkpoint(TurnJournalCheckpoint)
+        case outcome(TurnJournalOutcome)
+    }
+
+    public init(from decoder: Decoder) throws {
+        self = switch try Stored(from: decoder) {
+        case let .started(messageDigest): .started(messageDigest: messageDigest)
+        case let .update(stored): .update(stored.update)
+        case .finished: .finished
+        case let .checkpoint(checkpoint): .checkpoint(checkpoint)
+        case let .outcome(outcome): .outcome(outcome)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        let stored: Stored = switch self {
+        case let .started(messageDigest): .started(messageDigest: messageDigest)
+        case let .update(update): .update(StoredTurnUpdate(update: update))
+        case .finished: .finished
+        case let .checkpoint(checkpoint): .checkpoint(checkpoint)
+        case let .outcome(outcome): .outcome(outcome)
+        }
+        try stored.encode(to: encoder)
+    }
+}
+
+/// A ``TurnUpdate`` as the Turn event log stores it.
+private struct StoredTurnUpdate: Codable {
+    let update: TurnUpdate
+
+    init(update: TurnUpdate) {
+        self.update = update
+    }
+
+    init(from decoder: Decoder) throws {
+        update = try TurnUpdate(storedIn: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try update.encode(storedIn: encoder, protocolMajor: StoredRecord.protocolMajor)
+    }
 }
 
 /// The durable terminal outcome of one identified Turn.
@@ -73,6 +120,32 @@ public struct TurnJournalCheckpoint: Codable, Sendable, Equatable {
         self.finished = finished
         self.outcome = outcome
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case messageDigest, nextSequence, updates, compacted, terminal, finished, outcome
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        messageDigest = try container.decodeIfPresent(String.self, forKey: .messageDigest)
+        nextSequence = try container.decode(Int.self, forKey: .nextSequence)
+        updates = try container.decode([StoredTurnUpdate].self, forKey: .updates).map(\.update)
+        compacted = try container.decode(Bool.self, forKey: .compacted)
+        terminal = try container.decode(Bool.self, forKey: .terminal)
+        finished = try container.decode(Bool.self, forKey: .finished)
+        outcome = try container.decodeIfPresent(TurnJournalOutcome.self, forKey: .outcome)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(messageDigest, forKey: .messageDigest)
+        try container.encode(nextSequence, forKey: .nextSequence)
+        try container.encode(updates.map(StoredTurnUpdate.init(update:)), forKey: .updates)
+        try container.encode(compacted, forKey: .compacted)
+        try container.encode(terminal, forKey: .terminal)
+        try container.encode(finished, forKey: .finished)
+        try container.encodeIfPresent(outcome, forKey: .outcome)
+    }
 }
 
 /// One durable record in the Turn event journal.
@@ -104,7 +177,7 @@ public struct TurnEventRecord: Codable, Sendable, Equatable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(protocolMajor, forKey: .protocolMajor)
+        try container.encode(StoredRecord.protocolMajor, forKey: .protocolMajor)
         try container.encode(timelineID, forKey: .timelineID)
         try container.encode(try GnosticWirePayload.canonicalClientTurnID(clientTurnID), forKey: .clientTurnID)
         try container.encode(event, forKey: .event)
@@ -112,7 +185,7 @@ public struct TurnEventRecord: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        protocolMajor = GnosticProtocol.currentMajor
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
         clientTurnID = try GnosticWirePayload.canonicalClientTurnID(
             container.decode(String.self, forKey: .clientTurnID)

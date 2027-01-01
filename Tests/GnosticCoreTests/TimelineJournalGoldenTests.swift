@@ -54,6 +54,30 @@ struct TimelineJournalGoldenTests {
         return hash
     }
 
+    /// `data` with the JSON of each frame changed by `transform`, and a checksum that is valid for the new bytes.
+    static func reframed(_ data: Data, _ transform: (String) -> String) throws -> Data {
+        var bytes = Data()
+        for line in data.split(separator: 0x0A) {
+            let firstSpace = try #require(line.firstIndex(of: 0x20))
+            let secondSpace = try #require(line[line.index(after: firstSpace)...].firstIndex(of: 0x20))
+            let time = String(decoding: line[line.index(after: firstSpace)..<secondSpace], as: UTF8.self)
+            let json = String(decoding: line[line.index(after: secondSpace)...], as: UTF8.self)
+            let body = Data("\(time) \(transform(json))".utf8)
+            let checksum = String(fnv1a(body), radix: 16)
+            bytes.append(Data((String(repeating: "0", count: 16 - checksum.count) + checksum + " ").utf8))
+            bytes.append(body)
+            bytes.append(0x0A)
+        }
+        return bytes
+    }
+
+    /// `data` with another protocol major in each stored record, or with none when `major` is `nil`.
+    static func replacingProtocolMajor(in data: Data, with major: Int?) throws -> Data {
+        try reframed(data) { json in
+            json.replacingOccurrences(of: #""protocolMajor":3,"#, with: major.map { #""protocolMajor":\#($0),"# } ?? "")
+        }
+    }
+
     private func frames(_ data: Data) -> [Data] {
         data.split(separator: 0x0A, omittingEmptySubsequences: true).map { Data($0) }
     }
@@ -175,6 +199,27 @@ struct TimelineJournalGoldenTests {
         #expect(projection.latestSession?.sessionID == "session-golden")
         #expect(projection.latestSession?.state == .live)
         #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+    }
+
+    @Test("a journal with another protocol major opens with its whole history", arguments: [2, 4, nil] as [Int?])
+    func otherProtocolMajorOpens(_ major: Int?) async throws {
+        let golden = try golden()
+        // The rewriting itself is sound: with the committed major it gives the committed bytes.
+        try #require(try Self.replacingProtocolMajor(in: golden, with: 3) == golden)
+        let changed = try Self.replacingProtocolMajor(in: golden, with: major)
+        try #require(changed != golden)
+        let expected = try TimelineJournal(fileURL: try install(golden), timelineID: Self.timelineID)
+        let journal = try TimelineJournal(fileURL: try install(changed), timelineID: Self.timelineID)
+
+        try #require(await journal.status() == .writable)
+        // The last record is the epoch marker that each open appends.
+        let payloads = try await journal.replay().dropLast().map(\.payload)
+        let expectedPayloads = try await expected.replay().dropLast().map(\.payload)
+        #expect(payloads == expectedPayloads)
+        let history = try await journal.historyReader().page(from: .newest, limit: 10).entries
+        let expectedHistory = try await expected.historyReader().page(from: .newest, limit: 10).entries
+        #expect(!history.isEmpty)
+        #expect(history == expectedHistory)
     }
 
     @Test("A replacement that reuses the abandoned ID starts a new Session")
@@ -307,21 +352,11 @@ struct TimelineJournalGoldenTests {
 
     @Test("a journal from a later format version is refused and left unchanged")
     func laterFormatVersionIsRefused() throws {
-        let golden = try golden()
-        let lines = frames(golden)
-        // Rewrite frame 1 as format version 2 with a checksum that is valid for its new bytes.
-        let first = lines[0]
-        let firstSpace = try #require(first.firstIndex(of: 0x20))
-        let secondSpace = try #require(first[first.index(after: firstSpace)...].firstIndex(of: 0x20))
-        let time = String(decoding: first[first.index(after: firstSpace)..<secondSpace], as: UTF8.self)
-        let json = String(decoding: first[first.index(after: secondSpace)...], as: UTF8.self)
-            .replacingOccurrences(of: #""formatVersion":1"#, with: #""formatVersion":2"#)
-        let body = Data("\(time) \(json)".utf8)
-        let checksum = String(Self.fnv1a(body), radix: 16)
-        var bytes = Data(String(repeating: "0", count: 16 - checksum.count).utf8 + Data(checksum.utf8))
-        bytes.append(0x20)
-        bytes.append(body)
-        bytes.append(0x0A)
+        // Rewrite frame 1 as format version 2.
+        let first = try #require(frames(try golden()).first)
+        let bytes = try Self.reframed(first) {
+            $0.replacingOccurrences(of: #""formatVersion":1"#, with: #""formatVersion":2"#)
+        }
         let url = try install(bytes)
 
         #expect(throws: TimelineJournalError.unsupportedFormatVersion(actual: 2, supported: 1)) {

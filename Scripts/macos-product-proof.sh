@@ -57,6 +57,9 @@ expected_skips=(
     # EventBurstTests.earlierDropKeepsTheRecoveryTime needs a Zenoh router, and
     # macOS builds here have no Zenoh (ADR 0022).
     'Test "a damaged message does not shorten a later recovery" skipped'
+    # Two more tests of EventBurstTests that need a Zenoh router (#1029).
+    'Test "only a new drop shortens the recovery from a loss right after another one" skipped'
+    'Test "every object becomes visible after the main actor was busy" skipped'
 )
 
 swift_flags=(
