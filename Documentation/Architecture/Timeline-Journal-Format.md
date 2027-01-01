@@ -128,9 +128,9 @@ that holds the update. It reads that object as a typed update with no frame.
 The committed fixture `timeline-v1.golden.jsonl` has both ACP payloads in this
 shape.
 
-An ACP update record also has a `protocolMajor` field. So has each record of the
-Turn event log, and each update in it, a checkpoint included. Gnostic writes the
-number `3` there. A reader ignores the field, whatever its value, also when it is
+The `update` object of an `acpUpdate` record also has a `protocolMajor` field. So has
+each record of the Turn event log, and each update in it, a checkpoint included. A
+`rawACPUpdate` record has none. Gnostic writes the number `3` there. A reader ignores the field, whatever its value, also when it is
 absent (see [Schema changes](#schema-changes)).
 
 A frame is part of its record, so the record is as large as the frame plus its
