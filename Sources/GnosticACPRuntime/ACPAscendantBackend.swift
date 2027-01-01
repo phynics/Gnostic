@@ -1828,6 +1828,14 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
     private func mcpServers(for timelineID: UUID) throws -> [ACPMcpServer] {
         guard sessionCapabilities?.mcp?.http != nil,
               let workspaceService else { return [] }
+        // The shutdown stops the gateways that exist when it gets to them. A Session
+        // setup can still run then, and nothing would stop a gateway it starts.
+        guard !isShuttingDown else {
+            throw AscendantBackendError.lifecycleUnusable(.init(
+                code: "acpBackendShuttingDown",
+                message: "The ACP backend is shutting down."
+            ))
+        }
         let gateway: WorkspaceMCPGateway
         if let existing = workspaceGateways[timelineID] {
             gateway = existing

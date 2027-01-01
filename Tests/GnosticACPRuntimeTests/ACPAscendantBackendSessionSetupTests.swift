@@ -31,17 +31,20 @@ extension ACPAscendantBackendTests {
         }
 
         /// Starts a backend with the first Timeline, whose Session it opens.
-        func start(slowRequest: String? = nil, extra: [String: ManifestJSONValue] = [:]) async throws -> ACPAscendantBackend {
+        func start(
+            slowRequest: String? = nil, slowMilliseconds: Int = 3_000, extra: [String: ManifestJSONValue] = [:],
+            workspace: (any AscendantBackendWorkspaceService)? = nil
+        ) async throws -> ACPAscendantBackend {
             var settings = try tests.fixtureSettings(stateHome: stateHome, wireLogFile: wireLog).merging(extra) { $1 }
             settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(newSessions.path)
             if let slowRequest {
                 settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST"] = .string(slowRequest)
                 settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_FILE"] = .string(slow.path)
-                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string("3000")
+                settings["env.GNOSTIC_ACP_FIXTURE_SLOW_REQUEST_MS"] = .string(String(slowMilliseconds))
             }
             try await admit(first.id, first.title)
             let instance = try tests.backend(
-                settings: settings, timelines: [first], ascendantID: runtimeID,
+                settings: settings, timelines: [first], ascendantID: runtimeID, workspace: workspace,
                 optionalCapabilities: [TimelineJournalRecorder(journals: store)]
             )
             _ = try await instance.operatedTimelines()
@@ -281,5 +284,36 @@ extension ACPAscendantBackendTests {
         try await instance.setProject(.local(runtime.project.path), for: runtime.first.id)
         #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
         await instance.shutdown()
+    }
+
+    @Test("a Session replacement that meets a shutdown starts no gateway")
+    @MainActor
+    func shutdownDuringReplacementStartsNoGateway() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let log = stateHome.url.appendingPathComponent("gateways")
+        // The Runtime answers the close after the shutdown began, and then still accepts requests.
+        let instance = try await runtime.start(slowRequest: "close", slowMilliseconds: 300, extra: [
+            "env.GNOSTIC_ACP_FIXTURE_MCP": .string("1"),
+            "env.GNOSTIC_ACP_FIXTURE_GATEWAY_URLS": .string(log.path),
+            "env.GNOSTIC_ACP_FIXTURE_IGNORE_TERM": .string("1"),
+        ], workspace: GatewayWorkspaceService(workspaceReference: .init(
+            id: UUID(), uri: "workspace://replacement", status: .available, tools: []
+        )))
+        _ = try await runtime.turn("one", on: runtime.first.id, instance)
+        // Without its scratch folder, the Session is replaced before the next prompt.
+        try FileManager.default.removeItem(atPath: try #require(instance.sessionBinding(for: runtime.first.id)).cwd)
+
+        let turn = Task { try await runtime.turn("two", on: runtime.first.id, instance) }
+        try await runtime.waitForSlowRequest()
+        let first = Task { await instance.shutdown() }
+        let second = Task { await instance.shutdown() }
+        for shutdown in [first, second] { await shutdown.value }
+        await #expect(throws: AscendantBackendError.self) { try await turn.value }
+
+        let gateways = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        #expect(gateways.count == 1, "Only the gateway from before the shutdown.")
+        try await expectClosedGateway(try #require(URL(string: String(gateways[0]))))
     }
 }
