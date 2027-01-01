@@ -189,7 +189,8 @@ function validateTerminology(root, failures) {
       if (inDeprecatedTerms && /^\s*\|/.test(line)) continue;
 
       // Exempt exact compatibility keys, not whole code spans or lines:
-      // a removed command like `gnostic config ascendant add` must still fail.
+      // the hidden alias `gnostic config ascendant add` still works, but guides
+      // must show `gnostic config runtime-instance add`.
       const prose = line
         .replace(/\[ADR \d{4}[^\]]*\]\((?:[.\w-]+\/)*ADRs\/\d{4}-[^)]+\)/g, " ")
         .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1")
