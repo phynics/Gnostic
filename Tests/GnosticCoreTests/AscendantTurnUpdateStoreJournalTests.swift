@@ -544,4 +544,56 @@ struct AscendantTurnUpdateStoreJournalTests {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
     }
+
+    /// 256 bytes cannot hold the request at all. 400 bytes can hold it with a shorter title,
+    /// or whole after recovery, because the Turn log replaces the title with a fixed text.
+    @Test("an update larger than the retention budget is cut or reported as lost, live and after recovery", arguments: [
+        256, 400,
+    ])
+    func oversizedUpdateFitsBudget(_ maxBytes: Int) async throws {
+        let timelineID = UUID(), correlation = UUID().uuidString
+        func check(_ store: AscendantTurnUpdateStore, _ label: Comment, isCut: Bool) async throws {
+            let replay = try await store.replay(timelineID: timelineID, clientTurnID: "turn")
+            let bytes = try replay.updates.reduce(0) { $0 + (try JSONEncoder().encode($1).count) }
+            #expect(bytes <= maxBytes, label)
+            #expect(await store.retainedStateCounts.bytes == bytes, label)
+            #expect(replay.compacted == isCut, label)
+            #expect(replay.updates.last?.sequence == 1, label)
+            let states = replay.updates.flatMap { $0.permissionStates + [$0.permissionState].compactMap { $0 } }
+            #expect(states.map(\.correlationID) == (maxBytes == 256 ? [] : [correlation]), label)
+            for state in states {
+                #expect(state.permissionStatus == .pending && state.toolCallID == "tool", label)
+                #expect(state.detail == nil && state.detailUnavailable == true, label)
+                #expect((state.titleTruncated == true) == isCut, label)
+            }
+        }
+        func append(to store: AscendantTurnUpdateStore) async throws {
+            try await store.append(
+                timelineID: timelineID, clientTurnID: "turn", kind: "permission_state",
+                permissionState: .init(
+                    correlationID: correlation, toolCallID: "tool", title: String(repeating: "t", count: 250),
+                    status: "pending", detail: .init(kind: .command, text: "private-action")
+                )
+            )
+        }
+        let url = makeURL()
+        let writer = AscendantTurnUpdateStore(maxBytes: maxBytes)
+        try await writer.enableDurability(at: url)
+        try await append(to: writer)
+        try await check(writer, "live", isCut: true)
+        let reader = AscendantTurnUpdateStore(maxBytes: maxBytes)
+        try await reader.enableDurability(at: url)
+        try await check(reader, "recovered from the update", isCut: maxBytes == 256)
+
+        // A store with the default budget leaves a checkpoint with the whole update.
+        let checkpointURL = makeURL()
+        let larger = AscendantTurnUpdateStore(maxJournalBytes: 1)
+        try await larger.enableDurability(at: checkpointURL)
+        try await append(to: larger)
+        for _ in 1...20 { try await larger.finish(timelineID: timelineID, clientTurnID: "turn") }
+        #expect(try String(contentsOf: checkpointURL, encoding: .utf8).contains("checkpoint"))
+        let restarted = AscendantTurnUpdateStore(maxBytes: maxBytes, maxJournalBytes: 0)
+        try await restarted.enableDurability(at: checkpointURL)
+        try await check(restarted, "recovered from a checkpoint", isCut: maxBytes == 256)
+    }
 }
