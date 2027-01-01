@@ -130,8 +130,8 @@ public enum InspectRenderer {
             "observer  live=\(snapshot.observer.liveObservations) cleanupFailures=\(snapshot.observer.cleanupFailures) retainedInFlight=\(snapshot.observer.retainedInFlight) retainedCompleted=\(snapshot.observer.retainedCompleted) retainedTombstones=\(snapshot.observer.retainedTombstones)",
             "runtime-instances  \(snapshot.runtimeInstances.count)",
         ]
-        for ascendant in snapshot.runtimeInstances {
-            lines.append("  \(ascendantSummaryLine(ascendant))")
+        for runtimeInstance in snapshot.runtimeInstances {
+            lines.append("  \(runtimeInstanceSummaryLine(runtimeInstance))")
         }
         lines.append("timelines  \(snapshot.timelines.count)")
         for timeline in snapshot.timelines {
@@ -144,11 +144,11 @@ public enum InspectRenderer {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// Renders payload-free Ascendant diagnostics as deterministic human text.
+    /// Renders payload-free Runtime instance diagnostics as deterministic human text.
     ///
-    /// - Parameter snapshot: The Ascendant diagnostics snapshot.
+    /// - Parameter snapshot: The Runtime instance diagnostics snapshot.
     /// - Returns: Newline-terminated text.
-    public static func ascendantText(_ snapshot: RuntimeInstanceDiagnostics) -> String {
+    public static func runtimeInstanceText(_ snapshot: RuntimeInstanceDiagnostics) -> String {
         var lines: [String] = [
             "runtime-instance  \(snapshot.runtimeInstance.id.uuidString.lowercased())  \(snapshot.runtimeInstance.name)",
             "health=\(snapshot.runtimeInstance.health.rawValue) quarantined=\(snapshot.runtimeInstance.quarantined)",
@@ -233,8 +233,8 @@ public enum InspectRenderer {
         try JSONOutput.encode(events.map(RenderedWireEvent.init)) + "\n"
     }
 
-    private static func ascendantSummaryLine(_ ascendant: DiagnosticsRuntimeInstanceSummary) -> String {
-        "\(ascendant.id.uuidString.lowercased())  \(ascendant.name)  health=\(ascendant.health.rawValue) quarantined=\(ascendant.quarantined)"
+    private static func runtimeInstanceSummaryLine(_ runtimeInstance: DiagnosticsRuntimeInstanceSummary) -> String {
+        "\(runtimeInstance.id.uuidString.lowercased())  \(runtimeInstance.name)  health=\(runtimeInstance.health.rawValue) quarantined=\(runtimeInstance.quarantined)"
     }
 
     private static func timelineSummaryLine(_ timeline: DiagnosticsTimelineSummary) -> String {

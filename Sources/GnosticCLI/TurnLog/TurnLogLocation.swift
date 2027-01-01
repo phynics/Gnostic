@@ -37,7 +37,7 @@ struct TurnLogLocation: Sendable {
         return stateHome(environment: environment)?.appendingPathComponent("turn-events-v1.jsonl")
     }
 
-    /// The per-Ascendant Timeline transcript directory under the state home.
+    /// The directory for optional Timeline stores keyed by Runtime instance.
     func timelineStoreDirectory(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {

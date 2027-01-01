@@ -20,7 +20,7 @@ public actor NodeRegistry {
     }
 
     public struct TimelineRecord: Sendable, Equatable {
-        public let timeline: AscendantRuntimeTimeline
+        public let timeline: RuntimeInstanceTimeline
         public let operatorID: UUID?
         public let provenance: Provenance
 
@@ -29,15 +29,15 @@ public actor NodeRegistry {
 
     public struct WorkspaceAttachmentTarget: Sendable, Equatable {
         public let timelineID: UUID
-        public let ascendantID: UUID
+        public let runtimeInstanceID: UUID
 
-        public init(timelineID: UUID, ascendantID: UUID) {
+        public init(timelineID: UUID, runtimeInstanceID: UUID) {
             self.timelineID = timelineID
-            self.ascendantID = ascendantID
+            self.runtimeInstanceID = runtimeInstanceID
         }
     }
 
-    /// The authoritative input used to reconstruct one Ascendant backend.
+    /// The authoritative input used to reconstruct one Runtime backend.
     ///
     /// The revision and the Timeline configurations are captured by the same
     /// actor turn. A reconstruction must compare the revision again before it
@@ -108,8 +108,8 @@ public actor NodeRegistry {
     }
 
     private let nodeID: UUID
-    private let ascendantIDs: Set<UUID>
-    private let configuredAscendantIDs: [UUID]
+    private let runtimeInstanceIDs: Set<UUID>
+    private let configuredRuntimeInstanceIDs: [UUID]
     private let configuredWorkspaceIDs: [UUID]
     private var timelines: [UUID: TimelineRecord]
     private var workspaces: [UUID: WorkspaceRecord]
@@ -126,14 +126,14 @@ public actor NodeRegistry {
 
     public init(
         plan: NodeLaunchPlan,
-        operatedTimelines: [AscendantRuntimeTimeline],
+        operatedTimelines: [RuntimeInstanceTimeline],
         backendLeases: [UUID: UUID] = [:],
         timelineJournals: TimelineJournalStore? = nil,
         timelineJournalProjections: [UUID: TimelineJournalTimelineProjection] = [:]
     ) throws {
         nodeID = plan.nodeID
-        configuredAscendantIDs = plan.ascendants.map(\.id)
-        ascendantIDs = Set(configuredAscendantIDs)
+        configuredRuntimeInstanceIDs = plan.runtimeInstances.map(\.id)
+        runtimeInstanceIDs = Set(configuredRuntimeInstanceIDs)
         configuredWorkspaceIDs = plan.workspaces.map(\.id)
         timelines = [:]
         workspaces = [:]
@@ -146,13 +146,13 @@ public actor NodeRegistry {
         for timeline in plan.timelines {
             intents[timeline.id] = timeline.attachments
             timelineMetadata[timeline.id] = (timeline.kind, timeline.flags, timeline.project)
-            if let ascendantID = timeline.operatingAscendantID {
-                backendRevisions[ascendantID] = 0
+            if let runtimeInstanceID = timeline.runtimeInstanceID {
+                backendRevisions[runtimeInstanceID] = 0
             }
         }
         attachmentIntents = intents
 
-        var projected: [UUID: AscendantRuntimeTimeline] = [:]
+        var projected: [UUID: RuntimeInstanceTimeline] = [:]
         for timeline in operatedTimelines {
             guard projected.updateValue(timeline, forKey: timeline.id) == nil else {
                 throw NodeRuntimeError.missingTimeline(timeline.id)
@@ -164,10 +164,10 @@ public actor NodeRegistry {
         // Gnostic identity or attachment intent.
         for (timelineID, projection) in timelineJournalProjections where projected[timelineID] == nil {
             guard let runtimeInstanceID = projection.runtimeInstanceID,
-                  ascendantIDs.contains(runtimeInstanceID) else { continue }
+                  runtimeInstanceIDs.contains(runtimeInstanceID) else { continue }
             let attachments = try projection.attachments.map(Self.manifestAttachment(from:))
             attachmentIntents[timelineID] = attachments
-            projected[timelineID] = AscendantRuntimeTimeline(
+            projected[timelineID] = RuntimeInstanceTimeline(
                 id: timelineID,
                 title: projection.title,
                 attachedWorkspaceIDs: attachments.map(\.workspaceID),
@@ -178,23 +178,23 @@ public actor NodeRegistry {
                 updatedAt: projection.updatedAt
             )
         }
-        let configuredOperatedIDs = Set(plan.timelines.filter { $0.operatingAscendantID != nil }.map(\.id))
+        let configuredOperatedIDs = Set(plan.timelines.filter { $0.runtimeInstanceID != nil }.map(\.id))
         guard configuredOperatedIDs.isSubset(of: Set(projected.keys)) else {
             let missing = configuredOperatedIDs.subtracting(projected.keys).first!
             throw NodeRuntimeError.missingTimeline(missing)
         }
         for configuration in plan.timelines {
-            let timeline: AscendantRuntimeTimeline
-            if let operatorID = configuration.operatingAscendantID {
-                guard ascendantIDs.contains(operatorID), let value = projected[configuration.id] else {
+            let timeline: RuntimeInstanceTimeline
+            if let operatorID = configuration.runtimeInstanceID {
+                guard runtimeInstanceIDs.contains(operatorID), let value = projected[configuration.id] else {
                     throw NodeRuntimeError.missingTimeline(configuration.id)
                 }
                 guard value.runtimeInstanceID == operatorID else {
-                    throw NodeRuntimeError.unknownAscendant(value.runtimeInstanceID ?? operatorID)
+                    throw NodeRuntimeError.unknownRuntimeInstance(value.runtimeInstanceID ?? operatorID)
                 }
                 let journalState = timelineJournalProjections[configuration.id]
                 if let recordedRuntimeID = journalState?.runtimeInstanceID, recordedRuntimeID != operatorID {
-                    throw NodeRuntimeError.unknownAscendant(recordedRuntimeID)
+                    throw NodeRuntimeError.unknownRuntimeInstance(recordedRuntimeID)
                 }
                 let attachments = try journalState?.attachments.map(Self.manifestAttachment(from:))
                     ?? configuration.attachments
@@ -226,19 +226,19 @@ public actor NodeRegistry {
                     updatedAt: journalState?.updatedAt ?? now
                 )
             }
-            timelines[configuration.id] = .init(timeline: timeline, operatorID: configuration.operatingAscendantID, provenance: .configured)
+            timelines[configuration.id] = .init(timeline: timeline, operatorID: configuration.runtimeInstanceID, provenance: .configured)
         }
 
         // Adopt Timelines a durable backend persisted but the launch plan does
         // not list: a runtime Timeline created before a restart. Adoption makes
         // it routable again without rewriting the plan.
         for (id, value) in projected where !configuredOperatedIDs.contains(id) {
-            guard let operatorID = value.runtimeInstanceID, ascendantIDs.contains(operatorID) else {
-                throw NodeRuntimeError.unknownAscendant(value.runtimeInstanceID ?? id)
+            guard let operatorID = value.runtimeInstanceID, runtimeInstanceIDs.contains(operatorID) else {
+                throw NodeRuntimeError.unknownRuntimeInstance(value.runtimeInstanceID ?? id)
             }
             let journalState = timelineJournalProjections[id]
             if let recordedRuntimeID = journalState?.runtimeInstanceID, recordedRuntimeID != operatorID {
-                throw NodeRuntimeError.unknownAscendant(recordedRuntimeID)
+                throw NodeRuntimeError.unknownRuntimeInstance(recordedRuntimeID)
             }
             let attachments = try journalState?.attachments.map(Self.manifestAttachment(from:)) ?? []
             attachmentIntents[id] = attachments
@@ -318,10 +318,10 @@ public actor NodeRegistry {
 
     public func snapshot() -> NodeRuntimeSnapshot {
         let records = sortedTimelineRecords()
-        return .init(nodeID: nodeID, ascendantIDs: configuredAscendantIDs, timelineIDs: records.map(\.id), operatedTimelineIDs: records.compactMap { $0.operatorID == nil ? nil : $0.id }, workspaceIDs: configuredWorkspaceIDs + workspaces.values.filter { !configuredWorkspaceIDs.contains($0.id) }.map(\.id).sorted { $0.uuidString < $1.uuidString })
+        return .init(nodeID: nodeID, runtimeInstanceIDs: configuredRuntimeInstanceIDs, timelineIDs: records.map(\.id), operatedTimelineIDs: records.compactMap { $0.operatorID == nil ? nil : $0.id }, workspaceIDs: configuredWorkspaceIDs + workspaces.values.filter { !configuredWorkspaceIDs.contains($0.id) }.map(\.id).sorted { $0.uuidString < $1.uuidString })
     }
 
-    public func listTimelines() -> [AscendantRuntimeTimeline] { sortedTimelineRecords().map(\.timeline) }
+    public func listTimelines() -> [RuntimeInstanceTimeline] { sortedTimelineRecords().map(\.timeline) }
     func diagnosticsTimelines(runtimeID: UUID? = nil, privateTimelineID: UUID? = nil) -> [DiagnosticsTimelineSummary] {
         sortedTimelineRecords().compactMap { record in
             if let runtimeID, record.id != privateTimelineID, record.timeline.runtimeInstanceID != runtimeID {
@@ -335,9 +335,9 @@ public actor NodeRegistry {
     public func discoverableTimelineIDs() -> [UUID] { sortedTimelineRecords().map(\.id) }
     public func operatorID(forTimeline id: UUID) -> UUID? { timelines[id]?.operatorID }
 
-    public func requireOperatingAscendant(for timelineID: UUID) throws -> UUID {
+    public func requireOperatingRuntimeInstance(for timelineID: UUID) throws -> UUID {
         guard let record = timelines[timelineID] else { throw NodeRuntimeError.missingTimeline(timelineID) }
-        guard let operatorID = record.operatorID else { throw NodeRuntimeError.noOperatingAscendant(timelineID) }
+        guard let operatorID = record.operatorID else { throw NodeRuntimeError.noOperatingRuntimeInstance(timelineID) }
         return operatorID
     }
 
@@ -353,8 +353,8 @@ public actor NodeRegistry {
     /// This overload preserves the public registry seam. Runtime lifecycle
     /// code uses the generation-aware overload below when publishing a
     /// reconstructed backend.
-    public func activateBackendLease(_ lease: UUID, for ascendantID: UUID) {
-        backendLeases[ascendantID] = lease
+    public func activateBackendLease(_ lease: UUID, for runtimeInstanceID: UUID) {
+        backendLeases[runtimeInstanceID] = lease
     }
 
     func fenceBackendLeases(at generation: UInt64) {
@@ -363,9 +363,9 @@ public actor NodeRegistry {
     }
 
     @discardableResult
-    func activateBackendLease(_ lease: UUID, for ascendantID: UUID, generation: UInt64) -> Bool {
+    func activateBackendLease(_ lease: UUID, for runtimeInstanceID: UUID, generation: UInt64) -> Bool {
         guard lifecycleGeneration == generation else { return false }
-        backendLeases[ascendantID] = lease
+        backendLeases[runtimeInstanceID] = lease
         return true
     }
 
@@ -380,52 +380,52 @@ public actor NodeRegistry {
         return try resolveLazyWorkspace(id: id, uri: uri, toolIDs: toolIDs)
     }
 
-    public func invalidateBackendLease(for ascendantID: UUID) {
-        backendLeases.removeValue(forKey: ascendantID)
+    public func invalidateBackendLease(for runtimeInstanceID: UUID) {
+        backendLeases.removeValue(forKey: runtimeInstanceID)
     }
 
     public func registerRuntimeTimeline(
-        _ timeline: AscendantRuntimeTimeline,
-        ascendantID: UUID,
+        _ timeline: RuntimeInstanceTimeline,
+        runtimeInstanceID: UUID,
         backendLease: UUID? = nil,
         project: Project? = nil
     ) async throws -> TimelineRecord {
-        try requireBackendLease(backendLease, for: ascendantID)
-        guard ascendantIDs.contains(ascendantID) else { throw NodeRuntimeError.unknownAscendant(ascendantID) }
+        try requireBackendLease(backendLease, for: runtimeInstanceID)
+        guard runtimeInstanceIDs.contains(runtimeInstanceID) else { throw NodeRuntimeError.unknownRuntimeInstance(runtimeInstanceID) }
         await acquireTimelineMutation(timeline.id)
         defer { releaseTimelineMutation(timeline.id) }
-        try requireBackendLease(backendLease, for: ascendantID)
+        try requireBackendLease(backendLease, for: runtimeInstanceID)
         guard timelines[timeline.id] == nil else { throw NodeRuntimeError.missingTimeline(timeline.id) }
-        guard timeline.runtimeInstanceID == ascendantID else { throw NodeRuntimeError.unknownAscendant(timeline.runtimeInstanceID ?? ascendantID) }
+        guard timeline.runtimeInstanceID == runtimeInstanceID else { throw NodeRuntimeError.unknownRuntimeInstance(timeline.runtimeInstanceID ?? runtimeInstanceID) }
         // The Project comes first: without the creation event there is no
         // Timeline, so an interrupted create cannot leave one in scratch.
         // Scratch is the default and needs no record. Replaying one would drop
         // a Session that an attach opened during the create.
         var events: [TimelineJournalPayload] = []
         if let project, project.kind == .local { events.append(.projectChanged(project: project)) }
-        events.append(.timelineCreated(title: timeline.title, runtimeInstanceID: ascendantID, attachments: []))
+        events.append(.timelineCreated(title: timeline.title, runtimeInstanceID: runtimeInstanceID, attachments: []))
         try await appendJournalEvents(timelineID: timeline.id, payloads: events)
-        let record = TimelineRecord(timeline: timeline, operatorID: ascendantID, provenance: .runtime)
+        let record = TimelineRecord(timeline: timeline, operatorID: runtimeInstanceID, provenance: .runtime)
         timelines[timeline.id] = record
         attachmentIntents[timeline.id] = []
         // With a journal, the journal is the record of the current Project.
         timelineMetadata[timeline.id] = (
             "timeline", [NodeManifest.Timeline.createdByClientFlag], timelineJournals == nil ? project : nil
         )
-        bumpRevision(for: ascendantID)
+        bumpRevision(for: runtimeInstanceID)
         return record
     }
 
     func registerRuntimeTimeline(
-        _ timeline: AscendantRuntimeTimeline,
-        ascendantID: UUID,
+        _ timeline: RuntimeInstanceTimeline,
+        runtimeInstanceID: UUID,
         backendLease: UUID?,
         generation: UInt64,
         project: Project? = nil
     ) async throws -> TimelineRecord {
         guard lifecycleGeneration == generation else { throw NodeRuntimeError.notRunning }
         return try await registerRuntimeTimeline(
-            timeline, ascendantID: ascendantID, backendLease: backendLease, project: project
+            timeline, runtimeInstanceID: runtimeInstanceID, backendLease: backendLease, project: project
         )
     }
 
@@ -433,20 +433,20 @@ public actor NodeRegistry {
     /// optional attachment-intent mutation. A retired backend can therefore
     /// never write canonical state after its lease changes.
     public func commitBackendTimeline(
-        _ timeline: AscendantRuntimeTimeline,
-        ascendantID: UUID,
+        _ timeline: RuntimeInstanceTimeline,
+        runtimeInstanceID: UUID,
         backendLease: UUID?,
         upserting attachment: NodeManifest.WorkspaceAttachment? = nil,
         removingWorkspaceID: UUID? = nil
     ) async throws -> TimelineRecord {
-        try requireBackendLease(backendLease, for: ascendantID)
+        try requireBackendLease(backendLease, for: runtimeInstanceID)
         await acquireTimelineMutation(timeline.id)
         defer { releaseTimelineMutation(timeline.id) }
-        try requireBackendLease(backendLease, for: ascendantID)
+        try requireBackendLease(backendLease, for: runtimeInstanceID)
         guard let current = timelines[timeline.id] else { throw NodeRuntimeError.missingTimeline(timeline.id) }
-        guard current.operatorID == ascendantID,
-              timeline.runtimeInstanceID == ascendantID else {
-            throw NodeRuntimeError.noOperatingAscendant(timeline.id)
+        guard current.operatorID == runtimeInstanceID,
+              timeline.runtimeInstanceID == runtimeInstanceID else {
+            throw NodeRuntimeError.noOperatingRuntimeInstance(timeline.id)
         }
         var events: [TimelineJournalPayload] = []
         if current.timeline.title != timeline.title {
@@ -463,7 +463,7 @@ public actor NodeRegistry {
             events.append(.workspaceDetached(workspaceID: removingWorkspaceID))
         }
         try await appendJournalEvents(timelineID: timeline.id, payloads: events)
-        let record = TimelineRecord(timeline: timeline, operatorID: ascendantID, provenance: current.provenance)
+        let record = TimelineRecord(timeline: timeline, operatorID: runtimeInstanceID, provenance: current.provenance)
         timelines[timeline.id] = record
         if let attachment {
             var intents = attachmentIntents[timeline.id] ?? []
@@ -476,13 +476,13 @@ public actor NodeRegistry {
             attachmentIntents[timeline.id, default: []].removeAll { $0.workspaceID == removingWorkspaceID }
             attachmentConflicts.removeAll { $0.timelineID == timeline.id && $0.workspaceID == removingWorkspaceID }
         }
-        bumpRevision(for: ascendantID)
+        bumpRevision(for: runtimeInstanceID)
         return record
     }
 
     func commitBackendTimeline(
-        _ timeline: AscendantRuntimeTimeline,
-        ascendantID: UUID,
+        _ timeline: RuntimeInstanceTimeline,
+        runtimeInstanceID: UUID,
         backendLease: UUID?,
         generation: UInt64,
         upserting attachment: NodeManifest.WorkspaceAttachment? = nil,
@@ -491,7 +491,7 @@ public actor NodeRegistry {
         guard lifecycleGeneration == generation else { throw NodeRuntimeError.notRunning }
         return try await commitBackendTimeline(
             timeline,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             backendLease: backendLease,
             upserting: attachment,
             removingWorkspaceID: removingWorkspaceID
@@ -504,13 +504,13 @@ public actor NodeRegistry {
     /// runtime path uses it; it exists so the projection-rollback contract can
     /// be characterized without a live backend lease.
     func replaceTimeline(
-        _ timeline: AscendantRuntimeTimeline,
+        _ timeline: RuntimeInstanceTimeline,
         projecting: @MainActor @Sendable (TimelineRecord) throws -> Void
     ) async throws -> TimelineRecord {
         await acquireTimelineMutation(timeline.id)
         defer { releaseTimelineMutation(timeline.id) }
         guard let previous = timelines[timeline.id] else { throw NodeRuntimeError.missingTimeline(timeline.id) }
-        guard timeline.runtimeInstanceID == previous.operatorID else { throw NodeRuntimeError.noOperatingAscendant(timeline.id) }
+        guard timeline.runtimeInstanceID == previous.operatorID else { throw NodeRuntimeError.noOperatingRuntimeInstance(timeline.id) }
         if previous.timeline.title != timeline.title {
             try await appendJournalEvents(timelineID: timeline.id, payloads: [.timelineRenamed(title: timeline.title)])
         }
@@ -518,7 +518,7 @@ public actor NodeRegistry {
         timelines[timeline.id] = record
         do {
             try await projecting(record)
-            if let ascendantID = previous.operatorID { bumpRevision(for: ascendantID) }
+            if let runtimeInstanceID = previous.operatorID { bumpRevision(for: runtimeInstanceID) }
             return record
         } catch {
             if timelines[timeline.id] == record { timelines[timeline.id] = previous }
@@ -588,7 +588,7 @@ public actor NodeRegistry {
         intents.append(attachment)
         attachmentIntents[timelineID] = intents
         attachmentConflicts.removeAll { $0.timelineID == timelineID && $0.workspaceID == attachment.workspaceID }
-        if let ascendantID = timelines[timelineID]?.operatorID { bumpRevision(for: ascendantID) }
+        if let runtimeInstanceID = timelines[timelineID]?.operatorID { bumpRevision(for: runtimeInstanceID) }
     }
 
     /// Removes one Workspace attachment intent after a backend has accepted a
@@ -601,36 +601,36 @@ public actor NodeRegistry {
         try await appendJournalEvents(timelineID: timelineID, payloads: [.workspaceDetached(workspaceID: workspaceID)])
         attachmentIntents[timelineID, default: []].removeAll { $0.workspaceID == workspaceID }
         attachmentConflicts.removeAll { $0.timelineID == timelineID && $0.workspaceID == workspaceID }
-        if let ascendantID = timelines[timelineID]?.operatorID { bumpRevision(for: ascendantID) }
+        if let runtimeInstanceID = timelines[timelineID]?.operatorID { bumpRevision(for: runtimeInstanceID) }
     }
 
     /// Captures the current Gnostic-owned Timeline state and attachment intent
-    /// for one Ascendant atomically. Runtime-created Timelines and explicit
+    /// for one Runtime instance atomically. Runtime-created Timelines and explicit
     /// post-launch attachment mutations are therefore included in a backend's
     /// next reconstruction.
-    public func backendReconstructionState(for ascendantID: UUID) -> BackendReconstructionState {
+    public func backendReconstructionState(for runtimeInstanceID: UUID) -> BackendReconstructionState {
         let configurations = timelines.values
-            .filter { $0.operatorID == ascendantID }
+            .filter { $0.operatorID == runtimeInstanceID }
             .map { record in
                 let metadata = timelineMetadata[record.id] ?? ("timeline", [], nil)
                 return NodeManifest.Timeline(
                     id: record.id,
                     title: record.timeline.title,
                     kind: metadata.kind,
-                    operatingAscendantID: ascendantID,
+                    runtimeInstanceID: runtimeInstanceID,
                     flags: metadata.flags,
                     attachments: attachmentIntents[record.id] ?? [],
                     project: metadata.project
                 )
             }
             .sorted { $0.id.uuidString < $1.id.uuidString }
-        return .init(revision: backendRevisions[ascendantID] ?? 0, timelines: configurations)
+        return .init(revision: backendRevisions[runtimeInstanceID] ?? 0, timelines: configurations)
     }
 
     /// Returns only the current revision for callers that already captured a
     /// reconstruction state and need a cheap staleness check.
-    public func backendRevision(for ascendantID: UUID) -> UInt64 {
-        backendRevisions[ascendantID] ?? 0
+    public func backendRevision(for runtimeInstanceID: UUID) -> UInt64 {
+        backendRevisions[runtimeInstanceID] ?? 0
     }
 
     /// Returns the current runtime targets for a network Workspace intent.
@@ -638,16 +638,16 @@ public actor NodeRegistry {
     /// relationships that were explicitly detached after startup.
     public func attachmentTargets(for workspaceID: UUID) -> [WorkspaceAttachmentTarget] {
         timelines.values.compactMap { record in
-            guard let ascendantID = record.operatorID,
+            guard let runtimeInstanceID = record.operatorID,
                   !hasAttachmentConflict(timelineID: record.id, workspaceID: workspaceID),
                   attachmentIntents[record.id]?.contains(where: {
                       $0.workspaceID == workspaceID && $0.scope == .network
                   }) == true else { return nil }
-            return WorkspaceAttachmentTarget(timelineID: record.id, ascendantID: ascendantID)
+            return WorkspaceAttachmentTarget(timelineID: record.id, runtimeInstanceID: runtimeInstanceID)
         }
         .sorted {
-            ($0.timelineID.uuidString, $0.ascendantID.uuidString)
-                < ($1.timelineID.uuidString, $1.ascendantID.uuidString)
+            ($0.timelineID.uuidString, $0.runtimeInstanceID.uuidString)
+                < ($1.timelineID.uuidString, $1.runtimeInstanceID.uuidString)
         }
     }
 
@@ -755,12 +755,12 @@ public actor NodeRegistry {
         return .local(attachment.workspaceID)
     }
 
-    private func bumpRevision(for ascendantID: UUID) {
-        backendRevisions[ascendantID, default: 0] &+= 1
+    private func bumpRevision(for runtimeInstanceID: UUID) {
+        backendRevisions[runtimeInstanceID, default: 0] &+= 1
     }
 
-    private func requireBackendLease(_ lease: UUID?, for ascendantID: UUID) throws {
+    private func requireBackendLease(_ lease: UUID?, for runtimeInstanceID: UUID) throws {
         guard let lease else { return }
-        guard backendLeases[ascendantID] == lease else { throw NodeRuntimeError.notRunning }
+        guard backendLeases[runtimeInstanceID] == lease else { throw NodeRuntimeError.notRunning }
     }
 }

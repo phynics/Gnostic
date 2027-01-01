@@ -52,7 +52,7 @@ struct TwoNodeMQTTIntegrationTests {
                 ["runtime-instance", runtimeID.uuidString], as: RuntimeInstanceDiagnostics.self,
                 binary: binary, config: store.path(), namespace: namespace, scratch: scratch
             )
-            let expected = manifest.timelines.filter { $0.operatingAscendantID == runtimeID }.map(\.id)
+            let expected = manifest.timelines.filter { $0.runtimeInstanceID == runtimeID }.map(\.id)
             if let runtime {
                 #expect(runtime.timelines.map(\.id) == expected.sorted { $0.uuidString < $1.uuidString })
             }

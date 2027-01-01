@@ -380,7 +380,7 @@ extension TwoNodeMQTTIntegrationTests {
         )
         let manifest = NodeManifest(
             broker: .test(namespace: namespace),
-            node: .init(id: UUID()), ascendants: [], timelines: [], workspaces: []
+            node: .init(id: UUID()), runtimeInstances: [], timelines: [], workspaces: []
         )
         let router = try await NodeRuntime(plan: manifest.compileLaunchPlan())
         let session = try GnosticConsumerSession(

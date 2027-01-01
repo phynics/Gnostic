@@ -172,7 +172,7 @@ public enum ConfigurationMigration {
                 "timelines[].operatingAscendantID → runtimeInstanceID",
             ],
             preservedNodeID: manifest.node.id,
-            preservedRuntimeInstanceIDs: manifest.ascendants.map(\.id),
+            preservedRuntimeInstanceIDs: manifest.runtimeInstances.map(\.id),
             preservedTimelineIDs: manifest.timelines.map(\.id),
             preservedWorkspaceIDs: manifest.workspaces.map(\.id)
         )
@@ -201,14 +201,14 @@ public enum ConfigurationMigration {
                 remediation: "Use the release tool that owns this schema version. Schema-v1 migration is not supported."
             )
         }
-        guard let ascendants = raw["ascendants"] as? [[String: Any]], raw["runtimeInstances"] == nil else {
+        guard let runtimeInstances = raw["ascendants"] as? [[String: Any]], raw["runtimeInstances"] == nil else {
             throw ConfigurationMigrationError(
                 reasonCode: "notPreV05Manifest",
                 message: "The schema-v2 manifest does not have the immediate pre-v0.5 Ascendant shape.",
                 remediation: "Use this command only once on an un-migrated 0.4.2 manifest."
             )
         }
-        guard ascendants.allSatisfy({ $0["backend"] is [String: Any] && $0["defaultTimelineID"] != nil && $0["timelineID"] == nil }) else {
+        guard runtimeInstances.allSatisfy({ $0["backend"] is [String: Any] && $0["defaultTimelineID"] != nil && $0["timelineID"] == nil }) else {
             throw ConfigurationMigrationError(
                 reasonCode: "notPreV05Manifest",
                 message: "The schema-v2 manifest does not use the released 0.4.2 configuration shape.",
@@ -237,8 +237,8 @@ public enum ConfigurationMigration {
     }
 
     /// The Project folder settings that stop an ACP Runtime from starting, each
-    /// with its correction. The same rules as in `ACPAscendantBackend`.
-    static func projectFolderProblems(in backend: AscendantBackendConfiguration) -> [(key: String, hint: String)] {
+    /// with its correction. The same rules as in `ACPRuntimeBackend`.
+    static func projectFolderProblems(in backend: RuntimeBackendConfiguration) -> [(key: String, hint: String)] {
         guard backend.kind == supportedBackendKind else { return [] }
         var problems: [(key: String, hint: String)] = []
         if let roots = backend.settings["projectRoots"],
@@ -258,9 +258,9 @@ public enum ConfigurationMigration {
     }
 
     private static func validateMappings(_ manifest: NodeManifest) throws {
-        // Preserve ACPAscendantBackend.parse's launch constraints here. The
+        // Preserve ACPRuntimeBackend.parse's launch constraints here. The
         // CLI cannot construct that backend without starting its owning target.
-        for instance in manifest.ascendants {
+        for instance in manifest.runtimeInstances {
             let backendKind = instance.backend.kind
             guard instance.kind == backendKind else {
                 throw ConfigurationMigrationError(
@@ -302,7 +302,7 @@ public enum ConfigurationMigration {
             }
             for (key, value) in instance.backend.settings where key.hasPrefix("env.") {
                 let name = String(key.dropFirst("env.".count))
-                guard AscendantBackendSettingsSchema.isValidEnvironmentVariableName(name),
+                guard RuntimeBackendSettingsSchema.isValidEnvironmentVariableName(name),
                       let stringValue = value.stringValue,
                       !stringValue.contains("\0") else {
                     throw ConfigurationMigrationError(
@@ -330,7 +330,7 @@ public enum ConfigurationMigration {
                 guard let json = environment.stringValue,
                       let data = json.data(using: .utf8),
                       let values = try? JSONDecoder().decode([String: String].self, from: data),
-                      values.allSatisfy({ AscendantBackendSettingsSchema.isValidEnvironmentVariableName($0.key) && !$0.value.contains("\0") }) else {
+                      values.allSatisfy({ RuntimeBackendSettingsSchema.isValidEnvironmentVariableName($0.key) && !$0.value.contains("\0") }) else {
                     throw ConfigurationMigrationError(
                         reasonCode: "ambiguousRuntimeMapping",
                         message: "ACP configuration '\(instance.name)' has invalid `env`.",
@@ -368,7 +368,7 @@ public enum ConfigurationMigration {
             for key in instance.backend.secrets.keys {
                 let name = String(key.dropFirst("env-secret.".count))
                 guard !name.isEmpty,
-                      AscendantBackendSettingsSchema.isValidEnvironmentVariableName(name),
+                      RuntimeBackendSettingsSchema.isValidEnvironmentVariableName(name),
                       let value = instance.backend.secrets[key]?.stringValue,
                       !value.contains("\0") else {
                 throw ConfigurationMigrationError(

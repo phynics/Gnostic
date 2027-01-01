@@ -10,7 +10,7 @@ import Foundation
 /// carries only Gnostic-owned operation inputs and results.
 @MainActor
 protocol NodeOperations: AnyObject, Sendable {
-    /// Runs one Turn against the Ascendant that operates the addressed
+    /// Runs one Turn against the Runtime instance that operates the addressed
     /// Timeline.
     ///
     /// - Returns: The Turn result the backend produced.
@@ -34,19 +34,19 @@ protocol NodeOperations: AnyObject, Sendable {
     /// - Returns: The page the request's anchor selects.
     func timelineHistory(_ request: TimelineHistoryRequest) async throws -> TimelineHistoryPage
 
-    /// Returns the Ascendant selected to operate an addressed Timeline.
+    /// Returns the Runtime instance selected to operate an addressed Timeline.
     ///
-    /// - Returns: The selected Ascendant identity.
-    func selectAscendant(requested ascendantID: UUID?) async throws -> UUID
+    /// - Returns: The selected Runtime instance identity.
+    func selectRuntimeInstance(requested runtimeInstanceID: UUID?) async throws -> UUID
 
-    /// Creates a process-only Timeline in the selected Ascendant.
+    /// Creates a Timeline on this Node with the selected Runtime instance.
     ///
     /// - Parameter project: The Project the client chose, or `nil` for scratch.
     /// - Returns: The status of the created Timeline.
-    func createTimeline(title: String, ascendantID: UUID, project: Project?) async throws -> TimelineStatus
+    func createTimeline(title: String, runtimeInstanceID: UUID, project: Project?) async throws -> TimelineStatus
 
     /// Lists the folders in which a client may choose a Project.
-    func projectRoots(for ascendantID: UUID) async throws -> [String]
+    func projectRoots(for runtimeInstanceID: UUID) async throws -> [String]
 
     /// Lists every Timeline in UUID order, reading activity only for rows
     /// eligible for the requested page. A nil request reads all activity.
@@ -79,10 +79,10 @@ protocol NodeOperations: AnyObject, Sendable {
     /// - Returns: The Node diagnostics snapshot.
     func diagnosticsNode() async throws -> NodeDiagnostics
 
-    /// Returns a payload-free live snapshot for one Ascendant.
+    /// Returns a payload-free live snapshot for one Runtime instance.
     ///
-    /// - Returns: The Ascendant diagnostics snapshot.
-    func diagnosticsAscendant(_ ascendantID: UUID) async throws -> RuntimeInstanceDiagnostics
+    /// - Returns: The Runtime instance diagnostics snapshot.
+    func diagnosticsRuntimeInstance(_ runtimeInstanceID: UUID) async throws -> RuntimeInstanceDiagnostics
 
     /// Returns a payload-free live snapshot for one Timeline.
     ///

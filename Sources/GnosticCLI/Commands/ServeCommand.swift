@@ -54,12 +54,11 @@ struct ServeCommand: AsyncParsableCommand {
     /// default applies unless the operator overrides it; a non-positive value
     /// disables compaction.
     func resolveTurnLogMaxBytes() -> Int {
-        turnLogMaxBytes ?? AscendantTurnUpdateStore.defaultMaxJournalBytes
+        turnLogMaxBytes ?? TurnUpdateStore.defaultMaxJournalBytes
     }
 
-    /// Resolves the per-Ascendant Timeline transcript directory under the
-    /// state home. Timeline durability is opt-in for the same reason the Turn
-    /// log is: an unset state directory keeps the process-scoped default.
+    /// Resolves the optional store directory for Runtime adapters. The Node
+    /// keeps its authoritative Timeline journals in a separate directory.
     func resolveTimelineStoreDirectory(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
@@ -105,7 +104,7 @@ struct ServeCommand: AsyncParsableCommand {
                 return handler
             }
 
-            let adapters = BackendComposition.default.makeAdapters(for: plan.ascendants)
+            let adapters = BackendComposition.default.makeAdapters(for: plan.runtimeInstances)
             let runtime = try await NodeRuntime(
                 plan: plan,
                 adapters: adapters,
@@ -120,7 +119,7 @@ struct ServeCommand: AsyncParsableCommand {
                 let timelineID = snapshot.timelineIDs.first
                 ServeTrace.advertised(
                     logger: ServeLogging.makeLogger(),
-                    objects: snapshot.ascendantIDs.count + snapshot.timelineIDs.count,
+                    objects: snapshot.runtimeInstanceIDs.count + snapshot.timelineIDs.count,
                     timelineID: timelineID ?? runtime.plan.nodeID
                 )
                 let timelineText = timelineID?.uuidString.lowercased() ?? "none"

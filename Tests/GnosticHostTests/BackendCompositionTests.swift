@@ -10,18 +10,18 @@ struct BackendCompositionTests {
     @Test("production host rejects removed in-process backend kinds") @MainActor
     func rejectsRemovedBackendKinds() async throws {
         for kind in ["positronic", "letta"] {
-            let ascendantID = UUID()
+            let runtimeInstanceID = UUID()
             let timelineID = UUID()
             let manifest = NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "host-removed-\(kind)"),
                 node: .init(id: UUID()),
-                ascendants: [.init(
-                    id: ascendantID,
+                runtimeInstances: [.init(
+                    id: runtimeInstanceID,
                     name: "Removed runtime",
                     defaultTimelineID: timelineID,
                     backend: .init(kind: kind)
                 )],
-                timelines: [.init(id: timelineID, title: "Timeline", operatingAscendantID: ascendantID)],
+                timelines: [.init(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID)],
                 workspaces: []
             )
 
@@ -29,7 +29,7 @@ struct BackendCompositionTests {
                 let plan = try manifest.compileLaunchPlan()
                 _ = try await NodeRuntime(
                     plan: plan,
-                    adapters: BackendComposition.default.makeAdapters(for: plan.ascendants),
+                    adapters: BackendComposition.default.makeAdapters(for: plan.runtimeInstances),
                     timelineJournalDirectory: FileManager.default.temporaryDirectory
                         .appendingPathComponent(UUID().uuidString, isDirectory: true)
                 )

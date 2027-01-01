@@ -73,16 +73,16 @@ struct EventBurstTests {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let gate = Task { for await _ in release.stream {} }
-        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+        let turns = try await owner.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
             started.continuation.yield()
             await gate.value
             return .success(result: "{}")
         }
         defer { registration.cancel(); turns.cancel(); release.continuation.finish() }
-        let turn = Task { try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(30)) }
+        let turn = Task { try await client.call(operation: TurnProvider.turnOperation, timeout: .seconds(30)) }
         defer { turn.cancel() }
         for await _ in started.stream { break }
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         let events = try await owner.observeChannelStream(channelId: channel)
         let advertisements = try await client.observeAdvertiseStream(withObjectType: object.objectType)
         let states = await owner.observeCommunicationStateStream()
@@ -427,7 +427,7 @@ struct EventBurstTests {
         let receiver = try Self.manager("receiver", namespace: namespace)
         try await sender.startAndWaitUntilReady()
         try await receiver.startAndWaitUntilReady()
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         let events = try await receiver.observeChannelStream(channelId: channel)
         let count = 60
         for index in 0..<count {
@@ -455,7 +455,7 @@ struct EventBurstTests {
             try await sender.startAndWaitUntilReady()
             senders.append(sender)
         }
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         let events = try await receiver.observeChannelStream(channelId: channel)
         let rounds = 10, perRound = 6
         var received = Set<String>()
@@ -490,18 +490,18 @@ struct EventBurstTests {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let gate = Task { for await _ in release.stream {} }
-        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+        let turns = try await owner.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
             started.continuation.yield()
             await gate.value
             return .success(result: "{}")
         }
-        let cancels = try await owner.registerCallHandler(operation: AscendantTurnProvider.cancelOperation) { _ in
+        let cancels = try await owner.registerCallHandler(operation: TurnProvider.cancelOperation) { _ in
             .success(result: "{}")
         }
         defer { turns.cancel(); cancels.cancel() }
 
         let waiting = (0..<CommunicationManager.turnRequestCapacity).map { _ in
-            Task { try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(40)) }
+            Task { try await client.call(operation: TurnProvider.turnOperation, timeout: .seconds(40)) }
         }
         var running = 0
         for await _ in started.stream {
@@ -509,9 +509,9 @@ struct EventBurstTests {
             if running == waiting.count { break }
         }
 
-        _ = try await client.call(operation: AscendantTurnProvider.cancelOperation, timeout: .seconds(5))
+        _ = try await client.call(operation: TurnProvider.cancelOperation, timeout: .seconds(5))
         do {
-            _ = try await client.call(operation: AscendantTurnProvider.turnOperation, timeout: .seconds(5))
+            _ = try await client.call(operation: TurnProvider.turnOperation, timeout: .seconds(5))
             Issue.record("A Turn beyond the limit was accepted.")
         } catch let failure as RemoteCallFailure {
             #expect(failure.code == 429)
@@ -532,7 +532,7 @@ struct EventBurstTests {
         for node in [full, idle, client] { try await node.startAndWaitUntilReady() }
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
         let gate = Task { for await _ in release.stream {} }
-        let operation = AscendantTurnProvider.turnOperation
+        let operation = TurnProvider.turnOperation
         let first = try await full.registerCallHandler(operation: operation, context: full.identity) { _ in
             started.continuation.yield()
             await gate.value
@@ -576,7 +576,7 @@ struct EventBurstTests {
         let other = try Self.manager("other", namespace: namespace)
         let client = try Self.manager("client", namespace: namespace)
         for node in [addressed, other, client] { try await node.startAndWaitUntilReady() }
-        let operation = AscendantTurnProvider.cancelOperation
+        let operation = TurnProvider.cancelOperation
         // A handler without an identity takes every Call.
         let foreign = try await other.registerCallHandler(operation: operation) { _ in
             fails ? .failure(code: 429, message: "full") : .success(result: #"{"from":"other"}"#)
@@ -610,7 +610,7 @@ struct EventBurstTests {
         defer { release.continuation.finish() }
         let executions = Mutex(0)
         let turns = try await owner.registerCallHandler(
-            operation: AscendantTurnProvider.turnOperation, context: owner.identity
+            operation: TurnProvider.turnOperation, context: owner.identity
         ) { _ in
             executions.withLock { $0 += 1 }
             return try .encoded(TurnResult(clientTurnID: turnID, text: "done", replayed: false), context: "result")
@@ -618,7 +618,7 @@ struct EventBurstTests {
         // No live updates. Once the replay request has reached the owner, stall
         // the router's transport so that the recovered updates cannot drain.
         let replays = try await owner.registerCallHandler(
-            operation: AscendantTurnProvider.replayOperation, context: owner.identity
+            operation: TurnProvider.replayOperation, context: owner.identity
         ) { _ in
             transport.pauseSends(until: release.stream)
             let updates = (1...80).map { TurnUpdate(sequence: $0, kind: "status", terminal: $0 == 80) }
@@ -639,7 +639,7 @@ struct EventBurstTests {
         try #require(await catalog.timelineOwnerID(id: timelineID) != nil)
         let router = RemoteTurnRouter(communication: node, catalog: catalog, subscription: subscription, isRunning: { true })
         let before = await node.runtimeDiagnosticsForTesting().dispatchSaturation
-        let provider = AscendantTurnProvider { request in
+        let provider = TurnProvider { request in
             let result = try await router.turn(request)
             // Require a refused publication before returning the handler's result.
             let limit = ContinuousClock.now + .seconds(5)
@@ -664,7 +664,7 @@ struct EventBurstTests {
         let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: turnID)
         let payload = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
         let response = try await client.call(
-            operation: AscendantTurnProvider.turnOperation, parameters: payload,
+            operation: TurnProvider.turnOperation, parameters: payload,
             context: .provider(id), answeredBy: id, timeout: .seconds(15)
         )
         let result = try JSONDecoder().decode(TurnResult.self, from: Data(response.result.utf8))
@@ -679,7 +679,7 @@ struct EventBurstTests {
     /// Retain real permission pages so the relay has to follow a cursor
     /// before and after the action that is too large for an ordinary page.
     private func permissionPages(
-        _ store: AscendantTurnUpdateStore, timeline: UUID, turn: String, directory: URL
+        _ store: TurnUpdateStore, timeline: UUID, turn: String, directory: URL
     ) async throws -> [TurnUpdate] {
         let log = directory.appendingPathComponent("turn.jsonl")
         try await store.enableDurability(at: log)
@@ -692,7 +692,7 @@ struct EventBurstTests {
             title: String(repeating: "\u{1}", count: 256),
             detail: .init(kind: .command, text: "private-action" + String(repeating: "x", count: 65_522), cwd: "/private-cwd")
         )
-        let coordinator = AscendantPermissionCoordinator(updates: store, unansweredBound: .seconds(5))
+        let coordinator = PermissionCoordinator(updates: store, unansweredBound: .seconds(5))
         let events = await store.events()
         let approval = Task { await coordinator.requestApproval(for: request) }
         defer { approval.cancel() }
@@ -728,7 +728,7 @@ struct EventBurstTests {
     func rawPermissionChannelValidation() async throws {
         let client = try Self.manager("client", namespace: "gnostic-raw-\(UUID())")
         let source = UUID16(bytes: UUID().uuid)
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         func emit(_ bytes: [UInt8], on identifier: String) {
             let context = RuntimeEventContext(
                 sourceID: source, namespace: client.namespace, channelIdentifier: identifier, receiptTimeMS: 1
@@ -741,7 +741,7 @@ struct EventBurstTests {
             detail: .init(kind: .command, text: String(repeating: "x", count: 4_096))
         )
         let update = TurnUpdate(sequence: 1, kind: .permissionState, permissionState: state)
-        let event = AscendantTurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "turn", update: update)
+        let event = TurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "turn", update: update)
         var envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
         emit(try client.codec.encodeChannel(envelope, channelID: channel), on: "other")
         envelope["unrelated"] = String(repeating: "x", count: 2_048)
@@ -771,7 +771,7 @@ struct EventBurstTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(namespace)
         defer { try? FileManager.default.removeItem(at: directory) }
         let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals"))
-        let store = AscendantTurnUpdateStore(timelineJournals: journals)
+        let store = TurnUpdateStore(timelineJournals: journals)
         let updates: [TurnUpdate]
         if turn == .permissionGap {
             updates = try await permissionPages(store, timeline: timelineID, turn: clientTurnID, directory: directory)
@@ -782,7 +782,7 @@ struct EventBurstTests {
         } else {
             updates = (1...6).map { TurnUpdate(sequence: $0, kind: "status", text: "\($0)", terminal: $0 == 6) }
         }
-        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+        let turns = try await owner.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
             if turn == .refused {
                 return .failure(code: 429, message: GnosticProtocol.failureMessage(
                     reasonCode: "turnCapacityExceeded", message: "full", statusCode: 429, retryable: true
@@ -790,13 +790,13 @@ struct EventBurstTests {
             }
             // The live events of 3 and 4 are lost, and the end arrives.
             for update in updates where ![3, 4].contains(update.sequence) {
-                let event = AscendantTurnUpdateStore.Event(timelineID: timelineID, clientTurnID: clientTurnID, update: update)
-                await owner.publishChannel(try AscendantTurnProvider.updateEvent(event))
+                let event = TurnUpdateStore.Event(timelineID: timelineID, clientTurnID: clientTurnID, update: update)
+                await owner.publishChannel(try TurnProvider.updateEvent(event))
             }
             return try .encoded(TurnResult(clientTurnID: clientTurnID, text: "done", replayed: false), context: "result")
         }
         let replayCalls = Mutex(0)
-        let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { call in
+        let replays = try await owner.registerCallHandler(operation: TurnProvider.replayOperation) { call in
             let count = replayCalls.withLock { $0 += 1; return $0 }
             if turn == .gapWithoutReplay || (turn == .gapWithFailedReplay && count == 1) {
                 return .failure(code: 503, message: "not now")
@@ -831,14 +831,14 @@ struct EventBurstTests {
         while await catalog.timelineOwnerID(id: timelineID) == nil { try await Task.sleep(for: .milliseconds(20)) }
         var relayed: [Int] = []
         var relayedPermission: TurnPermissionState?
-        let events = try await client.observeChannelStream(channelId: AscendantTurnProvider.updateChannel)
+        let events = try await client.observeChannelStream(channelId: TurnProvider.updateChannel)
         let routerID = node.identity.objectId.string
         let rawEvents = turn == .permissionGap ? await client.observeRawEventStream() : nil
         var rawPermission: GnosticRawWireEvent?
         let diagnostics = Task { @MainActor in
             guard let rawEvents else { return }
             for await event in rawEvents where event.kind == .channel
-                && event.channelId == AscendantTurnProvider.updateChannel
+                && event.channelId == TurnProvider.updateChannel
                 && event.sourceId?.lowercased() == routerID.lowercased()
                 && event.payload.contains("private-action") {
                 rawPermission = event
@@ -849,7 +849,7 @@ struct EventBurstTests {
         let reading = Task { @MainActor in
             for await event in events where event.sourceId?.lowercased() == routerID.lowercased() {
                 let data = Data((event.privateData ?? "").utf8)
-                let update = try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data).update
+                let update = try JSONDecoder().decode(TurnUpdateStore.Event.self, from: data).update
                 if update.permissionState?.permissionStatus == .pending { relayedPermission = update.permissionState }
                 relayed.append(update.sequence)
             }
@@ -913,12 +913,12 @@ struct EventBurstTests {
                 operation: TimelineStatusProvider.statusOperation, context: owner.identity, handler: status
             ))
         }
-        let turns = try await owner.registerCallHandler(operation: AscendantTurnProvider.turnOperation) { _ in
+        let turns = try await owner.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
             started.continuation.finish()
             if state == .ownerLeaves { try await Task.sleep(for: .seconds(20)) }
             return try .encoded(TurnResult(clientTurnID: "hidden", text: "done", replayed: false), context: "result")
         }
-        let replays = try await owner.registerCallHandler(operation: AscendantTurnProvider.replayOperation) { _ in
+        let replays = try await owner.registerCallHandler(operation: TurnProvider.replayOperation) { _ in
             let end = TurnUpdate(sequence: 1, kind: "status", text: "end", terminal: true)
             return try .encoded(TurnReplay(updates: [end], compacted: false, terminal: true), context: "replay")
         }
@@ -989,7 +989,7 @@ struct EventBurstTests {
     // Local startup can finish before zenohd has propagated the peer's
     // subscription. Repeat only this probe, never the operation under test.
     private static func waitForRoute(from sender: CommunicationManager, to peer: CommunicationManager) async throws {
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         let events = try await peer.observeChannelStream(channelId: channel)
         let probe = CoatyObject(coreType: .coatyObject, objectType: "gnostic.probe", objectId: .init(), name: "ready")
         var arrived = false
@@ -1030,7 +1030,7 @@ struct EventBurstTests {
         let payload = try AxolotyPayloadCodec(profile: transport.wireProfile).encode(["object": object], family: .channel)
         var accepted = 0
         for _ in 0..<count {
-            let receipt = await runtime.publish(.channel(identifier: AscendantTurnProvider.updateChannel, payload: payload))
+            let receipt = await runtime.publish(.channel(identifier: TurnProvider.updateChannel, payload: payload))
             if receipt == .accepted { accepted += 1 }
             try await Task.sleep(for: .milliseconds(2))
         }

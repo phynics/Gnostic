@@ -167,7 +167,7 @@ package final class SessionConfigProvider {
             return .failure(code: 409, reasonCode: "timelineBusy", message: "Timeline is busy")
         } catch SessionConfigError.unavailable {
             return .failure(code: 409, reasonCode: "configUnavailable", message: "The Session options are unknown. Resume the Session to read them again.")
-        } catch let AscendantBackendError.terminal(failure) {
+        } catch let RuntimeBackendError.terminal(failure) {
             return .failure(code: 502, reasonCode: "sessionUnavailable", message: failure.message)
         } catch {
             return .failure(code: 502, reasonCode: "configOutcomeUnknown", message: "The Runtime did not confirm the Session or its options. The outcome is unknown.")

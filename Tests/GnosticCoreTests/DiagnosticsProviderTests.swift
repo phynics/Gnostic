@@ -9,7 +9,7 @@ import Testing
 @Suite("Diagnostics provider")
 struct DiagnosticsProviderTests {
     private let nodeID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000001")!
-    private let ascendantID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000002")!
+    private let runtimeInstanceID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000002")!
     private let timelineID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000003")!
     private let workspaceID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000004")!
 
@@ -19,14 +19,14 @@ struct DiagnosticsProviderTests {
             label: label,
             runtimeInstances: [
                 DiagnosticsRuntimeInstanceSummary(
-                    id: ascendantID,
-                    name: "Ascendant",
+                    id: runtimeInstanceID,
+                    name: "Runtime instance",
                     health: .healthy,
                     quarantined: false
                 ),
             ],
             timelines: [
-                DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+                DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             ],
             workspaces: [
                 DiagnosticsWorkspaceSummary(id: workspaceID, uri: "workspace://alpha", status: .available),
@@ -99,7 +99,7 @@ struct DiagnosticsProviderTests {
             let timelines = ids.enumerated().map { index, id in
                 let count = bytes / ids.count + (index < bytes % ids.count ? 1 : 0)
                 return DiagnosticsTimelineSummary(
-                    id: id, title: String(repeating: "x", count: count), runtimeInstanceID: ascendantID
+                    id: id, title: String(repeating: "x", count: count), runtimeInstanceID: runtimeInstanceID
                 )
             }
             return NodeDiagnostics(
@@ -143,7 +143,7 @@ struct DiagnosticsProviderTests {
         let label = String(repeating: "x", count: 64)
         let titles = largeFirst ? [large, "other"] : ["other", large, "last"]
         let rows = titles.enumerated().map { index, title in
-            DiagnosticsTimelineSummary(id: [nodeID, timelineID, workspaceID][index], title: title, runtimeInstanceID: ascendantID)
+            DiagnosticsTimelineSummary(id: [nodeID, timelineID, workspaceID][index], title: title, runtimeInstanceID: runtimeInstanceID)
         }
         for codec in [AxolotyPayloadCodec(profile: .coaty3JSON), .init(profile: .axoloty1CBOR)] {
             for configured in [nil, label] {
@@ -216,26 +216,26 @@ struct DiagnosticsProviderTests {
         #expect(!payload.contains("text"))
     }
 
-    @Test("ascendant and timeline diagnostics resolve their target")
+    @Test("Runtime instance and Timeline diagnostics resolve their target")
     func targetDiagnosticsResolveTarget() async throws {
-        let ascendant = RuntimeInstanceDiagnostics(
+        let runtimeInstance = RuntimeInstanceDiagnostics(
             runtimeInstance: DiagnosticsRuntimeInstanceSummary(
-                id: ascendantID,
-                name: "Ascendant",
+                id: runtimeInstanceID,
+                name: "Runtime instance",
                 health: .healthy,
                 quarantined: false
             ),
-            description: "Test ascendant",
+            description: "Test Runtime instance",
             timelines: []
         )
         let timeline = TimelineDiagnostics(
-            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             workspaces: []
         )
         let handler = provider(
             runtimeInstance: { id in
-                #expect(id == ascendantID)
-                return ascendant
+                #expect(id == runtimeInstanceID)
+                return runtimeInstance
             },
             timeline: { id in
                 #expect(id == timelineID)
@@ -243,17 +243,17 @@ struct DiagnosticsProviderTests {
             }
         )
 
-        let ascendantResult = try await handler.handle(
+        let runtimeInstanceResult = try await handler.handle(
             operation: DiagnosticsProvider.runtimeInstanceOperation,
-            parameters: encoded(DiagnosticsTargetRequest(id: ascendantID))
+            parameters: encoded(DiagnosticsTargetRequest(id: runtimeInstanceID))
         )
-        guard case let .success(ascendantPayload, _) = ascendantResult else {
-            Issue.record("expected ascendant success, got \(ascendantResult)")
+        guard case let .success(runtimeInstancePayload, _) = runtimeInstanceResult else {
+            Issue.record("expected Runtime instance success, got \(runtimeInstanceResult)")
             return
         }
-        let decodedAscendant = try JSONDecoder().decode(RuntimeInstanceDiagnostics.self, from: Data(ascendantPayload.utf8))
-        #expect(decodedAscendant == ascendant)
-        #expect(!ascendantPayload.contains("capabilities"))
+        let decodedRuntimeInstance = try JSONDecoder().decode(RuntimeInstanceDiagnostics.self, from: Data(runtimeInstancePayload.utf8))
+        #expect(decodedRuntimeInstance == runtimeInstance)
+        #expect(!runtimeInstancePayload.contains("capabilities"))
 
         let timelineResult = try await handler.handle(
             operation: DiagnosticsProvider.timelineOperation,
@@ -275,7 +275,7 @@ struct DiagnosticsProviderTests {
             message: "A prior Runtime Session was definitively lost. Gnostic did not reconstruct its context in a replacement Session."
         )
         let timeline = TimelineDiagnostics(
-            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             workspaces: [],
             sessionRecovery: recovery
         )
@@ -300,7 +300,7 @@ struct DiagnosticsProviderTests {
         let timelines = (1...20).map { index in
             DiagnosticsTimelineSummary(
                 id: UUID(), title: String(repeating: #"escaped "title" "#, count: 8) + "\(index)",
-                runtimeInstanceID: ascendantID
+                runtimeInstanceID: runtimeInstanceID
             )
         }.sorted { $0.id.uuidString < $1.id.uuidString }
         let snapshot = NodeDiagnostics(
@@ -333,7 +333,7 @@ struct DiagnosticsProviderTests {
 
         let operations = [
             (restarted, DiagnosticsProvider.nodeOperation, DiagnosticsPageRequest(id: nil, cursor: cursor)),
-            (handler, DiagnosticsProvider.runtimeInstanceOperation, DiagnosticsPageRequest(id: ascendantID, cursor: cursor)),
+            (handler, DiagnosticsProvider.runtimeInstanceOperation, DiagnosticsPageRequest(id: runtimeInstanceID, cursor: cursor)),
         ]
         for (provider, operation, request) in operations {
             let result = try await provider.handle(operation: operation, parameters: encoded(request))
@@ -352,7 +352,7 @@ struct DiagnosticsProviderTests {
         let otherRuntimeID = UUID()
         let runtimePage = try await handler.handle(
             operation: DiagnosticsProvider.runtimeInstanceOperation,
-            parameters: encoded(DiagnosticsPageRequest(id: ascendantID, cursor: nil))
+            parameters: encoded(DiagnosticsPageRequest(id: runtimeInstanceID, cursor: nil))
         )
         guard case let .success(runtimeValue, _) = runtimePage else {
             Issue.record("expected the first Runtime diagnostics page")
@@ -379,7 +379,7 @@ struct DiagnosticsProviderTests {
 
         var changedTimelines = timelines
         changedTimelines[0] = DiagnosticsTimelineSummary(
-            id: timelines[0].id, title: "Changed title", runtimeInstanceID: ascendantID
+            id: timelines[0].id, title: "Changed title", runtimeInstanceID: runtimeInstanceID
         )
         await source.update(NodeDiagnostics(
             nodeID: snapshot.nodeID, label: snapshot.label, runtimeInstances: snapshot.runtimeInstances, timelines: changedTimelines,
@@ -404,7 +404,7 @@ struct DiagnosticsProviderTests {
     func diagnosticsOversizeFailure() async throws {
         let snapshot = RuntimeInstanceDiagnostics(
             runtimeInstance: DiagnosticsRuntimeInstanceSummary(
-                id: ascendantID, name: String(repeating: "\u{0001}", count: 256),
+                id: runtimeInstanceID, name: String(repeating: "\u{0001}", count: 256),
                 health: .healthy, quarantined: false
             ),
             description: String(repeating: "\u{0001}", count: 256),
@@ -412,8 +412,8 @@ struct DiagnosticsProviderTests {
         )
         let handler = provider(runtimeInstance: { _ in snapshot })
         for params in [
-            encoded(DiagnosticsTargetRequest(id: ascendantID)),
-            encoded(DiagnosticsPageRequest(id: ascendantID, cursor: nil)),
+            encoded(DiagnosticsTargetRequest(id: runtimeInstanceID)),
+            encoded(DiagnosticsPageRequest(id: runtimeInstanceID, cursor: nil)),
         ] {
             let result = try await handler.handle(operation: DiagnosticsProvider.runtimeInstanceOperation, parameters: params)
             expectDiagnosticsFailure(result, code: 413, reason: "diagnosticsResultTooLarge")
@@ -471,7 +471,7 @@ struct DiagnosticsProviderTests {
     @Test("a runtime error maps to a structured 404")
     func runtimeErrorMapsToStructuredNotFound() async throws {
         let missing = UUID()
-        let result = try await provider(runtimeInstance: { _ in throw NodeRuntimeError.unknownAscendant(missing) })
+        let result = try await provider(runtimeInstance: { _ in throw NodeRuntimeError.unknownRuntimeInstance(missing) })
             .handle(
                 operation: DiagnosticsProvider.runtimeInstanceOperation,
                 parameters: encoded(DiagnosticsTargetRequest(id: missing))

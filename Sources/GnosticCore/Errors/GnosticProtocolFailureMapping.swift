@@ -4,7 +4,7 @@ import Foundation
 import GnosticProtocol
 
 // The failure mapping stays in GnosticCore because it names kernel-domain
-// errors (`NodeRuntimeError`, `AscendantBackendError`,
+// errors (`NodeRuntimeError`, `RuntimeBackendError`,
 // `DiscoveredWorkspaceAttachmentError`). The wire envelope and its structured
 // protocol failures live in `GnosticProtocol`.
 extension GnosticProtocol {
@@ -39,7 +39,7 @@ extension GnosticProtocol {
                 retryable: error.retryable
             )
         }
-        if let error = error as? AscendantBackendError {
+        if let error = error as? RuntimeBackendError {
             return GnosticPublicFailure(
                 code: error.statusCode,
                 message: failureMessage(reasonCode: error.reasonCode, message: backendPublicMessage(for: error), statusCode: error.statusCode),
@@ -92,7 +92,7 @@ extension GnosticProtocol {
         return GnosticPublicFailure(code: fallbackCode, message: failureMessage(reasonCode: fallbackReasonCode, message: fallbackMessage, statusCode: fallbackCode))
     }
 
-    private static func backendPublicMessage(for error: AscendantBackendError) -> String {
+    private static func backendPublicMessage(for error: RuntimeBackendError) -> String {
         switch error {
         case .invalidConfiguration:
             "The Runtime instance backend configuration is invalid."

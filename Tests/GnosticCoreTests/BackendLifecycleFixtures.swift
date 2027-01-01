@@ -422,8 +422,8 @@ actor LifecycleBackendProbe {
 }
 
 @MainActor
-final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspaceCapability {
-    nonisolated var capabilities: AscendantBackendOptionalSurfaces { .workspace }
+final class LifecycleFixtureBackend: RuntimeBackend, RuntimeBackendWorkspaceCapability {
+    nonisolated var capabilities: RuntimeBackendOptionalSurfaces { .workspace }
     enum Outcome: Sendable, Equatable { case success, lifecycle, ordinary }
 
     let identity: RuntimeInstanceIdentity
@@ -434,7 +434,7 @@ final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspace
     private let throwsFromOperatedTimelines: Bool
 
     init(
-        ascendant: NodeManifest.Ascendant,
+        runtimeInstance: NodeManifest.RuntimeInstance,
         timelines: [NodeManifest.Timeline],
         probe: LifecycleBackendProbe,
         outcome: Outcome,
@@ -444,10 +444,10 @@ final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspace
     ) {
         let now = Date()
         identity = .init(
-            id: ascendant.id,
-            name: ascendant.name,
-            description: ascendant.description,
-            privateTimelineID: ascendant.defaultTimelineID,
+            id: runtimeInstance.id,
+            name: runtimeInstance.name,
+            description: runtimeInstance.description,
+            privateTimelineID: runtimeInstance.defaultTimelineID,
             primaryWorkspaceID: nil,
             lastActiveAt: now,
             createdAt: now,
@@ -455,7 +455,7 @@ final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspace
             capabilities: .init(backendKind: "lifecycle-fixture")
         )
         self.timelines = timelines.map {
-            .init(id: $0.id, title: $0.title, attachedWorkspaceIDs: $0.attachments.map(\.workspaceID), runtimeInstanceID: ascendant.id, isArchived: false, isPrivate: false, createdAt: now, updatedAt: now)
+            .init(id: $0.id, title: $0.title, attachedWorkspaceIDs: $0.attachments.map(\.workspaceID), runtimeInstanceID: runtimeInstance.id, isArchived: false, isPrivate: false, createdAt: now, updatedAt: now)
         }
         self.probe = probe
         self.outcomes = outcomes.isEmpty ? [outcome] : outcomes
@@ -492,7 +492,7 @@ final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspace
         await probe.beginBlockedOperation("rename")
         await probe.waitForBlockedOperationRelease("rename")
         if probe.shouldFailRename {
-            throw AscendantBackendError.lifecycleUnusable(.init(code: "timelineLifecycle", message: "timeline backend failed"))
+            throw RuntimeBackendError.lifecycleUnusable(.init(code: "timelineLifecycle", message: "timeline backend failed"))
         }
         guard let index = timelines.firstIndex(where: { $0.id == id }) else { throw NodeRuntimeError.missingTimeline(id) }
         let old = timelines[index]
@@ -515,7 +515,7 @@ final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspace
         await probe.beginBlockedOperation("attach")
         await probe.waitForBlockedOperationRelease("attach")
         if probe.shouldFailWorkspaceAttach {
-            throw AscendantBackendError.lifecycleUnusable(.init(code: "workspaceLifecycle", message: "workspace backend failed"))
+            throw RuntimeBackendError.lifecycleUnusable(.init(code: "workspaceLifecycle", message: "workspace backend failed"))
         }
         guard let index = timelines.firstIndex(where: { $0.id == timelineID }) else {
             throw NodeRuntimeError.missingTimeline(timelineID)
@@ -557,15 +557,15 @@ final class LifecycleFixtureBackend: AscendantBackend, AscendantBackendWorkspace
 
     func enabledToolIDs(for _: UUID) async -> [String] { [] }
 
-    func runTurn(_ request: AscendantBackendTurnRequest, updates _: any AscendantBackendUpdateSink) async throws -> String {
+    func runTurn(_ request: RuntimeBackendTurnRequest, updates _: any RuntimeBackendUpdateSink) async throws -> String {
         await probe.recordRun()
         let outcome = outcomes.isEmpty ? .success : outcomes.removeFirst()
         await probe.waitForRunReleaseIfNeeded()
         await probe.waitForLifecycleReleaseIfNeeded(outcome == .lifecycle)
         switch outcome {
         case .success: return "ok: \(request.message)"
-        case .lifecycle: throw AscendantBackendError.lifecycleUnusable(.init(message: "backend lifecycle failed"))
-        case .ordinary: throw AscendantBackendError.terminal(.init(code: "ordinaryFailure", message: "ordinary failure"))
+        case .lifecycle: throw RuntimeBackendError.lifecycleUnusable(.init(message: "backend lifecycle failed"))
+        case .ordinary: throw RuntimeBackendError.terminal(.init(code: "ordinaryFailure", message: "ordinary failure"))
         }
     }
 
@@ -698,5 +698,5 @@ actor WorkspaceResolutionGate {
 /// Keeps the services a test backend factory received from the real assembly.
 @MainActor
 final class ServicesCapture {
-    var services: AscendantBackendServices?
+    var services: RuntimeBackendServices?
 }

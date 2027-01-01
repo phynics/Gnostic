@@ -27,20 +27,20 @@ public enum TerminalTurnOutcome: Sendable, Equatable {
 /// The immutable Gnostic record for one originally admitted terminal Turn.
 public struct TerminalTurnRecord: Sendable, Equatable {
     public let operationID: String
-    public let ascendantID: UUID
+    public let runtimeInstanceID: UUID
     public let timelineID: UUID
     public let clientTurnID: String?
     public let outcome: TerminalTurnOutcome
 
     public init(
         operationID: String,
-        ascendantID: UUID,
+        runtimeInstanceID: UUID,
         timelineID: UUID,
         clientTurnID: String?,
         outcome: TerminalTurnOutcome
     ) {
         self.operationID = operationID
-        self.ascendantID = ascendantID
+        self.runtimeInstanceID = runtimeInstanceID
         self.timelineID = timelineID
         self.clientTurnID = clientTurnID
         self.outcome = outcome

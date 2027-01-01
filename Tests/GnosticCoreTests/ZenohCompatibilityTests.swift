@@ -61,7 +61,7 @@ struct ZenohCompatibilityTests {
         let resultJSON = try JSONDecoder().decode([String: String].self, from: Data(response.result.utf8))
         #expect(resultJSON == ["answer": "世界"])
 
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         let events = try await client.observeChannelStream(channelId: channel)
         owner.publishChannel(try .with(object: object, channelId: channel, privateData: ["message": "世界"]))
         let event = await first(in: events) { $0.object?.objectId == objectID }
@@ -99,8 +99,8 @@ struct ZenohCompatibilityTests {
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: port, namespace: namespace, transport: .zenoh),
             node: .init(id: .makeVersion4()),
-            ascendants: [.init(id: instanceID, name: "Echo", defaultTimelineID: timelineIDs[0], kind: "example-echo")],
-            timelines: timelineIDs.map { .init(id: $0, title: "Timeline", operatingAscendantID: instanceID) },
+            runtimeInstances: [.init(id: instanceID, name: "Echo", defaultTimelineID: timelineIDs[0], kind: "example-echo")],
+            timelines: timelineIDs.map { .init(id: $0, title: "Timeline", runtimeInstanceID: instanceID) },
             workspaces: [.init(id: workspaceID, name: "Extra Workspace", uri: localWorkspace.reference.uri)]
         )
         // Looks from another participant, as a Workspace on another Node does.
@@ -113,8 +113,8 @@ struct ZenohCompatibilityTests {
         }
         var adapters = NodeRuntimeAdapters.default
         adapters.workspaces.registerProduct(kind: "echo") { _ in localWorkspace }
-        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
-            let backend = EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        adapters.runtimeInstances.registerBackend(kind: "example-echo") { runtimeInstance, _, _, timelines in
+            let backend = EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
             backend.onTurn = { await turnStarted($0) }
             return backend
         }
@@ -252,15 +252,15 @@ struct ZenohCompatibilityTests {
             return NodeManifest(
                 broker: broker,
                 node: .init(id: .makeVersion4()),
-                ascendants: [
+                runtimeInstances: [
                     .init(id: instanceID, name: title, defaultTimelineID: timelineID, kind: "example-echo")
                 ],
-                timelines: [.init(id: timelineID, title: title, operatingAscendantID: instanceID)]
+                timelines: [.init(id: timelineID, title: title, runtimeInstanceID: instanceID)]
             )
         }
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, _, timelines in
-            EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        adapters.runtimeInstances.registerBackend(kind: "example-echo") { runtimeInstance, _, _, timelines in
+            EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
         }
         var nodes: [NodeRuntime] = []
         func start(_ manifest: NodeManifest) async throws -> NodeRuntime {
@@ -429,7 +429,7 @@ struct ZenohCompatibilityTests {
         defer { stopRouter(router) }
         let owner = try CommunicationManager(identity: .init(name: "owner"), namespace: namespace, zenohEndpoint: endpoint)
         let client = try CommunicationManager(identity: .init(name: "client"), namespace: namespace, zenohEndpoint: endpoint)
-        let operation = AscendantTurnProvider.turnOperation
+        let operation = TurnProvider.turnOperation
         let received = Mutex<[TurnRequest?]>([])
         let registration = try await owner.registerCallHandler(operation: operation) { call in
             let request = try? JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))

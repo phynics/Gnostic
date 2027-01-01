@@ -6,7 +6,7 @@ import GnosticProtocol
 import Logging
 
 /// Materializes a validated node manifest into one transport connection,
-/// per-Ascendant runtime adapters, and complete canonical advertisements.
+/// adapters for each Runtime instance, and complete canonical advertisements.
 @MainActor
 public final class NodeRuntime {
     public let plan: NodeLaunchPlan
@@ -23,10 +23,10 @@ public final class NodeRuntime {
     private let adapters: NodeRuntimeAdapters
     private let initialWorkspaceReferences: [UUID: BackendWorkspaceReference]
     private let localWorkspaces: [UUID: any LocalWorkspace]
-    private let backendSupervisor: AscendantBackendSupervisor
-    private let turnCoordinator: AscendantTurnCoordinator
-    private let turnUpdates: AscendantTurnUpdateStore
-    private let permissionCoordinator: AscendantPermissionCoordinator
+    private let backendSupervisor: RuntimeBackendSupervisor
+    private let turnCoordinator: TurnCoordinator
+    private let turnUpdates: TurnUpdateStore
+    private let permissionCoordinator: PermissionCoordinator
     private let timelineJournals: TimelineJournalStore?
     private let projectionRelay = NodeProjectionRelay()
     private lazy var workspaceDiscovery = AxolotyWorkspaceDiscovery(
@@ -56,7 +56,7 @@ public final class NodeRuntime {
         turnEnds: { [projectionRelay] in projectionRelay.turnEnds(on: $0) }
     )
     private lazy var timelineService = TimelineService(
-        ascendantIDs: Set(plan.ascendants.map(\.id)),
+        runtimeInstanceIDs: Set(plan.runtimeInstances.map(\.id)),
         registry: registry,
         backendProvider: backendSupervisor,
         advertise: { [projectionRelay] timeline, replacing in
@@ -67,7 +67,7 @@ public final class NodeRuntime {
         plan: NodeLaunchPlan,
         adapters: NodeRuntimeAdapters = .default,
         turnLogURL: URL? = nil,
-        turnLogMaxBytes: Int = AscendantTurnUpdateStore.defaultMaxJournalBytes,
+        turnLogMaxBytes: Int = TurnUpdateStore.defaultMaxJournalBytes,
         timelineStoreDirectory: URL? = nil,
         timelineJournalDirectory: URL? = nil
     ) async throws {
@@ -87,7 +87,7 @@ public final class NodeRuntime {
         adapters: NodeRuntimeAdapters = .default,
         retirementPolicy: BackendRetirementPolicy,
         turnLogURL: URL? = nil,
-        turnLogMaxBytes: Int = AscendantTurnUpdateStore.defaultMaxJournalBytes,
+        turnLogMaxBytes: Int = TurnUpdateStore.defaultMaxJournalBytes,
         timelineStoreDirectory: URL? = nil,
         timelineJournalDirectory: URL? = nil,
         workspaceLogger: Logger = ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).workspace")
@@ -105,7 +105,7 @@ public final class NodeRuntime {
         self.timelineJournals = timelineJournals
         let coordinator = RuntimeLifecycleCoordinator()
         let retirementSupervisor = BackendRetirementSupervisor(policy: retirementPolicy)
-        let updates = AscendantTurnUpdateStore(
+        let updates = TurnUpdateStore(
             maxJournalBytes: turnLogMaxBytes,
             timelineJournals: timelineJournals
         )
@@ -113,12 +113,12 @@ public final class NodeRuntime {
             try await updates.enableDurability(at: turnLogURL)
         }
         turnUpdates = updates
-        permissionCoordinator = AscendantPermissionCoordinator(
+        permissionCoordinator = PermissionCoordinator(
             updates: updates,
             unansweredBound: plan.node.permissionTimeoutSeconds.map { .seconds($0) }
-                ?? AscendantPermissionCoordinator.defaultUnansweredBound
+                ?? PermissionCoordinator.defaultUnansweredBound
         )
-        turnCoordinator = AscendantTurnCoordinator(observers: adapters.terminalTurnObservers, ledger: updates)
+        turnCoordinator = TurnCoordinator(observers: adapters.terminalTurnObservers, ledger: updates)
 
         let products = try await NodeAssembly.materializeWorkspaces(plan, adapters: adapters)
         initialWorkspaceReferences = products.references
@@ -156,18 +156,18 @@ public final class NodeRuntime {
                     try await self.workspaceService.attachFromBackend(
                         workspaceID: workspaceID,
                         timelineID: timelineID,
-                        ascendantID: attachment.ascendantID,
+                        runtimeInstanceID: attachment.runtimeInstanceID,
                         backendLease: attachment.lease
                     )
                 }
             }
             backendSupervisor.bind(
-                attachWorkspace: { [weak self] workspaceID, timelineID, ascendantID, backendLease in
+                attachWorkspace: { [weak self] workspaceID, timelineID, runtimeInstanceID, backendLease in
                     guard let self else { throw NodeRuntimeError.notRunning }
                     try await self.workspaceService.attachFromBackend(
                         workspaceID: workspaceID,
                         timelineID: timelineID,
-                        ascendantID: ascendantID,
+                        runtimeInstanceID: runtimeInstanceID,
                         backendLease: backendLease
                     )
                 }
@@ -217,17 +217,17 @@ public final class NodeRuntime {
         }
     }
 
-    /// Returns the current health slot for an Ascendant's backend. Health is
+    /// Returns the current health slot for a Runtime instance's backend. Health is
     /// intentionally independent from the Gnostic-owned Timeline route.
-    public func backendHealth(for ascendantID: UUID) async -> GnosticRuntimeInstanceHealth {
-        backendSupervisor.health(for: ascendantID)
+    public func backendHealth(for runtimeInstanceID: UUID) async -> GnosticRuntimeInstanceHealth {
+        backendSupervisor.health(for: runtimeInstanceID)
     }
 
     /// Returns initialized ACP Runtime metadata from a local process backend.
     /// The snapshot carries raw capabilities, version, and a secret-free launch
     /// fingerprint for local routing decisions or diagnostics.
-    public func runtimeInstanceObject(for ascendantID: UUID) -> GnosticRuntimeInstanceObject? {
-        guard let instance = backendSupervisor.runtimeInstanceObject(for: ascendantID) else { return nil }
+    public func runtimeInstanceObject(for runtimeInstanceID: UUID) -> GnosticRuntimeInstanceObject? {
+        guard let instance = backendSupervisor.runtimeInstanceObject(for: runtimeInstanceID) else { return nil }
         return GnosticRuntimeInstanceObject(
             id: instance.runtimeInstanceID,
             name: instance.name,
@@ -331,13 +331,13 @@ public final class NodeRuntime {
         )
     }
 
-    /// Returns a payload-free live snapshot for one Ascendant.
-    func diagnosticsAscendantSnapshot(_ ascendantID: UUID) async throws -> RuntimeInstanceDiagnostics {
-        guard let identity = backendSupervisor.identities.first(where: { $0.id == ascendantID }) else {
-            throw NodeRuntimeError.unknownAscendant(ascendantID)
+    /// Returns a payload-free live snapshot for one Runtime instance.
+    func diagnosticsRuntimeInstanceSnapshot(_ runtimeInstanceID: UUID) async throws -> RuntimeInstanceDiagnostics {
+        guard let identity = backendSupervisor.identities.first(where: { $0.id == runtimeInstanceID }) else {
+            throw NodeRuntimeError.unknownRuntimeInstance(runtimeInstanceID)
         }
         let timelines = await registry.diagnosticsTimelines(
-            runtimeID: ascendantID, privateTimelineID: identity.privateTimelineID
+            runtimeID: runtimeInstanceID, privateTimelineID: identity.privateTimelineID
         )
         return RuntimeInstanceDiagnostics(
             runtimeInstance: DiagnosticsRuntimeInstanceSummary(
@@ -440,18 +440,17 @@ public final class NodeRuntime {
             .sorted { $0.uuidString < $1.uuidString }
     }
 
-    public func timeline(id: UUID) async -> AscendantRuntimeTimeline? {
+    public func timeline(id: UUID) async -> RuntimeInstanceTimeline? {
         await registry.timeline(id: id)?.timeline
     }
 
-    /// Returns the Ascendant selected to operate a timeline, including
-    /// process-only timelines created after launch.
-    public func ascendantID(forTimeline timelineID: UUID) async -> UUID? {
+    /// Returns the current operator of a configured or client-created Timeline.
+    public func runtimeInstanceID(forTimeline timelineID: UUID) async -> UUID? {
         await registry.operatorID(forTimeline: timelineID)
     }
 
-    public func selectAscendant(requested ascendantID: UUID?) async throws -> UUID {
-        try timelineService.selectAscendant(requested: ascendantID)
+    public func selectRuntimeInstance(requested runtimeInstanceID: UUID?) async throws -> UUID {
+        try timelineService.selectRuntimeInstance(requested: runtimeInstanceID)
     }
 
     public func workspaceReference(id: UUID) async -> GnosticWorkspaceReference? {
@@ -511,20 +510,20 @@ public final class NodeRuntime {
 
     /// Runs one Turn against the adapter selected by the
     /// addressed timeline. Unoperated timelines remain observable but cannot
-    /// accidentally fall through to an arbitrary Ascendant.
+    /// accidentally fall through to an arbitrary Runtime instance.
     package func turn(_ request: TurnRequest) async throws -> TurnResult {
         try await turnService.turn(request)
     }
 
-    /// Creates a timeline in the selected Ascendant's in-memory runtime. It
-    /// is intentionally absent from the launch plan and therefore process-only.
+    /// Creates a Timeline on this Node with the selected Runtime instance.
+    /// Client-created Timelines stay out of the manifest.
     @discardableResult
-    public func createTimeline(title: String, ascendantID: UUID, project: Project? = nil) async throws -> TimelineStatus {
-        try await timelineService.create(title: title, ascendantID: ascendantID, project: project)
+    public func createTimeline(title: String, runtimeInstanceID: UUID, project: Project? = nil) async throws -> TimelineStatus {
+        try await timelineService.create(title: title, runtimeInstanceID: runtimeInstanceID, project: project)
     }
 
-    func projectRoots(for ascendantID: UUID) async throws -> [String] {
-        try await timelineService.projectRoots(for: ascendantID)
+    func projectRoots(for runtimeInstanceID: UUID) async throws -> [String] {
+        try await timelineService.projectRoots(for: runtimeInstanceID)
     }
 
     public func listTimelines() async throws -> [TimelineStatus] {
@@ -586,8 +585,8 @@ public final class NodeRuntime {
         await diagnosticsNodeSnapshot()
     }
 
-    func diagnosticsAscendant(_ ascendantID: UUID) async throws -> RuntimeInstanceDiagnostics {
-        try await diagnosticsAscendantSnapshot(ascendantID)
+    func diagnosticsRuntimeInstance(_ runtimeInstanceID: UUID) async throws -> RuntimeInstanceDiagnostics {
+        try await diagnosticsRuntimeInstanceSnapshot(runtimeInstanceID)
     }
 
     func diagnosticsTimeline(_ timelineID: UUID) async throws -> TimelineDiagnostics {

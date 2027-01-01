@@ -7,7 +7,7 @@ import GnosticACPRuntime
 /// The composition source for ACP Runtime adapters.
 ///
 /// `gnostic serve` and `gnostic config` both build their
-/// ``AscendantAdapterRegistry`` from this type, so a kind compiled into the CLI
+/// ``RuntimeAdapterRegistry`` from this type, so a kind compiled into the CLI
 /// is known to configuration commands and to a running Node, with the same
 /// settings schema.
 ///
@@ -15,11 +15,11 @@ import GnosticACPRuntime
 /// `filesystem` Workspace kind. Every Runtime is a separate ACP process, so no
 /// model loop is registered here.
 public struct BackendComposition: Sendable {
-    private var registry: AscendantAdapterRegistry
+    private var registry: RuntimeAdapterRegistry
 
     /// Creates a composition with no backend kinds.
     public init() {
-        registry = AscendantAdapterRegistry()
+        registry = RuntimeAdapterRegistry()
     }
 
     /// The CLI's production composition.
@@ -38,7 +38,7 @@ public struct BackendComposition: Sendable {
     ///
     /// The advertised schema lets configuration commands list and validate
     /// the keys the registered Runtime kind understands.
-    public func settingsSchema(for kind: String) -> AscendantBackendSettingsSchema? {
+    public func settingsSchema(for kind: String) -> RuntimeBackendSettingsSchema? {
         registry.settingsSchema(for: kind)
     }
 
@@ -49,8 +49,8 @@ public struct BackendComposition: Sendable {
     @_spi(RuntimeHost)
     public mutating func registerBackend(
         kind: String,
-        settings: AscendantBackendSettingsSchema = .unspecified,
-        factory: @escaping AscendantAdapterRegistry.BackendFactory
+        settings: RuntimeBackendSettingsSchema = .unspecified,
+        factory: @escaping RuntimeAdapterRegistry.BackendFactory
     ) {
         registry.registerBackend(kind: kind, settings: settings, factory: factory)
     }
@@ -62,23 +62,23 @@ public struct BackendComposition: Sendable {
 
     /// Builds the Node adapters `serve` runs with. The launch plan is accepted
     /// for source compatibility; ACP adapter composition is manifest-neutral.
-    public func makeAdapters(for _: [NodeManifest.Ascendant]) -> NodeRuntimeAdapters {
+    public func makeAdapters(for _: [NodeManifest.RuntimeInstance]) -> NodeRuntimeAdapters {
         var workspaces = WorkspaceAdapterRegistry()
         FilesystemWorkspace.register(in: &workspaces)
         #if DEBUG
         DebugWorkspaceFixtures.register(in: &workspaces, environment: ProcessInfo.processInfo.environment)
         #endif
-        return NodeRuntimeAdapters(ascendants: registry, workspaces: workspaces)
+        return NodeRuntimeAdapters(runtimeInstances: registry, workspaces: workspaces)
     }
 
     /// Installs the configuration-only ACP backend and its CLI schema.
     private mutating func registerACPBackend() {
         registry.registerBackend(
-            kind: ACPAscendantBackend.kind,
-            settings: ACPAscendantBackend.settingsSchema
-        ) { ascendant, backend, services, timelines in
-            try ACPAscendantBackend(
-                ascendant: ascendant,
+            kind: ACPRuntimeBackend.kind,
+            settings: ACPRuntimeBackend.settingsSchema
+        ) { runtimeInstance, backend, services, timelines in
+            try ACPRuntimeBackend(
+                runtimeInstance: runtimeInstance,
                 configuration: backend,
                 services: services,
                 timelines: timelines

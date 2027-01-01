@@ -101,7 +101,7 @@ public final class GnosticTurnClient {
         let target = try await resolvedTurnTarget(providerID, forTimeline: request.timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
-                AscendantTurnProvider.turnOperation,
+                TurnProvider.turnOperation,
                 request: request,
                 context: "turn request",
                 providerID: target,
@@ -139,7 +139,7 @@ public final class GnosticTurnClient {
         try Self.requireRouterID(routerID)
         return try await callWithProviderEviction(providerID: routerID) {
             try await self.channel.call(
-                AscendantTurnProvider.turnOperation,
+                TurnProvider.turnOperation,
                 request: TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID),
                 context: "turn request",
                 providerID: routerID,
@@ -163,7 +163,7 @@ public final class GnosticTurnClient {
         try Self.requireRouterID(routerID)
         return try await callWithProviderEviction(providerID: routerID) {
             try await self.channel.call(
-                AscendantTurnProvider.cancelOperation,
+                TurnProvider.cancelOperation,
                 request: TurnCancellationRequest(timelineID: timelineID, clientTurnID: clientTurnID),
                 context: "turn.cancel request",
                 providerID: routerID,
@@ -197,7 +197,7 @@ public final class GnosticTurnClient {
         let target = try await resolvedTurnTarget(providerID, forTimeline: timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
-                AscendantTurnProvider.cancelOperation,
+                TurnProvider.cancelOperation,
                 request: TurnCancellationRequest(timelineID: timelineID, clientTurnID: clientTurnID),
                 context: "turn.cancel request",
                 providerID: target,
@@ -237,7 +237,7 @@ public final class GnosticTurnClient {
         let target = try await resolvedTurnTarget(providerID, forTimeline: timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
-                AscendantTurnProvider.replayOperation,
+                TurnProvider.replayOperation,
                 request: TurnReplayRequest(
                     timelineID: timelineID,
                     clientTurnID: clientTurnID,
@@ -403,11 +403,11 @@ public final class GnosticTurnClient {
     ///   - providerID: The serving provider that must accept the response.
     /// - Throws: A validation error when the response cannot be encoded.
     public func respond(to permission: TurnPermissionResponse, providerID: String) throws {
-        manager.publishChannel(try AscendantPermissionProvider.responseEvent(permission.targeted(to: providerID)))
+        manager.publishChannel(try PermissionProvider.responseEvent(permission.targeted(to: providerID)))
     }
 
-    private func updateEvents(providerID: String?) async throws -> AsyncStream<AscendantTurnUpdateStore.Event> {
-        let snapshots = try await manager.observeChannelStream(channelId: AscendantTurnProvider.updateChannel)
+    private func updateEvents(providerID: String?) async throws -> AsyncStream<TurnUpdateStore.Event> {
+        let snapshots = try await manager.observeChannelStream(channelId: TurnProvider.updateChannel)
         return AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let task = Task {
                 for await snapshot in snapshots {
@@ -415,7 +415,7 @@ public final class GnosticTurnClient {
                        snapshot.sourceId?.lowercased() != providerID.lowercased() { continue }
                     guard let raw = snapshot.privateData,
                           let event = try? JSONDecoder().decode(
-                              AscendantTurnUpdateStore.Event.self,
+                              TurnUpdateStore.Event.self,
                               from: Data(raw.utf8)
                           ) else { continue }
                     continuation.yield(event)

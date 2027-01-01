@@ -55,7 +55,7 @@ struct WireNameFitnessTests {
         #expect(Set(names).count == names.count)
     }
 
-    @Test("the launch plan keeps its original Ascendant key independently of manifest v2")
+    @Test("the launch plan keeps its original Runtime instance key independently of manifest v2")
     func launchPlanCodingKeys() throws {
         let manifest = NodeManifest.makeDefault(broker: .init(host: "localhost", port: 1883, namespace: "test"))
         let plan = try manifest.compileLaunchPlan()
@@ -63,7 +63,7 @@ struct WireNameFitnessTests {
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(object["runtimeInstances"] == nil)
         let instances = try #require(object["ascendants"] as? [[String: Any]])
-        #expect(instances.first?["id"] as? String == manifest.ascendants[0].id.uuidString)
+        #expect(instances.first?["id"] as? String == manifest.runtimeInstances[0].id.uuidString)
         #expect(try JSONDecoder().decode(NodeLaunchPlan.self, from: data) == plan)
     }
 

@@ -2,7 +2,7 @@
 
 import GnosticCore
 
-/// A read-only projection of provider fields in one Ascendant backend envelope.
+/// A read-only projection of provider fields in one Runtime backend envelope.
 ///
 /// This value has no resource identity and is never persisted. It lets the
 /// configuration and doctor commands inspect provider settings without

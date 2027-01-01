@@ -334,7 +334,7 @@ private actor CompatibilityDispatch {
         guard let handler = callHandlers.values.first(where: {
             $0.operation == operation && matches($0.providerID, filter: filter)
         })?.handler else { return .noResponse }
-        let isTurn = operation == AscendantTurnProvider.turnOperation
+        let isTurn = operation == TurnProvider.turnOperation
         if isTurn {
             guard waitingTurnRequests < CommunicationManager.turnRequestCapacity else {
                 return .remoteError(code: 429, message: GnosticProtocol.failureMessage(
@@ -563,10 +563,10 @@ public final class CommunicationManager {
     /// this list, so it inspects what production registers rather than a copy.
     nonisolated static let registeredCallOperations = [
         GnosticWorkspaceProtocol.invocationOperation,
-        AscendantTurnProvider.turnOperation,
-        AscendantTurnProvider.replayOperation,
-        AscendantTurnProvider.cancelOperation,
-        AscendantPermissionProvider.responseOperation,
+        TurnProvider.turnOperation,
+        TurnProvider.replayOperation,
+        TurnProvider.cancelOperation,
+        PermissionProvider.responseOperation,
         WorkspaceOpsProvider.listOperation,
         WorkspaceOpsProvider.attachOperation,
         WorkspaceOpsProvider.detachOperation,
@@ -584,8 +584,8 @@ public final class CommunicationManager {
 
     /// The channels a Node subscribes to for named events.
     nonisolated static let registeredChannelIdentifiers = [
-        AscendantPermissionProvider.responseChannel,
-        AscendantTurnProvider.updateChannel,
+        PermissionProvider.responseChannel,
+        TurnProvider.updateChannel,
         SessionConfigProvider.updates,
     ]
 
@@ -683,7 +683,7 @@ public final class CommunicationManager {
             builder = try RuntimeBuilder(identity: identity, namespace: namespace, capacities: capacities)
         }
         for operation in registeredCallOperations {
-            let limit = operation == AscendantTurnProvider.turnOperation ? turnRequestCapacity + refusedTurnCapacity : 16
+            let limit = operation == TurnProvider.turnOperation ? turnRequestCapacity + refusedTurnCapacity : 16
             try builder.respond(to: .call(operation: operation), maximumConcurrentInvocations: limit) { invocation in
                 try await dispatch.handleCall(invocation)
             }

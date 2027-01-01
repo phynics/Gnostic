@@ -589,7 +589,7 @@ struct RuntimeEffectScopeTests {
 
         for forbidden in [
             "NodeRegistry",
-            "AscendantTurnCoordinator",
+            "TurnCoordinator",
             "BackendRetirementSupervisor",
             "Axoloty",
             "PositronicKit",

@@ -97,8 +97,8 @@ public final class NodeTransport {
     }
 
     func registerOperations(
-        turnUpdates: AscendantTurnUpdateStore,
-        permissionCoordinator: AscendantPermissionCoordinator
+        turnUpdates: TurnUpdateStore,
+        permissionCoordinator: PermissionCoordinator
     ) async throws {
         guard let communication else { throw NodeRuntimeError.notRunning }
         try await adoptComponentScopes()
@@ -120,7 +120,7 @@ public final class NodeTransport {
                 )
             }
 
-            let turnProvider = AscendantTurnProvider(
+            let turnProvider = TurnProvider(
                 execute: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     return try await operations.turn(request)
@@ -139,7 +139,7 @@ public final class NodeTransport {
                 cleanup: { registrations in registrations.forEach { $0.cancel() } }
             )
 
-            let permission = AscendantPermissionProvider(coordinator: permissionCoordinator)
+            let permission = PermissionProvider(coordinator: permissionCoordinator)
             try hooks.beforeRegistration("permission-handler")
             _ = try await registrationScope.acquire(
                 label: "permission-handler",
@@ -195,9 +195,9 @@ public final class NodeTransport {
             let management = TimelineManagementProvider(
                 create: { [weak self] request in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
-                    let selectedID = try await operations.selectAscendant(requested: request.runtimeInstanceID)
+                    let selectedID = try await operations.selectRuntimeInstance(requested: request.runtimeInstanceID)
                     return try await operations.createTimeline(
-                        title: request.title, ascendantID: selectedID, project: request.project
+                        title: request.title, runtimeInstanceID: selectedID, project: request.project
                     )
                 },
                 listCandidates: { [weak self] request in
@@ -208,9 +208,9 @@ public final class NodeTransport {
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     return try await operations.renameTimeline(request)
                 },
-                projectRoots: { [weak self] ascendantID in
+                projectRoots: { [weak self] runtimeInstanceID in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
-                    return try await operations.projectRoots(for: try await operations.selectAscendant(requested: ascendantID))
+                    return try await operations.projectRoots(for: try await operations.selectRuntimeInstance(requested: runtimeInstanceID))
                 }
             )
             try hooks.beforeRegistration("timeline-management")
@@ -246,9 +246,9 @@ public final class NodeTransport {
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
                     return try await operations.diagnosticsNode()
                 },
-                runtimeInstance: { [weak self] ascendantID in
+                runtimeInstance: { [weak self] runtimeInstanceID in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
-                    return try await operations.diagnosticsAscendant(ascendantID)
+                    return try await operations.diagnosticsRuntimeInstance(runtimeInstanceID)
                 },
                 timeline: { [weak self] timelineID in
                     guard let self, await self.isAvailable(), let operations = await self.operations else { throw NodeRuntimeError.notRunning }
@@ -276,7 +276,7 @@ public final class NodeTransport {
         }
     }
 
-    func projectTimeline(_ timeline: AscendantRuntimeTimeline, replacing: Bool) {
+    func projectTimeline(_ timeline: RuntimeInstanceTimeline, replacing: Bool) {
         guard isAvailable(), let lifecycle, advertisementTeardownInstalled else { return }
         let object = GnosticTimelineObject(timeline: timeline, nodeID: nodeID)
         advertisedObjects[object.objectId.string] = object

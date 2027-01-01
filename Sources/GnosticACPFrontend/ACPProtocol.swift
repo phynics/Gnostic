@@ -99,16 +99,22 @@ public struct ACPProfileBundle: Codable, Sendable {
     }
 }
 
-/// Durable ACP session identity.
+/// The editor's durable binding between an ACP Session and a Timeline.
 ///
-/// A record binds to the namespace, the Ascendant, and — when the serve
-/// advertises one — the node. It never binds to the provider identity, which
-/// changes with every serve process. `providerID` is retained only so records
-/// written before the node-bound contract still decode.
+/// This registry entry identifies the namespace, the Runtime instance, and
+/// the owning Node when advertised. A provider ID changes on every restart.
+/// Keep `providerID` only to decode entries written before Node binding.
 struct ACPSessionRecord: Codable, Sendable, Identifiable {
+    // Keep the v1 editor registry readable across upgrades and restarts.
+    private enum CodingKeys: String, CodingKey {
+        case id, profileFingerprint
+        case runtimeInstanceID = "ascendantID"
+        case timelineID, nodeID, providerID, cwd, title, createdAt, updatedAt, closedAt
+    }
+
     let id: String
     let profileFingerprint: String
-    let ascendantID: UUID
+    let runtimeInstanceID: UUID
     let timelineID: UUID
     let nodeID: UUID?
     let providerID: String?

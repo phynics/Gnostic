@@ -23,12 +23,12 @@ struct TurnCommitSeamTests {
         let eventLog = directory.appendingPathComponent("turn-events.jsonl")
         let timelineID = UUID()
         let journals = TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals"))
-        let store = AscendantTurnUpdateStore(timelineJournals: journals)
+        let store = TurnUpdateStore(timelineJournals: journals)
         try await store.enableDurability(at: eventLog)
-        let coordinator = AscendantTurnCoordinator(ledger: store)
+        let coordinator = TurnCoordinator(ledger: store)
         let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "late-terminal-1")
 
-        let first = try await coordinator.execute(request, ascendantID: UUID()) { "answer" }
+        let first = try await coordinator.execute(request, runtimeInstanceID: UUID()) { "answer" }
         #expect(first.text == "answer")
 
         // The Runtime reports a cancelled `idle` after the Turn committed.
@@ -46,7 +46,7 @@ struct TurnCommitSeamTests {
             )
         )
 
-        let retry = try await coordinator.execute(request, ascendantID: UUID()) {
+        let retry = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
             Issue.record("A committed Turn was dispatched again.")
             return "duplicate"
         }
@@ -57,12 +57,12 @@ struct TurnCommitSeamTests {
         #expect(terminals.first?.kind == TurnUpdateKind.completion.rawValue)
 
         // A restart that recovers the event log answers the committed result.
-        let restartedStore = AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(
+        let restartedStore = TurnUpdateStore(timelineJournals: TimelineJournalStore(
             directoryURL: directory.appendingPathComponent("journals")
         ))
         try await restartedStore.enableDurability(at: eventLog)
-        let restarted = try await AscendantTurnCoordinator(ledger: restartedStore)
-            .execute(request, ascendantID: UUID()) {
+        let restarted = try await TurnCoordinator(ledger: restartedStore)
+            .execute(request, runtimeInstanceID: UUID()) {
                 Issue.record("A restart dispatched a committed Turn.")
                 return "duplicate"
             }
@@ -70,11 +70,11 @@ struct TurnCommitSeamTests {
 
         // A restart that has only the Timeline journal holds the completion,
         // not the text. It reports the Turn unavailable, never cancelled.
-        let journalOnly = AscendantTurnCoordinator(ledger: AscendantTurnUpdateStore(
+        let journalOnly = TurnCoordinator(ledger: TurnUpdateStore(
             timelineJournals: TimelineJournalStore(directoryURL: directory.appendingPathComponent("journals"))
         ))
         do {
-            _ = try await journalOnly.execute(request, ascendantID: UUID()) {
+            _ = try await journalOnly.execute(request, runtimeInstanceID: UUID()) {
                 Issue.record("A restart dispatched a committed Turn.")
                 return "duplicate"
             }
@@ -89,7 +89,7 @@ struct TurnCommitSeamTests {
         let directory = makeDirectory("turn-concurrent-recovery-tests")
         let dispatches = DispatchCount()
         let writerJournals = TimelineJournalStore(directoryURL: directory)
-        let writer = AscendantTurnUpdateStore(timelineJournals: writerJournals)
+        let writer = TurnUpdateStore(timelineJournals: writerJournals)
         for index in 0..<16 {
             let timelineID = UUID()
             let clientTurnID = "concurrent-\(index)"
@@ -98,10 +98,10 @@ struct TurnCommitSeamTests {
 
             // The restarted Node holds only the journal. A replay and several
             // retries of the admitted identity arrive together.
-            let restartedStore = AscendantTurnUpdateStore(
+            let restartedStore = TurnUpdateStore(
                 timelineJournals: TimelineJournalStore(directoryURL: directory)
             )
-            let coordinator = AscendantTurnCoordinator(ledger: restartedStore)
+            let coordinator = TurnCoordinator(ledger: restartedStore)
             let request = TurnRequest(message: "lost", timelineID: timelineID, clientTurnID: clientTurnID)
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
@@ -110,7 +110,7 @@ struct TurnCommitSeamTests {
                 for _ in 0..<3 {
                     group.addTask {
                         do {
-                            _ = try await coordinator.execute(request, ascendantID: UUID()) {
+                            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
                                 await dispatches.increment()
                                 return "duplicate"
                             }

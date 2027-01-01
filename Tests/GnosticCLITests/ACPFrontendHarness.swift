@@ -51,8 +51,8 @@ final class ACPFrontendHarness {
         let namespace = "acp-frontend-\(UUID().uuidString.lowercased())"
         var environment = ["GNOSTIC_ACP_FIXTURE_STATE": scratch.appendingPathComponent("agent-sessions.json").path]
         environment.merge(extra) { _, new in new }
-        var configuration = AscendantBackendConfiguration(
-            kind: ACPAscendantBackend.kind,
+        var configuration = RuntimeBackendConfiguration(
+            kind: ACPRuntimeBackend.kind,
             settings: [
                 "command": .string("node"),
                 "args": .string(String(decoding: try JSONEncoder().encode([fixture]), as: UTF8.self)),
@@ -68,21 +68,21 @@ final class ACPFrontendHarness {
         let manifest = NodeManifest(
             broker: .test(namespace: namespace),
             node: node,
-            ascendants: [.init(
+            runtimeInstances: [.init(
                 id: runtimeID, name: "Frontend fixture", defaultTimelineID: configuredTimelineID, backend: configuration
             )],
             timelines: [.init(
-                id: configuredTimelineID, title: "Configured", operatingAscendantID: runtimeID,
+                id: configuredTimelineID, title: "Configured", runtimeInstanceID: runtimeID,
                 project: .local(scratch.path)
             )]
         )
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(
-            kind: ACPAscendantBackend.kind,
-            settings: ACPAscendantBackend.settingsSchema
-        ) { ascendant, backendConfiguration, services, timelines in
-            try ACPAscendantBackend(
-                ascendant: ascendant,
+        adapters.runtimeInstances.registerBackend(
+            kind: ACPRuntimeBackend.kind,
+            settings: ACPRuntimeBackend.settingsSchema
+        ) { runtimeInstance, backendConfiguration, services, timelines in
+            try ACPRuntimeBackend(
+                runtimeInstance: runtimeInstance,
                 configuration: backendConfiguration,
                 services: services,
                 timelines: timelines
@@ -226,7 +226,7 @@ final class ACPFrontendHarness {
     func addLostSession() async throws -> String {
         let known = try #require(try await registry.record(id: sessionID))
         return try await registry.create(
-            profileFingerprint: known.profileFingerprint, ascendantID: known.ascendantID, timelineID: UUID(),
+            profileFingerprint: known.profileFingerprint, runtimeInstanceID: known.runtimeInstanceID, timelineID: UUID(),
             cwd: known.cwd, title: "Lost", nodeID: known.nodeID
         ).id
     }

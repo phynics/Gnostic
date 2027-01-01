@@ -15,7 +15,7 @@ struct TimelineActivityTests {
         let completed = UUID(), interrupted = UUID(), untouched = UUID()
         do {
             let journals = TimelineJournalStore(directoryURL: directory)
-            let updates = AscendantTurnUpdateStore(timelineJournals: journals)
+            let updates = TurnUpdateStore(timelineJournals: journals)
             for id in [completed, interrupted, untouched] {
                 try await journals.ensureTimelineCreated(
                     timelineID: id, title: "History", runtimeInstanceID: UUID(), attachments: []
@@ -29,9 +29,9 @@ struct TimelineActivityTests {
         }
 
         let journals = TimelineJournalStore(directoryURL: directory)
-        let updates = AscendantTurnUpdateStore(timelineJournals: journals)
-        let turns = AscendantTurnCoordinator(ledger: updates)
-        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let turns = TurnCoordinator(ledger: updates)
+        let permissions = PermissionCoordinator(updates: updates)
         func activity(_ id: UUID) async -> TimelineActivity? {
             await turns.activity(for: id, permissions: permissions, journals: journals)
         }
@@ -59,7 +59,7 @@ struct TimelineActivityTests {
         let journals = TimelineJournalStore(directoryURL: directory)
         let id = UUID()
         try await journals.ensureTimelineCreated(timelineID: id, title: "History", runtimeInstanceID: UUID(), attachments: [])
-        let updates = AscendantTurnUpdateStore(timelineJournals: journals)
+        let updates = TurnUpdateStore(timelineJournals: journals)
         let journal = try await journals.journal(for: id)
         func idle(_ turn: String) async throws {
             try await journal.append(.acpUpdate(sessionID: "runtime", update: TurnSessionUpdate(
@@ -94,9 +94,9 @@ struct TimelineActivityTests {
         let journals = TimelineJournalStore(directoryURL: directory)
         let id = UUID(), runtime = UUID()
         try await journals.ensureTimelineCreated(timelineID: id, title: "Test", runtimeInstanceID: runtime, attachments: [])
-        let updates = AscendantTurnUpdateStore(timelineJournals: journals)
-        let turns = AscendantTurnCoordinator(ledger: updates)
-        let permissions = AscendantPermissionCoordinator(
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let turns = TurnCoordinator(ledger: updates)
+        let permissions = PermissionCoordinator(
             updates: updates, unansweredBound: resolution == .expire ? .seconds(1) : .seconds(10)
         )
         @Sendable func activity() async -> TimelineActivity? {
@@ -104,7 +104,7 @@ struct TimelineActivityTests {
         }
         let request = BackendPermissionRequest(timelineID: id, clientTurnID: "first", toolCallID: "t", title: "Write")
         let turn = Task {
-            try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), ascendantID: runtime) {
+            try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), runtimeInstanceID: runtime) {
                 #expect(await activity() == .running)
                 let decision = Task { await permissions.requestApproval(for: request) }
                 try await Self.waitForPending(1, on: permissions)
@@ -141,12 +141,12 @@ struct TimelineActivityTests {
 
     @Test("a Runtime can withdraw a permission while its Turn is still settling")
     func withdrawnPermission() async throws {
-        let updates = AscendantTurnUpdateStore()
-        let turns = AscendantTurnCoordinator(ledger: updates)
-        let permissions = AscendantPermissionCoordinator(updates: updates)
+        let updates = TurnUpdateStore()
+        let turns = TurnCoordinator(ledger: updates)
+        let permissions = PermissionCoordinator(updates: updates)
         let id = UUID()
         let request = BackendPermissionRequest(timelineID: id, clientTurnID: "asking", toolCallID: "t", title: "Write")
-        _ = try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "asking"), ascendantID: UUID()) {
+        _ = try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "asking"), runtimeInstanceID: UUID()) {
             let approval = Task { await permissions.requestApproval(for: request) }
             defer { approval.cancel() }
             try await Self.waitForPending(1, on: permissions)
@@ -163,9 +163,9 @@ struct TimelineActivityTests {
     // Keep the actor occupied across cancellation and the list predicate.
     // The asynchronous removal cannot run until both checks have finished.
     private static func withdraw(
-        _ task: Task<AscendantPermissionDecision, Never>,
+        _ task: Task<PermissionDecision, Never>,
         for request: BackendPermissionRequest,
-        on permissions: isolated AscendantPermissionCoordinator
+        on permissions: isolated PermissionCoordinator
     ) {
         task.cancel()
         #expect(permissions.pendingCount == 1)
@@ -180,13 +180,13 @@ struct TimelineActivityTests {
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "cancel-activity-\(id)"),
             node: .init(id: UUID()),
-            ascendants: [.init(id: instance, name: "Echo", defaultTimelineID: id, kind: "example-echo")],
-            timelines: [.init(id: id, title: "Waiting", operatingAscendantID: instance)]
+            runtimeInstances: [.init(id: instance, name: "Echo", defaultTimelineID: id, kind: "example-echo")],
+            timelines: [.init(id: id, title: "Waiting", runtimeInstanceID: instance)]
         )
         let cleanup = AsyncStream<Void>.makeStream()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "example-echo") { ascendant, _, services, timelines in
-            let backend = EchoAscendantBackend(ascendant: ascendant, timelines: timelines)
+        adapters.runtimeInstances.registerBackend(kind: "example-echo") { runtimeInstance, _, services, timelines in
+            let backend = EchoRuntimeBackend(runtimeInstance: runtimeInstance, timelines: timelines)
             backend.onTurn = { timelineID in
                 // Hold the permission entry and the Turn open until after the
                 // list read. This models a delayed cancellation cleanup task.
@@ -228,24 +228,24 @@ struct TimelineActivityTests {
 
     @Test("a permission left by an earlier Turn cannot make its successor wait")
     func successor() async throws {
-        let updates = AscendantTurnUpdateStore()
-        let turns = AscendantTurnCoordinator(ledger: updates)
-        let permissions = AscendantPermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
+        let updates = TurnUpdateStore()
+        let turns = TurnCoordinator(ledger: updates)
+        let permissions = PermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
         let id = UUID(), runtime = UUID()
         let request = BackendPermissionRequest(timelineID: id, clientTurnID: "previous", toolCallID: "x", title: "Write")
-        _ = try await turns.execute(.init(message: "first", timelineID: id, clientTurnID: "previous"), ascendantID: runtime) {
+        _ = try await turns.execute(.init(message: "first", timelineID: id, clientTurnID: "previous"), runtimeInstanceID: runtime) {
             "done"
         }
         let stale = Task { await permissions.requestApproval(for: request) }
         defer { stale.cancel() }
         try await Self.waitForPending(1, on: permissions)
-        _ = try await turns.execute(.init(message: "next", timelineID: id, clientTurnID: "next"), ascendantID: runtime) {
+        _ = try await turns.execute(.init(message: "next", timelineID: id, clientTurnID: "next"), runtimeInstanceID: runtime) {
             #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
             return "done"
         }
     }
 
-    private static func waitForPending(_ count: Int, on permissions: AscendantPermissionCoordinator) async throws {
+    private static func waitForPending(_ count: Int, on permissions: PermissionCoordinator) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while await permissions.pendingCount != count, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))

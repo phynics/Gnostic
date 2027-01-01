@@ -7,7 +7,7 @@ import GnosticWorkspaceTestSupport
 import Logging
 import Testing
 
-@Suite("Ascendant backend lifecycle")
+@Suite("Runtime backend lifecycle")
 struct BackendLifecycleTests {
     @Test("startup construction failure shuts down already-created backends")
     @MainActor
@@ -18,19 +18,19 @@ struct BackendLifecycleTests {
         let secondTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000304")!
         let probe = LifecycleBackendProbe()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, _, timelines in
             let number = await probe.recordFactory(timelines: timelines)
             if number == 2 { throw InjectedLifecycleFailure() }
-            return LifecycleFixtureBackend(ascendant: ascendant, timelines: timelines, probe: probe, outcome: .success)
+            return LifecycleFixtureBackend(runtimeInstance: runtimeInstance, timelines: timelines, probe: probe, outcome: .success)
         }
         let manifest = makeManifest(
-            ascendants: [
+            runtimeInstances: [
                 .init(id: firstID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture"),
                 .init(id: secondID, name: "Second", defaultTimelineID: secondTimelineID, kind: "lifecycle-fixture"),
             ],
             timelines: [
-                .init(id: firstTimelineID, title: "First", operatingAscendantID: firstID),
-                .init(id: secondTimelineID, title: "Second", operatingAscendantID: secondID),
+                .init(id: firstTimelineID, title: "First", runtimeInstanceID: firstID),
+                .init(id: secondTimelineID, title: "Second", runtimeInstanceID: secondID),
             ]
         )
 
@@ -43,14 +43,14 @@ struct BackendLifecycleTests {
     @Test("operated timeline projection failure retires the created backend")
     @MainActor
     func operatedTimelineProjectionFailureRollsBackCreatedBackend() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000343")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000343")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000344")!
         let probe = LifecycleBackendProbe()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "timeline-projection-failure") { ascendant, _, _, timelines in
+        adapters.runtimeInstances.registerBackend(kind: "timeline-projection-failure") { runtimeInstance, _, _, timelines in
             _ = await probe.recordFactory(timelines: timelines)
             return LifecycleFixtureBackend(
-                ascendant: ascendant,
+                runtimeInstance: runtimeInstance,
                 timelines: timelines,
                 probe: probe,
                 outcome: .success,
@@ -58,8 +58,8 @@ struct BackendLifecycleTests {
             )
         }
         let manifest = makeManifest(
-            ascendants: [.init(id: ascendantID, name: "Projection failure", defaultTimelineID: timelineID, kind: "timeline-projection-failure")],
-            timelines: [.init(id: timelineID, title: "Default", operatingAscendantID: ascendantID)]
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Projection failure", defaultTimelineID: timelineID, kind: "timeline-projection-failure")],
+            timelines: [.init(id: timelineID, title: "Default", runtimeInstanceID: runtimeInstanceID)]
         )
 
         await #expect(throws: InjectedLifecycleFailure.self) {
@@ -68,7 +68,7 @@ struct BackendLifecycleTests {
         #expect(await probe.shutdownCount == 1)
     }
 
-    @Test("one lifecycle failure is isolated and the next new Turn reconstructs only that Ascendant")
+    @Test("one lifecycle failure is isolated and the next new Turn reconstructs only that Runtime instance")
     @MainActor
     func lifecycleFailureIsolatedAndReconstructed() async throws {
         let firstID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000305")!
@@ -79,13 +79,13 @@ struct BackendLifecycleTests {
         let adapters = makeAdapters(probe: probe, outcomes: [firstID: [.lifecycle, .success], secondID: [.success]])
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [
+                runtimeInstances: [
                     .init(id: firstID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture"),
                     .init(id: secondID, name: "Second", defaultTimelineID: secondTimelineID, kind: "lifecycle-fixture"),
                 ],
                 timelines: [
-                    .init(id: firstTimelineID, title: "First", operatingAscendantID: firstID),
-                    .init(id: secondTimelineID, title: "Second", operatingAscendantID: secondID),
+                    .init(id: firstTimelineID, title: "First", runtimeInstanceID: firstID),
+                    .init(id: secondTimelineID, title: "Second", runtimeInstanceID: secondID),
                 ]
             ).compileLaunchPlan(),
             adapters: adapters
@@ -118,17 +118,17 @@ struct BackendLifecycleTests {
         let timelineID = UUID()
         let probe = LifecycleBackendProbe()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, _, timelines in
             let backend = LifecycleFixtureBackend(
-                ascendant: ascendant, timelines: timelines, probe: probe, outcome: .lifecycle
+                runtimeInstance: runtimeInstance, timelines: timelines, probe: probe, outcome: .lifecycle
             )
             reference.instance = backend
             return backend
         }
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: runtimeID, name: "Runtime", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "Default", operatingAscendantID: runtimeID)]
+                runtimeInstances: [.init(id: runtimeID, name: "Runtime", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "Default", runtimeInstanceID: runtimeID)]
             ).compileLaunchPlan(),
             adapters: adapters
         )
@@ -155,19 +155,19 @@ struct BackendLifecycleTests {
     @Test("concurrent new Turns share one reconstruction flight")
     @MainActor
     func concurrentRecoveryIsSingleFlight() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000309")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000309")!
         let firstTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000310")!
         let secondTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000315")!
         let probe = LifecycleBackendProbe(blockSecondFactory: true)
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
                 timelines: [
-                    .init(id: firstTimelineID, title: "First", operatingAscendantID: ascendantID),
-                    .init(id: secondTimelineID, title: "Second", operatingAscendantID: ascendantID),
+                    .init(id: firstTimelineID, title: "First", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: secondTimelineID, title: "Second", runtimeInstanceID: runtimeInstanceID),
                 ]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.lifecycle, .success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.lifecycle, .success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -194,15 +194,15 @@ struct BackendLifecycleTests {
     @Test("failed reconstruction returns unavailable without rerunning the Turn operation")
     @MainActor
     func failedReconstructionIsStructuredAndBounded() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000311")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000311")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000312")!
         let probe = LifecycleBackendProbe(reconstructionFails: true)
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.lifecycle]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.lifecycle]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -221,21 +221,21 @@ struct BackendLifecycleTests {
         }
         #expect(await probe.factoryCount == 2)
         #expect(await probe.runCount == 1)
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
     }
 
     @Test("ordinary Turn failures do not quarantine the backend")
     @MainActor
     func ordinaryTurnFailureLeavesBackendHealthy() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000313")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000313")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000314")!
         let probe = LifecycleBackendProbe()
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.ordinary, .success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.ordinary, .success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -246,7 +246,7 @@ struct BackendLifecycleTests {
         } catch let error as TurnError {
             #expect(error == .terminal(timelineID: timelineID, clientTurnID: "ordinary", code: "ordinaryFailure", detail: "ordinary failure", retryable: false))
         }
-        #expect(await runtime.backendHealth(for: ascendantID) == .healthy)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .healthy)
         #expect(try await runtime.turn(.init(message: "next", timelineID: timelineID, clientTurnID: "next")).text == "ok: next")
         #expect(await probe.factoryCount == 1)
     }
@@ -254,26 +254,26 @@ struct BackendLifecycleTests {
     @Test("a Timeline change after a lifecycle failure uses a new backend, never the failed one")
     @MainActor
     func timelineMutationQuarantinesFailedBackend() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000316")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000316")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000317")!
         let probe = LifecycleBackendProbe(failRename: true)
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
 
-        await #expect(throws: AscendantBackendError.lifecycleUnusable(.init(code: "timelineLifecycle", message: "timeline backend failed"))) {
+        await #expect(throws: RuntimeBackendError.lifecycleUnusable(.init(code: "timelineLifecycle", message: "timeline backend failed"))) {
             _ = try await runtime.renameTimeline(.init(timelineID: timelineID, title: "Rejected"))
         }
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         #expect(await probe.renameCount == 1)
         #expect(await probe.factoryCount == 1)
-        await #expect(throws: AscendantBackendError.self) {
+        await #expect(throws: RuntimeBackendError.self) {
             _ = try await runtime.renameTimeline(.init(timelineID: timelineID, title: "Rejected by the new backend"))
         }
         #expect(await probe.renameCount == 2)
@@ -283,17 +283,17 @@ struct BackendLifecycleTests {
     @Test("network Workspace resolution cannot install a descriptor across backend restart")
     @MainActor
     func networkWorkspaceResolutionRejectsStaleGenerationAfterToolQuery() async throws {
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let workspaceID = UUID()
         let uri = "workspace://generation-fenced"
         let manifest = makeManifest(
-            ascendants: [.init(id: ascendantID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
             timelines: [
                 .init(
                     id: timelineID,
                     title: "Owner Timeline",
-                    operatingAscendantID: ascendantID,
+                    runtimeInstanceID: runtimeInstanceID,
                     attachments: [.network(workspaceID, uri: uri)]
                 ),
             ]
@@ -303,19 +303,19 @@ struct BackendLifecycleTests {
         let replacementProbe = LifecycleBackendProbe()
         let provider = StubBackendSessionProvider(lifecycleGeneration: 1)
         let oldBackend = LifecycleFixtureBackend(
-            ascendant: manifest.ascendants[0],
+            runtimeInstance: manifest.runtimeInstances[0],
             timelines: manifest.timelines,
             probe: oldProbe,
             outcome: .success
         )
-        _ = provider.install(oldBackend, for: ascendantID, generation: 1)
+        _ = provider.install(oldBackend, for: runtimeInstanceID, generation: 1)
         let registry = try NodeRegistry(
             plan: plan,
             operatedTimelines: [RuntimeInstanceTimeline(
                 id: timelineID,
                 title: "Owner Timeline",
                 attachedWorkspaceIDs: [workspaceID],
-                runtimeInstanceID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 isArchived: false,
                 isPrivate: false,
                 createdAt: Date(),
@@ -344,12 +344,12 @@ struct BackendLifecycleTests {
         provider.lifecycleGeneration = 2
         await registry.setLifecycleGeneration(2)
         let replacementBackend = LifecycleFixtureBackend(
-            ascendant: manifest.ascendants[0],
+            runtimeInstance: manifest.runtimeInstances[0],
             timelines: manifest.timelines,
             probe: replacementProbe,
             outcome: .success
         )
-        _ = provider.install(replacementBackend, for: ascendantID, generation: 2)
+        _ = provider.install(replacementBackend, for: runtimeInstanceID, generation: 2)
         #expect(await registry.setWorkspaceStatus(id: workspaceID, status: .unavailable, generation: 2))
         await gate.releaseQuery()
 
@@ -365,16 +365,16 @@ struct BackendLifecycleTests {
     @Test("warm Workspace resolution still discovers and rejects a competing owner")
     @MainActor
     func warmNetworkWorkspaceResolutionRejectsNewCompetingOwner() async throws {
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let workspaceID = UUID()
         let uri = "workspace://warm-ambiguous"
         let manifest = makeManifest(
-            ascendants: [.init(id: ascendantID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
             timelines: [.init(
                 id: timelineID,
                 title: "Owner Timeline",
-                operatingAscendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 attachments: [.network(workspaceID, uri: uri)]
             )]
         )
@@ -382,19 +382,19 @@ struct BackendLifecycleTests {
         let probe = LifecycleBackendProbe()
         let provider = StubBackendSessionProvider(lifecycleGeneration: 1)
         let backend = LifecycleFixtureBackend(
-            ascendant: manifest.ascendants[0],
+            runtimeInstance: manifest.runtimeInstances[0],
             timelines: manifest.timelines,
             probe: probe,
             outcome: .success
         )
-        _ = provider.install(backend, for: ascendantID, generation: 1)
+        _ = provider.install(backend, for: runtimeInstanceID, generation: 1)
         let registry = try NodeRegistry(
             plan: plan,
             operatedTimelines: [RuntimeInstanceTimeline(
                 id: timelineID,
                 title: "Owner Timeline",
                 attachedWorkspaceIDs: [workspaceID],
-                runtimeInstanceID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 isArchived: false,
                 isPrivate: false,
                 createdAt: Date(),
@@ -428,7 +428,7 @@ struct BackendLifecycleTests {
     @Test("a Workspace change after a lifecycle failure uses a new backend, never the failed one")
     @MainActor
     func workspaceMutationQuarantinesFailedBackend() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000318")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000318")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000319")!
         let workspaceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000320")!
         let probe = LifecycleBackendProbe(failWorkspaceAttach: true)
@@ -436,22 +436,22 @@ struct BackendLifecycleTests {
             plan: NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "backend-workspace-lifecycle-\(UUID().uuidString.lowercased())"),
                 node: .init(id: UUID()),
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)],
                 workspaces: [.init(id: workspaceID, name: "Local", uri: "workspace://fixture", kind: "lifecycle-test-local")]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
 
-        await #expect(throws: AscendantBackendError.lifecycleUnusable(.init(code: "workspaceLifecycle", message: "workspace backend failed"))) {
+        await #expect(throws: RuntimeBackendError.lifecycleUnusable(.init(code: "workspaceLifecycle", message: "workspace backend failed"))) {
             _ = try await runtime.attachWorkspace(.init(workspaceID: workspaceID, timelineID: timelineID))
         }
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         #expect(await probe.workspaceAttachCount == 1)
         #expect(await probe.factoryCount == 1)
-        await #expect(throws: AscendantBackendError.self) {
+        await #expect(throws: RuntimeBackendError.self) {
             _ = try await runtime.attachWorkspace(.init(workspaceID: workspaceID, timelineID: timelineID))
         }
         #expect(await probe.workspaceAttachCount == 2)
@@ -461,7 +461,7 @@ struct BackendLifecycleTests {
     @Test("an in-flight Timeline mutation is fenced by a same-instance backend replacement")
     @MainActor
     func inFlightTimelineMutationIsFencedByBackendReplacement() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000352")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000352")!
         let firstTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000353")!
         let secondTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000354")!
         let recoveryTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000355")!
@@ -473,20 +473,20 @@ struct BackendLifecycleTests {
         )
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
                 timelines: [
-                    .init(id: firstTimelineID, title: "First", operatingAscendantID: ascendantID),
-                    .init(id: secondTimelineID, title: "Second", operatingAscendantID: ascendantID),
-                    .init(id: recoveryTimelineID, title: "Recovery", operatingAscendantID: ascendantID),
+                    .init(id: firstTimelineID, title: "First", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: secondTimelineID, title: "Second", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: recoveryTimelineID, title: "Recovery", runtimeInstanceID: runtimeInstanceID),
                 ]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: []])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: []])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
 
         let blocked = Task { @MainActor in
-            try? await runtime.createTimeline(title: "blocked", ascendantID: ascendantID)
+            try? await runtime.createTimeline(title: "blocked", runtimeInstanceID: runtimeInstanceID)
         }
         try await withTestTimeout { await probe.waitUntilBlockedOperationStarted("create") }
 
@@ -494,12 +494,12 @@ struct BackendLifecycleTests {
             _ = try await runtime.renameTimeline(.init(timelineID: secondTimelineID, title: "quarantine"))
             Issue.record("The lifecycle failure unexpectedly succeeded.")
         } catch {}
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         do {
             _ = try await runtime.turn(.init(message: "recovery-reused", timelineID: recoveryTimelineID, clientTurnID: "recovery-reused"))
             Issue.record("A retired backend instance was accepted as a replacement.")
         } catch {}
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         #expect(await probe.factoryCount == 2)
         #expect(await probe.reusedBackendCount == 1)
         #expect(await probe.shutdownCount == 1)
@@ -514,7 +514,7 @@ struct BackendLifecycleTests {
     @Test("an in-flight Workspace mutation is fenced by a same-instance backend replacement")
     @MainActor
     func inFlightWorkspaceMutationIsFencedByBackendReplacement() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000356")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000356")!
         let firstTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000357")!
         let secondTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000358")!
         let recoveryTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000359")!
@@ -529,15 +529,15 @@ struct BackendLifecycleTests {
             plan: NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "backend-ws-replacement-\(UUID().uuidString.lowercased())"),
                 node: .init(id: UUID()),
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
                 timelines: [
-                    .init(id: firstTimelineID, title: "First", operatingAscendantID: ascendantID, attachments: [.local(workspaceID)]),
-                    .init(id: secondTimelineID, title: "Second", operatingAscendantID: ascendantID),
-                    .init(id: recoveryTimelineID, title: "Recovery", operatingAscendantID: ascendantID),
+                    .init(id: firstTimelineID, title: "First", runtimeInstanceID: runtimeInstanceID, attachments: [.local(workspaceID)]),
+                    .init(id: secondTimelineID, title: "Second", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: recoveryTimelineID, title: "Recovery", runtimeInstanceID: runtimeInstanceID),
                 ],
                 workspaces: [.init(id: workspaceID, name: "Local", uri: "workspace://fixture", kind: "lifecycle-test-local")]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: []])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: []])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -551,12 +551,12 @@ struct BackendLifecycleTests {
             _ = try await runtime.attachWorkspace(.init(workspaceID: workspaceID, timelineID: secondTimelineID))
             Issue.record("The lifecycle failure unexpectedly succeeded.")
         } catch {}
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         do {
             _ = try await runtime.turn(.init(message: "recovery-reused", timelineID: recoveryTimelineID, clientTurnID: "recovery-reused"))
             Issue.record("A retired backend instance was accepted as a replacement.")
         } catch {}
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         #expect(await probe.factoryCount == 2)
         #expect(await probe.reusedBackendCount == 1)
         #expect(await probe.shutdownCount == 1)
@@ -570,7 +570,7 @@ struct BackendLifecycleTests {
     @Test("reconstruction rehydrates current registry Timelines and attachment intent")
     @MainActor
     func reconstructionUsesCurrentRegistryState() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000321")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000321")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000322")!
         let workspaceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000323")!
         let probe = LifecycleBackendProbe()
@@ -578,16 +578,16 @@ struct BackendLifecycleTests {
             plan: NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "backend-registry-state-\(UUID().uuidString.lowercased())"),
                 node: .init(id: UUID()),
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)],
                 workspaces: [.init(id: workspaceID, name: "Local", uri: "workspace://fixture", kind: "lifecycle-test-local")]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.lifecycle, .success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.lifecycle, .success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
 
-        let dynamic = try await runtime.createTimeline(title: "Dynamic", ascendantID: ascendantID)
+        let dynamic = try await runtime.createTimeline(title: "Dynamic", runtimeInstanceID: runtimeInstanceID)
         _ = try await runtime.attachWorkspace(.init(workspaceID: workspaceID, timelineID: dynamic.timelineID))
         do {
             _ = try await runtime.turn(.init(message: "fail", timelineID: timelineID, clientTurnID: "state-fail"))
@@ -613,7 +613,7 @@ struct BackendLifecycleTests {
     @Test("an in-flight Turn is fenced when its backend is replaced")
     @MainActor
     func inFlightTurnIsFencedByBackendReplacement() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000348")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000348")!
         let firstTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000349")!
         let secondTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000350")!
         let recoveryTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000351")!
@@ -624,14 +624,14 @@ struct BackendLifecycleTests {
         )
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
                 timelines: [
-                    .init(id: firstTimelineID, title: "First", operatingAscendantID: ascendantID),
-                    .init(id: secondTimelineID, title: "Second", operatingAscendantID: ascendantID),
-                    .init(id: recoveryTimelineID, title: "Recovery", operatingAscendantID: ascendantID),
+                    .init(id: firstTimelineID, title: "First", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: secondTimelineID, title: "Second", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: recoveryTimelineID, title: "Recovery", runtimeInstanceID: runtimeInstanceID),
                 ]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.success, .lifecycle]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.success, .lifecycle]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -645,13 +645,13 @@ struct BackendLifecycleTests {
             _ = try await runtime.turn(.init(message: "quarantine", timelineID: secondTimelineID, clientTurnID: "quarantine"))
             Issue.record("The lifecycle failure unexpectedly succeeded.")
         } catch {}
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
 
         do {
             _ = try await runtime.turn(.init(message: "recovery-reused", timelineID: recoveryTimelineID, clientTurnID: "recovery-reused"))
             Issue.record("A retired backend instance was accepted as a replacement.")
         } catch {}
-        #expect(await runtime.backendHealth(for: ascendantID) == .failed)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .failed)
         #expect(await probe.factoryCount == 2)
         #expect(await probe.reusedBackendCount == 1)
         #expect(await probe.shutdownCount == 1)
@@ -664,7 +664,7 @@ struct BackendLifecycleTests {
     @Test("a late lifecycle failure from an old backend cannot quarantine its replacement")
     @MainActor
     func lateFailureFromOldBackendCannotQuarantineReplacement() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000328")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000328")!
         let firstTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000329")!
         let secondTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000330")!
         let recoveryTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000331")!
@@ -675,14 +675,14 @@ struct BackendLifecycleTests {
         )
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture")],
                 timelines: [
-                    .init(id: firstTimelineID, title: "First", operatingAscendantID: ascendantID),
-                    .init(id: secondTimelineID, title: "Second", operatingAscendantID: ascendantID),
-                    .init(id: recoveryTimelineID, title: "Recovery", operatingAscendantID: ascendantID),
+                    .init(id: firstTimelineID, title: "First", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: secondTimelineID, title: "Second", runtimeInstanceID: runtimeInstanceID),
+                    .init(id: recoveryTimelineID, title: "Recovery", runtimeInstanceID: runtimeInstanceID),
                 ]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.lifecycle, .lifecycle]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.lifecycle, .lifecycle]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -701,20 +701,20 @@ struct BackendLifecycleTests {
             try? await runtime.turn(.init(message: "recovery", timelineID: recoveryTimelineID, clientTurnID: "replacement"))
         }
         #expect(await recovery.value?.text == "ok: recovery")
-        #expect(await runtime.backendHealth(for: ascendantID) == .healthy)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .healthy)
 
         await probe.releaseSecondLifecycle()
         await probe.releaseFirstShutdown()
         _ = await first.value
         _ = await second.value
-        #expect(await runtime.backendHealth(for: ascendantID) == .healthy)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .healthy)
         #expect(try await runtime.turn(.init(message: "still healthy", timelineID: recoveryTimelineID, clientTurnID: "still-healthy")).text == "ok: still healthy")
     }
 
     @Test("a Node starts with a recovered attachment whose URI conflicts with its configured Workspace")
     @MainActor
     func nodeStartsWithConflictingRecoveredAttachment() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000376")!
         let recoveredTimelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000377")!
         let nodeID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000378")!
@@ -730,23 +730,23 @@ struct BackendLifecycleTests {
         try await journals.ensureTimelineCreated(
             timelineID: recoveredTimelineID,
             title: "Recovered",
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             attachments: [.network(workspaceID, uri: "workspace://user:s3cr3t@previous.example/repo?token=hunter2")]
         )
         let capturedServices = ServicesCapture()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, services, timelines in
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, services, timelines in
             capturedServices.services = services
-            return LifecycleFixtureBackend(ascendant: ascendant, timelines: timelines, probe: LifecycleBackendProbe(), outcome: .success)
+            return LifecycleFixtureBackend(runtimeInstance: runtimeInstance, timelines: timelines, probe: LifecycleBackendProbe(), outcome: .success)
         }
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "conflicting-recovered-attachment"),
             node: .init(id: nodeID),
-            ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
             timelines: [.init(
                 id: timelineID,
                 title: "Configured",
-                operatingAscendantID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 attachments: [.network(workspaceID, uri: "workspace://current")]
             )]
         )
@@ -841,7 +841,7 @@ struct BackendLifecycleTests {
         adapters.workspaces.registerProduct(kind: "lifecycle-test-local") { configuration in
             WorkspaceInvocationTestWorkspace(id: configuration.id, tools: [])
         }
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, _, timelines in
             let number = await probe.recordFactory(timelines: timelines)
             if probe.shouldFailSecondFactory && number == 2 {
                 throw InjectedLifecycleFailure()
@@ -859,10 +859,10 @@ struct BackendLifecycleTests {
                 return backend
             }
             let sequence = number == 1
-                ? (outcomes[ascendant.id] ?? [])
-                : (probe.shouldUseSuccessfulRecovery ? [.success] : Array((outcomes[ascendant.id] ?? []).dropFirst()))
+                ? (outcomes[runtimeInstance.id] ?? [])
+                : (probe.shouldUseSuccessfulRecovery ? [.success] : Array((outcomes[runtimeInstance.id] ?? []).dropFirst()))
             let backend = LifecycleFixtureBackend(
-                ascendant: ascendant,
+                runtimeInstance: runtimeInstance,
                 timelines: timelines,
                 probe: probe,
                 outcome: sequence.first ?? .success,
@@ -880,13 +880,13 @@ struct BackendLifecycleTests {
 
     func makeManifest(
         namespace: String = "backend-lifecycle-\(UUID().uuidString.lowercased())",
-        ascendants: [NodeManifest.Ascendant],
+        runtimeInstances: [NodeManifest.RuntimeInstance],
         timelines: [NodeManifest.Timeline]
     ) -> NodeManifest {
         NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: namespace),
             node: .init(id: UUID()),
-            ascendants: ascendants,
+            runtimeInstances: runtimeInstances,
             timelines: timelines
         )
     }
@@ -894,7 +894,7 @@ struct BackendLifecycleTests {
     @Test("an operation does not wait longer for the start of a Runtime than its client does")
     @MainActor
     func operationsBoundTheirWaitForARuntimeStart() async throws {
-        #expect(AscendantBackendSupervisor.operationStartLimit < .seconds(65), "The client waits 65 seconds.")
+        #expect(RuntimeBackendSupervisor.operationStartLimit < .seconds(65), "The client waits 65 seconds.")
         let provider = StubBackendSessionProvider()
         provider.startDuration = .seconds(20)
         let id = UUID(), start = ContinuousClock.now

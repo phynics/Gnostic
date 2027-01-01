@@ -10,7 +10,7 @@ final class NodeProjectionRelay {
 
     func bind(_ transport: NodeTransport) { self.transport = transport }
 
-    func projectTimeline(_ timeline: AscendantRuntimeTimeline, replacing: Bool) {
+    func projectTimeline(_ timeline: RuntimeInstanceTimeline, replacing: Bool) {
         transport?.projectTimeline(timeline, replacing: replacing)
     }
 

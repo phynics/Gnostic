@@ -10,37 +10,37 @@ extension BackendLifecycleTests {
     @Test("diagnostics read live payload-free state without mutating it")
     @MainActor
     func diagnosticsReadLiveStateWithoutMutation() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000361")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000361")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000362")!
         let probe = LifecycleBackendProbe()
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
 
         let node = await runtime.diagnosticsNodeSnapshot()
-        #expect(node.runtimeInstances.contains { $0.id == ascendantID && !$0.quarantined })
-        #expect(node.timelines.contains { $0.id == timelineID && $0.runtimeInstanceID == ascendantID })
+        #expect(node.runtimeInstances.contains { $0.id == runtimeInstanceID && !$0.quarantined })
+        #expect(node.timelines.contains { $0.id == timelineID && $0.runtimeInstanceID == runtimeInstanceID })
         #expect(node.turns.inFlight == 0)
 
-        let ascendant = try await runtime.diagnosticsAscendantSnapshot(ascendantID)
-        #expect(ascendant.runtimeInstance.id == ascendantID)
+        let runtimeInstance = try await runtime.diagnosticsRuntimeInstanceSnapshot(runtimeInstanceID)
+        #expect(runtimeInstance.runtimeInstance.id == runtimeInstanceID)
 
         let timeline = try await runtime.diagnosticsTimelineSnapshot(timelineID)
         #expect(timeline.timeline.id == timelineID)
 
         // Reading diagnostics does not change canonical state.
         #expect(await runtime.snapshot().timelineIDs == [timelineID])
-        #expect(await runtime.backendHealth(for: ascendantID) == .healthy)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) == .healthy)
 
-        let unknownAscendant = UUID()
-        await #expect(throws: NodeRuntimeError.unknownAscendant(unknownAscendant)) {
-            _ = try await runtime.diagnosticsAscendantSnapshot(unknownAscendant)
+        let unknownRuntimeInstance = UUID()
+        await #expect(throws: NodeRuntimeError.unknownRuntimeInstance(unknownRuntimeInstance)) {
+            _ = try await runtime.diagnosticsRuntimeInstanceSnapshot(unknownRuntimeInstance)
         }
         let unknownTimeline = UUID()
         await #expect(throws: NodeRuntimeError.missingTimeline(unknownTimeline)) {
@@ -51,7 +51,7 @@ extension BackendLifecycleTests {
     @Test("diagnostics describe a journaled live Session as last confirmed, not currently connected")
     @MainActor
     func diagnosticsDescribeJournaledLiveSessionTruthfully() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000365")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000365")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000366")!
         let nodeID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000367")!
         let stateDirectory = FileManager.default.temporaryDirectory
@@ -63,13 +63,13 @@ extension BackendLifecycleTests {
         try await journals.ensureTimelineCreated(
             timelineID: timelineID,
             title: "Journaled live Session",
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             attachments: []
         )
         try await journalRecorder.appendSessionTransition(
             timelineID: timelineID,
             sessionID: "previous-runtime-session",
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             state: .live,
             projectKind: nil,
             cwd: "/original/project"
@@ -77,14 +77,14 @@ extension BackendLifecycleTests {
 
         let probe = LifecycleBackendProbe()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
-            LifecycleFixtureBackend(ascendant: ascendant, timelines: timelines, probe: probe, outcome: .success)
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, _, timelines in
+            LifecycleFixtureBackend(runtimeInstance: runtimeInstance, timelines: timelines, probe: probe, outcome: .success)
         }
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "journaled-live-diagnostics"),
             node: .init(id: nodeID),
-            ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-            timelines: [.init(id: timelineID, title: "Journaled live Session", operatingAscendantID: ascendantID)]
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "Journaled live Session", runtimeInstanceID: runtimeInstanceID)]
         )
         let runtime = try await NodeRuntime(
             plan: manifest.compileLaunchPlan(),
@@ -107,9 +107,9 @@ extension BackendLifecycleTests {
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "diagnostics-\(UUID().uuidString.lowercased())"),
             node: .init(id: UUID()),
-            ascendants: [.init(id: runtimeID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            runtimeInstances: [.init(id: runtimeID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
             timelines: [.init(
-                id: timelineID, title: "Configured", operatingAscendantID: runtimeID,
+                id: timelineID, title: "Configured", runtimeInstanceID: runtimeID,
                 attachments: [.network(workspaceID, uri: uri)]
             )]
         )
@@ -131,7 +131,7 @@ extension BackendLifecycleTests {
     @Test("diagnostics report a quarantined Timeline journal as read-only without a path or frame")
     @MainActor
     func diagnosticsReportQuarantinedJournal() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000376")!
         let nodeID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000377")!
         let stateDirectory = FileManager.default.temporaryDirectory
@@ -142,7 +142,7 @@ extension BackendLifecycleTests {
         try await journals.ensureTimelineCreated(
             timelineID: timelineID,
             title: "Quarantined",
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             attachments: []
         )
         let url = TimelineJournalStore.fileURL(for: timelineID, in: nodeJournalDirectory)
@@ -152,14 +152,14 @@ extension BackendLifecycleTests {
         try handle.close()
 
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
-            LifecycleFixtureBackend(ascendant: ascendant, timelines: timelines, probe: LifecycleBackendProbe(), outcome: .success)
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, _, timelines in
+            LifecycleFixtureBackend(runtimeInstance: runtimeInstance, timelines: timelines, probe: LifecycleBackendProbe(), outcome: .success)
         }
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "quarantined-diagnostics"),
             node: .init(id: nodeID),
-            ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-            timelines: [.init(id: timelineID, title: "Quarantined", operatingAscendantID: ascendantID)]
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "Quarantined", runtimeInstanceID: runtimeInstanceID)]
         )
         let runtime = try await NodeRuntime(
             plan: manifest.compileLaunchPlan(),
@@ -201,7 +201,7 @@ extension BackendLifecycleTests {
         // The whole message must fit the bounded label of the wire format.
         let replacement = replacedUnusedSession ? "A Session that accepted no prompt was replaced; it had no context." : ""
         let expectedMessage = [expectation.message, replacement].filter { !$0.isEmpty }.joined(separator: " ")
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000375")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000376")!
         let nodeID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000377")!
         let stateDirectory = FileManager.default.temporaryDirectory
@@ -213,14 +213,14 @@ extension BackendLifecycleTests {
         try await journals.ensureTimelineCreated(
             timelineID: timelineID,
             title: "Lost then live Session",
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             attachments: []
         )
         if replacedUnusedSession {
             try await journalRecorder.appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: "unused-runtime-session",
-                runtimeInstanceID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 state: .live,
                 projectKind: nil,
                 cwd: "/original/project",
@@ -230,7 +230,7 @@ extension BackendLifecycleTests {
         if expectation.loss == .abandoned || expectation.loss == .both {
             let journal = try await journals.journal(for: timelineID)
             try await journal.append(.sessionTransition(
-                sessionID: "abandoned", runtimeInstanceID: ascendantID, state: .lost,
+                sessionID: "abandoned", runtimeInstanceID: runtimeInstanceID, state: .lost,
                 projectKind: .local, cwd: "/original/project", operatorAbandoned: true
             ))
         }
@@ -238,7 +238,7 @@ extension BackendLifecycleTests {
             try await journalRecorder.appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: "lost-runtime-session",
-                runtimeInstanceID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 state: .lost,
                 projectKind: nil,
                 cwd: "/original/project"
@@ -248,7 +248,7 @@ extension BackendLifecycleTests {
             try await journalRecorder.appendSessionTransition(
                 timelineID: timelineID,
                 sessionID: "previous-runtime-session",
-                runtimeInstanceID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 state: state,
                 projectKind: nil,
                 cwd: "/original/project"
@@ -257,14 +257,14 @@ extension BackendLifecycleTests {
 
         let probe = LifecycleBackendProbe()
         var adapters = NodeRuntimeAdapters.default
-        adapters.ascendants.registerBackend(kind: "lifecycle-fixture") { ascendant, _, _, timelines in
-            LifecycleFixtureBackend(ascendant: ascendant, timelines: timelines, probe: probe, outcome: .success)
+        adapters.runtimeInstances.registerBackend(kind: "lifecycle-fixture") { runtimeInstance, _, _, timelines in
+            LifecycleFixtureBackend(runtimeInstance: runtimeInstance, timelines: timelines, probe: probe, outcome: .success)
         }
         let manifest = NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "journaled-lost-then-live-diagnostics"),
             node: .init(id: nodeID),
-            ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-            timelines: [.init(id: timelineID, title: "Lost then live Session", operatingAscendantID: ascendantID)]
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "Lost then live Session", runtimeInstanceID: runtimeInstanceID)]
         )
         let runtime = try await NodeRuntime(
             plan: manifest.compileLaunchPlan(),
@@ -282,17 +282,17 @@ extension BackendLifecycleTests {
     @Test("a running Node serves capability-gated diagnostics to a consumer")
     @MainActor
     func runningNodeServesDiagnosticsToConsumer() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000363")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000363")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000364")!
         let namespace = "diagnostics-e2e-\(UUID().uuidString.lowercased())"
         let probe = LifecycleBackendProbe()
         let runtime = try await NodeRuntime(
             plan: makeManifest(
                 namespace: namespace,
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await runtime.start()
         defer { Task { @MainActor in await runtime.shutdown() } }
@@ -308,11 +308,11 @@ extension BackendLifecycleTests {
             let client = try session.diagnosticsClient(timeout: .seconds(2))
 
             let node = try await client.node()
-            #expect(node.runtimeInstances.contains { $0.id == ascendantID })
+            #expect(node.runtimeInstances.contains { $0.id == runtimeInstanceID })
             #expect(node.timelines.contains { $0.id == timelineID })
 
-            let ascendant = try await client.runtimeInstance(ascendantID)
-            #expect(ascendant.runtimeInstance.id == ascendantID)
+            let runtimeInstance = try await client.runtimeInstance(runtimeInstanceID)
+            #expect(runtimeInstance.runtimeInstance.id == runtimeInstanceID)
 
             let timeline = try await client.timeline(timelineID)
             #expect(timeline.timeline.id == timelineID)

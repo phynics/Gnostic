@@ -8,7 +8,7 @@ import Testing
 
 @Suite("Inspect diagnostics rendering")
 struct InspectDiagnosticsRendererTests {
-    private let ascendantID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000002")!
+    private let runtimeInstanceID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000002")!
     private let timelineID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000003")!
     private let workspaceID = UUID(uuidString: "D1A60000-0000-4000-8000-000000000004")!
 
@@ -17,10 +17,10 @@ struct InspectDiagnosticsRendererTests {
             nodeID: UUID(uuidString: "D1A60000-0000-4000-8000-000000000001")!,
             label: label,
             runtimeInstances: [
-                DiagnosticsRuntimeInstanceSummary(id: ascendantID, name: "Ascendant", health: .failed, quarantined: true),
+                DiagnosticsRuntimeInstanceSummary(id: runtimeInstanceID, name: "Runtime instance", health: .failed, quarantined: true),
             ],
             timelines: [
-                DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+                DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             ],
             workspaces: [
                 DiagnosticsWorkspaceSummary(id: workspaceID, uri: "workspace://alpha", status: .unavailable),
@@ -46,7 +46,7 @@ struct InspectDiagnosticsRendererTests {
         #expect(text.contains("health=failed quarantined=true"))
         #expect(text.contains("turns  inFlight=2 completed=5 observationPending=1 observationClosed=false"))
         #expect(text.contains("observer  live=3 cleanupFailures=1 retainedInFlight=1 retainedCompleted=4 retainedTombstones=2"))
-        #expect(text.contains(ascendantID.uuidString.lowercased()))
+        #expect(text.contains(runtimeInstanceID.uuidString.lowercased()))
         #expect(text.contains(timelineID.uuidString.lowercased()))
         #expect(text.contains("workspace://alpha"))
         // Deterministic: rendering twice is byte-identical.
@@ -62,24 +62,24 @@ struct InspectDiagnosticsRendererTests {
         #expect(decoded == snapshot)
     }
 
-    @Test("ascendant and timeline text render their payload-free summaries")
-    func ascendantAndTimelineText() {
-        let ascendant = RuntimeInstanceDiagnostics(
-            runtimeInstance: DiagnosticsRuntimeInstanceSummary(id: ascendantID, name: "Ascendant", health: .healthy, quarantined: false),
-            description: "Test ascendant",
+    @Test("Runtime instance and Timeline text render their payload-free summaries")
+    func runtimeInstanceAndTimelineText() {
+        let runtimeInstance = RuntimeInstanceDiagnostics(
+            runtimeInstance: DiagnosticsRuntimeInstanceSummary(id: runtimeInstanceID, name: "Runtime instance", health: .healthy, quarantined: false),
+            description: "Test Runtime instance",
             timelines: []
         )
-        let ascendantText = InspectRenderer.ascendantText(ascendant)
-        #expect(ascendantText.hasPrefix("runtime-instance  \(ascendantID.uuidString.lowercased())"))
-        #expect(ascendantText.contains("health=healthy quarantined=false"))
-        #expect(!ascendantText.contains("capabilities"))
+        let runtimeInstanceText = InspectRenderer.runtimeInstanceText(runtimeInstance)
+        #expect(runtimeInstanceText.hasPrefix("runtime-instance  \(runtimeInstanceID.uuidString.lowercased())"))
+        #expect(runtimeInstanceText.contains("health=healthy quarantined=false"))
+        #expect(!runtimeInstanceText.contains("capabilities"))
 
         let timeline = TimelineDiagnostics(
-            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             workspaces: [DiagnosticsWorkspaceSummary(id: workspaceID, uri: "workspace://alpha", status: .available)]
         )
         let timelineText = InspectRenderer.timelineText(timeline)
-        #expect(timelineText.contains("operator=\(ascendantID.uuidString.lowercased())"))
+        #expect(timelineText.contains("operator=\(runtimeInstanceID.uuidString.lowercased())"))
         #expect(timelineText.contains("available  uri=workspace://alpha"))
     }
 
@@ -87,7 +87,7 @@ struct InspectDiagnosticsRendererTests {
     func quarantinedTimelineJournalRenders() throws {
         let message = "The Timeline journal is quarantined and read-only. Gnostic admits no new Turn on this Timeline."
         let timeline = TimelineDiagnostics(
-            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             workspaces: [],
             journal: DiagnosticsTimelineJournal(state: .quarantined, message: message)
         )
@@ -109,7 +109,7 @@ struct InspectDiagnosticsRendererTests {
 
     private func timelineText(_ recovery: DiagnosticsTimelineSessionRecovery?) -> String {
         InspectRenderer.timelineText(TimelineDiagnostics(
-            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: ascendantID),
+            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
             workspaces: [],
             sessionRecovery: recovery
         ))
@@ -160,7 +160,7 @@ struct InspectDiagnosticsRendererTests {
             sourceId: "provider-a",
             correlationId: "corr-1",
             objectType: GnosticObjectType.runtimeInstance,
-            targetObjectId: ascendantID,
+            targetObjectId: runtimeInstanceID,
             channelId: "me.atkn.gnostic.channel.turn",
             payload: "{\"prompt\":\"\(secret)\"}"
         )
@@ -192,7 +192,7 @@ struct InspectDiagnosticsRendererTests {
         #expect(noNode.reasonCode == "diagnosticsUnavailable")
         #expect(noNode.errorDescription?.contains("advertises a Runtime instance") == true)
 
-        let unavailable = InspectError(.runtimeInstanceUnavailable(ascendantID))
+        let unavailable = InspectError(.runtimeInstanceUnavailable(runtimeInstanceID))
         #expect(unavailable.reasonCode == "runtimeInstanceUnavailable")
 
         let failed = InspectError(.callFailed(reasonCode: "diagnosticsConflict", statusCode: 409, retryable: false))

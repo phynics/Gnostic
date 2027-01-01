@@ -9,7 +9,7 @@ import Testing
 // Consumer-facing tests for the public live-diagnostics client. This file
 // compiles against the public GnosticCore API alone and avoids testable
 // imports where possible, so passing here proves that an external consumer can
-// read payload-free Node, Ascendant, and Timeline diagnostics over a consumer
+// read payload-free Node, Runtime instance, and Timeline diagnostics over a consumer
 // session, and that a Node without a Runtime instance degrades clearly
 // before any wire call.
 
@@ -19,28 +19,28 @@ struct DiagnosticsClientFacadeTests {
     private let host = "127.0.0.1"
     private let port = 1883
 
-    @Test("reads node, ascendant, and timeline diagnostics without a payload")
+    @Test("reads Node, Runtime instance, and Timeline diagnostics without a payload")
     func readsDiagnosticsWithoutPayload() async throws {
         let namespace = namespaced("read")
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let workspaceID = UUID()
         let provider = try await startProvider(
             namespace: namespace,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID
         )
         defer { provider.manager.stop() }
-        let node = nodeSnapshot(ascendantID: ascendantID, timelineID: timelineID, workspaceID: workspaceID)
-        let ascendant = ascendantSnapshot(ascendantID: ascendantID, timelineID: timelineID)
+        let node = nodeSnapshot(runtimeInstanceID: runtimeInstanceID, timelineID: timelineID, workspaceID: workspaceID)
+        let runtimeInstance = runtimeInstanceSnapshot(runtimeInstanceID: runtimeInstanceID, timelineID: timelineID)
         let timeline = TimelineDiagnostics(
-            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Diagnostics Timeline", runtimeInstanceID: ascendantID),
+            timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Diagnostics Timeline", runtimeInstanceID: runtimeInstanceID),
             workspaces: [DiagnosticsWorkspaceSummary(id: workspaceID, uri: "workspace://alpha", status: .available)]
         )
         let registrations = try await registerDiagnostics(
             on: provider.manager,
             node: node,
-            ascendant: ascendant,
+            runtimeInstance: runtimeInstance,
             timeline: timeline
         )
         defer { registrations.forEach { $0.cancel() } }
@@ -54,8 +54,8 @@ struct DiagnosticsClientFacadeTests {
             #expect(readNode.label == nil)
             #expect(readNode.nodeID != nil)
 
-            let readAscendant = try await client.runtimeInstance(ascendantID)
-            #expect(readAscendant == ascendant)
+            let readRuntimeInstance = try await client.runtimeInstance(runtimeInstanceID)
+            #expect(readRuntimeInstance == runtimeInstance)
 
             let readTimeline = try await client.timeline(timelineID)
             #expect(readTimeline == timeline)
@@ -100,7 +100,7 @@ struct DiagnosticsClientFacadeTests {
                 _ = try await client.timeline(provider.timelineID)
                 Issue.record("a Timeline with an unadvertised Runtime instance was accepted")
             } catch let error as GnosticClientError {
-                #expect(error == .runtimeInstanceUnavailable(provider.ascendantID))
+                #expect(error == .runtimeInstanceUnavailable(provider.runtimeInstanceID))
                 #expect(error.reasonCode == "runtimeInstanceUnavailable")
             }
         }
@@ -123,7 +123,7 @@ struct DiagnosticsClientFacadeTests {
         defer { handlers.forEach { $0.cancel() } }
         for provider in [first, second] {
             let node = nodeSnapshot(
-                ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID(),
+                runtimeInstanceID: provider.runtimeInstanceID, timelineID: provider.timelineID, workspaceID: UUID(),
                 nodeID: provider.nodeID, label: "studio"
             )
             let registrations = try await DiagnosticsProvider(
@@ -149,22 +149,22 @@ struct DiagnosticsClientFacadeTests {
         }
     }
 
-    @Test("rejects an unadvertised Ascendant")
-    func rejectsUnadvertisedAscendant() async throws {
+    @Test("rejects an unadvertised Runtime instance")
+    func rejectsUnadvertisedRuntimeInstance() async throws {
         let namespace = namespaced("unadvertised")
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.diagnosticsClient(timeout: .milliseconds(300))
-            let ascendantID = UUID()
+            let runtimeInstanceID = UUID()
             do {
-                _ = try await client.runtimeInstance(ascendantID)
-                Issue.record("an unadvertised Ascendant was accepted")
+                _ = try await client.runtimeInstance(runtimeInstanceID)
+                Issue.record("an unadvertised Runtime instance was accepted")
             } catch let error as GnosticClientError {
-                #expect(error == .runtimeInstanceUnavailable(ascendantID))
+                #expect(error == .runtimeInstanceUnavailable(runtimeInstanceID))
             }
         }
     }
 
-    @Test("rejects an explicit provider that does not own the Ascendant")
+    @Test("rejects an explicit provider that does not own the Runtime instance")
     func rejectsProviderMismatch() async throws {
         let namespace = namespaced("mismatch")
         let provider = try await startProvider(namespace: namespace)
@@ -174,8 +174,8 @@ struct DiagnosticsClientFacadeTests {
             try await session.discover()
             let client = try session.diagnosticsClient(timeout: .seconds(1))
             do {
-                _ = try await client.runtimeInstance(provider.ascendantID, providerID: UUID().uuidString)
-                Issue.record("a provider that does not own the Ascendant was accepted")
+                _ = try await client.runtimeInstance(provider.runtimeInstanceID, providerID: UUID().uuidString)
+                Issue.record("a provider that does not own the Runtime instance was accepted")
             } catch let error as GnosticClientError {
                 #expect(error == .providerMismatch)
             }
@@ -188,7 +188,7 @@ struct DiagnosticsClientFacadeTests {
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
         let snapshot = nodeSnapshot(
-            ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID()
+            runtimeInstanceID: provider.runtimeInstanceID, timelineID: provider.timelineID, workspaceID: UUID()
         )
         let registration = try await provider.manager.registerCallHandler(
             operation: DiagnosticsProvider.nodeOperation
@@ -217,7 +217,7 @@ struct DiagnosticsClientFacadeTests {
         let provider = try await startProvider(namespace: namespace)
         defer { provider.manager.stop() }
         let snapshot = nodeSnapshot(
-            ascendantID: provider.ascendantID, timelineID: provider.timelineID, workspaceID: UUID()
+            runtimeInstanceID: provider.runtimeInstanceID, timelineID: provider.timelineID, workspaceID: UUID()
         )
         // Construct the malformed continuation directly. Production page
         // slicing would omit the label after the first page.
@@ -313,20 +313,20 @@ struct DiagnosticsClientFacadeTests {
         let manager: CommunicationManager
         let providerID: String
         let nodeID: UUID
-        let ascendantID: UUID
+        let runtimeInstanceID: UUID
         let timelineID: UUID
     }
 
     private func nodeSnapshot(
-        ascendantID: UUID, timelineID: UUID, workspaceID: UUID, nodeID: UUID = UUID(), label: String? = nil
+        runtimeInstanceID: UUID, timelineID: UUID, workspaceID: UUID, nodeID: UUID = UUID(), label: String? = nil
     ) -> NodeDiagnostics {
         NodeDiagnostics(
             nodeID: nodeID, label: label,
             runtimeInstances: [
-                DiagnosticsRuntimeInstanceSummary(id: ascendantID, name: "Diagnostics Ascendant", health: .healthy, quarantined: false),
+                DiagnosticsRuntimeInstanceSummary(id: runtimeInstanceID, name: "Diagnostics Runtime instance", health: .healthy, quarantined: false),
             ],
             timelines: [
-                DiagnosticsTimelineSummary(id: timelineID, title: "Diagnostics Timeline", runtimeInstanceID: ascendantID),
+                DiagnosticsTimelineSummary(id: timelineID, title: "Diagnostics Timeline", runtimeInstanceID: runtimeInstanceID),
             ],
             workspaces: [
                 DiagnosticsWorkspaceSummary(id: workspaceID, uri: "workspace://alpha", status: .available),
@@ -342,9 +342,9 @@ struct DiagnosticsClientFacadeTests {
         )
     }
 
-    private func ascendantSnapshot(ascendantID: UUID, timelineID: UUID) -> RuntimeInstanceDiagnostics {
+    private func runtimeInstanceSnapshot(runtimeInstanceID: UUID, timelineID: UUID) -> RuntimeInstanceDiagnostics {
         RuntimeInstanceDiagnostics(
-            runtimeInstance: DiagnosticsRuntimeInstanceSummary(id: ascendantID, name: "Diagnostics Ascendant", health: .healthy, quarantined: false),
+            runtimeInstance: DiagnosticsRuntimeInstanceSummary(id: runtimeInstanceID, name: "Diagnostics Runtime instance", health: .healthy, quarantined: false),
             description: "Offline diagnostics provider.",
             timelines: []
         )
@@ -353,11 +353,11 @@ struct DiagnosticsClientFacadeTests {
     private func registerDiagnostics(
         on manager: CommunicationManager,
         node: NodeDiagnostics,
-        ascendant: RuntimeInstanceDiagnostics,
+        runtimeInstance: RuntimeInstanceDiagnostics,
         timeline: TimelineDiagnostics
     ) async throws -> [CallHandlerRegistration] {
         try await DiagnosticsProvider(
-            node: { node }, runtimeInstance: { _ in ascendant }, timeline: { _ in timeline }
+            node: { node }, runtimeInstance: { _ in runtimeInstance }, timeline: { _ in timeline }
         ).register(on: manager)
     }
 
@@ -386,7 +386,7 @@ struct DiagnosticsClientFacadeTests {
     private func startProvider(
         namespace: String,
         name: String = "gnostic-diagnostics-provider",
-        ascendantID: UUID = UUID(),
+        runtimeInstanceID: UUID = UUID(),
         timelineID: UUID = UUID(),
         advertisesRuntimeInstance: Bool = true
     ) async throws -> AdvertisedProvider {
@@ -395,7 +395,7 @@ struct DiagnosticsClientFacadeTests {
         let nodeID = UUID()
         if advertisesRuntimeInstance {
             manager.publishAdvertise(GnosticRuntimeInstanceObject(
-                id: ascendantID,
+                id: runtimeInstanceID,
                 name: "Diagnostics Runtime",
                 kind: "acp",
                 nodeID: nodeID,
@@ -406,7 +406,7 @@ struct DiagnosticsClientFacadeTests {
             id: timelineID,
             title: "Diagnostics Timeline",
             attachedWorkspaceIDs: [],
-            runtimeInstanceID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             isArchived: false,
             isPrivate: false,
             createdAt: now,
@@ -417,7 +417,7 @@ struct DiagnosticsClientFacadeTests {
             manager: manager,
             providerID: manager.identity.objectId.string,
             nodeID: nodeID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             timelineID: timelineID
         )
     }

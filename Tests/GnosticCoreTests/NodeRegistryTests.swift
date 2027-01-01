@@ -12,11 +12,11 @@ struct NodeRegistryTests {
         let fixture = try Fixture()
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
         let lease = UUID()
-        await registry.activateBackendLease(lease, for: fixture.ascendantID)
+        await registry.activateBackendLease(lease, for: fixture.runtimeInstanceID)
 
         let created = try await registry.registerRuntimeTimeline(
             fixture.runtimeTimeline(title: "Runtime"),
-            ascendantID: fixture.ascendantID,
+            runtimeInstanceID: fixture.runtimeInstanceID,
             backendLease: lease
         )
         let snapshot = await registry.snapshot()
@@ -28,8 +28,8 @@ struct NodeRegistryTests {
         #expect(Set(listed.map(\.id)) == expected)
         #expect(Set(discoverable) == expected)
         #expect(await registry.timeline(id: fixture.unoperated.id)?.operatorID == nil)
-        #expect(await registry.operatorID(forTimeline: fixture.operated.id) == fixture.ascendantID)
-        #expect(await registry.operatorID(forTimeline: created.id) == fixture.ascendantID)
+        #expect(await registry.operatorID(forTimeline: fixture.operated.id) == fixture.runtimeInstanceID)
+        #expect(await registry.operatorID(forTimeline: created.id) == fixture.runtimeInstanceID)
     }
 
     @Test("duplicate adapter Timeline projections fail structurally instead of trapping")
@@ -46,11 +46,11 @@ struct NodeRegistryTests {
         let fixture = try Fixture()
         let now = Date(timeIntervalSince1970: 2)
         let runtimeID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000006")!
-        let persisted = AscendantRuntimeTimeline(
+        let persisted = RuntimeInstanceTimeline(
             id: runtimeID,
             title: "Runtime",
             attachedWorkspaceIDs: [],
-            runtimeInstanceID: fixture.ascendantID,
+            runtimeInstanceID: fixture.runtimeInstanceID,
             isArchived: false,
             isPrivate: false,
             createdAt: now,
@@ -59,7 +59,7 @@ struct NodeRegistryTests {
 
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated, persisted])
         #expect(await registry.timeline(id: runtimeID)?.provenance == .runtime)
-        #expect(await registry.operatorID(forTimeline: runtimeID) == fixture.ascendantID)
+        #expect(await registry.operatorID(forTimeline: runtimeID) == fixture.runtimeInstanceID)
         #expect(await registry.attachmentIntent(for: runtimeID).isEmpty)
         #expect(await registry.snapshot().operatedTimelineIDs.contains(runtimeID))
     }
@@ -77,17 +77,17 @@ struct NodeRegistryTests {
             timelineJournals: writer
         )
         let lease = UUID()
-        await registry.activateBackendLease(lease, for: fixture.ascendantID)
+        await registry.activateBackendLease(lease, for: fixture.runtimeInstanceID)
         let created = try await registry.registerRuntimeTimeline(
             fixture.runtimeTimeline(title: "Before rename"),
-            ascendantID: fixture.ascendantID,
+            runtimeInstanceID: fixture.runtimeInstanceID,
             backendLease: lease
         )
-        let attached = AscendantRuntimeTimeline(
+        let attached = RuntimeInstanceTimeline(
             id: created.id,
             title: "After rename",
             attachedWorkspaceIDs: [fixture.networkWorkspaceID],
-            runtimeInstanceID: fixture.ascendantID,
+            runtimeInstanceID: fixture.runtimeInstanceID,
             isArchived: false,
             isPrivate: false,
             createdAt: created.timeline.createdAt,
@@ -95,7 +95,7 @@ struct NodeRegistryTests {
         )
         _ = try await registry.commitBackendTimeline(
             attached,
-            ascendantID: fixture.ascendantID,
+            runtimeInstanceID: fixture.runtimeInstanceID,
             backendLease: lease,
             upserting: .network(fixture.networkWorkspaceID, uri: "workspace://expected")
         )
@@ -121,12 +121,12 @@ struct NodeRegistryTests {
         let fixture = try Fixture()
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
         let lease = UUID()
-        await registry.activateBackendLease(lease, for: fixture.ascendantID)
+        await registry.activateBackendLease(lease, for: fixture.runtimeInstanceID)
         let pending = (0..<32).map { fixture.runtimeTimeline(title: "Runtime \($0)") }
 
         let created = await withTaskGroup(of: NodeRegistry.TimelineRecord.self, returning: [NodeRegistry.TimelineRecord].self) { group in
             for timeline in pending {
-                group.addTask { try! await registry.registerRuntimeTimeline(timeline, ascendantID: fixture.ascendantID, backendLease: lease) }
+                group.addTask { try! await registry.registerRuntimeTimeline(timeline, runtimeInstanceID: fixture.runtimeInstanceID, backendLease: lease) }
             }
             var records: [NodeRegistry.TimelineRecord] = []
             for await record in group { records.append(record) }
@@ -134,7 +134,7 @@ struct NodeRegistryTests {
         }
 
         #expect(Set(created.map(\.id)).count == 32)
-        #expect(created.allSatisfy { $0.provenance == .runtime && $0.operatorID == fixture.ascendantID })
+        #expect(created.allSatisfy { $0.provenance == .runtime && $0.operatorID == fixture.runtimeInstanceID })
         #expect(await registry.snapshot().timelineIDs.count == 34)
     }
 
@@ -145,8 +145,8 @@ struct NodeRegistryTests {
 
         #expect(await registry.discoverableTimelineIDs().contains(fixture.unoperated.id))
         #expect(await registry.operatorID(forTimeline: fixture.unoperated.id) == nil)
-        await #expect(throws: NodeRuntimeError.noOperatingAscendant(fixture.unoperated.id)) {
-            try await registry.requireOperatingAscendant(for: fixture.unoperated.id)
+        await #expect(throws: NodeRuntimeError.noOperatingRuntimeInstance(fixture.unoperated.id)) {
+            try await registry.requireOperatingRuntimeInstance(for: fixture.unoperated.id)
         }
     }
 
@@ -173,10 +173,10 @@ struct NodeRegistryTests {
         let fixture = try Fixture()
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
         let lease = UUID()
-        await registry.activateBackendLease(lease, for: fixture.ascendantID)
+        await registry.activateBackendLease(lease, for: fixture.runtimeInstanceID)
         let runtime = try await registry.registerRuntimeTimeline(
             fixture.runtimeTimeline(title: "Runtime"),
-            ascendantID: fixture.ascendantID,
+            runtimeInstanceID: fixture.runtimeInstanceID,
             backendLease: lease
         )
 
@@ -277,9 +277,9 @@ struct NodeRegistryTests {
         let plan = try NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "node-registry-tests"),
             node: .init(id: UUID()),
-            ascendants: [.init(id: fixture.ascendantID, name: "Registry", defaultTimelineID: fixture.operatedID)],
+            runtimeInstances: [.init(id: fixture.runtimeInstanceID, name: "Registry", defaultTimelineID: fixture.operatedID)],
             timelines: [
-                .init(id: fixture.operatedID, title: "A", operatingAscendantID: fixture.ascendantID, attachments: [.network(fixture.networkWorkspaceID, uri: "workspace://one")]),
+                .init(id: fixture.operatedID, title: "A", runtimeInstanceID: fixture.runtimeInstanceID, attachments: [.network(fixture.networkWorkspaceID, uri: "workspace://one")]),
                 .init(id: fixture.unoperatedID, title: "B", attachments: [.network(fixture.networkWorkspaceID, uri: "workspace://two")]),
             ]
         ).compileLaunchPlan()
@@ -318,7 +318,7 @@ struct NodeRegistryTests {
         let plan = try NodeManifest(
             broker: .init(host: "127.0.0.1", port: 1883, namespace: "node-registry-tests"),
             node: .init(id: UUID()),
-            ascendants: [],
+            runtimeInstances: [],
             timelines: activeFirst ? timelines : timelines.reversed()
         ).compileLaunchPlan()
         let directory = FileManager.default.temporaryDirectory
@@ -392,7 +392,7 @@ struct NodeRegistryTests {
         struct ProjectionFailure: Error {}
         let fixture = try Fixture()
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
-        let renamed = AscendantRuntimeTimeline(
+        let renamed = RuntimeInstanceTimeline(
             id: fixture.operated.id,
             title: "Rejected rename",
             attachedWorkspaceIDs: fixture.operated.attachedWorkspaceIDs,
@@ -415,7 +415,7 @@ struct NodeRegistryTests {
         let fixture = try Fixture()
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
         let recorder = ProjectionRecorder()
-        let renamed = AscendantRuntimeTimeline(
+        let renamed = RuntimeInstanceTimeline(
             id: fixture.operated.id,
             title: "Accepted rename",
             attachedWorkspaceIDs: fixture.operated.attachedWorkspaceIDs,
@@ -430,7 +430,7 @@ struct NodeRegistryTests {
 
         #expect(recorder.records == [NodeRegistry.TimelineRecord(
             timeline: renamed,
-            operatorID: fixture.ascendantID,
+            operatorID: fixture.runtimeInstanceID,
             provenance: .configured
         )])
         #expect(await registry.timeline(id: renamed.id)?.timeline == renamed)
@@ -442,19 +442,19 @@ struct NodeRegistryTests {
         let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
         let liveLease = UUID()
         let staleLease = UUID()
-        await registry.activateBackendLease(liveLease, for: fixture.ascendantID)
+        await registry.activateBackendLease(liveLease, for: fixture.runtimeInstanceID)
 
         await #expect(throws: NodeRuntimeError.notRunning) {
             _ = try await registry.registerRuntimeTimeline(
                 fixture.runtimeTimeline(title: "Stale runtime"),
-                ascendantID: fixture.ascendantID,
+                runtimeInstanceID: fixture.runtimeInstanceID,
                 backendLease: staleLease
             )
         }
         await #expect(throws: NodeRuntimeError.notRunning) {
             _ = try await registry.commitBackendTimeline(
                 fixture.operated,
-                ascendantID: fixture.ascendantID,
+                runtimeInstanceID: fixture.runtimeInstanceID,
                 backendLease: staleLease
             )
         }
@@ -468,13 +468,13 @@ struct NodeRegistryTests {
         defer { try? FileManager.default.removeItem(at: recovered.directory) }
         let timelineID = UUID()
         try await TimelineJournalRecorder(journals: recovered.journals).appendSessionTransition(
-            timelineID: timelineID, sessionID: "session-1", runtimeInstanceID: recovered.fixture.ascendantID,
+            timelineID: timelineID, sessionID: "session-1", runtimeInstanceID: recovered.fixture.runtimeInstanceID,
             state: .live, projectKind: .scratch, cwd: "/scratch/one"
         )
 
         _ = try await recovered.registry.registerRuntimeTimeline(
             recovered.fixture.runtimeTimeline(id: timelineID, title: "Scratch"),
-            ascendantID: recovered.fixture.ascendantID, backendLease: recovered.lease, project: .scratch
+            runtimeInstanceID: recovered.fixture.runtimeInstanceID, backendLease: recovered.lease, project: .scratch
         )
 
         let projection = try #require(try await recovered.journals.timelineProjection(for: timelineID))
@@ -501,7 +501,7 @@ struct NodeRegistryTests {
                 operatedTimelines: [fixture.operated],
                 timelineJournals: journals
             )
-            await registry.activateBackendLease(lease, for: fixture.ascendantID)
+            await registry.activateBackendLease(lease, for: fixture.runtimeInstanceID)
         }
 
         /// Journals the configured operated Timeline the way `gnostic serve` does at launch.
@@ -509,7 +509,7 @@ struct NodeRegistryTests {
             try await journals.ensureTimelineCreated(
                 timelineID: fixture.operatedID,
                 title: "Operated",
-                runtimeInstanceID: fixture.ascendantID,
+                runtimeInstanceID: fixture.runtimeInstanceID,
                 attachments: [.network(fixture.networkWorkspaceID, uri: "workspace://expected")]
             )
         }
@@ -517,7 +517,7 @@ struct NodeRegistryTests {
         func createTimeline(id: UUID = UUID(), title: String) async throws -> UUID {
             try await registry.registerRuntimeTimeline(
                 fixture.runtimeTimeline(id: id, title: title),
-                ascendantID: fixture.ascendantID,
+                runtimeInstanceID: fixture.runtimeInstanceID,
                 backendLease: lease
             ).id
         }
@@ -542,22 +542,22 @@ struct NodeRegistryTests {
     }
 
     private struct Fixture: Sendable {
-        let ascendantID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000001")!
+        let runtimeInstanceID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000001")!
         let operatedID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000002")!
         let unoperatedID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000003")!
         let networkWorkspaceID = UUID(uuidString: "B21D0000-0000-4000-8000-000000000004")!
-        let operated: AscendantRuntimeTimeline
-        let unoperated: AscendantRuntimeTimeline
+        let operated: RuntimeInstanceTimeline
+        let unoperated: RuntimeInstanceTimeline
         let plan: NodeLaunchPlan
 
-        /// Builds a runtime Timeline under this fixture's Ascendant.
-        func runtimeTimeline(id: UUID = UUID(), title: String) -> AscendantRuntimeTimeline {
+        /// Builds a runtime Timeline under this fixture's Runtime instance.
+        func runtimeTimeline(id: UUID = UUID(), title: String) -> RuntimeInstanceTimeline {
             let now = Date()
             return .init(
                 id: id,
                 title: title,
                 attachedWorkspaceIDs: [],
-                runtimeInstanceID: ascendantID,
+                runtimeInstanceID: runtimeInstanceID,
                 isArchived: false,
                 isPrivate: false,
                 createdAt: now,
@@ -567,14 +567,14 @@ struct NodeRegistryTests {
 
         init() throws {
             let now = Date(timeIntervalSince1970: 1)
-            operated = .init(id: operatedID, title: "Operated", attachedWorkspaceIDs: [networkWorkspaceID], runtimeInstanceID: ascendantID, isArchived: false, isPrivate: false, createdAt: now, updatedAt: now)
+            operated = .init(id: operatedID, title: "Operated", attachedWorkspaceIDs: [networkWorkspaceID], runtimeInstanceID: runtimeInstanceID, isArchived: false, isPrivate: false, createdAt: now, updatedAt: now)
             unoperated = .init(id: unoperatedID, title: "Unoperated", attachedWorkspaceIDs: [], runtimeInstanceID: nil, isArchived: false, isPrivate: false, createdAt: now, updatedAt: now)
             plan = try NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "node-registry-tests"),
                 node: .init(id: UUID(uuidString: "B21D0000-0000-4000-8000-000000000005")!),
-                ascendants: [.init(id: ascendantID, name: "Registry", defaultTimelineID: operatedID)],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "Registry", defaultTimelineID: operatedID)],
                 timelines: [
-                    .init(id: operatedID, title: "Operated", operatingAscendantID: ascendantID, attachments: [.network(networkWorkspaceID, uri: "workspace://expected")]),
+                    .init(id: operatedID, title: "Operated", runtimeInstanceID: runtimeInstanceID, attachments: [.network(networkWorkspaceID, uri: "workspace://expected")]),
                     .init(id: unoperatedID, title: "Unoperated"),
                 ]
             ).compileLaunchPlan()

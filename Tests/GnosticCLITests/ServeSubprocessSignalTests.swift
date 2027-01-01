@@ -67,9 +67,9 @@ struct ServeSubprocessSignalTests {
                 "GNOSTIC_ACP_FIXTURE_INITIALIZE_FILE": fixtureInitializeURL.path,
                 "GNOSTIC_ACP_FIXTURE_PROCESS_PID_FILE": fixturePIDURL.path,
             ]
-            manifest.ascendants[0].backend.settings["command"] = .string("node")
-            manifest.ascendants[0].backend.settings["args"] = .string(try jsonString([fixturePath]))
-            manifest.ascendants[0].backend.settings["env"] = .string(try jsonString(fixtureEnvironment))
+            manifest.runtimeInstances[0].backend.settings["command"] = .string("node")
+            manifest.runtimeInstances[0].backend.settings["args"] = .string(try jsonString([fixturePath]))
+            manifest.runtimeInstances[0].backend.settings["env"] = .string(try jsonString(fixtureEnvironment))
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)

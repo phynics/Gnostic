@@ -138,7 +138,7 @@ final class RemoteTurnRouter {
             ) {
                 try await self.call(
                     owner: owner,
-                    operation: AscendantTurnProvider.turnOperation,
+                    operation: TurnProvider.turnOperation,
                     request: request,
                     context: "turn request",
                     timeout: self.turnTimeout,
@@ -197,7 +197,7 @@ final class RemoteTurnRouter {
         try Task.checkCancellation()
         return try await call(
             owner: owner,
-            operation: AscendantTurnProvider.replayOperation,
+            operation: TurnProvider.replayOperation,
             request: TurnReplayRequest(
                 timelineID: key.timelineID, clientTurnID: key.clientTurnID, afterSequence: afterSequence
             ),
@@ -226,7 +226,7 @@ final class RemoteTurnRouter {
         do {
             let result = try await call(
                 owner: owner,
-                operation: AscendantTurnProvider.cancelOperation,
+                operation: TurnProvider.cancelOperation,
                 request: request,
                 context: "turn.cancel request",
                 returning: TurnCancellationResult.self
@@ -490,7 +490,7 @@ private final class RemoteTurnObservation {
         clientTurnID: String
     ) async throws -> RemoteTurnObservation {
         let stream = try await communication.observeChannelStream(
-            channelId: AscendantTurnProvider.updateChannel
+            channelId: TurnProvider.updateChannel
         )
         let observation = RemoteTurnObservation(
             communication: communication,
@@ -533,7 +533,7 @@ private final class RemoteTurnObservation {
                 guard let owner, snapshot.sourceId?.caseInsensitiveCompare(owner) == .orderedSame,
                       let raw = snapshot.privateData,
                       let event = try? JSONDecoder().decode(
-                          AscendantTurnUpdateStore.Event.self,
+                          TurnUpdateStore.Event.self,
                           from: Data(raw.utf8)
                       ),
                       event.timelineID == timelineID,
@@ -555,8 +555,8 @@ private final class RemoteTurnObservation {
         guard update.sequence > lastSequence, !terminalSeen else { return }
         lastSequence = update.sequence
         terminalSeen = update.terminal
-        let event = AscendantTurnUpdateStore.Event(timelineID: timelineID, clientTurnID: clientTurnID, update: update)
-        if let channelEvent = try? AscendantTurnProvider.updateEvent(event) {
+        let event = TurnUpdateStore.Event(timelineID: timelineID, clientTurnID: clientTurnID, update: update)
+        if let channelEvent = try? TurnProvider.updateEvent(event) {
             communication.publishChannel(channelEvent)
         }
     }
@@ -655,12 +655,12 @@ private final class RemoteTurnObservation {
             statusCode: statusCode,
             retryable: retryable
         )
-        let event = AscendantTurnUpdateStore.Event(
+        let event = TurnUpdateStore.Event(
             timelineID: timelineID,
             clientTurnID: clientTurnID,
             update: update
         )
-        if let channelEvent = try? AscendantTurnProvider.updateEvent(event) {
+        if let channelEvent = try? TurnProvider.updateEvent(event) {
             communication.publishChannel(channelEvent)
         }
     }

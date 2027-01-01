@@ -86,7 +86,7 @@ final class BackendRetirementSupervisor {
     }
 
     func retire(
-        _ backends: [(id: UUID, backend: any AscendantBackend)],
+        _ backends: [(id: UUID, backend: any RuntimeBackend)],
         stage: Stage
     ) async {
         guard !backends.isEmpty else { return }

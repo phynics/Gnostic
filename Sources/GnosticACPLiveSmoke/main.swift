@@ -21,8 +21,8 @@ private enum SmokeError: LocalizedError {
     }
 }
 
-private actor InteractivePermissionService: AscendantBackendPermissionService {
-    func requestApproval(for request: BackendPermissionRequest) async -> AscendantPermissionDecision {
+private actor InteractivePermissionService: RuntimeBackendPermissionService {
+    func requestApproval(for request: BackendPermissionRequest) async -> PermissionDecision {
         print("\nPermission requested: \(request.title)")
         print("Approve this agent-owned tool call in the isolated smoke directory? [y/N] ", terminator: "")
         guard let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), answer == "y" else {
@@ -34,8 +34,8 @@ private actor InteractivePermissionService: AscendantBackendPermissionService {
     }
 }
 
-private actor ConsoleUpdateSink: AscendantBackendUpdateSink {
-    func append(_ update: AscendantBackendUpdate) async throws {
+private actor ConsoleUpdateSink: RuntimeBackendUpdateSink {
+    func append(_ update: RuntimeBackendUpdate) async throws {
         if let toolState = update.toolState {
             print("[tool state] \(toolState)")
         }
@@ -72,12 +72,12 @@ private struct ACPLiveSmoke {
         try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDirectory) }
 
-        let ascendantID = UUID()
+        let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let environment = ProcessInfo.processInfo.environment
         let secrets = agent.secretEnvironment(environment).mapValues(ManifestJSONValue.string)
-        let configuration = AscendantBackendConfiguration(
-            kind: ACPAscendantBackend.kind,
+        let configuration = RuntimeBackendConfiguration(
+            kind: ACPRuntimeBackend.kind,
             settings: [
                 "command": .string(agent.command),
                 "args": .string(try jsonString(agent.arguments)),
@@ -86,17 +86,17 @@ private struct ACPLiveSmoke {
             ],
             secrets: secrets
         )
-        let ascendant = NodeManifest.Ascendant(
-            id: ascendantID,
+        let runtimeInstance = NodeManifest.RuntimeInstance(
+            id: runtimeInstanceID,
             name: agent.displayName,
             defaultTimelineID: timelineID,
             backend: configuration
         )
         let timeline = NodeManifest.Timeline(id: timelineID, title: "ACP live smoke")
-        let backend = try ACPAscendantBackend(
-            ascendant: ascendant,
+        let backend = try ACPRuntimeBackend(
+            runtimeInstance: runtimeInstance,
             configuration: configuration,
-            services: AscendantBackendServices(permission: InteractivePermissionService()),
+            services: RuntimeBackendServices(permission: InteractivePermissionService()),
             timelines: [timeline]
         )
         defer { Task { await backend.shutdown() } }

@@ -27,7 +27,7 @@ public final class WorkspaceService {
     private let localWorkspaces: [UUID: any LocalWorkspace]
     private let backendWorkspaceService: (any WorkspaceReferenceUpdating)?
     private let backendProvider: any BackendSessionProviding
-    private let readvertiseTimeline: @MainActor (AscendantRuntimeTimeline) -> Void
+    private let readvertiseTimeline: @MainActor (RuntimeInstanceTimeline) -> Void
     private var references: [UUID: BackendWorkspaceReference]
 
     init(
@@ -38,7 +38,7 @@ public final class WorkspaceService {
         references: [UUID: BackendWorkspaceReference],
         backendWorkspaceService: (any WorkspaceReferenceUpdating)? = nil,
         backendProvider: any BackendSessionProviding,
-        readvertiseTimeline: @escaping @MainActor (AscendantRuntimeTimeline) -> Void
+        readvertiseTimeline: @escaping @MainActor (RuntimeInstanceTimeline) -> Void
     ) {
         self.plan = plan; self.registry = registry; self.discovery = discovery
         self.localWorkspaces = localWorkspaces; self.references = references
@@ -94,8 +94,8 @@ public final class WorkspaceService {
     }
 
     func attach(_ request: WorkspaceOpsRequest) async throws -> Bool {
-        let ascendantID = try await registry.requireOperatingAscendant(for: request.timelineID)
-        let session = try await backendProvider.usableSession(for: ascendantID)
+        let runtimeInstanceID = try await registry.requireOperatingRuntimeInstance(for: request.timelineID)
+        let session = try await backendProvider.usableSession(for: runtimeInstanceID)
         try backendProvider.requireCurrentSession(session)
         let runtime = try Self.requireWorkspaceRuntime(session.backend, timelineID: request.timelineID)
         let reference: BackendWorkspaceReference
@@ -115,7 +115,7 @@ public final class WorkspaceService {
             reference: reference,
             workspaceID: request.workspaceID,
             timelineID: request.timelineID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             session: session,
             runtime: runtime
         )
@@ -123,17 +123,17 @@ public final class WorkspaceService {
     }
 
     /// Handles an attachment requested by a backend-owned model/tool path.
-    /// The capability is bound to the caller's Ascendant and backend lease;
+    /// The capability is bound to the caller's Runtime instance and backend lease;
     /// canonical intent is committed only after the backend projection is
     /// accepted and the current Timeline is readvertised.
     func attachFromBackend(
         workspaceID: UUID,
         timelineID: UUID,
-        ascendantID expectedAscendantID: UUID,
+        runtimeInstanceID expectedRuntimeInstanceID: UUID,
         backendLease expectedBackendLease: UUID
     ) async throws {
-        let (ascendantID, session) = try await operatingAdapter(for: timelineID)
-        guard ascendantID == expectedAscendantID, session.lease == expectedBackendLease else {
+        let (runtimeInstanceID, session) = try await operatingAdapter(for: timelineID)
+        guard runtimeInstanceID == expectedRuntimeInstanceID, session.lease == expectedBackendLease else {
             throw NodeRuntimeError.notRunning
         }
         let reference = try await resolveNetworkWorkspace(
@@ -145,7 +145,7 @@ public final class WorkspaceService {
             reference: reference,
             workspaceID: workspaceID,
             timelineID: timelineID,
-            ascendantID: ascendantID,
+            runtimeInstanceID: runtimeInstanceID,
             session: session,
             runtime: runtime
         )
@@ -154,11 +154,11 @@ public final class WorkspaceService {
     /// Narrows an operating backend to Workspace operations, mapping the
     /// absent-capability outcome to the Timeline-scoped runtime error.
     private static func requireWorkspaceRuntime(
-        _ backend: any AscendantBackend,
+        _ backend: any RuntimeBackend,
         timelineID: UUID
-    ) throws -> any AscendantBackendWorkspaceCapability {
+    ) throws -> any RuntimeBackendWorkspaceCapability {
         do {
-            return try backend.requireCapability(.workspace, as: (any AscendantBackendWorkspaceCapability).self)
+            return try backend.requireCapability(.workspace, as: (any RuntimeBackendWorkspaceCapability).self)
         } catch {
             throw NodeRuntimeError.workspaceCapabilityUnavailable(timelineID)
         }
@@ -168,9 +168,9 @@ public final class WorkspaceService {
         reference: BackendWorkspaceReference,
         workspaceID: UUID,
         timelineID: UUID,
-        ascendantID: UUID,
-        session: AscendantBackendSession,
-        runtime: any AscendantBackendWorkspaceCapability
+        runtimeInstanceID: UUID,
+        session: RuntimeBackendSession,
+        runtime: any RuntimeBackendWorkspaceCapability
     ) async throws {
         try await runBackendOperation(session) {
             try await runtime.attachWorkspace(reference, to: timelineID)
@@ -185,8 +185,8 @@ public final class WorkspaceService {
             try backendProvider.requireCurrentSession(session)
             let record = try await registry.commitBackendTimeline(
                 timeline,
-                ascendantID: ascendantID,
-                backendLease: backendProvider.lease(for: ascendantID, backend: session.backend),
+                runtimeInstanceID: runtimeInstanceID,
+                backendLease: backendProvider.lease(for: runtimeInstanceID, backend: session.backend),
                 generation: session.generation,
                 upserting: Self.intent(for: reference, local: localWorkspaces[workspaceID] != nil)
             )
@@ -202,8 +202,8 @@ public final class WorkspaceService {
     }
 
     func detach(_ request: WorkspaceOpsRequest) async throws -> Bool {
-        let ascendantID = try await registry.requireOperatingAscendant(for: request.timelineID)
-        let session = try await backendProvider.usableSession(for: ascendantID)
+        let runtimeInstanceID = try await registry.requireOperatingRuntimeInstance(for: request.timelineID)
+        let session = try await backendProvider.usableSession(for: runtimeInstanceID)
         try backendProvider.requireCurrentSession(session)
         let runtime = try Self.requireWorkspaceRuntime(session.backend, timelineID: request.timelineID)
         let prior = references[request.workspaceID]
@@ -220,8 +220,8 @@ public final class WorkspaceService {
             try backendProvider.requireCurrentSession(session)
             let record = try await registry.commitBackendTimeline(
                 timeline,
-                ascendantID: ascendantID,
-                backendLease: backendProvider.lease(for: ascendantID, backend: session.backend),
+                runtimeInstanceID: runtimeInstanceID,
+                backendLease: backendProvider.lease(for: runtimeInstanceID, backend: session.backend),
                 generation: session.generation,
                 removingWorkspaceID: request.workspaceID
             )
@@ -407,11 +407,11 @@ public final class WorkspaceService {
     }
 
     /// The session a backend's own call uses. It never starts a Runtime.
-    private func operatingAdapter(for timelineID: UUID) async throws -> (UUID, AscendantBackendSession) {
-        let ascendantID = try await registry.requireOperatingAscendant(for: timelineID)
-        guard let session = backendProvider.session(for: ascendantID) else { throw NodeRuntimeError.notRunning }
+    private func operatingAdapter(for timelineID: UUID) async throws -> (UUID, RuntimeBackendSession) {
+        let runtimeInstanceID = try await registry.requireOperatingRuntimeInstance(for: timelineID)
+        guard let session = backendProvider.session(for: runtimeInstanceID) else { throw NodeRuntimeError.notRunning }
         try backendProvider.requireCurrentSession(session)
-        return (ascendantID, session)
+        return (runtimeInstanceID, session)
     }
 
     private static func remaining(until deadline: ContinuousClock.Instant) -> Duration? {
@@ -420,7 +420,7 @@ public final class WorkspaceService {
     }
 
     private func runBackendOperation<T>(
-        _ session: AscendantBackendSession,
+        _ session: RuntimeBackendSession,
         _ operation: () async throws -> T
     ) async throws -> T {
         try backendProvider.requireCurrentSession(session)
@@ -428,7 +428,7 @@ public final class WorkspaceService {
             let result = try await operation()
             try backendProvider.requireCurrentSession(session)
             return result
-        } catch let error as AscendantBackendError {
+        } catch let error as RuntimeBackendError {
             if case let .lifecycleUnusable(failure) = error {
                 guard backendProvider.isCurrentSession(session) else { throw error }
                 await backendProvider.markLifecycleFailure(session, failure: failure)
@@ -439,15 +439,15 @@ public final class WorkspaceService {
 
     private func installResolved(_ reference: BackendWorkspaceReference, workspaceID: UUID, generation: UInt64) async throws {
         try requireCurrentGeneration(generation)
-        var operationContext: AscendantBackendSession?
-        var attachedTargets: [(session: AscendantBackendSession, runtime: any AscendantBackendWorkspaceCapability, timelineID: UUID)] = []
+        var operationContext: RuntimeBackendSession?
+        var attachedTargets: [(session: RuntimeBackendSession, runtime: any RuntimeBackendWorkspaceCapability, timelineID: UUID)] = []
         do {
             let targets = await registry.attachmentTargets(for: workspaceID)
             try requireCurrentGeneration(generation)
             for target in targets {
-                guard let session = backendProvider.session(for: target.ascendantID),
+                guard let session = backendProvider.session(for: target.runtimeInstanceID),
                       session.generation == generation,
-                      let runtime = session.backend.optionalCapability(.workspace, as: (any AscendantBackendWorkspaceCapability).self) else { continue }
+                      let runtime = session.backend.optionalCapability(.workspace, as: (any RuntimeBackendWorkspaceCapability).self) else { continue }
                 try backendProvider.requireCurrentSession(session)
                 operationContext = session
                 try await runBackendOperation(session) {

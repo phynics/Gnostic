@@ -2,17 +2,17 @@
 
 import Foundation
 
-/// A registry of Ascendant backend factories keyed by the manifest's
+/// A registry of Runtime backend factories keyed by the manifest's
 /// `backend.kind` field.
 ///
 /// ``init()`` pre-registers no kind. A composition root registers each kind it
 /// ships, so the neutral kernel depends on no backend implementation.
-public struct AscendantAdapterRegistry: Sendable {
+public struct RuntimeAdapterRegistry: Sendable {
     /// Builds one backend from its manifest slice and construction services.
-    public typealias BackendFactory = @MainActor @Sendable (_ ascendant: NodeManifest.Ascendant, _ backend: AscendantBackendConfiguration, _ services: AscendantBackendServices, _ timelines: [NodeManifest.Timeline]) async throws -> any AscendantBackend
+    public typealias BackendFactory = @MainActor @Sendable (_ runtimeInstance: NodeManifest.RuntimeInstance, _ backend: RuntimeBackendConfiguration, _ services: RuntimeBackendServices, _ timelines: [NodeManifest.Timeline]) async throws -> any RuntimeBackend
 
     private var factories: [String: BackendFactory]
-    private var schemas: [String: AscendantBackendSettingsSchema]
+    private var schemas: [String: RuntimeBackendSettingsSchema]
 
     /// Creates an empty registry.
     public init() {
@@ -26,10 +26,10 @@ public struct AscendantAdapterRegistry: Sendable {
     /// The configuration keys one registered kind understands.
     ///
     /// - Parameter kind: The manifest `backend.kind` to look up.
-    /// - Returns: The kind's schema, ``AscendantBackendSettingsSchema/unspecified``
+    /// - Returns: The kind's schema, ``RuntimeBackendSettingsSchema/unspecified``
     ///   when it was registered without one, or `nil` when the kind is not
     ///   registered at all.
-    public func settingsSchema(for kind: String) -> AscendantBackendSettingsSchema? {
+    public func settingsSchema(for kind: String) -> RuntimeBackendSettingsSchema? {
         guard factories[kind] != nil else { return nil }
         return schemas[kind] ?? .unspecified
     }
@@ -45,11 +45,11 @@ public struct AscendantAdapterRegistry: Sendable {
     ///   - kind: The manifest `backend.kind` this factory serves.
     ///   - settings: The configuration keys this kind understands, so a
     ///     composition root can list and check them without knowing the kind.
-    ///   - factory: Builds the backend for one Ascendant.
+    ///   - factory: Builds the backend for one Runtime instance.
     @_spi(RuntimeHost)
     public mutating func registerBackend(
         kind: String,
-        settings: AscendantBackendSettingsSchema = .unspecified,
+        settings: RuntimeBackendSettingsSchema = .unspecified,
         factory: @escaping BackendFactory
     ) {
         factories[kind] = factory
@@ -57,15 +57,15 @@ public struct AscendantAdapterRegistry: Sendable {
     }
 
     @MainActor
-    func makeBackend(for ascendant: NodeManifest.Ascendant, backend: AscendantBackendConfiguration, services: AscendantBackendServices, timelines: [NodeManifest.Timeline]) async throws -> any AscendantBackend {
-        try AscendantBackendConfigurationValidator.validate(backend)
-        guard let factory = factories[backend.kind] else { throw NodeRuntimeError.unsupportedAscendantKind(backend.kind) }
-        return try await factory(ascendant, backend, services, timelines)
+    func makeBackend(for runtimeInstance: NodeManifest.RuntimeInstance, backend: RuntimeBackendConfiguration, services: RuntimeBackendServices, timelines: [NodeManifest.Timeline]) async throws -> any RuntimeBackend {
+        try RuntimeBackendConfigurationValidator.validate(backend)
+        guard let factory = factories[backend.kind] else { throw NodeRuntimeError.unsupportedRuntimeInstanceKind(backend.kind) }
+        return try await factory(runtimeInstance, backend, services, timelines)
     }
 
     func validate(kinds: some Sequence<String>) throws {
         for kind in kinds where factories[kind] == nil {
-            throw NodeRuntimeError.unsupportedAscendantKind(kind)
+            throw NodeRuntimeError.unsupportedRuntimeInstanceKind(kind)
         }
     }
 }
@@ -137,11 +137,11 @@ public struct NodeRuntimeAdapters: Sendable {
     /// Builds the network Workspace invoker for a resolved catalog and
     /// communication manager.
     public typealias NetworkWorkspaceInvokerFactory = @MainActor @Sendable (_ catalog: NetworkCatalog, _ communication: CommunicationManager) -> any NetworkWorkspaceInvoking
-    /// Builds the durable timeline store capability for one Ascendant.
-    public typealias TimelineStoreFactory = @MainActor @Sendable (_ ascendantID: UUID, _ directory: URL) async throws -> any AscendantBackendOptionalCapability
+    /// Builds the durable timeline store capability for one Runtime instance.
+    public typealias TimelineStoreFactory = @MainActor @Sendable (_ runtimeInstanceID: UUID, _ directory: URL) async throws -> any RuntimeBackendOptionalCapability
 
-    /// Ascendant backend factories.
-    public var ascendants: AscendantAdapterRegistry
+    /// Runtime backend factories.
+    public var runtimeInstances: RuntimeAdapterRegistry
     /// Local Workspace factories.
     public var workspaces: WorkspaceAdapterRegistry
     /// Lifecycle fault-injection seams.
@@ -155,14 +155,14 @@ public struct NodeRuntimeAdapters: Sendable {
 
     /// Creates the runtime adapter bundle.
     public init(
-        ascendants: AscendantAdapterRegistry = .init(),
+        runtimeInstances: RuntimeAdapterRegistry = .init(),
         workspaces: WorkspaceAdapterRegistry = .init(),
         lifecycle: NodeRuntimeLifecycleHooks = .init(),
         terminalTurnObservers: [any TerminalTurnObserving] = [],
         networkWorkspaceInvoker: NetworkWorkspaceInvokerFactory? = nil,
         timelineStore: TimelineStoreFactory? = nil
     ) {
-        self.ascendants = ascendants
+        self.runtimeInstances = runtimeInstances
         self.workspaces = workspaces
         self.lifecycle = lifecycle
         self.terminalTurnObservers = terminalTurnObservers

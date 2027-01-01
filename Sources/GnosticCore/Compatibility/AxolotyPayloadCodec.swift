@@ -19,7 +19,7 @@ struct AxolotyPayloadCodec: Sendable {
     /// Workspace tool, may exceed the common event limit.
     static func maximumBytes(forOperation operation: String, family: RuntimeEventFamily) -> Int {
         switch operation {
-        case AscendantTurnProvider.turnOperation, AscendantTurnProvider.replayOperation:
+        case TurnProvider.turnOperation, TurnProvider.replayOperation:
             GnosticWirePayload.maximumBytes
         case GnosticWorkspaceProtocol.invocationOperation where family == .returnEvent:
             GnosticWirePayload.maximumBytes
@@ -29,7 +29,7 @@ struct AxolotyPayloadCodec: Sendable {
     }
 
     func encodeChannel(_ envelope: [String: Any], channelID: String) throws -> [UInt8] {
-        let large = channelID == AscendantTurnProvider.updateChannel && Self.hasPermissionDetail(envelope)
+        let large = channelID == TurnProvider.updateChannel && Self.hasPermissionDetail(envelope)
         return try encode(
             envelope, family: .channel,
             maximumBytes: large ? GnosticWirePayload.maximumBytes : GnosticWirePayload.maximumStandardEventBytes
@@ -42,7 +42,7 @@ struct AxolotyPayloadCodec: Sendable {
 
     /// Keep the wire JSON for diagnostics alongside the validated channel fields.
     func decodeChannel(_ bytes: [UInt8], channelID: String?) throws -> (json: Data, envelope: [String: Any]) {
-        let limit = channelID == AscendantTurnProvider.updateChannel
+        let limit = channelID == TurnProvider.updateChannel
             ? GnosticWirePayload.maximumBytes : GnosticWirePayload.maximumStandardEventBytes
         let data = try json(bytes, family: .channel, maximumBytes: limit)
         let envelope = try object(data)

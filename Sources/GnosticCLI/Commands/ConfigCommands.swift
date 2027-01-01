@@ -24,7 +24,7 @@ struct ConfigCommand: AsyncParsableCommand {
         """,
         subcommands: [
             Init.self, Show.self, Validate.self, Migrate.self, Path.self, Broker.self, Backend.self,
-            RuntimeInstance.self, AscendantAlias.self, Timeline.self, Workspace.self,
+            RuntimeInstance.self, LegacyRuntimeInstanceAlias.self, Timeline.self, Workspace.self,
         ]
     )
 
@@ -222,7 +222,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.setBackendValue(
-                        ascendantID: runtimeInstanceID, key: key, value: value,
+                        runtimeInstanceID: runtimeInstanceID, key: key, value: value,
                         store: target
                     )
                 }
@@ -247,7 +247,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 let value = ConfigCommandLogic.readSecret()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.setBackendSecret(
-                        ascendantID: runtimeInstanceID, key: key, value: value,
+                        runtimeInstanceID: runtimeInstanceID, key: key, value: value,
                         store: target
                     )
                 }
@@ -265,7 +265,7 @@ struct ConfigCommand: AsyncParsableCommand {
 
             func run() async throws {
                 try ConfigCommandLogic.listBackendKeys(
-                    ascendantID: runtimeInstanceID, store: configOptions.store()
+                    runtimeInstanceID: runtimeInstanceID, store: configOptions.store()
                 )
             }
         }
@@ -284,7 +284,7 @@ struct ConfigCommand: AsyncParsableCommand {
             func run() async throws {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
-                    try ConfigCommandLogic.clearBackend(ascendantID: runtimeInstanceID, store: target)
+                    try ConfigCommandLogic.clearBackend(runtimeInstanceID: runtimeInstanceID, store: target)
                 }
             }
         }
@@ -322,7 +322,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 // silently resolved in favour of the less visible spelling.
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
-                    try ConfigCommandLogic.addAscendant(
+                    try ConfigCommandLogic.addRuntimeInstance(
                         name: nameArgument ?? name, description: description, kind: kind,
                         store: target, writeOutput: dryRun ? { _ in } : { print($0) }
                     )
@@ -347,7 +347,7 @@ struct ConfigCommand: AsyncParsableCommand {
             func run() async throws {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
-                    try ConfigCommandLogic.updateAscendant(
+                    try ConfigCommandLogic.updateRuntimeInstance(
                         id: id, name: name, description: description, defaultTimelineID: defaultTimeline,
                         store: target
                     )
@@ -366,14 +366,14 @@ struct ConfigCommand: AsyncParsableCommand {
             func run() async throws {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
-                    try ConfigCommandLogic.removeAscendant(id: id, store: target)
+                    try ConfigCommandLogic.removeRuntimeInstance(id: id, store: target)
                 }
             }
         }
     }
 
     /// The name of `runtime-instance` before 0.5.0. It works, but help does not show it.
-    struct AscendantAlias: AsyncParsableCommand {
+    struct LegacyRuntimeInstanceAlias: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "ascendant",
             abstract: "Old name of 'config runtime-instance'.",
@@ -385,14 +385,14 @@ struct ConfigCommand: AsyncParsableCommand {
     /// The name of `--runtime-instance` before 0.5.0.
     struct OperatorAliasOption: ParsableArguments {
         @Option(name: .customLong("operating-ascendant"), help: .hidden)
-        var operatingAscendant: String?
+        var legacyRuntimeInstance: String?
 
         /// Returns the operator that the new or the old option names.
         func resolve(_ runtimeInstance: String?) throws -> String? {
-            guard runtimeInstance == nil || operatingAscendant == nil else {
+            guard runtimeInstance == nil || legacyRuntimeInstance == nil else {
                 throw ValidationError("Use --runtime-instance only. --operating-ascendant is its old name.")
             }
-            return runtimeInstance ?? operatingAscendant
+            return runtimeInstance ?? legacyRuntimeInstance
         }
     }
 
@@ -438,7 +438,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.addTimeline(
-                        title: title ?? titleArgument, operatingAscendantID: runtimeInstanceID,
+                        title: title ?? titleArgument, runtimeInstanceID: runtimeInstanceID,
                         project: projectLocal.map(Project.local) ?? (projectScratch ? .scratch : nil),
                         store: target, writeOutput: dryRun ? { _ in } : { print($0) }
                     )
@@ -459,7 +459,7 @@ struct ConfigCommand: AsyncParsableCommand {
             var clearRuntimeInstance = false
             @OptionGroup var aliases: OperatorAliasOption
             @Flag(name: .customLong("clear-operating-ascendant"), help: .hidden)
-            var clearOperatingAscendant = false
+            var clearLegacyRuntimeInstance = false
             @Option(name: .customLong("project-local"), help: "Set the local Project directory used as the Runtime Session cwd.")
             var projectLocal: String?
             @Flag(name: .customLong("project-scratch"), help: "Set the Project to a clean Gnostic-managed scratch directory.")
@@ -471,7 +471,7 @@ struct ConfigCommand: AsyncParsableCommand {
 
             func run() async throws {
                 let runtimeInstanceID = try aliases.resolve(runtimeInstance)
-                let clearsRuntimeInstance = clearRuntimeInstance || clearOperatingAscendant
+                let clearsRuntimeInstance = clearRuntimeInstance || clearLegacyRuntimeInstance
                 if runtimeInstanceID != nil && clearsRuntimeInstance {
                     throw ValidationError("Use either --runtime-instance or --clear-runtime-instance, not both.")
                 }
@@ -481,8 +481,8 @@ struct ConfigCommand: AsyncParsableCommand {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.updateTimeline(
-                        id: id, title: title, operatingAscendantID: runtimeInstanceID,
-                        clearOperatingAscendant: clearsRuntimeInstance,
+                        id: id, title: title, runtimeInstanceID: runtimeInstanceID,
+                        clearRuntimeInstance: clearsRuntimeInstance,
                         project: projectLocal.map(Project.local) ?? (projectScratch ? .scratch : nil),
                         clearProject: clearProject,
                         store: target
@@ -700,21 +700,21 @@ public enum ConfigCommandLogic {
         _ = try store.mutateManifest { $0.broker.password = password.isEmpty ? nil : password }
     }
 
-    /// Resolves the Ascendant at `ascendantID` and the schema of its kind.
+    /// Resolves the Runtime instance at `runtimeInstanceID` and the schema of its kind.
     ///
     /// The registry comes from the supplied composition source, so a kind known
     /// to `serve` is known here too. Resolving a schema never constructs a
     /// backend or a language model.
     private static func backendTarget(
-        _ ascendantID: String,
+        _ runtimeInstanceID: String,
         in manifest: NodeManifest,
         composition: BackendComposition
-    ) throws -> (index: Int, kind: String, schema: AscendantBackendSettingsSchema) {
-        let id = try parseID(ascendantID, kind: "Runtime instance")
-        guard let index = manifest.ascendants.firstIndex(where: { $0.id == id }) else {
+    ) throws -> (index: Int, kind: String, schema: RuntimeBackendSettingsSchema) {
+        let id = try parseID(runtimeInstanceID, kind: "Runtime instance")
+        guard let index = manifest.runtimeInstances.firstIndex(where: { $0.id == id }) else {
             throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: id)
         }
-        let kind = manifest.ascendants[index].backend.kind
+        let kind = manifest.runtimeInstances[index].backend.kind
         guard let schema = composition.settingsSchema(for: kind) else {
             throw CLIConfigurationError.invalidArgument(
                 unavailableBackendKindMessage(kind, composition: composition)
@@ -745,7 +745,7 @@ public enum ConfigCommandLogic {
         _ key: String,
         wantsSecret: Bool,
         kind: String,
-        schema: AscendantBackendSettingsSchema
+        schema: RuntimeBackendSettingsSchema
     ) throws {
         guard !key.isEmpty else {
             throw CLIConfigurationError.invalidArgument("A backend key cannot be empty.")
@@ -755,7 +755,7 @@ public enum ConfigCommandLogic {
         if let declared = schema.key(named: key) {
             declaredSecret = declared.isSecret
         } else if let dynamic = schema.dynamicFamily(matching: key) {
-            guard AscendantBackendSettingsSchema.isValidEnvironmentVariableName(dynamic.member) else {
+            guard RuntimeBackendSettingsSchema.isValidEnvironmentVariableName(dynamic.member) else {
                 throw CLIConfigurationError.invalidArgument(
                     "Backend key '\(key)' must end with a valid environment-variable name."
                 )
@@ -780,55 +780,55 @@ public enum ConfigCommandLogic {
 
     /// Sets one non-secret backend setting.
     public static func setBackendValue(
-        ascendantID: String,
+        runtimeInstanceID: String,
         key: String,
         value: String,
         store: CLIConfigurationStore,
         composition: BackendComposition = .default
     ) throws {
         _ = try store.mutateManifest { manifest in
-            let target = try backendTarget(ascendantID, in: manifest, composition: composition)
+            let target = try backendTarget(runtimeInstanceID, in: manifest, composition: composition)
             try validatedKey(key, wantsSecret: false, kind: target.kind, schema: target.schema)
-            manifest.ascendants[target.index].backend.settings[key] = .string(value)
+            manifest.runtimeInstances[target.index].backend.settings[key] = .string(value)
         }
     }
 
     /// Sets one backend secret, read from standard input by the command layer.
     public static func setBackendSecret(
-        ascendantID: String,
+        runtimeInstanceID: String,
         key: String,
         value: String,
         store: CLIConfigurationStore,
         composition: BackendComposition = .default
     ) throws {
         _ = try store.mutateManifest { manifest in
-            let target = try backendTarget(ascendantID, in: manifest, composition: composition)
+            let target = try backendTarget(runtimeInstanceID, in: manifest, composition: composition)
             try validatedKey(key, wantsSecret: true, kind: target.kind, schema: target.schema)
-            manifest.ascendants[target.index].backend.secrets[key] = .string(value)
+            manifest.runtimeInstances[target.index].backend.secrets[key] = .string(value)
         }
     }
 
-    /// Clears one Ascendant's backend envelope, preserving its kind.
+    /// Clears one Runtime instance's backend envelope, preserving its kind.
     public static func clearBackend(
-        ascendantID: String,
+        runtimeInstanceID: String,
         store: CLIConfigurationStore,
         composition: BackendComposition = .default
     ) throws {
         _ = try store.mutateManifest { manifest in
-            let target = try backendTarget(ascendantID, in: manifest, composition: composition)
-            manifest.ascendants[target.index].backend = .init(kind: target.kind)
+            let target = try backendTarget(runtimeInstanceID, in: manifest, composition: composition)
+            manifest.runtimeInstances[target.index].backend = .init(kind: target.kind)
         }
     }
 
-    /// Prints the keys one Ascendant's backend kind accepts.
+    /// Prints the keys one Runtime instance's backend kind accepts.
     public static func listBackendKeys(
-        ascendantID: String,
+        runtimeInstanceID: String,
         store: CLIConfigurationStore,
         composition: BackendComposition = .default,
         writeOutput: (String) -> Void = { print($0) }
     ) throws {
         let manifest = try store.loadManifest()
-        let target = try backendTarget(ascendantID, in: manifest, composition: composition)
+        let target = try backendTarget(runtimeInstanceID, in: manifest, composition: composition)
         guard !target.schema.isUnspecified else {
             writeOutput("Backend kind '\(target.kind)' does not advertise its configuration keys.")
             return
@@ -844,7 +844,7 @@ public enum ConfigCommandLogic {
         }
     }
 
-    public static func addAscendant(
+    public static func addRuntimeInstance(
         name: String?,
         description: String,
         kind: String = "acp-client",
@@ -858,52 +858,52 @@ public enum ConfigCommandLogic {
                 unavailableBackendKindMessage(kind, composition: composition)
             )
         }
-        let ascendantID = UUID.makeVersion4()
+        let runtimeInstanceID = UUID.makeVersion4()
         let timelineID = UUID.makeVersion4()
         _ = try store.mutateManifest { manifest in
-            manifest.ascendants.append(.init(id: ascendantID, name: name, defaultTimelineID: timelineID, description: description, backend: .init(kind: kind)))
-            manifest.timelines.append(.init(id: timelineID, title: "\(name) Timeline", operatingAscendantID: ascendantID))
+            manifest.runtimeInstances.append(.init(id: runtimeInstanceID, name: name, defaultTimelineID: timelineID, description: description, backend: .init(kind: kind)))
+            manifest.timelines.append(.init(id: timelineID, title: "\(name) Timeline", runtimeInstanceID: runtimeInstanceID))
         }
-        printID("Added runtime-instance", ascendantID, writeOutput: writeOutput)
+        printID("Added runtime-instance", runtimeInstanceID, writeOutput: writeOutput)
         printID("Added default timeline", timelineID, writeOutput: writeOutput)
     }
 
-    public static func updateAscendant(
+    public static func updateRuntimeInstance(
         id: String,
         name: String?,
         description: String?,
         defaultTimelineID: String?,
         store: CLIConfigurationStore
     ) throws {
-        let ascendantID = try parseID(id, kind: "Runtime instance")
+        let runtimeInstanceID = try parseID(id, kind: "Runtime instance")
         let timelineID = try defaultTimelineID.map { try parseID($0, kind: "timeline") }
         _ = try store.mutateManifest { manifest in
-            guard let index = manifest.ascendants.firstIndex(where: { $0.id == ascendantID }) else { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: ascendantID) }
-            if let name { manifest.ascendants[index].name = name }
-            if let description { manifest.ascendants[index].description = description }
+            guard let index = manifest.runtimeInstances.firstIndex(where: { $0.id == runtimeInstanceID }) else { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: runtimeInstanceID) }
+            if let name { manifest.runtimeInstances[index].name = name }
+            if let description { manifest.runtimeInstances[index].description = description }
             if let timelineID {
-                guard manifest.timelines.contains(where: { $0.id == timelineID && $0.operatingAscendantID == ascendantID }) else { throw CLIConfigurationError.invalidArgument("Default Timeline \(timelineID.uuidString.lowercased()) must exist and be operated by Runtime instance \(ascendantID.uuidString.lowercased()).") }
-                manifest.ascendants[index].defaultTimelineID = timelineID
+                guard manifest.timelines.contains(where: { $0.id == timelineID && $0.runtimeInstanceID == runtimeInstanceID }) else { throw CLIConfigurationError.invalidArgument("Default Timeline \(timelineID.uuidString.lowercased()) must exist and be operated by Runtime instance \(runtimeInstanceID.uuidString.lowercased()).") }
+                manifest.runtimeInstances[index].defaultTimelineID = timelineID
             }
         }
     }
 
-    public static func removeAscendant(id: String, store: CLIConfigurationStore) throws {
-        let ascendantID = try parseID(id, kind: "Runtime instance")
+    public static func removeRuntimeInstance(id: String, store: CLIConfigurationStore) throws {
+        let runtimeInstanceID = try parseID(id, kind: "Runtime instance")
         _ = try store.mutateManifest { manifest in
-            guard manifest.ascendants.contains(where: { $0.id == ascendantID }) else { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: ascendantID) }
-            manifest.ascendants.removeAll { $0.id == ascendantID }
-            for index in manifest.timelines.indices where manifest.timelines[index].operatingAscendantID == ascendantID { manifest.timelines[index].operatingAscendantID = nil }
+            guard manifest.runtimeInstances.contains(where: { $0.id == runtimeInstanceID }) else { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: runtimeInstanceID) }
+            manifest.runtimeInstances.removeAll { $0.id == runtimeInstanceID }
+            for index in manifest.timelines.indices where manifest.timelines[index].runtimeInstanceID == runtimeInstanceID { manifest.timelines[index].runtimeInstanceID = nil }
         }
     }
 
-    public static func addTimeline(title: String?, operatingAscendantID: String?, project: Project? = nil, store: CLIConfigurationStore, writeOutput: (String) -> Void = { print($0) }) throws {
+    public static func addTimeline(title: String?, runtimeInstanceID: String?, project: Project? = nil, store: CLIConfigurationStore, writeOutput: (String) -> Void = { print($0) }) throws {
         guard let title, !title.isEmpty else { throw CLIConfigurationError.invalidArgument("A Timeline title is required.") }
         let timelineID = UUID.makeVersion4()
-        let ascendantID = try operatingAscendantID.map { try parseID($0, kind: "Runtime instance") }
+        let parsedID = try runtimeInstanceID.map { try parseID($0, kind: "Runtime instance") }
         _ = try store.mutateManifest { manifest in
-            if let ascendantID, !manifest.ascendants.contains(where: { $0.id == ascendantID }) { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: ascendantID) }
-            manifest.timelines.append(.init(id: timelineID, title: title, operatingAscendantID: ascendantID, project: project))
+            if let parsedID, !manifest.runtimeInstances.contains(where: { $0.id == parsedID }) { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: parsedID) }
+            manifest.timelines.append(.init(id: timelineID, title: title, runtimeInstanceID: parsedID, project: project))
         }
         printID("Added timeline", timelineID, writeOutput: writeOutput)
     }
@@ -911,22 +911,22 @@ public enum ConfigCommandLogic {
     public static func updateTimeline(
         id: String,
         title: String?,
-        operatingAscendantID: String?,
-        clearOperatingAscendant: Bool = false,
+        runtimeInstanceID: String?,
+        clearRuntimeInstance: Bool = false,
         project: Project? = nil,
         clearProject: Bool = false,
         store: CLIConfigurationStore
     ) throws {
         let timelineID = try parseID(id, kind: "timeline")
-        let ascendantID = try operatingAscendantID.map { try parseID($0, kind: "Runtime instance") }
+        let parsedID = try runtimeInstanceID.map { try parseID($0, kind: "Runtime instance") }
         _ = try store.mutateManifest { manifest in
             guard let index = manifest.timelines.firstIndex(where: { $0.id == timelineID }) else { throw CLIConfigurationError.resourceNotFound(kind: "timeline", id: timelineID) }
             if let title { manifest.timelines[index].title = title }
-            if clearOperatingAscendant {
-                manifest.timelines[index].operatingAscendantID = nil
-            } else if operatingAscendantID != nil {
-                guard let ascendantID, manifest.ascendants.contains(where: { $0.id == ascendantID }) else { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: ascendantID ?? UUID()) }
-                manifest.timelines[index].operatingAscendantID = ascendantID
+            if clearRuntimeInstance {
+                manifest.timelines[index].runtimeInstanceID = nil
+            } else if runtimeInstanceID != nil {
+                guard let parsedID, manifest.runtimeInstances.contains(where: { $0.id == parsedID }) else { throw CLIConfigurationError.resourceNotFound(kind: "Runtime instance", id: parsedID ?? UUID()) }
+                manifest.timelines[index].runtimeInstanceID = parsedID
             }
             if clearProject {
                 manifest.timelines[index].project = nil
@@ -940,7 +940,7 @@ public enum ConfigCommandLogic {
         let timelineID = try parseID(id, kind: "timeline")
         _ = try store.mutateManifest { manifest in
             guard manifest.timelines.contains(where: { $0.id == timelineID }) else { throw CLIConfigurationError.resourceNotFound(kind: "timeline", id: timelineID) }
-            let references = manifest.ascendants.filter { $0.defaultTimelineID == timelineID }.map { "Runtime instance \($0.id.uuidString.lowercased())" }
+            let references = manifest.runtimeInstances.filter { $0.defaultTimelineID == timelineID }.map { "Runtime instance \($0.id.uuidString.lowercased())" }
             guard references.isEmpty else { throw CLIConfigurationError.resourceReferenced(kind: "timeline", id: timelineID, references: references) }
             manifest.timelines.removeAll { $0.id == timelineID }
         }
@@ -1037,7 +1037,7 @@ public enum ConfigCommandLogic {
         var lines = [
             "Initialized configuration.",
             "node: \(manifest.node.id.uuidString.lowercased())",
-            "runtime-instance: \(manifest.ascendants[0].id.uuidString.lowercased())",
+            "runtime-instance: \(manifest.runtimeInstances[0].id.uuidString.lowercased())",
             "timeline: \(manifest.timelines[0].id.uuidString.lowercased())",
         ]
         if let workspace = manifest.workspaces.first {
@@ -1064,24 +1064,24 @@ public enum ConfigCommandLogic {
         for path in manifest.node.cordonedPaths ?? [] { lines.append("node.cordonedPaths = \(path)") }
         if let username = manifest.broker.username { lines.append("broker.username = \(username)") }
         if manifest.broker.password != nil { lines.append("broker.password = <redacted>") }
-        for ascendant in manifest.ascendants {
-            lines.append("runtime-instance \(ascendant.id.uuidString.lowercased()) = \(ascendant.name) default=\(ascendant.defaultTimelineID.uuidString.lowercased())")
-            if !ascendant.description.isEmpty { lines.append("  description = \(ascendant.description)") }
-            lines.append("  backend.kind = \(ascendant.backend.kind)")
+        for runtimeInstance in manifest.runtimeInstances {
+            lines.append("runtime-instance \(runtimeInstance.id.uuidString.lowercased()) = \(runtimeInstance.name) default=\(runtimeInstance.defaultTimelineID.uuidString.lowercased())")
+            if !runtimeInstance.description.isEmpty { lines.append("  description = \(runtimeInstance.description)") }
+            lines.append("  backend.kind = \(runtimeInstance.backend.kind)")
             // Redaction is structural: anything in `secrets` is hidden, whatever
             // its name and whatever kind declared it. A new backend's secret is
             // therefore redacted without a CLI change.
-            for key in ascendant.backend.settings.keys.sorted() {
-                let value = ascendant.backend.settings[key]?.stringValue ?? ""
+            for key in runtimeInstance.backend.settings.keys.sorted() {
+                let value = runtimeInstance.backend.settings[key]?.stringValue ?? ""
                 lines.append("  backend.\(key) = \(value)")
             }
-            for key in ascendant.backend.secrets.keys.sorted() {
+            for key in runtimeInstance.backend.secrets.keys.sorted() {
                 lines.append("  backend.\(key) = <redacted>")
             }
         }
         for timeline in manifest.timelines {
             lines.append("timeline \(timeline.id.uuidString.lowercased()) = \(timeline.title)")
-            if let operatorID = timeline.operatingAscendantID { lines.append("  operator = \(operatorID.uuidString.lowercased())") }
+            if let operatorID = timeline.runtimeInstanceID { lines.append("  operator = \(operatorID.uuidString.lowercased())") }
             for attachment in timeline.attachments {
                 let scope = attachment.scope.rawValue
                 let uri = attachment.uri.map { " \($0)" } ?? ""

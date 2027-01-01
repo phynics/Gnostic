@@ -389,10 +389,10 @@ struct CLIConfigurationTests {
         let manifest = try store.loadManifest()
         try manifest.validate()
 
-        #expect(manifest.ascendants.count == 1)
+        #expect(manifest.runtimeInstances.count == 1)
         #expect(manifest.timelines.count == 1)
-        #expect(manifest.timelines[0].operatingAscendantID == manifest.ascendants[0].id)
-        #expect(manifest.ascendants[0].defaultTimelineID == manifest.timelines[0].id)
+        #expect(manifest.timelines[0].runtimeInstanceID == manifest.runtimeInstances[0].id)
+        #expect(manifest.runtimeInstances[0].defaultTimelineID == manifest.timelines[0].id)
         #expect(manifest.workspaces.isEmpty)
     }
 
@@ -409,7 +409,7 @@ struct CLIConfigurationTests {
         let manifest = try JSONDecoder().decode(NodeManifest.self, from: Data(contentsOf: path))
         #expect(manifest.workspaces.isEmpty)
         #expect(result.stdout.contains("node: \(manifest.node.id.uuidString.lowercased())"))
-        #expect(result.stdout.contains("runtime-instance: \(manifest.ascendants[0].id.uuidString.lowercased())"))
+        #expect(result.stdout.contains("runtime-instance: \(manifest.runtimeInstances[0].id.uuidString.lowercased())"))
         #expect(result.stdout.contains("timeline: \(manifest.timelines[0].id.uuidString.lowercased())"))
         #expect(!result.stdout.contains("workspace:"))
     }
@@ -439,10 +439,10 @@ struct CLIConfigurationTests {
         let store = self.store(folder: folder)
 
         try ConfigCommandLogic.initialize(store: store)
-        let ascendantID = try #require(try store.loadManifest().ascendants.first?.id.uuidString)
+        let runtimeInstanceID = try #require(try store.loadManifest().runtimeInstances.first?.id.uuidString)
 
         try store.setValue("s3cr3t", for: .mqttPassword)
-        try ConfigCommandLogic.setBackendSecret(ascendantID: ascendantID, key: "env-secret.API_TOKEN", value: "sk-ant-123", store: store)
+        try ConfigCommandLogic.setBackendSecret(runtimeInstanceID: runtimeInstanceID, key: "env-secret.API_TOKEN", value: "sk-ant-123", store: store)
 
         let attributes = try FileManager.default.attributesOfItem(atPath: store.path().path)
         let permissions = (attributes[.posixPermissions] as? NSNumber)?.intValue

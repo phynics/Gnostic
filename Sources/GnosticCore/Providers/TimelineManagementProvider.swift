@@ -161,7 +161,7 @@ public struct TimelineManagementProvider: Sendable {
         list: @escaping ListExecutor,
         update: @escaping UpdateExecutor,
         projectRoots: @escaping ProjectRootsExecutor = { _ in
-            throw AscendantBackendError.capabilityUnavailable(.projectSelection)
+            throw RuntimeBackendError.capabilityUnavailable(.projectSelection)
         }
     ) {
         self.init(create: create, listCandidates: { _ in try await list() }, update: update, projectRoots: projectRoots)

@@ -39,24 +39,24 @@ struct TimelineHistoryConsumerTests {
             let manifest = NodeManifest(
                 broker: .test(namespace: namespace),
                 node: .init(id: nodeID),
-                ascendants: [.init(
+                runtimeInstances: [.init(
                     id: runtimeID, name: "History fixture", defaultTimelineID: timelineID,
-                    backend: AscendantBackendConfiguration(kind: ACPAscendantBackend.kind, settings: [
+                    backend: RuntimeBackendConfiguration(kind: ACPRuntimeBackend.kind, settings: [
                         "command": .string("node"),
                         "args": .string(String(decoding: try JSONEncoder().encode([fixture]), as: UTF8.self)),
                         "env": .string(String(decoding: try JSONEncoder().encode(environment), as: UTF8.self)),
                     ])
                 )],
                 timelines: timelineIDs.map {
-                    .init(id: $0, title: "History", operatingAscendantID: runtimeID, project: .local(scratch.path))
+                    .init(id: $0, title: "History", runtimeInstanceID: runtimeID, project: .local(scratch.path))
                 }
             )
             var adapters = NodeRuntimeAdapters.default
-            adapters.ascendants.registerBackend(
-                kind: ACPAscendantBackend.kind, settings: ACPAscendantBackend.settingsSchema
-            ) { ascendant, configuration, services, timelines in
-                try ACPAscendantBackend(
-                    ascendant: ascendant, configuration: configuration, services: services, timelines: timelines
+            adapters.runtimeInstances.registerBackend(
+                kind: ACPRuntimeBackend.kind, settings: ACPRuntimeBackend.settingsSchema
+            ) { runtimeInstance, configuration, services, timelines in
+                try ACPRuntimeBackend(
+                    runtimeInstance: runtimeInstance, configuration: configuration, services: services, timelines: timelines
                 )
             }
             let runtime = try await NodeRuntime(

@@ -27,12 +27,12 @@ final class NodeRuntimeHost {
     let remoteTurnRouter: RemoteTurnRouter
 
     private let adapters: NodeRuntimeAdapters
-    private let turnUpdates: AscendantTurnUpdateStore
-    private let permissionCoordinator: AscendantPermissionCoordinator
-    private let turnCoordinator: AscendantTurnCoordinator
+    private let turnUpdates: TurnUpdateStore
+    private let permissionCoordinator: PermissionCoordinator
+    private let turnCoordinator: TurnCoordinator
     private let projectionRelay: NodeProjectionRelay
     private var registry: NodeRegistry?
-    private var backendSupervisor: AscendantBackendSupervisor?
+    private var backendSupervisor: RuntimeBackendSupervisor?
     private var transport: NodeTransport?
     private var refreshUnresolved: (@MainActor () async -> Void)?
     private let scope: RuntimeEffectScope
@@ -44,9 +44,9 @@ final class NodeRuntimeHost {
         lifecycleCoordinator: RuntimeLifecycleCoordinator,
         resources: NodeAssembly.Infrastructure,
         adapters: NodeRuntimeAdapters,
-        turnUpdates: AscendantTurnUpdateStore,
-        permissionCoordinator: AscendantPermissionCoordinator,
-        turnCoordinator: AscendantTurnCoordinator,
+        turnUpdates: TurnUpdateStore,
+        permissionCoordinator: PermissionCoordinator,
+        turnCoordinator: TurnCoordinator,
         projectionRelay: NodeProjectionRelay
     ) {
         self.lifecycleCoordinator = lifecycleCoordinator
@@ -71,7 +71,7 @@ final class NodeRuntimeHost {
 
     func configure(
         registry: NodeRegistry,
-        backendSupervisor: AscendantBackendSupervisor,
+        backendSupervisor: RuntimeBackendSupervisor,
         wiring: TransportWiring,
         refreshUnresolved: @escaping @MainActor () async -> Void
     ) {
@@ -149,7 +149,7 @@ final class NodeRuntimeHost {
                 label: "turn-update-publisher"
             ) { @MainActor [communication = resources.communication] in
                 for await event in events {
-                    guard let channel = try? AscendantTurnProvider.updateEvent(event) else { continue }
+                    guard let channel = try? TurnProvider.updateEvent(event) else { continue }
                     communication.publishChannel(channel)
                 }
             }

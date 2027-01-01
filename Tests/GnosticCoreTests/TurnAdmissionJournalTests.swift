@@ -32,11 +32,11 @@ struct TurnAdmissionJournalTests {
         let directory = makeDirectory("turn-admission-restart-tests")
         let timelineID = UUID()
         let journals = TimelineJournalStore(directoryURL: directory)
-        let coordinator = AscendantTurnCoordinator(ledger: AscendantTurnUpdateStore(timelineJournals: journals))
+        let coordinator = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: journals))
         let request = TurnRequest(message: "durable prompt", timelineID: timelineID, clientTurnID: "durable-turn")
         let sawAdmission = Flag()
 
-        let result = try await coordinator.execute(request, ascendantID: UUID()) {
+        let result = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
             let admitted = try await self.admissions(journals, timelineID)
             await sawAdmission.set(admitted.map(\.clientTurnID) == ["durable-turn"])
             return "answer"
@@ -53,10 +53,10 @@ struct TurnAdmissionJournalTests {
 
         // A restarted Node holds neither the in-flight task nor the result text.
         let restartedJournals = TimelineJournalStore(directoryURL: directory)
-        let restarted = AscendantTurnCoordinator(ledger: AscendantTurnUpdateStore(timelineJournals: restartedJournals))
+        let restarted = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: restartedJournals))
         let reran = Flag()
         do {
-            _ = try await restarted.execute(request, ascendantID: UUID()) {
+            _ = try await restarted.execute(request, runtimeInstanceID: UUID()) {
                 await reran.set(true)
                 return "duplicate"
             }
@@ -71,18 +71,18 @@ struct TurnAdmissionJournalTests {
     func admittedTurnWithoutOutcomeIsInsertionUnknown() async throws {
         let directory = makeDirectory("turn-admission-unknown-tests")
         let timelineID = UUID()
-        let writer = AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         let writerID = try await writer.validatedClientTurnID("crashed-turn")
         #expect(try await writer.admit(timelineID: timelineID, clientTurnID: writerID, message: "lost") == .new)
 
-        let restarted = AscendantTurnCoordinator(
-            ledger: AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let restarted = TurnCoordinator(
+            ledger: TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         )
         let request = TurnRequest(message: "lost", timelineID: timelineID, clientTurnID: "crashed-turn")
         let reran = Flag()
         for attempt in 1...2 {
             do {
-                _ = try await restarted.execute(request, ascendantID: UUID()) {
+                _ = try await restarted.execute(request, runtimeInstanceID: UUID()) {
                     await reran.set(true)
                     return "duplicate"
                 }
@@ -99,11 +99,11 @@ struct TurnAdmissionJournalTests {
     func differentPromptConflictsAfterRestart() async throws {
         let directory = makeDirectory("turn-admission-conflict-tests")
         let timelineID = UUID()
-        let writer = AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         let writerID = try await writer.validatedClientTurnID("conflicting-turn")
         _ = try await writer.admit(timelineID: timelineID, clientTurnID: writerID, message: "first prompt")
 
-        let reader = AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         let readerID = try await reader.validatedClientTurnID("conflicting-turn")
         #expect(try await reader.admit(timelineID: timelineID, clientTurnID: readerID, message: "other prompt") == .conflict)
     }
@@ -113,10 +113,10 @@ struct TurnAdmissionJournalTests {
         let directory = makeDirectory("turn-admission-quarantine-tests")
         let timelineID = UUID()
         let journals = TimelineJournalStore(directoryURL: directory)
-        let coordinator = AscendantTurnCoordinator(ledger: AscendantTurnUpdateStore(timelineJournals: journals))
+        let coordinator = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: journals))
         _ = try await coordinator.execute(
             TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "before-corruption"),
-            ascendantID: UUID()
+            runtimeInstanceID: UUID()
         ) { "first answer" }
 
         // A newline-terminated frame with a bad checksum is committed corruption.
@@ -127,14 +127,14 @@ struct TurnAdmissionJournalTests {
         try handle.close()
         let corrupt = try Data(contentsOf: url)
 
-        let restarted = AscendantTurnCoordinator(
-            ledger: AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let restarted = TurnCoordinator(
+            ledger: TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         )
         let dispatched = Flag()
         do {
             _ = try await restarted.execute(
                 TurnRequest(message: "second", timelineID: timelineID, clientTurnID: "after-corruption"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await dispatched.set(true)
                 return "must not run"
@@ -155,7 +155,7 @@ struct TurnAdmissionJournalTests {
         do {
             _ = try await restarted.execute(
                 TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "before-corruption"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await dispatched.set(true)
                 return "must not run"
@@ -171,10 +171,10 @@ struct TurnAdmissionJournalTests {
         let directory = makeDirectory("turn-admission-quarantine-public-tests")
         let timelineID = UUID()
         let journals = TimelineJournalStore(directoryURL: directory)
-        let coordinator = AscendantTurnCoordinator(ledger: AscendantTurnUpdateStore(timelineJournals: journals))
+        let coordinator = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: journals))
         _ = try await coordinator.execute(
             TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "before-corruption"),
-            ascendantID: UUID()
+            runtimeInstanceID: UUID()
         ) { "first answer" }
         let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
         let handle = try FileHandle(forWritingTo: url)
@@ -182,12 +182,12 @@ struct TurnAdmissionJournalTests {
         try handle.write(contentsOf: Data("0000000000000000 1700000000000 {\"invalid\":true}\n".utf8))
         try handle.close()
 
-        let restarted = AscendantTurnCoordinator(
-            ledger: AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let restarted = TurnCoordinator(
+            ledger: TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         )
         let dispatched = Flag()
-        let provider = AscendantTurnProvider(execute: { request in
-            try await restarted.execute(request, ascendantID: UUID()) {
+        let provider = TurnProvider(execute: { request in
+            try await restarted.execute(request, runtimeInstanceID: UUID()) {
                 await dispatched.set(true)
                 return "must not run"
             }
@@ -196,7 +196,7 @@ struct TurnAdmissionJournalTests {
             message: "sentinel-turn-body", timelineID: timelineID, clientTurnID: "after-corruption"
         )
         let response = try await provider.handle(
-            operation: AscendantTurnProvider.turnOperation,
+            operation: TurnProvider.turnOperation,
             parameters: String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
         )
 
@@ -218,7 +218,7 @@ struct TurnAdmissionJournalTests {
     func tornAdmissionFrameIsNotAdmitted() async throws {
         let directory = makeDirectory("turn-admission-torn-tests")
         let timelineID = UUID()
-        let writer = AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         let committedID = try await writer.validatedClientTurnID("committed-turn")
         #expect(try await writer.admit(timelineID: timelineID, clientTurnID: committedID, message: "committed") == .new)
         let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
@@ -231,14 +231,14 @@ struct TurnAdmissionJournalTests {
         try full.dropLast(40).write(to: url)
         #expect(try Data(contentsOf: url).count > committedSize)
 
-        let restarted = AscendantTurnCoordinator(
-            ledger: AscendantTurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let restarted = TurnCoordinator(
+            ledger: TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
         )
         let order = Order()
         do {
             _ = try await restarted.execute(
                 TurnRequest(message: "committed", timelineID: timelineID, clientTurnID: "committed-turn"),
-                ascendantID: UUID()
+                runtimeInstanceID: UUID()
             ) {
                 await order.add("committed")
                 return "must not run"
@@ -251,7 +251,7 @@ struct TurnAdmissionJournalTests {
         // dispatched for it. The same identity is admitted afresh and runs once.
         let retried = try await restarted.execute(
             TurnRequest(message: "torn", timelineID: timelineID, clientTurnID: "torn-turn"),
-            ascendantID: UUID()
+            runtimeInstanceID: UUID()
         ) {
             await order.add("torn")
             return "torn answer"

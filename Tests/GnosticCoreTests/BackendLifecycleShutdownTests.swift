@@ -9,15 +9,15 @@ extension BackendLifecycleTests {
     @Test("shutdown does not await a noncooperative backend reconstruction")
     @MainActor
     func shutdownDoesNotWaitForBlockedReconstruction() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000324")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000324")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000325")!
         let probe = LifecycleBackendProbe(blockSecondFactory: true)
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.lifecycle, .success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.lifecycle, .success]])
         )
         try await runtime.start()
 
@@ -37,22 +37,22 @@ extension BackendLifecycleTests {
         await probe.releaseSecondFactory()
         _ = await recovery.value
         await shutdown.value
-        #expect(await runtime.backendHealth(for: ascendantID) != .healthy)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) != .healthy)
     }
 
     @Test("shutdown is not held by a noncooperative backend retirement")
     @MainActor
     func shutdownDoesNotWaitForNoncooperativeBackendRetirement() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000338")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000338")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000339")!
         let backendProbe = LifecycleBackendProbe(blockFirstShutdown: true)
         let deadline = ManualShutdownDeadline()
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: backendProbe, outcomes: [ascendantID: [.success]]),
+            adapters: makeAdapters(probe: backendProbe, outcomes: [runtimeInstanceID: [.success]]),
             retirementPolicy: BackendRetirementPolicy(waitForBudget: { await deadline.wait() })
         )
         try await runtime.start()
@@ -69,7 +69,7 @@ extension BackendLifecycleTests {
         await deadline.release()
         try await withTestTimeout { await backendProbe.waitUntilShutdownFinished() }
 
-        #expect(await runtime.backendHealth(for: ascendantID) != .healthy)
+        #expect(await runtime.backendHealth(for: runtimeInstanceID) != .healthy)
         await backendProbe.releaseFirstShutdown()
         await shutdown.value
         await concurrentShutdown.value
@@ -79,16 +79,16 @@ extension BackendLifecycleTests {
     @Test("shutdown is not held by a noncooperative backend cancel")
     @MainActor
     func shutdownDoesNotWaitForNoncooperativeBackendCancel() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000340")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000340")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000341")!
         let backendProbe = LifecycleBackendProbe(blockFirstCancel: true)
         let deadline = ManualShutdownDeadline()
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: backendProbe, outcomes: [ascendantID: [.success]]),
+            adapters: makeAdapters(probe: backendProbe, outcomes: [runtimeInstanceID: [.success]]),
             retirementPolicy: BackendRetirementPolicy(waitForBudget: { await deadline.wait() })
         )
         try await runtime.start()
@@ -120,13 +120,13 @@ extension BackendLifecycleTests {
             do {
                 _ = try await NodeRuntime(
                     plan: makeManifest(
-                        ascendants: [
+                        runtimeInstances: [
                             .init(id: firstID, name: "First", defaultTimelineID: firstTimelineID, kind: "lifecycle-fixture"),
                             .init(id: secondID, name: "Second", defaultTimelineID: secondTimelineID, kind: "lifecycle-fixture"),
                         ],
                         timelines: [
-                            .init(id: firstTimelineID, title: "First", operatingAscendantID: firstID),
-                            .init(id: secondTimelineID, title: "Second", operatingAscendantID: secondID),
+                            .init(id: firstTimelineID, title: "First", runtimeInstanceID: firstID),
+                            .init(id: secondTimelineID, title: "Second", runtimeInstanceID: secondID),
                         ]
                     ).compileLaunchPlan(),
                     adapters: makeAdapters(probe: backendProbe, outcomes: [firstID: [.success]]),
@@ -157,16 +157,16 @@ extension BackendLifecycleTests {
     @Test("discarded reconstruction candidate retirement is bounded")
     @MainActor
     func discardedReconstructionCandidateRetirementIsBounded() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000346")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000346")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000347")!
         let backendProbe = LifecycleBackendProbe(blockSecondFactory: true, blockSecondShutdown: true)
         let deadline = ManualShutdownDeadline()
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: backendProbe, outcomes: [ascendantID: [.lifecycle, .success]]),
+            adapters: makeAdapters(probe: backendProbe, outcomes: [runtimeInstanceID: [.lifecycle, .success]]),
             retirementPolicy: BackendRetirementPolicy(waitForBudget: { await deadline.wait() })
         )
         try await runtime.start()
@@ -203,15 +203,15 @@ extension BackendLifecycleTests {
     @Test("an in-flight Turn cannot publish after shutdown")
     @MainActor
     func inFlightTurnIsFencedByShutdown() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000326")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000326")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000327")!
         let probe = LifecycleBackendProbe(blockRun: true)
         let runtime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "First", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: probe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: probe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await runtime.start()
 
@@ -233,15 +233,15 @@ extension BackendLifecycleTests {
     @Test("late Timeline rename and create completions cannot project after shutdown")
     @MainActor
     func lateTimelineCompletionsAreFencedAfterShutdown() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000332")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000332")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000333")!
         let renameProbe = LifecycleBackendProbe(blockedOperation: "rename")
         let renameRuntime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "Before", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "Before", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: renameProbe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: renameProbe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await renameRuntime.start()
         let rename = Task { @MainActor in
@@ -257,14 +257,14 @@ extension BackendLifecycleTests {
         let createProbe = LifecycleBackendProbe(blockedOperation: "create")
         let createRuntime = try await NodeRuntime(
             plan: makeManifest(
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: createTimelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: createTimelineID, title: "Before", operatingAscendantID: ascendantID)]
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: createTimelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: createTimelineID, title: "Before", runtimeInstanceID: runtimeInstanceID)]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: createProbe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: createProbe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await createRuntime.start()
         let create = Task { @MainActor in
-            try? await createRuntime.createTimeline(title: "Late create", ascendantID: ascendantID)
+            try? await createRuntime.createTimeline(title: "Late create", runtimeInstanceID: runtimeInstanceID)
         }
         await createProbe.waitUntilBlockedOperationStarted("create")
         await createRuntime.shutdown()
@@ -276,7 +276,7 @@ extension BackendLifecycleTests {
     @Test("late Workspace attach and detach completions cannot project after shutdown")
     @MainActor
     func lateWorkspaceCompletionsAreFencedAfterShutdown() async throws {
-        let ascendantID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000335")!
+        let runtimeInstanceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000335")!
         let timelineID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000336")!
         let workspaceID = UUID(uuidString: "A21D0000-0000-4000-8000-000000000337")!
         let attachProbe = LifecycleBackendProbe(blockedOperation: "attach")
@@ -284,11 +284,11 @@ extension BackendLifecycleTests {
             plan: NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "late-workspace-attach-(UUID().uuidString.lowercased())"),
                 node: .init(id: UUID()),
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "Before", operatingAscendantID: ascendantID)],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "Before", runtimeInstanceID: runtimeInstanceID)],
                 workspaces: [.init(id: workspaceID, name: "Local", uri: "workspace://fixture", kind: "lifecycle-test-local")]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: attachProbe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: attachProbe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await attachRuntime.start()
         let attach = Task { @MainActor in
@@ -305,11 +305,11 @@ extension BackendLifecycleTests {
             plan: NodeManifest(
                 broker: .init(host: "127.0.0.1", port: 1883, namespace: "late-workspace-detach-(UUID().uuidString.lowercased())"),
                 node: .init(id: UUID()),
-                ascendants: [.init(id: ascendantID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
-                timelines: [.init(id: timelineID, title: "Before", operatingAscendantID: ascendantID, attachments: [.local(workspaceID)])],
+                runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+                timelines: [.init(id: timelineID, title: "Before", runtimeInstanceID: runtimeInstanceID, attachments: [.local(workspaceID)])],
                 workspaces: [.init(id: workspaceID, name: "Local", uri: "workspace://fixture", kind: "lifecycle-test-local")]
             ).compileLaunchPlan(),
-            adapters: makeAdapters(probe: detachProbe, outcomes: [ascendantID: [.success]])
+            adapters: makeAdapters(probe: detachProbe, outcomes: [runtimeInstanceID: [.success]])
         )
         try await detachRuntime.start()
         let detach = Task { @MainActor in

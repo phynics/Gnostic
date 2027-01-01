@@ -59,7 +59,7 @@ struct AxolotyPayloadCodecTests {
 
     @Test("An escaped title leaves room for the pending permission envelope", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
     func permissionEnvelope(profile: WireProfile) async throws {
-        let store = AscendantTurnUpdateStore()
+        let store = TurnUpdateStore()
         let timeline = UUID(), turn = String(repeating: "\u{1}", count: 128)
         let state = TurnPermissionState(
             correlationID: UUID().uuidString, toolCallID: turn,
@@ -73,15 +73,15 @@ struct AxolotyPayloadCodecTests {
         #expect(update.permissionState?.toolCallID == "sha256:" + SHA256.hexDigest(turn))
         #expect(update.permissionState?.titleTruncated == true)
         #expect(update.permissionState?.detail == state.detail)
-        let event = AscendantTurnUpdateStore.Event(timelineID: timeline, clientTurnID: turn, update: update)
+        let event = TurnUpdateStore.Event(timelineID: timeline, clientTurnID: turn, update: update)
         let envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
         let codec = AxolotyPayloadCodec(profile: profile)
-        _ = try codec.encodeChannel(envelope, channelID: AscendantTurnProvider.updateChannel)
+        _ = try codec.encodeChannel(envelope, channelID: TurnProvider.updateChannel)
     }
 
     @Test("Long tool IDs stay distinct across permission, tool updates and replay")
     func toolDisplayIdentity() async throws {
-        let store = AscendantTurnUpdateStore(), timeline = UUID()
+        let store = TurnUpdateStore(), timeline = UUID()
         let prefix = String(repeating: "a", count: 128)
         var ids: [String] = []
         let escaped = String(repeating: "\n", count: 64)
@@ -109,20 +109,20 @@ struct AxolotyPayloadCodecTests {
     @Test("Only a pending permission gets extra channel capacity", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
     func permissionChannelBudget(profile: WireProfile) throws {
         let codec = AxolotyPayloadCodec(profile: profile)
-        let channel = AscendantTurnProvider.updateChannel
+        let channel = TurnProvider.updateChannel
         let command = String(repeating: "\u{1}", count: 65_536)
         let state = TurnPermissionState(
             correlationID: "permission", toolCallID: "tool", title: "Run", status: "pending",
             detail: .init(kind: .command, text: command, cwd: "/here")
         )
         let update = TurnUpdate(sequence: 1, kind: .permissionState, permissionState: state)
-        let event = AscendantTurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "test", update: update)
-        _ = try AscendantTurnProvider.updateEvent(event)
+        let event = TurnUpdateStore.Event(timelineID: UUID(), clientTurnID: "test", update: update)
+        _ = try TurnProvider.updateEvent(event)
         let envelope = ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
         let payload = try codec.encodeChannel(envelope, channelID: channel)
         let decoded = try codec.channelObject(payload, channelID: channel)
         let data = try JSONSerialization.data(withJSONObject: #require(decoded["privateData"]))
-        #expect(try JSONDecoder().decode(AscendantTurnUpdateStore.Event.self, from: data) == event)
+        #expect(try JSONDecoder().decode(TurnUpdateStore.Event.self, from: data) == event)
         #expect(throws: (any Error).self) { try codec.encodeChannel(envelope, channelID: "other") }
         #expect(throws: (any Error).self) { try codec.channelObject(payload, channelID: "other") }
         var padded = envelope

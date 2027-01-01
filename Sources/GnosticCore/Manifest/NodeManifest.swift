@@ -3,8 +3,8 @@
 import Foundation
 import GnosticProtocol
 
-/// The backend-owned configuration envelope attached to one Ascendant.
-public struct AscendantBackendConfiguration: Codable, Equatable, Sendable {
+/// The backend-owned configuration envelope attached to one Runtime instance.
+public struct RuntimeBackendConfiguration: Codable, Equatable, Sendable {
     public static let maxJSONBytes = 64 * 1024
     public static let maxNestingDepth = 8
     public static let maxEntryCount = 256
@@ -40,7 +40,7 @@ public struct AscendantBackendConfiguration: Codable, Equatable, Sendable {
 /// The versioned, graph-shaped configuration persisted by Gnostic.
 public struct NodeManifest: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 2
-    public typealias BackendConfiguration = AscendantBackendConfiguration
+    public typealias BackendConfiguration = RuntimeBackendConfiguration
 
     public struct Broker: Codable, Equatable, Sendable {
         public var host: String
@@ -90,14 +90,14 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         }
     }
 
-    public struct Ascendant: Codable, Equatable, Sendable {
-        public typealias BackendConfiguration = AscendantBackendConfiguration
+    public struct RuntimeInstance: Codable, Equatable, Sendable {
+        public typealias BackendConfiguration = RuntimeBackendConfiguration
         public var id: UUID
         public var kind: String
         public var name: String
         public var description: String
         public var metadata: [String: String]
-        public var backend: AscendantBackendConfiguration
+        public var backend: RuntimeBackendConfiguration
         public var defaultTimelineID: UUID
 
         public init(
@@ -107,14 +107,14 @@ public struct NodeManifest: Codable, Equatable, Sendable {
             kind: String = "acp-client",
             description: String = "",
             metadata: [String: String] = [:],
-            backend: AscendantBackendConfiguration? = nil
+            backend: RuntimeBackendConfiguration? = nil
         ) {
             self.id = id; self.kind = kind; self.name = name; self.description = description
             self.metadata = metadata; self.defaultTimelineID = defaultTimelineID
             self.backend = backend ?? .init(kind: kind)
         }
 
-        public init(id: UUID, name: String, defaultTimelineID: UUID, backend: AscendantBackendConfiguration, kind: String? = nil, description: String = "", metadata: [String: String] = [:]) {
+        public init(id: UUID, name: String, defaultTimelineID: UUID, backend: RuntimeBackendConfiguration, kind: String? = nil, description: String = "", metadata: [String: String] = [:]) {
             self.init(id: id, name: name, defaultTimelineID: defaultTimelineID, kind: kind ?? backend.kind, description: description, metadata: metadata, backend: backend)
         }
 
@@ -129,7 +129,7 @@ public struct NodeManifest: Codable, Equatable, Sendable {
             name = try container.decode(String.self, forKey: .name)
             description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
             metadata = try container.decodeIfPresent([String: String].self, forKey: .metadata) ?? [:]
-            backend = try container.decode(AscendantBackendConfiguration.self, forKey: .backend)
+            backend = try container.decode(RuntimeBackendConfiguration.self, forKey: .backend)
             defaultTimelineID = try container.decodeIfPresent(UUID.self, forKey: .defaultTimelineID)
                 ?? container.decode(UUID.self, forKey: .timelineID)
         }
@@ -171,11 +171,7 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         public var id: UUID
         public var kind: String
         public var title: String
-        public var operatingAscendantID: UUID?
-        public var runtimeInstanceID: UUID? {
-            get { operatingAscendantID }
-            set { operatingAscendantID = newValue }
-        }
+        public var runtimeInstanceID: UUID?
         /// Marks a Timeline a client created while the Node ran, so that a backend
         /// built from recovered state still checks its Project. Never written to
         /// a manifest.
@@ -188,9 +184,9 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         /// ACP session `cwd`, never a gateway tool and never a sandbox claim.
         public var project: Project?
 
-        public init(id: UUID, title: String, kind: String = "timeline", operatingAscendantID: UUID? = nil, runtimeInstanceID: UUID? = nil, flags: Set<String> = [], attachments: [WorkspaceAttachment] = [], project: Project? = nil) {
+        public init(id: UUID, title: String, kind: String = "timeline", runtimeInstanceID: UUID? = nil, flags: Set<String> = [], attachments: [WorkspaceAttachment] = [], project: Project? = nil) {
             self.id = id; self.kind = kind; self.title = title
-            self.operatingAscendantID = runtimeInstanceID ?? operatingAscendantID
+            self.runtimeInstanceID = runtimeInstanceID
             self.flags = flags; self.attachments = attachments; self.project = project
         }
         public init(id: UUID, name: String, kind: String = "timeline", workspaceIDs: [UUID] = [], project: Project? = nil) {
@@ -206,7 +202,8 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         public var workspaceIDs: [UUID] { get { attachments.map(\.workspaceID) } set { attachments = newValue.map(WorkspaceAttachment.local) } }
 
         enum CodingKeys: String, CodingKey {
-            case id, kind, title, runtimeInstanceID, operatingAscendantID, flags, attachments, project
+            case id, kind, title, runtimeInstanceID, flags, attachments, project
+            case legacyRuntimeInstanceID = "operatingAscendantID"
         }
 
         public init(from decoder: Decoder) throws {
@@ -214,8 +211,8 @@ public struct NodeManifest: Codable, Equatable, Sendable {
             id = try container.decode(UUID.self, forKey: .id)
             kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "timeline"
             title = try container.decode(String.self, forKey: .title)
-            operatingAscendantID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
-                ?? container.decodeIfPresent(UUID.self, forKey: .operatingAscendantID)
+            runtimeInstanceID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
+                ?? container.decodeIfPresent(UUID.self, forKey: .legacyRuntimeInstanceID)
             flags = try container.decodeIfPresent(Set<String>.self, forKey: .flags) ?? []
             attachments = try container.decodeIfPresent([WorkspaceAttachment].self, forKey: .attachments) ?? []
             project = try container.decodeIfPresent(Project.self, forKey: .project)
@@ -226,7 +223,7 @@ public struct NodeManifest: Codable, Equatable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(kind, forKey: .kind)
             try container.encode(title, forKey: .title)
-            try container.encodeIfPresent(operatingAscendantID, forKey: .runtimeInstanceID)
+            try container.encodeIfPresent(runtimeInstanceID, forKey: .runtimeInstanceID)
             try container.encode(flags, forKey: .flags)
             try container.encode(attachments, forKey: .attachments)
             try container.encodeIfPresent(project, forKey: .project)
@@ -246,24 +243,24 @@ public struct NodeManifest: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var broker: Broker
     public var node: Node
-    public var ascendants: [Ascendant]
+    public var runtimeInstances: [RuntimeInstance]
     public var timelines: [Timeline]
     public var workspaces: [Workspace]
 
-    public init(schemaVersion: Int = currentSchemaVersion, broker: Broker, node: Node, ascendants: [Ascendant] = [], timelines: [Timeline] = [], workspaces: [Workspace] = []) {
+    public init(schemaVersion: Int = currentSchemaVersion, broker: Broker, node: Node, runtimeInstances: [RuntimeInstance] = [], timelines: [Timeline] = [], workspaces: [Workspace] = []) {
         self.schemaVersion = schemaVersion; self.broker = broker; self.node = node
-        self.ascendants = ascendants; self.timelines = timelines; self.workspaces = workspaces
+        self.runtimeInstances = runtimeInstances; self.timelines = timelines; self.workspaces = workspaces
     }
 
     public static func makeDefault(broker: Broker) -> Self {
-        let node = UUID.makeVersion4(), ascendant = UUID.makeVersion4()
+        let node = UUID.makeVersion4(), runtimeInstance = UUID.makeVersion4()
         let timeline = UUID.makeVersion4()
-        return .init(broker: broker, node: .init(id: node), ascendants: [.init(id: ascendant, name: "Default Runtime", defaultTimelineID: timeline, backend: .init(kind: "acp-client"))], timelines: [.init(id: timeline, title: "Default Timeline", operatingAscendantID: ascendant)])
+        return .init(broker: broker, node: .init(id: node), runtimeInstances: [.init(id: runtimeInstance, name: "Default Runtime", defaultTimelineID: timeline, backend: .init(kind: "acp-client"))], timelines: [.init(id: timeline, title: "Default Timeline", runtimeInstanceID: runtimeInstance)])
     }
 
     public static func empty(broker: Broker) -> Self { .init(broker: broker, node: .init(id: UUID.makeVersion4())) }
 
-    public var allIDs: [UUID] { [node.id] + ascendants.map(\.id) + timelines.map(\.id) + workspaces.map(\.id) }
+    public var allIDs: [UUID] { [node.id] + runtimeInstances.map(\.id) + timelines.map(\.id) + workspaces.map(\.id) }
 
     public func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion else { throw NodeManifestError.unsupportedSchemaVersion(schemaVersion) }
@@ -276,18 +273,18 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         }
         guard ["trace", "debug", "info", "warning", "error"].contains(node.logLevel) else { throw NodeManifestError.invalidNodeSettings }
         var ids = Set<UUID>(); for id in allIDs { guard id.isVersion4 && id.isRFC4122Variant else { throw NodeManifestError.invalidUUID(id) }; guard ids.insert(id).inserted else { throw NodeManifestError.duplicateID(id) } }
-        for ascendant in ascendants {
-            guard !ascendant.kind.isEmpty, !ascendant.name.isEmpty else { throw NodeManifestError.invalidKind(kind: ascendant.kind, objectID: ascendant.id) }
-            guard ascendant.backend.validate() else { throw NodeManifestError.invalidBackend(ascendant.id) }
-            guard let timeline = timelines.first(where: { $0.id == ascendant.defaultTimelineID }) else { throw NodeManifestError.missingReference(from: ascendant.id, to: ascendant.defaultTimelineID) }
-            guard timeline.operatingAscendantID == ascendant.id else { throw NodeManifestError.invalidDefaultTimeline(ascendant.id, timeline.id) }
+        for runtimeInstance in runtimeInstances {
+            guard !runtimeInstance.kind.isEmpty, !runtimeInstance.name.isEmpty else { throw NodeManifestError.invalidKind(kind: runtimeInstance.kind, objectID: runtimeInstance.id) }
+            guard runtimeInstance.backend.validate() else { throw NodeManifestError.invalidBackend(runtimeInstance.id) }
+            guard let timeline = timelines.first(where: { $0.id == runtimeInstance.defaultTimelineID }) else { throw NodeManifestError.missingReference(from: runtimeInstance.id, to: runtimeInstance.defaultTimelineID) }
+            guard timeline.runtimeInstanceID == runtimeInstance.id else { throw NodeManifestError.invalidDefaultTimeline(runtimeInstance.id, timeline.id) }
         }
         for timeline in timelines {
             guard timeline.kind == "timeline", !timeline.title.isEmpty else { throw NodeManifestError.invalidKind(kind: timeline.kind, objectID: timeline.id) }
             if let project = timeline.project {
                 do { try project.validate() } catch { throw NodeManifestError.invalidProject(timeline.id) }
             }
-            if let operatorID = timeline.operatingAscendantID, !ascendants.contains(where: { $0.id == operatorID }) { throw NodeManifestError.missingReference(from: timeline.id, to: operatorID) }
+            if let operatorID = timeline.runtimeInstanceID, !runtimeInstances.contains(where: { $0.id == operatorID }) { throw NodeManifestError.missingReference(from: timeline.id, to: operatorID) }
             var attachmentIDs = Set<UUID>(); for attachment in timeline.attachments {
                 guard attachment.workspaceID.isVersion4 && attachment.workspaceID.isRFC4122Variant else { throw NodeManifestError.invalidUUID(attachment.workspaceID) }
                 guard attachmentIDs.insert(attachment.workspaceID).inserted else { throw NodeManifestError.duplicateAttachment(timeline.id, attachment.workspaceID) }
@@ -337,7 +334,7 @@ public struct NodeManifest: Codable, Equatable, Sendable {
 
     public func compileLaunchPlan() throws -> NodeLaunchPlan {
         try validate(); try validateBrokerCredentials()
-        return NodeLaunchPlan(node: node, broker: broker.normalized(), ascendants: ascendants, timelines: timelines, workspaces: workspaces)
+        return NodeLaunchPlan(node: node, broker: broker.normalized(), runtimeInstances: runtimeInstances, timelines: timelines, workspaces: workspaces)
     }
 
     public func redactedDescription() -> String {
@@ -357,10 +354,19 @@ public struct NodeManifest: Codable, Equatable, Sendable {
     }
 
     private var identityMap: [UUID: String] {
-        var map = [node.id: node.kind]; for value in ascendants { map[value.id] = "ascendant" }; for value in timelines { map[value.id] = value.kind }; for value in workspaces { map[value.id] = value.kind }; return map
+        var map = [node.id: node.kind]
+        // Keep the original discriminator. Workspace kinds are arbitrary strings
+        // and changing it could alter the result of an identity comparison.
+        for value in runtimeInstances { map[value.id] = "ascendant" }
+        for value in timelines { map[value.id] = value.kind }
+        for value in workspaces { map[value.id] = value.kind }
+        return map
     }
 
-    enum CodingKeys: String, CodingKey { case schemaVersion, broker, node, runtimeInstances, ascendants, timelines, workspaces }
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, broker, node, runtimeInstances, timelines, workspaces
+        case legacyRuntimeInstances = "ascendants"
+    }
 
     /// Decodes a current-schema manifest. Any other schema version is
     /// rejected; the pre-reset v1 migration was retired after 0.4.
@@ -372,8 +378,8 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         }
         broker = try container.decode(Broker.self, forKey: .broker)
         node = try container.decode(Node.self, forKey: .node)
-        ascendants = try container.decodeIfPresent([Ascendant].self, forKey: .runtimeInstances)
-            ?? container.decodeIfPresent([Ascendant].self, forKey: .ascendants)
+        runtimeInstances = try container.decodeIfPresent([RuntimeInstance].self, forKey: .runtimeInstances)
+            ?? container.decodeIfPresent([RuntimeInstance].self, forKey: .legacyRuntimeInstances)
             ?? []
         timelines = try container.decodeIfPresent([Timeline].self, forKey: .timelines) ?? []
         workspaces = try container.decodeIfPresent([Workspace].self, forKey: .workspaces) ?? []
@@ -384,23 +390,29 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         try container.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
         try container.encode(broker, forKey: .broker)
         try container.encode(node, forKey: .node)
-        try container.encode(ascendants, forKey: .runtimeInstances)
+        try container.encode(runtimeInstances, forKey: .runtimeInstances)
         try container.encode(timelines, forKey: .timelines)
         try container.encode(workspaces, forKey: .workspaces)
     }
 }
 
 public struct NodeLaunchPlan: Codable, Equatable, Sendable {
+    // The launch plan has its own Codable representation, distinct from manifest v2.
+    private enum CodingKeys: String, CodingKey {
+        case node, broker, timelines, workspaces
+        case runtimeInstances = "ascendants"
+    }
+
     public let node: NodeManifest.Node
     public let broker: NodeManifest.Broker
-    public let ascendants: [NodeManifest.Ascendant]
+    public let runtimeInstances: [NodeManifest.RuntimeInstance]
     public let timelines: [NodeManifest.Timeline]
     public let workspaces: [NodeManifest.Workspace]
 
-    public init(node: NodeManifest.Node, broker: NodeManifest.Broker, ascendants: [NodeManifest.Ascendant], timelines: [NodeManifest.Timeline], workspaces: [NodeManifest.Workspace]) {
-        self.node = node; self.broker = broker; self.ascendants = ascendants; self.timelines = timelines; self.workspaces = workspaces
+    public init(node: NodeManifest.Node, broker: NodeManifest.Broker, runtimeInstances: [NodeManifest.RuntimeInstance], timelines: [NodeManifest.Timeline], workspaces: [NodeManifest.Workspace]) {
+        self.node = node; self.broker = broker; self.runtimeInstances = runtimeInstances; self.timelines = timelines; self.workspaces = workspaces
     }
-    public init(nodeID: UUID, broker: NodeManifest.Broker, ascendants: [NodeManifest.Ascendant], timelines: [NodeManifest.Timeline], workspaces: [NodeManifest.Workspace]) { self.init(node: .init(id: nodeID), broker: broker, ascendants: ascendants, timelines: timelines, workspaces: workspaces) }
+    public init(nodeID: UUID, broker: NodeManifest.Broker, runtimeInstances: [NodeManifest.RuntimeInstance], timelines: [NodeManifest.Timeline], workspaces: [NodeManifest.Workspace]) { self.init(node: .init(id: nodeID), broker: broker, runtimeInstances: runtimeInstances, timelines: timelines, workspaces: workspaces) }
     public var nodeID: UUID { node.id }
-    public func backend(for ascendantID: UUID) -> AscendantBackendConfiguration? { ascendants.first { $0.id == ascendantID }?.backend }
+    public func backend(for runtimeInstanceID: UUID) -> RuntimeBackendConfiguration? { runtimeInstances.first { $0.id == runtimeInstanceID }?.backend }
 }

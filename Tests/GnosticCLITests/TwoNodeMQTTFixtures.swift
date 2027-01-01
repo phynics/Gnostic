@@ -76,44 +76,44 @@ extension TwoNodeMQTTIntegrationTests {
                 "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_SUFFIX": requestedTimelineID == nil ? "" : "__search",
             ]
             fixtureEnvironment.merge(extraFixtureEnvironment) { _, new in new }
-            manifest.ascendants[0].backend.settings["command"] = .string("node")
-            manifest.ascendants[0].backend.settings["args"] = .string(try jsonString([agentFixture]))
-            manifest.ascendants[0].backend.settings["env"] = .string(try jsonString(fixtureEnvironment))
+            manifest.runtimeInstances[0].backend.settings["command"] = .string("node")
+            manifest.runtimeInstances[0].backend.settings["args"] = .string(try jsonString([agentFixture]))
+            manifest.runtimeInstances[0].backend.settings["env"] = .string(try jsonString(fixtureEnvironment))
             if let requestedTimelineID {
                 manifest.timelines[0].id = requestedTimelineID
-                manifest.ascendants[0].defaultTimelineID = requestedTimelineID
+                manifest.runtimeInstances[0].defaultTimelineID = requestedTimelineID
             }
             for index in 0..<additionalRuntimeCount {
                 let runtimeID = UUID()
                 let additionalTimelineID = UUID()
                 let state = configDirectory.appendingPathComponent("fixture-sessions-\(index).json")
-                let backend = AscendantBackendConfiguration(
-                    kind: manifest.ascendants[0].backend.kind,
+                let backend = RuntimeBackendConfiguration(
+                    kind: manifest.runtimeInstances[0].backend.kind,
                     settings: [
                         "command": .string("node"),
                         "args": .string(try jsonString([agentFixture])),
                         "env": .string(try jsonString(["GNOSTIC_ACP_FIXTURE_STATE": state.path])),
                     ]
                 )
-                manifest.ascendants.append(.init(
+                manifest.runtimeInstances.append(.init(
                     id: runtimeID,
                     name: "Additional Runtime \(index)",
                     defaultTimelineID: additionalTimelineID,
-                    kind: manifest.ascendants[0].kind,
+                    kind: manifest.runtimeInstances[0].kind,
                     backend: backend
                 ))
                 manifest.timelines.append(.init(
                     id: additionalTimelineID,
                     title: "Additional Timeline \(index)",
-                    operatingAscendantID: runtimeID
+                    runtimeInstanceID: runtimeID
                 ))
             }
-            for (runtime, count) in zip(manifest.ascendants, diagnosticTimelineCounts) {
+            for (runtime, count) in zip(manifest.runtimeInstances, diagnosticTimelineCounts) {
                 for index in 1..<count {
                     manifest.timelines.append(.init(
                         id: UUID(),
                         title: String(repeating: #"escaped "title" "#, count: 6) + "\(index)",
-                        operatingAscendantID: runtime.id
+                        runtimeInstanceID: runtime.id
                     ))
                 }
             }
@@ -147,7 +147,7 @@ extension TwoNodeMQTTIntegrationTests {
         let node = NodeProcess(
             name: name,
             timelineID: timelineID,
-            runtimeID: manifest.ascendants[0].id,
+            runtimeID: manifest.runtimeInstances[0].id,
             process: process,
             log: log,
             fixturePIDURL: configDirectory.appendingPathComponent("fixture-process.pid")
@@ -201,9 +201,9 @@ extension TwoNodeMQTTIntegrationTests {
                 "GNOSTIC_ACP_FIXTURE_STATE": fixtureState.path,
                 "GNOSTIC_ACP_FIXTURE_PROCESS_PID_FILE": fixturePID.path,
             ]
-            manifest.ascendants[0].backend.settings["command"] = .string("node")
-            manifest.ascendants[0].backend.settings["args"] = .string(try jsonString([agentFixture]))
-            manifest.ascendants[0].backend.settings["env"] = .string(try jsonString(fixtureEnvironment))
+            manifest.runtimeInstances[0].backend.settings["command"] = .string("node")
+            manifest.runtimeInstances[0].backend.settings["args"] = .string(try jsonString([agentFixture]))
+            manifest.runtimeInstances[0].backend.settings["env"] = .string(try jsonString(fixtureEnvironment))
             manifest.workspaces = [NodeManifest.Workspace(
                 id: workspaceID,
                 name: "Remote revocation fixture",

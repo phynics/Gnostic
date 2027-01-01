@@ -41,8 +41,8 @@ struct FailureEnvelopeStatusTests {
 
     @Test("permission responses report a malformed response as 400 in its body")
     func permissionMalformedResponse() async throws {
-        let provider = AscendantPermissionProvider(
-            coordinator: AscendantPermissionCoordinator(updates: AscendantTurnUpdateStore())
+        let provider = PermissionProvider(
+            coordinator: PermissionCoordinator(updates: TurnUpdateStore())
         )
 
         try expectAgreeing(await provider.handle(parameters: "not json"), code: 400)
@@ -85,7 +85,7 @@ struct FailureEnvelopeStatusTests {
     @Test("a refusal while a Runtime starts is retryable, and other Node refusals are not")
     func runtimeStartRefusalIsRetryable() throws {
         let failures: [(NodeRuntimeError, Bool)] = [
-            (.runtimeInstanceUnavailable(UUID(), detail: "private"), true), (.unknownAscendant(UUID()), false),
+            (.runtimeInstanceUnavailable(UUID(), detail: "private"), true), (.unknownRuntimeInstance(UUID()), false),
         ]
         for (error, retryable) in failures {
             let mapped = GnosticProtocol.publicFailure(

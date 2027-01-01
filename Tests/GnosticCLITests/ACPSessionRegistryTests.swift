@@ -13,7 +13,7 @@ import Darwin
 struct ACPSessionRegistryTests {
     private func create(in registry: ACPSessionRegistry, title: String) async throws -> ACPSessionRecord {
         try await registry.create(
-            profileFingerprint: "profile", ascendantID: UUID(), timelineID: UUID(), cwd: "/work", title: title
+            profileFingerprint: "profile", runtimeInstanceID: UUID(), timelineID: UUID(), cwd: "/work", title: title
         )
     }
 
@@ -59,7 +59,7 @@ struct ACPSessionRegistryTests {
         let reopened = ACPSessionRegistry(url: url)
         for binding in expected {
             let record = try #require(try await reopened.record(id: binding.id))
-            #expect(record.ascendantID == binding.ascendantID)
+            #expect(record.runtimeInstanceID == binding.ascendantID)
             #expect(record.timelineID == binding.timelineID)
             #expect(record.nodeID == binding.nodeID)
             #expect(record.providerID == binding.providerID)
@@ -134,7 +134,7 @@ struct ACPSessionRegistryTests {
             for index in 0..<12 {
                 group.addTask {
                     _ = try await ACPSessionRegistry(url: url).create(
-                        profileFingerprint: "profile", ascendantID: UUID(), timelineID: UUID(),
+                        profileFingerprint: "profile", runtimeInstanceID: UUID(), timelineID: UUID(),
                         cwd: "/work", title: String(index)
                     )
                 }

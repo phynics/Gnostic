@@ -20,8 +20,8 @@ struct DoctorRuntimeConfigurationTests {
         #expect(commandFinding.hint?.contains("config backend set") == true)
 
         try store.mutateManifest { manifest in
-            manifest.ascendants[0].backend.settings["command"] = .string("/path/to/runtime")
-            manifest.ascendants[0].backend.settings["args"] = .string("not-json")
+            manifest.runtimeInstances[0].backend.settings["command"] = .string("/path/to/runtime")
+            manifest.runtimeInstances[0].backend.settings["args"] = .string("not-json")
         }
         let malformedArgs = DoctorLogic.run(store: store, composition: .default)
         let argsFinding = try #require(malformedArgs.findings.first { $0.path?.hasSuffix(".settings.args") == true })
@@ -43,13 +43,13 @@ struct DoctorRuntimeConfigurationTests {
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
         try store.mutateManifest { manifest in
-            manifest.ascendants[0].backend.settings["command"] = .string("/path/to/acp-agent")
-            manifest.ascendants[0].backend.settings["projectRoots"] = .string(#"["/work"]"#)
-            manifest.ascendants[0].backend.settings["scratchRoot"] = .string(folder.url.path)
+            manifest.runtimeInstances[0].backend.settings["command"] = .string("/path/to/acp-agent")
+            manifest.runtimeInstances[0].backend.settings["projectRoots"] = .string(#"["/work"]"#)
+            manifest.runtimeInstances[0].backend.settings["scratchRoot"] = .string(folder.url.path)
         }
         #expect(ConfigConsoleLogic.validationReport(store: store).valid)
 
-        try store.mutateManifest { $0.ascendants[0].backend.settings[key] = .string(value) }
+        try store.mutateManifest { $0.runtimeInstances[0].backend.settings[key] = .string(value) }
         let validation = ConfigConsoleLogic.validationReport(store: store)
         #expect(!validation.valid)
         #expect(validation.issues.map(\.reasonCode) == ["invalidProjectFolderSetting"])
@@ -91,11 +91,11 @@ struct DoctorRuntimeConfigurationTests {
         let folder = try TemporaryFolder()
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
-        let ascendantID = try store.loadManifest().ascendants[0].id
+        let runtimeInstanceID = try store.loadManifest().runtimeInstances[0].id
         try store.mutateManifest { manifest in
-            manifest.ascendants[0].backend.settings["command"] = .string("/path/to/acp-agent")
-            manifest.ascendants[0].backend.settings["args"] = .string("[]")
-            manifest.ascendants[0].backend.settings["extensions"] = .array([.string("rlm")])
+            manifest.runtimeInstances[0].backend.settings["command"] = .string("/path/to/acp-agent")
+            manifest.runtimeInstances[0].backend.settings["args"] = .string("[]")
+            manifest.runtimeInstances[0].backend.settings["extensions"] = .array([.string("rlm")])
         }
 
         let report = DoctorLogic.run(store: store, composition: .default)
@@ -106,6 +106,6 @@ struct DoctorRuntimeConfigurationTests {
         #expect(report.findings.contains {
             $0.check == "backendConfig" && $0.severity == .ok && $0.path?.hasSuffix(".settings.command") == true
         })
-        #expect(try store.loadManifest().ascendants[0].id == ascendantID)
+        #expect(try store.loadManifest().runtimeInstances[0].id == runtimeInstanceID)
     }
 }

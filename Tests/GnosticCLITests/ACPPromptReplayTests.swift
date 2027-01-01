@@ -110,11 +110,11 @@ struct ACPPromptReplayTests {
 
         let node = try TestBroker.makeManager(name: "node", namespace: namespace)
         let turns = try await node.registerCallHandler(
-            operation: AscendantTurnProvider.turnOperation, context: node.identity
+            operation: TurnProvider.turnOperation, context: node.identity
         ) { call in
             let request = try JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))
             for update in state.live {
-                await node.publishChannel(try AscendantTurnProvider.updateEvent(
+                await node.publishChannel(try TurnProvider.updateEvent(
                     .init(timelineID: timelineID, clientTurnID: request.clientTurnID ?? "", update: update)
                 ))
             }
@@ -123,7 +123,7 @@ struct ACPPromptReplayTests {
         }
         let replayCalls = Mutex(0)
         let replays = try await node.registerCallHandler(
-            operation: AscendantTurnProvider.replayOperation, context: node.identity
+            operation: TurnProvider.replayOperation, context: node.identity
         ) { call in
             let request = try JSONDecoder().decode(TurnReplayRequest.self, from: Data((call.parameters ?? "").utf8))
             let count = replayCalls.withLock { $0 += 1; return $0 }
@@ -146,7 +146,7 @@ struct ACPPromptReplayTests {
         while await client.listNetworkObjects().count < 2 { try await Task.sleep(for: .milliseconds(100)) }
         let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
         let session = try await registry.create(
-            profileFingerprint: "\(namespace):\(runtimeID.uuidString.lowercased())", ascendantID: runtimeID,
+            profileFingerprint: "\(namespace):\(runtimeID.uuidString.lowercased())", runtimeInstanceID: runtimeID,
             timelineID: timelineID, cwd: scratch.path, title: "Timeline", nodeID: nodeID
         ).id
         let wire = ACPWireCapture()

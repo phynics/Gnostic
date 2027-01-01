@@ -53,7 +53,7 @@ struct ACPBackendPipeCleanupTests {
         do {
             _ = try await backend.operatedTimelines()
             Issue.record("Initialization accepted the fixture's incompatible ACP version")
-        } catch let AscendantBackendError.lifecycleUnusable(failure) {
+        } catch let RuntimeBackendError.lifecycleUnusable(failure) {
             #expect(failure.code == "acpProtocolVersionMismatch")
         }
         let elapsed = clock.now - start
@@ -149,7 +149,7 @@ struct ACPBackendPipeCleanupTests {
         let journalDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: journalDirectory) }
         let services = useJournalWarning
-            ? AscendantBackendServices(permission: AscendantBackendServices.empty.permission, optionalCapabilities: [
+            ? RuntimeBackendServices(permission: RuntimeBackendServices.empty.permission, optionalCapabilities: [
                 TimelineJournalRecorder(journals: TimelineJournalStore(directoryURL: journalDirectory)),
             ])
             : .empty
@@ -220,11 +220,11 @@ struct ACPBackendPipeCleanupTests {
         diagnostic: String = "",
         output: ACPDiagnosticOutput = .shared,
         initialUpdate: String = "",
-        services: AscendantBackendServices = .empty,
+        services: RuntimeBackendServices = .empty,
         secrets: [String: ManifestJSONValue] = [:],
         pipes: (stdout: Pipe, stderr: Pipe) = (Pipe(), Pipe()),
         descendantMarker: URL? = nil
-    ) throws -> ACPAscendantBackend {
+    ) throws -> ACPRuntimeBackend {
         let script = #"""
             $| = 1;
             alarm 10;
@@ -258,16 +258,16 @@ struct ACPBackendPipeCleanupTests {
         let arguments = [
             "-e", script, "--", response, requestMarker?.path ?? "", diagnostic, initialUpdate, descendantMarker?.path ?? "",
         ]
-        let configuration = AscendantBackendConfiguration(
-            kind: ACPAscendantBackend.kind,
+        let configuration = RuntimeBackendConfiguration(
+            kind: ACPRuntimeBackend.kind,
             settings: [
                 "command": .string("/usr/bin/perl"),
                 "args": .string(try String(decoding: JSONEncoder().encode(arguments), as: UTF8.self)),
             ],
             secrets: secrets
         )
-        return try ACPAscendantBackend(
-            ascendant: .init(id: UUID(), name: "Pipe fixture", defaultTimelineID: UUID(), backend: configuration),
+        return try ACPRuntimeBackend(
+            runtimeInstance: .init(id: UUID(), name: "Pipe fixture", defaultTimelineID: UUID(), backend: configuration),
             configuration: configuration,
             services: services,
             timelines: [],
