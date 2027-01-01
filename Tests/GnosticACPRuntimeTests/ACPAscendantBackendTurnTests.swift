@@ -5,6 +5,7 @@ import Foundation
 import GnosticACPWire
 @_spi(RuntimeHost) import GnosticCore
 @testable import GnosticCore
+import GnosticEventLog
 import GnosticProtocol
 import Testing
 

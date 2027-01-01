@@ -4,6 +4,7 @@ import Foundation
 @testable import GnosticACPRuntime
 @_spi(RuntimeHost) import GnosticCore
 @testable import GnosticCore
+import GnosticEventLog
 import GnosticProtocol
 import Testing
 

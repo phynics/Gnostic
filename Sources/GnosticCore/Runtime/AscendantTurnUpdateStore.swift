@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticACPWire
+import GnosticEventLog
 import GnosticProtocol
 
 /// The ledger's classification of one identified Turn admission.

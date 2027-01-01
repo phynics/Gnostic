@@ -6,6 +6,7 @@ import GnosticProtocol
 import Testing
 
 @testable import GnosticCore
+import GnosticEventLog
 
 @Suite("Ascendant turn update journal")
 struct AscendantTurnUpdateStoreJournalTests {

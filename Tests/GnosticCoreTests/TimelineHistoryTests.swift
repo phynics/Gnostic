@@ -3,6 +3,7 @@
 import Foundation
 import GnosticACPWire
 @testable import GnosticCore
+import GnosticEventLog
 import GnosticProtocol
 import Testing
 

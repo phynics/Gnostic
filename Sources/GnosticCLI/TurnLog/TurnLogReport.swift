@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticCore
+import GnosticEventLog
 
 /// A stable, read-only summary of one durable Turn event log.
 ///

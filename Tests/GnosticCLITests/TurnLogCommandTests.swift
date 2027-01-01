@@ -3,6 +3,7 @@
 import ArgumentParser
 import Foundation
 import GnosticCore
+import GnosticEventLog
 import Testing
 
 @testable import GnosticCLI

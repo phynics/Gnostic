@@ -3,7 +3,7 @@
 import Foundation
 
 /// A failure while reading or writing a durable event log.
-public enum EventLogError: Swift.Error, Sendable, Equatable, LocalizedError {
+package enum EventLogError: Swift.Error, Sendable, Equatable, LocalizedError {
     /// A record is not framed as `checksum timestamp payload`.
     case malformedRecord
     /// A record's checksum does not match its bytes.
@@ -15,7 +15,7 @@ public enum EventLogError: Swift.Error, Sendable, Equatable, LocalizedError {
     /// The file does not end where its writer left it, so something else changed it.
     case changedByAnotherWriter(expectedByteCount: UInt64, actualByteCount: UInt64)
 
-    public var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .malformedRecord:
             "the event log record is not framed correctly"
@@ -32,20 +32,20 @@ public enum EventLogError: Swift.Error, Sendable, Equatable, LocalizedError {
 }
 
 /// One decoded record in an ``AppendOnlyEventLog``.
-public struct EventLogEnvelope<Payload: Codable & Sendable & Equatable>: Sendable, Equatable {
+package struct EventLogEnvelope<Payload: Codable & Sendable & Equatable>: Sendable, Equatable {
     /// The wall-clock time the record was appended.
-    public let recordedAt: Date
+    package let recordedAt: Date
     /// The caller-owned payload.
-    public let payload: Payload
+    package let payload: Payload
 
-    public init(recordedAt: Date, payload: Payload) {
+    package init(recordedAt: Date, payload: Payload) {
         self.recordedAt = recordedAt
         self.payload = payload
     }
 }
 
 /// Why a read-only scan stopped before the end of an ``AppendOnlyEventLog``.
-public enum EventLogTailKind: String, Codable, Sendable, Equatable {
+package enum EventLogTailKind: String, Codable, Sendable, Equatable {
     /// The final record is incomplete or fails verification, as after a crash.
     case torn
     /// A record before the end of the file is malformed or unreadable.
@@ -53,17 +53,17 @@ public enum EventLogTailKind: String, Codable, Sendable, Equatable {
 }
 
 /// The unreadable suffix a read-only scan found.
-public struct EventLogTail: Sendable, Equatable {
+package struct EventLogTail: Sendable, Equatable {
     /// Whether the suffix looks like an interrupted final write or real damage.
-    public let kind: EventLogTailKind
+    package let kind: EventLogTailKind
     /// A human-readable explanation of why decoding stopped.
-    public let reason: String
+    package let reason: String
     /// The number of bytes that decoded successfully.
-    public let validByteCount: Int
+    package let validByteCount: Int
     /// The total size of the scanned file.
-    public let totalByteCount: Int
+    package let totalByteCount: Int
 
-    public init(
+    package init(
         kind: EventLogTailKind,
         reason: String,
         validByteCount: Int,
@@ -77,13 +77,13 @@ public struct EventLogTail: Sendable, Equatable {
 }
 
 /// The result of a read-only ``AppendOnlyEventLog/scan()``.
-public struct EventLogScan<Payload: Codable & Sendable & Equatable>: Sendable, Equatable {
+package struct EventLogScan<Payload: Codable & Sendable & Equatable>: Sendable, Equatable {
     /// Every record that decoded successfully, in append order.
-    public let records: [EventLogEnvelope<Payload>]
+    package let records: [EventLogEnvelope<Payload>]
     /// The unreadable suffix, or `nil` when the whole file decoded.
-    public let tail: EventLogTail?
+    package let tail: EventLogTail?
 
-    public init(records: [EventLogEnvelope<Payload>], tail: EventLogTail?) {
+    package init(records: [EventLogEnvelope<Payload>], tail: EventLogTail?) {
         self.records = records
         self.tail = tail
     }
@@ -106,15 +106,15 @@ public struct EventLogScan<Payload: Codable & Sendable & Equatable>: Sendable, E
 ///
 /// The log owns no Gnostic types. Any layer that can define a `Codable`
 /// payload can persist through this shared interface.
-public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Sendable {
+package struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Sendable {
     /// The file records are appended to.
-    public let fileURL: URL
+    package let fileURL: URL
     /// Whether each append flushes to disk before returning.
-    public let synchronizeEachAppend: Bool
+    package let synchronizeEachAppend: Bool
     /// Flushes a file to disk. A test can make it fail.
-    var synchronize: @Sendable (FileHandle) throws -> Void = { try $0.synchronize() }
+    package var synchronize: @Sendable (FileHandle) throws -> Void = { try $0.synchronize() }
 
-    public init(fileURL: URL, synchronizeEachAppend: Bool = true) {
+    package init(fileURL: URL, synchronizeEachAppend: Bool = true) {
         self.fileURL = fileURL
         self.synchronizeEachAppend = synchronizeEachAppend
     }
@@ -129,7 +129,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// Only one writer may use the file at a time. A second one could remove a
     /// record of the first.
     @discardableResult
-    public func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
+    package func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
         try write(payload, at: nil).envelope
     }
 
@@ -139,7 +139,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// and changes no byte when the file ends somewhere else.
     ///
     /// - Returns: Where the file has the record's frame, with its newline.
-    func append(_ payload: Payload, at byteCount: UInt64) throws -> Range<UInt64> {
+    package func append(_ payload: Payload, at byteCount: UInt64) throws -> Range<UInt64> {
         try write(payload, at: byteCount).frame
     }
 
@@ -212,7 +212,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     }
 
     /// The current size of the log file in bytes, or zero when it does not exist.
-    public func byteCount() throws -> UInt64 {
+    package func byteCount() throws -> UInt64 {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return 0 }
         let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
@@ -226,7 +226,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// so a crash leaves either the previous log or the complete replacement,
     /// never a partial file. The replacement keeps `0o600` permissions, and the
     /// next ``append(_:)`` resumes after the replacement.
-    public func replaceAll(with payloads: [Payload]) throws {
+    package func replaceAll(with payloads: [Payload]) throws {
         try createFileIfNeeded()
         let temporaryURL = fileURL
             .deletingLastPathComponent()
@@ -273,7 +273,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// record as a ``EventLogTail``. Unlike ``recover()``, it never truncates or
     /// creates the file, so a read-only viewer can inspect the log while the
     /// writer keeps ownership of recovery.
-    public func scan() throws -> EventLogScan<Payload> {
+    package func scan() throws -> EventLogScan<Payload> {
         var records: [EventLogEnvelope<Payload>] = []
         let tail = try walk { record, _ in
             records.append(record)
@@ -288,7 +288,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// newline-terminated corrupt record throws and leaves the file unchanged.
     /// Recovery uses the same decode walk as ``scan()`` so the two cannot
     /// diverge.
-    public func recover() throws -> [EventLogEnvelope<Payload>] {
+    package func recover() throws -> [EventLogEnvelope<Payload>] {
         let scan = try scan()
         if let tail = scan.tail {
             guard tail.kind == .torn else {
@@ -315,7 +315,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     /// - Returns: The unreadable suffix, or `nil` when there is none or `body` stopped.
     /// - Throws: ``EventLogError/changedByAnotherWriter(expectedByteCount:actualByteCount:)``
     ///   if the file becomes shorter during the read.
-    func walk(
+    package func walk(
         from start: UInt64 = 0, to end: UInt64? = nil,
         _ body: (EventLogEnvelope<Payload>, Range<UInt64>) throws -> Bool
     ) throws -> EventLogTail? {
@@ -434,7 +434,7 @@ public struct AppendOnlyEventLog<Payload: Codable & Sendable & Equatable>: Senda
     }
 
     /// Removes everything after `offset`, for example a torn tail.
-    func truncate(to offset: Int) throws {
+    package func truncate(to offset: Int) throws {
         let handle = try FileHandle(forWritingTo: fileURL)
         defer { try? handle.close() }
         try handle.truncate(atOffset: UInt64(offset))

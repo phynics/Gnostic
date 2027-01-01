@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticACPWire
+import GnosticEventLog
 import GnosticProtocol
 
 /// Why a Timeline history read could not return a page.

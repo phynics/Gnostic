@@ -44,19 +44,19 @@ import Foundation
 ///
 /// The type owns no Gnostic type, so any layer that can define a `Codable`
 /// payload persists through it.
-public struct DurableReplayJournal<Payload: Codable & Sendable & Equatable>: Sendable {
+package struct DurableReplayJournal<Payload: Codable & Sendable & Equatable>: Sendable {
     private let log: AppendOnlyEventLog<Payload>
 
     /// Creates a journal handle for `fileURL`.
     ///
     /// The handle does not open the file until ``recover(replaying:)``,
     /// ``append(_:)``, or ``replaceAll(with:)`` runs.
-    public init(fileURL: URL, synchronizeEachAppend: Bool = true) {
+    package init(fileURL: URL, synchronizeEachAppend: Bool = true) {
         log = AppendOnlyEventLog(fileURL: fileURL, synchronizeEachAppend: synchronizeEachAppend)
     }
 
     /// The file records are appended to.
-    public var fileURL: URL { log.fileURL }
+    package var fileURL: URL { log.fileURL }
 
     /// Recovers the valid prefix and replays each record through `replay`.
     ///
@@ -67,7 +67,7 @@ public struct DurableReplayJournal<Payload: Codable & Sendable & Equatable>: Sen
     /// the caller.
     ///
     /// - Parameter replay: The store's own mutation path for one record.
-    public func recover(replaying replay: (Payload) throws -> Void) throws {
+    package func recover(replaying replay: (Payload) throws -> Void) throws {
         for envelope in try log.recover() {
             try replay(envelope.payload)
         }
@@ -79,13 +79,13 @@ public struct DurableReplayJournal<Payload: Codable & Sendable & Equatable>: Sen
     /// writes, and closes the file per call, matching
     /// ``AppendOnlyEventLog/append(_:)``.
     @discardableResult
-    public func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
+    package func append(_ payload: Payload) throws -> EventLogEnvelope<Payload> {
         try log.append(payload)
     }
 
     /// The current size of the journal file in bytes, or zero when it does not
     /// exist.
-    public func byteCount() throws -> UInt64 {
+    package func byteCount() throws -> UInt64 {
         try log.byteCount()
     }
 
@@ -93,7 +93,7 @@ public struct DurableReplayJournal<Payload: Codable & Sendable & Equatable>: Sen
     ///
     /// Use this only for bounded checkpoint compaction. The semantics match
     /// ``AppendOnlyEventLog/replaceAll(with:)``.
-    public func replaceAll(with payloads: [Payload]) throws {
+    package func replaceAll(with payloads: [Payload]) throws {
         try log.replaceAll(with: payloads)
     }
 }

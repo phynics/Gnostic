@@ -3,7 +3,7 @@
 import Foundation
 import Testing
 
-@testable import GnosticCore
+@testable import GnosticEventLog
 
 @Suite("Append-only event log")
 struct AppendOnlyEventLogTests {

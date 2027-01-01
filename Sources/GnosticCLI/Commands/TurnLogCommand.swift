@@ -3,6 +3,7 @@
 import ArgumentParser
 import Foundation
 import GnosticCore
+import GnosticEventLog
 
 /// `gnostic turn-log` — a read-only view of the durable Turn event log.
 ///

@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticACPWire
+import GnosticEventLog
 import GnosticProtocol
 
 /// One Gnostic-owned or ACP event in a Timeline's authoritative journal.
