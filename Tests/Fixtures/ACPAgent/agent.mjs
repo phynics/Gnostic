@@ -476,7 +476,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           : listed.tools[0];
         assert(invocationTool, `tools/list must include the configured permission tool ${requiredToolSuffix}`);
         const expectsRejection = promptText.includes("[fixture:workspace-tool-rejected]");
-        const invocation = mcp(
+        const result = await mcp(
           3,
           "tools/call",
           {
@@ -485,17 +485,6 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           },
           expectsRejection,
         );
-        if (promptText.includes("[fixture:refuse-while-asking]")) {
-          // Let the test release the prompt refusal only once the HTTP
-          // request has reached the Node's permission coordinator.
-          void invocation.catch(() => {});
-          const deadline = Date.now() + 10_000;
-          while (!existsSync(process.env.GNOSTIC_ACP_FIXTURE_REFUSE_PROMPT_FILE) && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 10));
-          }
-          throw new Error("Fixture refused pending prompt");
-        }
-        const result = await invocation;
         if (expectsRejection) {
           assert.equal(result.error.code, -32003, "the owner must reject the revoked Workspace invocation");
           sessions.get(params.sessionId).workspaceCallOutcome = `workspace call rejected (${result.error.code})`;
@@ -759,7 +748,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           })
         : undefined;
       const commandPermission = prompt.includes("[fixture:permission-command]");
-      const permission = await client.request(acp.methods.client.session.requestPermission, {
+      const asking = client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
         title: commandPermission ? "echo fixture-private-command " + "Run ".repeat(100) : "Inspect fixture input",
         subject: commandPermission ? {
@@ -808,10 +797,22 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         }
         throw error;
       });
+      if (prompt.includes("[fixture:refuse-while-asking]")) {
+        // Refuse the prompt only once the test says that the request reached the client.
+        void asking.catch(() => {});
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(process.env.GNOSTIC_ACP_FIXTURE_REFUSE_PROMPT_FILE) && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        throw new Error("Fixture refused pending prompt");
+      }
+      const permission = await asking;
       if (process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE) {
         await writeFile(process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE, JSON.stringify(permission.outcome));
       }
-      const outcome = process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME ?? "selected:allow-once";
+      const outcome = prompt.includes("[fixture:permission-cancelled]")
+        ? "cancelled"
+        : process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME ?? "selected:allow-once";
       if (outcome.startsWith("selected:")) {
         assert.deepEqual(permission.outcome, { outcome: "selected", optionId: outcome.slice("selected:".length) });
       } else {

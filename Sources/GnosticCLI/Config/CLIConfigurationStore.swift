@@ -206,6 +206,25 @@ public struct CLIConfigurationStore: Sendable {
         return snapshot.manifest
     }
 
+    /// The removed key that the manifest still has, with what to say about it.
+    ///
+    /// The decoder ignores the key, and the next write drops it, so read this
+    /// before any other access.
+    func removedKeyNotice() -> (path: String, message: String)? {
+        struct Probe: Decodable {
+            struct Node: Decodable { let approvalMode: String? }
+            let node: Node
+        }
+        guard let data = try? Data(contentsOf: path()),
+              (try? JSONDecoder().decode(Probe.self, from: data))?.node.approvalMode != nil else { return nil }
+        return ("node.approvalMode", "The manifest key node.approvalMode has no effect. Gnostic 0.6.0 removed it.")
+    }
+
+    func warnAboutRemovedKeys() {
+        guard let notice = removedKeyNotice() else { return }
+        FileHandle.standardError.write(Data("warning: \(notice.message)\n".utf8))
+    }
+
     private func readSnapshot() throws -> (manifest: NodeManifest, needsNormalization: Bool)? {
         let url = path()
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }

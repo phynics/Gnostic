@@ -232,8 +232,10 @@ reinterpretation.
 The original rule above overstates what shipped. The client decides once
 for the original request. Gnostic presents a bounded title and a display copy of the action
 with explicit truncation and omission markers. It carries the command,
-working directory and tool call ID when supplied, or the tool input or
-Workspace arguments. Under [D78 on #924](https://github.com/phynics/Gnostic/issues/924#issuecomment-8108950805)
+working directory and tool call ID when supplied, or the tool input. Since
+[ADR 0023](0023-permission-model.md), the Workspace gateway sends no request of its
+own, so Workspace arguments appear only when the Runtime puts them into its
+request. Under [D78 on #924](https://github.com/phynics/Gnostic/issues/924#issuecomment-8108950805)
 (2026-12-27), a tool ID over 128 JSON-encoded content bytes uses a stable
 digest for display in both tool and permission updates. Clipping can give
 two calls the same displayed prefix. This rule leaves the original Runtime

@@ -674,7 +674,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     ))
                 }
                 let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
-                activeTurn.workspaceGateway = workspaceGateways[request.timelineID]
                 activeTurns[request.timelineID] = activeTurn
                 return activeTurn
             }
@@ -1837,8 +1836,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 timelineID: timelineID,
                 timelineRegistry: timelineRegistry,
                 workspaceService: workspaceService,
-                permissionService: permissionService,
-                timelineJournalRecorder: timelineJournalRecorder,
                 activeTurn: { [weak self] id in
                     guard let self, lifecycleFailure == nil, let turn = activeTurns[id], turn.acceptsPermissions else { return nil }
                     return (turn.clientTurnID, turn.sessionID)
@@ -2614,7 +2611,6 @@ private final class ACPActiveTurn {
     private var permissionTasks: [UUID: Task<Void, Never>] = [:]
     /// The newest permission request. The next one waits for it.
     private var lastPermissionTask: Task<Void, Never>?
-    weak var workspaceGateway: WorkspaceMCPGateway?
 
     init(clientTurnID: String, sessionID: String) {
         self.clientTurnID = clientTurnID
@@ -2668,7 +2664,6 @@ private final class ACPActiveTurn {
     func endPermissionRequests() {
         guard acceptsPermissions else { return }
         acceptsPermissions = false
-        workspaceGateway?.withdrawApproval()
         let continuations = permissionContinuations.values
         permissionContinuations.removeAll()
         let tasks = permissionTasks.values

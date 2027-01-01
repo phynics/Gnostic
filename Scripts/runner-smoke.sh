@@ -129,7 +129,7 @@ cat > "$scratch/acp.json" <<'JSON'
 {
   "schemaVersion": 2,
   "broker": { "host": "127.0.0.1", "port": 1883, "namespace": "gnostic-smoke-acp" },
-  "node": { "id": "e51d0000-0000-4000-8000-000000000001", "kind": "node", "approvalMode": "auto", "logLevel": "info" },
+  "node": { "id": "e51d0000-0000-4000-8000-000000000001", "kind": "node", "logLevel": "info" },
   "ascendants": [
     {
       "id": "e51d0000-0000-4000-8000-000000000002",

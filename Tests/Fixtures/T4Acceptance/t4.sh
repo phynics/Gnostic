@@ -194,74 +194,62 @@ t4_wait_prompts() {
 	done
 }
 
-# _t4_wait_answer <client-log> <seconds>: wait until the client answers its permission
-# request, then <seconds> more. It fails when the client fails or the bound passes.
-_t4_wait_answer() {
+# _t4_wait_call <client-log> <seconds>: wait until the Runtime has listed the Workspace tools,
+# which it does just before it calls one, then <seconds> more. It fails when the client fails,
+# when the bound passes, or when the call has returned by then.
+_t4_wait_call() {
+	_requests=$T4_WORK/fixture/mcp.log
 	_deadline=$(( $(date +%s) + ${T4_WAIT_SECONDS:-30} ))
-	until grep -q "answered" "$1" 2> /dev/null; do
+	until grep -q '"method":"tools/list"' "$_requests" 2> /dev/null; do
 		if [ "$(date +%s)" -ge "$_deadline" ] || grep -qE "FAILED|TIMED OUT|connection ended" "$1" 2> /dev/null; then
 			return 1
 		fi
 		sleep 0.2
 	done
 	sleep "$2"
+	! grep -q '"method":"tools/call"' "$_requests"
 }
 
-# t4_kill_during_call <client-log> <node> <seconds>: freeze <node> (SIGSTOP) while the
-# client waits to answer its permission request, wait for the answer, then kill the Node
-# <seconds> after it. The approved Workspace call is then in flight to a Node that cannot
-# answer. The function fails, and leaves the Node running, when the Node is not running or
-# its record names another process, when the client never shows the request, when the
-# client fails before it shows one, or when the answer does not arrive within 30 seconds
-# (T4_WAIT_SECONDS changes the 30). If you interrupt it, it kills the Node, so no Node
-# stays frozen. Every signal goes through _t4_signal, so it never reaches another process.
+# t4_kill_during_call <client-log> <node> <seconds>: freeze <node> (SIGSTOP), wait until the
+# fixture Runtime calls a Workspace tool, then kill the Node <seconds> after that. Remove
+# $T4_WORK/fixture/mcp.log before you start the client, and call this directly after. The client
+# needs a few seconds to connect, so the call goes to a Node that cannot answer, and it is in
+# flight when the Node dies. The function fails when the Node is not running or its record names
+# another process. It fails and resumes the Node when the client fails first, when the call
+# returns before the kill, or when no call starts within 30 seconds (T4_WAIT_SECONDS changes the
+# 30). If you interrupt it, it kills the Node, so no Node stays frozen. Every signal goes through
+# _t4_signal, so it never reaches another process.
 t4_kill_during_call() {
 	_log=$1 _node=$2 _after=$3
-	if ! _t4_owned "$_node"; then
-		echo "node $_node is not running; nothing was frozen" >&2
-		return 1
-	fi
-	_deadline=$(( $(date +%s) + ${T4_WAIT_SECONDS:-30} ))
-	until grep -q "permission request 1:" "$_log" 2> /dev/null; do
-		if grep -qE "FAILED|TIMED OUT|connection ended" "$_log" 2> /dev/null; then
-			echo "the client failed before it showed a permission request; Node $_node was not frozen" >&2
-			return 1
-		fi
-		if [ "$(date +%s)" -ge "$_deadline" ]; then
-			echo "no permission request within ${T4_WAIT_SECONDS:-30} seconds; Node $_node was not frozen" >&2
-			return 1
-		fi
-		sleep 0.2
-	done
 	_interrupted= _waiter=
 	trap '_interrupted=1; _t4_signal "$_node" KILL; kill "$_waiter" 2> /dev/null' INT TERM HUP
-	if ! _t4_signal "$_node" STOP; then
+	if ! _t4_owned "$_node" || ! _t4_signal "$_node" STOP; then
 		trap - INT TERM HUP
 		echo "node $_node is not running; nothing was frozen" >&2
 		return 1
 	fi
-	echo "node $_node frozen (SIGSTOP) while the permission request waits"
+	echo "node $_node frozen (SIGSTOP)"
 	# Wait in the background: a shell can lose an interrupt while a foreground command runs,
 	# but the wait builtin always lets the trap run.
-	_t4_wait_answer "$_log" "$_after" &
+	_t4_wait_call "$_log" "$_after" &
 	_waiter=$!
 	[ -z "$_interrupted" ] || kill "$_waiter" 2> /dev/null
-	wait "$_waiter"; _answered=$?
+	wait "$_waiter"; _in_flight=$?
 	if [ -n "$_interrupted" ]; then
 		trap - INT TERM HUP
 		echo "interrupted; node $_node killed" >&2
 		return 1
 	fi
-	if [ "$_answered" != 0 ]; then
+	if [ "$_in_flight" != 0 ]; then
 		_t4_signal "$_node" CONT
 		trap - INT TERM HUP
-		echo "the permission request was not answered; node $_node resumed" >&2
+		echo "no Workspace call was in flight; node $_node resumed" >&2
 		return 1
 	fi
 	_t4_owned "$_node" && _killed_pid=$_t4_pid
 	_t4_signal "$_node" KILL
 	trap - INT TERM HUP
-	echo "node $_node killed (SIGKILL, pid $_killed_pid) $_after seconds after the answer"
+	echo "node $_node killed (SIGKILL, pid $_killed_pid) $_after seconds into the Workspace call"
 }
 
 # t4_client <client.mjs options>: drive `gnostic acp` against Node A.

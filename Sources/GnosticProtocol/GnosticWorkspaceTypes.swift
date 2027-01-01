@@ -66,7 +66,8 @@ public struct GnosticWorkspaceToolDefinition: Codable, Sendable, Equatable {
     /// An optional usage example.
     public let usageExample: String?
 
-    /// Whether execution requires user approval.
+    /// Whether the tool can change something. Gnostic asks no question before a
+    /// call. It tells the Runtime, which asks by its own rules.
     public let requiresPermission: Bool
 
     /// The stable tool identifier used by Workspace invocation paths.

@@ -167,9 +167,10 @@ precedes `timelineCreated`. A journal without `timelineCreated` holds no Timelin
 so an interrupted creation cannot leave one in the wrong folder.
 
 The shared permission coordinator syncs decisions before publishing
-selection or releasing approval. ACP replies and Workspace gateway dispatch
-check the same idempotent decision record. A failed journal write cancels the
-permission request and prevents Workspace tool invocation.
+selection or releasing approval. The ACP reply to the Runtime checks the same
+idempotent decision record. A failed journal write cancels the permission
+request. Journals from `0.6.0-rc.3` and earlier can also hold decisions about
+Workspace tool calls.
 
 Session updates received while a new Session binding is being committed are
 queued, then synced and forwarded in receipt order after the Session transition.

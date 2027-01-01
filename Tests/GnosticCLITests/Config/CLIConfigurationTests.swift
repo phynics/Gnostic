@@ -216,6 +216,114 @@ struct CLIConfigurationTests {
         }
     }
 
+    /// Writes a manifest with one filesystem Workspace, and sets keys of its `node` as raw JSON.
+    private func write(
+        workspace root: String, node keys: [String: Any], to store: CLIConfigurationStore
+    ) throws -> NodeManifest {
+        var manifest = NodeManifest.empty(broker: .init(host: "127.0.0.1", port: 1883, namespace: "ns"))
+        manifest.workspaces = [.init(id: .makeVersion4(), name: "Files", uri: root, kind: "filesystem")]
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(manifest)) as? [String: Any])
+        var node = try #require(json["node"] as? [String: Any])
+        node.merge(keys) { _, new in new }
+        json["node"] = node
+        try JSONSerialization.data(withJSONObject: json).write(to: store.path())
+        return manifest
+    }
+
+    @Test("Validation refuses a Workspace that is, lies in, or contains a cordoned path")
+    func cordonedWorkspaces() throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let base = folder.url.path
+        let manager = FileManager.default
+        for name in ["home/private/keys", "home/private-notes", "home/project"] {
+            try manager.createDirectory(atPath: base + "/" + name, withIntermediateDirectories: true)
+        }
+        try manager.createSymbolicLink(atPath: base + "/link", withDestinationPath: base + "/home/private")
+        try manager.createSymbolicLink(atPath: base + "/broken", withDestinationPath: base + "/nowhere")
+        let store = self.store(folder: folder)
+        func refusal(_ root: String, scheme: String = "", cordon: [String]) throws -> ValidationIssue? {
+            let manifest = try write(
+                workspace: scheme + base + "/" + root, node: ["cordonedPaths": cordon.map { base + "/" + $0 }], to: store
+            )
+            let issue = ConfigConsoleLogic.validationReport(store: store).issues.first
+            if let issue {
+                #expect(issue.reasonCode == "cordonedWorkspace")
+                #expect(issue.path == "workspaces[\(manifest.workspaces[0].id.uuidString.lowercased())].uri")
+                #expect(!issue.message.contains(base))
+            }
+            return issue
+        }
+
+        for root in ["home/private", "home/private/keys", "home/private/", "home", "link", "link/keys"] {
+            #expect(try refusal(root, cordon: ["home/private"]) != nil, "\(root)")
+        }
+        #expect(try refusal("home/project/../private", cordon: ["home/private"]) != nil)
+        #expect(try refusal("home/private", scheme: "file://", cordon: ["home/private"]) != nil)
+        #expect(try refusal("home/private/keys", cordon: ["link"]) != nil)
+        // The cordoned path does not exist yet.
+        #expect(try refusal("home", cordon: ["home/later/secret"]) != nil)
+        #expect(try refusal("home/project", cordon: ["home/later/secret"]) == nil)
+        // Nobody can say where a broken link will lead.
+        #expect(try refusal("home/project", cordon: ["broken"]) != nil)
+        #expect(try refusal("broken", cordon: ["home/private"]) != nil)
+
+        #expect(try refusal("home/project", cordon: ["home/private"]) == nil)
+        #expect(try refusal("home/private-notes", cordon: ["home/private"]) == nil)
+        #expect(try refusal("home/private", cordon: []) == nil)
+    }
+
+    @Test("A cordoned path must be absolute and have no parent component", arguments: [
+        "relative/path", "~/private", "/home/../etc", "",
+    ])
+    func rejectsInvalidCordon(path: String) throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let store = self.store(folder: folder)
+        _ = try write(workspace: folder.url.path, node: ["cordonedPaths": ["/fine", path]], to: store)
+        let issue = ConfigConsoleLogic.validationReport(store: store).issues.first
+        #expect(issue?.reasonCode == "invalidCordonedPath")
+        #expect(issue?.path == "node.cordonedPaths[1]")
+    }
+
+    @Test("A Workspace in a cordoned path cannot be added or moved there")
+    func cordonAppliesToWorkspaceCommands() throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let store = self.store(folder: folder)
+        let closed = folder.url.appendingPathComponent("closed").path
+        let manifest = try write(workspace: "/usr", node: ["cordonedPaths": [closed]], to: store)
+        #expect(throws: NodeManifestError.self) {
+            try ConfigCommandLogic.addWorkspace(name: "Closed", uri: closed, store: store, writeOutput: { _ in })
+        }
+        #expect(throws: NodeManifestError.self) {
+            try ConfigCommandLogic.updateWorkspace(
+                id: manifest.workspaces[0].id.uuidString, name: nil, uri: closed + "/inner", store: store
+            )
+        }
+        #expect(try store.loadManifest().workspaces == manifest.workspaces)
+    }
+
+    @Test("A manifest with the removed approvalMode loads, and doctor says that the key has no effect")
+    func removedApprovalMode() throws {
+        let folder = try TemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.url) }
+        let store = self.store(folder: folder)
+        func findings() -> [DoctorFinding] {
+            DoctorLogic.run(store: store).findings.filter { $0.path == "node.approvalMode" }
+        }
+        _ = try write(workspace: folder.url.path, node: ["approvalMode": "deny"], to: store)
+        #expect(findings().map(\.severity) == [.warning])
+        #expect(store.removedKeyNotice()?.path == "node.approvalMode")
+        #expect(ConfigConsoleLogic.validationReport(store: store).valid)
+
+        // The next change to the manifest drops the key.
+        try store.mutateManifest { $0.node.label = "desk" }
+        #expect(try !String(contentsOf: store.path(), encoding: .utf8).contains("approvalMode"))
+        #expect(findings().isEmpty)
+        #expect(store.removedKeyNotice() == nil)
+    }
+
     @Test("an empty store reports defaults")
     func emptyStoreReportsDefaults() throws {
         let folder = try TemporaryFolder()
@@ -358,7 +466,7 @@ struct CLIConfigurationTests {
         #expect(configuration.mqttPort == 1883)
         let plan = try ServeLaunchPlan.compile(
             manifest: manifest, configuration: configuration,
-            overrides: .init(host: nil, port: nil, namespace: nil, approvalMode: nil, logLevel: nil)
+            overrides: .init(host: nil, port: nil, namespace: nil, logLevel: nil)
         )
         #expect(plan.broker.transport == .mqtt)
         #expect(plan.broker.port == 1883)

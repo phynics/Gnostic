@@ -15,30 +15,31 @@ compatibility pages.
 ## What was proven where
 
 The outputs below come from Zenoh runs of release builds. The latest run used
-`0.6.0-rc.2` (commit `c50731b` of [#1013](https://github.com/phynics/Gnostic/pull/1013))
+`0.6.0-rc.4` (commit `fcfe337` of [#1020](https://github.com/phynics/Gnostic/pull/1020))
 with Axoloty 1.10.0, on Zenoh with router 1.10.2 and again on MQTT. It ran on Linux on
-2026-12-31 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
+2027-01-01 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
 Every drill had the documented outcome on both transports, and no prompt was sent
-twice. Drill 5 ran again on both transports with the change of
-[#1007](https://github.com/phynics/Gnostic/issues/1007), and its outputs below come from
-that run. `0.6.0-rc.2` and earlier return only the first 1,070 bytes of `large.txt`.
+twice. In that run, `t4_kill_during_call` killed Node B only after the Workspace call had
+failed. The function was corrected, and step 5 of Drill 4 ran again on both transports
+with the same binary.
 
 **How the Linux run was made.** The release binaries were built first. A script then
 took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the end of
 Drill 5 and ran them in order in one container shell, opened with
 `container-shell.sh`. Each transport had its own container. The expected outputs were
 corrected from these runs. [Drill 1 with an external Runtime and a real model](#repeat-drill-1-with-an-external-runtime)
-ran earlier on the same day, on Zenoh only, with `main` at `fbb273f` (`0.6.0-dev`)
-and Axoloty 1.8.0. It was not repeated for `0.6.0-rc.2`.
+did not run on Linux for `0.6.0-rc.4`. Its last Linux run, on 2026-12-31, used Zenoh
+and `main` at `fbb273f` (`0.6.0-dev`).
 
 **How the macOS run was made.** The same commit ran on a Mac (Apple M1, macOS 27.0.1,
-Swift 6.4.4, Mosquitto 2.1.4) on 2026-12-31, on MQTT only. `make macos-product-proof`
-passed with 1,144 tests when the Mosquitto folder was on `PATH`. Then Drills 1, 3 and 4
-and the oversized prompt of Drill 5 ran from a zsh script and had the documented outcome.
+Swift 6.4.4) on 2027-01-01, on MQTT only. `make macos-product-proof` passed with 1,147
+tests. Then Drills 1 and 5 ran with the release build, and Drill 1 ran again with Codex
+ACP and a real model. All had the documented outcome. Drills 3 and 4 last ran on macOS on
+2026-12-31, with `0.6.0-rc.2`.
 
 These parts did not run:
 
-- Drill 2, the external Runtime, and the rest of Drill 5 on macOS;
+- Drill 2 on macOS;
 - the by-hand `gnostic-workspace-attach` command, which has placeholders (the
   `--on-session` hook runs the same command in every drill).
 
@@ -53,11 +54,11 @@ the drills in this order.
 | Release build of `gnostic`, `gnostic-workspace-attach` | Run | Run |
 | Broker, two Nodes, Workspace attach | Run | Run on MQTT |
 | Drill 1 with the fixture Runtime | Run | Run on MQTT |
-| Drill 1 with an external Runtime and a real model | Run on `fbb273f` with Codex ACP and DeepSeek V4.1 Flash | Not run |
+| Drill 1 with an external Runtime and a real model | Run on `fbb273f` with Codex ACP and DeepSeek V4.1 Flash | Run on MQTT with the same Runtime and model |
 | Drill 2 | Run | Not run on current code |
-| Drills 3 and 4 | Run | Run on MQTT |
-| Drill 5 | Run | Only the oversized prompt, on MQTT |
-| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Run on MQTT |
+| Drills 3 and 4 | Run | Run on MQTT with `0.6.0-rc.2` |
+| Drill 5 | Run | Run on MQTT |
+| Drill 4 with a Workspace call in flight, and with only the broker stopped | Run | Run on MQTT with `0.6.0-rc.2` |
 
 One gap is open. When a Workspace Node dies during a call, the client and the
 journal cannot tell this from a Runtime failure (finding 7,
@@ -170,7 +171,7 @@ metadata for a worktree, so run `git rev-parse HEAD` on the host.
    Expected output:
 
    ```text
-   0.6.0-rc.3
+   0.6.0-rc.4
    ```
 
 3. Install the fixture dependencies. Both packages pin `@agentclientprotocol/sdk`
@@ -340,7 +341,7 @@ This drill checks that a client Turn on Node A reaches a Workspace on Node B and
 that Node A keeps the authoritative Timeline journal.
 
 1. Run one Turn. The client creates a session, attaches the Workspace, sends the
-   prompt, approves the Workspace permission request, and closes the session:
+   prompt, and closes the session:
 
    ```sh
    t4_client --on-session "$T4_ATTACH_CMD" \
@@ -358,8 +359,6 @@ that Node A keeps the authoritative Timeline journal.
    session/prompt 1: "read the remote file [fixture:workspace-tool]" clientTurnID=journey-1
    update user_message: "read the remote file [fixture:workspace-tool]"
    update state_update: state=running
-   permission request 1: "Run Workspace tool Read file" options=allow_once,reject_once
-   permission request 1: answered allow_once
    update agent_message_chunk: "fixture "
    update agent_message_chunk: "reply: read the remote file [fixture:workspace-tool] | T4 note: the remote Workspace answered.\\n"
    update tool_call_update: Inspect fixture input status=pending
@@ -367,11 +366,13 @@ that Node A keeps the authoritative Timeline journal.
    update state_update: state=idle stopReason=end_turn
    session/prompt 1: accepted messageId=acp:user:journey-1
    session/close: ok
-   summary: permissionRequests=1 failed=false elapsedSeconds=8
+   summary: permissionRequests=0 failed=false elapsedSeconds=8
    ```
 
    The text `T4 note: the remote Workspace answered.` is the content of `note.txt`
-   on Node B. The Runtime on Node A read it through the Gnostic MCP gateway.
+   on Node B. The Runtime on Node A read it through the Gnostic MCP gateway. Gnostic asks
+   no question before the read
+   ([permission model](../Compatibility/0.6.0.md#permission-model)).
 
 2. Read the Timeline journal on Node A:
 
@@ -391,15 +392,14 @@ that Node A keeps the authoritative Timeline journal.
      4 seq=4 workspaceAttached network
      5 seq=5 turnAdmitted
      6 seq=6 sessionTransition live
-     7 seq=7 permissionDecision approved
-     8 seq=8 acpUpdate user_message
-     9 seq=9 acpUpdate state_update
+     7 seq=7 acpUpdate user_message
+     8 seq=8 acpUpdate state_update
+     9 seq=9 acpUpdate agent_message_chunk
     10 seq=10 acpUpdate agent_message_chunk
-    11 seq=11 acpUpdate agent_message_chunk
+    11 seq=11 acpUpdate tool_call_update
     12 seq=12 acpUpdate tool_call_update
-    13 seq=13 acpUpdate tool_call_update
-    14 seq=14 acpUpdate state_update
-    15 seq=15 turnCompleted completed
+    13 seq=13 acpUpdate state_update
+    14 seq=14 turnCompleted completed
    ```
 
    Check these facts. The journal file has mode `0600`. The sequence numbers are
@@ -439,7 +439,7 @@ that Node A keeps the authoritative Timeline journal.
 
    ```text
    update agent_message_chunk: "reply: read the remote file [fixture:workspace-tool] | T4 note: the remote Workspace answer
-   summary: permissionRequests=1 failed=false elapsedSeconds=7
+   summary: permissionRequests=0 failed=false elapsedSeconds=7
    ...
    8
    ```
@@ -783,26 +783,24 @@ Turn, and that Gnostic never runs an admitted Turn twice.
        --client-turn-id ws-check-1 --timeout-ms 60000 --no-close | tail -1
    ```
 
-   Expected output: `attached workspace ...` and then `summary: permissionRequests=1
+   Expected output: `attached workspace ...` and then `summary: permissionRequests=0
    failed=false elapsedSeconds=6`.
 
    A call to a healthy Node B finishes in milliseconds, so freeze Node B to hold
-   the call open. The client waits six seconds before it answers its permission
-   request (`--answer-delay-ms`), and `kill -STOP` stops Node B during that wait.
-   After the approval, Node A forwards the call to a Node that cannot answer, so the
-   call is in flight and stays there until something ends it. Kill Node B two
-   seconds after the approval. `t4_kill_during_call` does the freeze, waits for the
-   answer, waits two seconds, and kills Node B. Each wait ends after 30 seconds
-   (set `T4_WAIT_SECONDS` to change it). If the client fails or crashes before it
-   shows a permission request, or never answers, the function leaves Node B running
-   or resumes it, prints why, and fails. If you interrupt it, it kills Node B
-   rather than leave it frozen. Your shell may print a `Killed` line for the Node B
-   job:
+   the call open. `t4_kill_during_call` freezes it (`kill -STOP`) while the client
+   still connects. Node A then forwards the call to a Node that cannot answer, so the
+   call is in flight and stays there until something ends it. The fixture
+   Runtime lists the Workspace tools just before the call, so the function waits for
+   that entry in `mcp.log`, waits two more seconds, and kills Node B. The wait
+   for the entry ends after 30 seconds (set `T4_WAIT_SECONDS` to change it). If the
+   client fails first, no call starts, or the call returns before the kill, the
+   function resumes Node B, prints why, and fails. If you interrupt it, it kills Node B rather than leave it frozen.
+   Your shell may print a `Killed` line for the Node B job:
 
    ```sh
    rm -f "$T4_WORK/fixture/mcp.log"
    t4_client --resume "$T4_WORK/session.json" --prompt 'read it [fixture:workspace-tool]' --client-turn-id ws-kill-1 \
-       --permission approve --answer-delay-ms 6000 --timeout-ms 120000 --elapsed --no-close > "$T4_WORK/ws-client.log" 2>&1 &
+       --timeout-ms 120000 --elapsed --no-close > "$T4_WORK/ws-client.log" 2>&1 &
    CLIENT=$!
    t4_kill_during_call "$T4_WORK/ws-client.log" b 2
    wait $CLIENT; echo "client exit: $?"
@@ -814,36 +812,34 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    Expected output:
 
    ```text
-   node b frozen (SIGSTOP) while the permission request waits
-   node b killed (SIGKILL, pid <pid>) 2 seconds after the answer
+   node b frozen (SIGSTOP)
+   node b killed (SIGKILL, pid <pid>) 2 seconds into the Workspace call
    client exit: 1
    [+  5s] initialize: protocolVersion=2
    [+  5s] session/resume: sessionId=<session-id> timeline=<timeline-id>
    [+  5s] session/prompt 1: "read it [fixture:workspace-tool]" clientTurnID=ws-kill-1
-   [+  5s] update user_message: "read it [fixture:workspace-tool]"
-   [+  5s] update state_update: state=running
-   [+  5s] permission request 1: "Run Workspace tool Read file" options=allow_once,reject_once
-   [+ 11s] permission request 1: answered allow_once
-   [+ 16s] update state_update: state=idle stopReason=error
-   [+ 21s] session/prompt 1: FAILED code=-32001 message="The serve rejected the operation: The Turn failed. (acpAgentFailure, status 500)."
-   [+ 21s] summary: permissionRequests=1 failed=true elapsedSeconds=21
+   [+ 10s] update user_message: "read it [fixture:workspace-tool]"
+   [+ 10s] update state_update: state=running
+   [+ 10s] update state_update: state=idle stopReason=error
+   [+ 15s] session/prompt 1: FAILED code=-32001 message="The serve rejected the operation: The Turn failed. (acpAgentFailure, status 500)."
+   [+ 15s] summary: permissionRequests=0 failed=true elapsedSeconds=15
    --- the Runtime's gateway requests:
    {"method":"initialize","outcome":"success","httpStatus":200}
    {"method":"tools/list","outcome":"success","httpStatus":200,"toolCount":2}
    {"method":"tools/call","outcome":"json-rpc-error","httpStatus":200,"errorCode":-32003,"errorCategory":"unclassified"}
-    40 seq=40 turnAdmitted
-    41 seq=41 permissionDecision approved
-    42 seq=42 turnCompleted failed
+    38 seq=38 turnCompleted completed
+    39 seq=39 turnAdmitted
+    40 seq=40 turnCompleted failed
    ```
 
-   What each side saw. The Runtime's call hung for about 5 seconds after the
-   approval, with no sign that Node B had gone. Then the Runtime received the
+   What each side saw. The Runtime's call hung for about 5 seconds, with
+   no sign that Node B had gone. Then the Runtime received the
    JSON-RPC error -32003 as a normal tool failure (`mcp.log`, category
    `unclassified`). The fixture Runtime throws on any tool failure, so the Turn
-   failed. The client got `state_update: idle stopReason=error` at that moment, and
+   failed. This fixture reports a running Turn only after its tool call, so the client
+   got `state=running` and `state=idle stopReason=error` at that moment, and
    the final failure five seconds later as a generic `acpAgentFailure` (500). The
-   journal holds `turnAdmitted`, the approval and `turnCompleted failed`, and
-   nothing else for the Turn: no code, no reason, and no mention of the Workspace.
+   journal holds `turnAdmitted` and `turnCompleted failed`, and nothing else for the Turn: no code, no reason, and no mention of the Workspace.
    Discovery no longer listed Node B's Workspace when the client finished, but
    nothing links that to the Turn. The same result appears when Node B stays
    frozen and is not killed. The step shows a clean terminal failure and no
@@ -941,7 +937,7 @@ show this:
 | --- | --- | --- |
 | Node A killed mid-Turn | `providerOffline` (-32001), within a second on MQTT, and after 3 to 41 seconds on Zenoh | Not inspected. The retry returns `insertionUnknown` |
 | Broker stopped, both Nodes up, Turn completes | `providerOffline` (-32001), or only a closed ACP connection. The ACP subprocess ends | `turnCompleted completed` |
-| Workspace Node killed mid-call | `acpAgentFailure` (500), about 11 seconds after the approval | `turnCompleted failed`, no reason |
+| Workspace Node killed mid-call | `acpAgentFailure` (500), about 10 seconds after the call | `turnCompleted failed`, no reason |
 | Runtime fails by itself (not part of this drill) | `acpAgentFailure` (500) | `turnCompleted failed`, no reason |
 
 The first two rows can have the same code. They differ in the ACP subprocess: it ends
@@ -978,8 +974,6 @@ several chunks and holds the whole file:
 session/prompt 1: "[fixture:workspace-tool] ppppppppppppppppppppppppppppppppppp…(1325 chars)"
 update user_message: "[fixture:workspace-tool] ppppppppppppppppppppppppppppppppppp…(1325 chars)"
 update state_update: state=running
-permission request 1: "Run Workspace tool Read file" options=allow_once,reject_once
-permission request 1: answered allow_once
 update agent_message_chunk: "fixture "
 update agent_message_chunk: "reply: [fixture:workspace-tool] pppppppppppppppppppppppppppp…(800 chars)"
 update agent_message_chunk: "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp…(808 chars)"
@@ -992,7 +986,7 @@ update tool_call_update: Inspect fixture input status=completed
 update state_update: state=idle stopReason=end_turn
 session/prompt 1: accepted messageId=<message-id>
 session/prompt 1: agent text 7543 bytes in 11 chunks
-summary: permissionRequests=1 failed=false elapsedSeconds=7
+summary: permissionRequests=0 failed=false elapsedSeconds=7
 ```
 
 The chunk count and sizes can differ by a few bytes, because the split follows the
@@ -1005,8 +999,8 @@ t4_journal_text "$(t4_session_timeline "$T4_WORK/session.json")"
 Expected output:
 
 ```text
-journal seq=10 agent_message_chunk 8 bytes
-journal seq=11 agent_message_chunk 7535 bytes
+journal seq=9 agent_message_chunk 8 bytes
+journal seq=10 agent_message_chunk 7535 bytes
 journal: agent text 7543 bytes in 2 chunks
 ```
 
@@ -1092,11 +1086,10 @@ login data and the variable with its key must be inside the container.
        --print-max 1000
    ```
 
-3. Check that the client printed a permission request with the title
-   `"Run Workspace tool Read file"`, and that the answer contains
-   `T4 note: the remote Workspace answered.` The answer can be split over several
-   updates. An answer without this permission request does not count, because a
-   Runtime can also use its own file tools, with permission requests of its own.
+3. Check that the answer contains `T4 note: the remote Workspace answered.` It can be
+   split over several updates. Check also that a `tool_call_update` line names the
+   Workspace tool `read_file`, because a Runtime can use its own file tools instead.
+   Gnostic asks no question. A `permission request` line comes from the Runtime.
 
 4. Record the Runtime, its version, the model and the result. A Turn that ends
    normally shows that the Runtime uses ACP version 2, because a Node refuses other
@@ -1116,18 +1109,46 @@ request for ACP version 2 with version 1.
    ```
 
 2. Write `config.toml` in a directory of its own, `<codex-home>`. Codex also writes
-   its session records there:
+   its session records there. Create an empty directory `<home>` too, so that Codex does
+   not read the skills and settings in your home folder:
 
    ```toml
+   tool_output_token_limit = 25000
    model = "deepseek-v4.1-flash"
    model_provider = "opencode-go"
+   web_search = "disabled"
 
    [model_providers.opencode-go]
    name = "OpenCode Go"
    base_url = "https://opencode.ai/inference/go/openai/v1"
    env_key = "OPENCODE_API_KEY"
    wire_api = "responses"
+
+   [features]
+   shell_tool = false
+   unified_exec = false
+   shell_snapshot = false
+   view_image = false
+   apps = false
+   plugins = false
+   multi_agent = false
+   browser_use = false
+   browser_use_external = false
+   computer_use = false
+   in_app_browser = false
+   image_generation = false
+   hooks = false
+   memories = false
+   external_agent_memory_import = false
+
+   [analytics]
+   enabled = false
    ```
+
+   `tool_output_token_limit` must stand above the first section. Without it, Codex cuts
+   a large Workspace file before the model sees it. `[features]` turns off the tools of
+   Codex itself, so the model can read only what the Workspace shares. The read-only
+   mode below does not do that: it stops changes, but its shell can still read your files.
 
 3. In step 1 of the section above, use these values:
 
@@ -1135,13 +1156,16 @@ request for ACP version 2 with version 1.
    | --- | --- |
    | `command` | The path that `command -v node` prints |
    | `args` | `["<dir>/node_modules/@agentclientprotocol/codex-acp/dist/index.js"]` |
-   | `env` | `{"CODEX_HOME":"<codex-home>","NO_BROWSER":"1","MODEL_PROVIDER":"opencode-go"}` |
+   | `env` | `{"CODEX_HOME":"<codex-home>","HOME":"<home>","NO_BROWSER":"1","MODEL_PROVIDER":"opencode-go","INITIAL_AGENT_MODE":"read-only"}` |
    | `set-secret` | `env-secret.OPENCODE_API_KEY`, with the key on standard input |
 
-The recorded run took 16 seconds. The client printed one permission request, `"Run
-Workspace tool Read file"`, and the answer `T4 note: the remote Workspace answered.`
-The journal ended with `turnCompleted completed`. The session records of Codex
-0.180.0 named only the model `deepseek-v4.1-flash` and the provider `opencode-go`.
+The recorded run used these settings on macOS with `0.6.0-rc.4` and Codex 0.180.0. It
+took 5 seconds. The client printed no permission request, and the answer was `T4 note:
+the remote Workspace answered.` A second Turn read a file of 60,000 bytes, and the model
+named a word from its middle. The session records of Codex named only the model
+`deepseek-v4.1-flash` and the provider `opencode-go`. With `0.6.0-rc.3`, which does not
+mark the tools with `readOnlyHint`, the same version of Codex asked before every call in
+this mode.
 
 ## Clean up
 
@@ -1173,6 +1197,7 @@ Paste these into the release issue, which is
 Four findings came out of the first proof runs of this runbook, and four more out of
 the run on `7e2947f` (2026-11-02). The last column gives the state after the runs on
 `fbb273f` and on `0.6.0-rc.2` (2026-12-31). The runs for `0.6.0-rc.2` found the ninth.
+The runs on `0.6.0-rc.4` (2027-01-01) found nothing new.
 The macOS run on `0.6.0-rc.2` gave the same results for findings 2, 7, 8 and 9.
 The other findings were not checked there.
 

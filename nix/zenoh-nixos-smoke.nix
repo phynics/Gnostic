@@ -42,7 +42,6 @@ pkgs.testers.runNixOSTest {
             node = {
               inherit id;
               kind = "node";
-              approvalMode = "auto";
               logLevel = "info";
             };
             broker = {

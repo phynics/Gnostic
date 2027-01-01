@@ -23,20 +23,6 @@ import Glibc
 /// failure, and a successful call with a result.
 @Suite("Workspace MCP gateway conformance", .serialized)
 struct WorkspaceMCPGatewayConformanceTests {
-    private actor RecordingPermissionService: AscendantBackendPermissionService {
-        let decision: AscendantPermissionDecision
-        private(set) var requests: [BackendPermissionRequest] = []
-
-        init(decision: AscendantPermissionDecision) {
-            self.decision = decision
-        }
-
-        func requestApproval(for request: BackendPermissionRequest) async -> AscendantPermissionDecision {
-            requests.append(request)
-            return decision
-        }
-    }
-
     /// The steps a gateway call has reached, for the report of a call that does not finish.
     private final class PhaseLog: @unchecked Sendable { // SAFETY: Every access holds the lock.
         private let lock = NSLock()
@@ -48,24 +34,6 @@ struct WorkspaceMCPGatewayConformanceTests {
 
         var report: String {
             lock.withLock { entries.isEmpty ? "no phase reached" : entries.joined(separator: " -> ") }
-        }
-    }
-
-    /// Runs a state change while the approval prompt is pending, then approves.
-    private actor ChangingPermissionService: AscendantBackendPermissionService {
-        private let change: @MainActor @Sendable () -> Void
-        private let phases: PhaseLog?
-
-        init(phases: PhaseLog? = nil, change: @escaping @MainActor @Sendable () -> Void) {
-            self.phases = phases
-            self.change = change
-        }
-
-        func requestApproval(for request: BackendPermissionRequest) async -> AscendantPermissionDecision {
-            phases?.note("approval requested")
-            await change()
-            phases?.note("state change applied")
-            return .approved
         }
     }
 
@@ -130,7 +98,6 @@ struct WorkspaceMCPGatewayConformanceTests {
         let timelineID: UUID
         let registry: AscendantTimelineRegistry
         let service: ScriptedWorkspaceService
-        let permission: RecordingPermissionService
         let gateway: WorkspaceMCPGateway
         let endpoint: URL
         var authorization: String
@@ -227,10 +194,9 @@ struct WorkspaceMCPGatewayConformanceTests {
     @MainActor
     private func makeFixture(
         tools: [BackendWorkspaceTool] = [Self.searchTool()],
-        decision: AscendantPermissionDecision = .approved,
         connectionTimeout: TimeInterval = 10,
-        coordinator: AscendantPermissionCoordinator? = nil,
-        sharing previous: Fixture? = nil
+        sharing previous: Fixture? = nil,
+        turn: MutableTurn = MutableTurn()
     ) throws -> Fixture {
         let ascendantID = UUID()
         let timelineID = previous?.timelineID ?? UUID()
@@ -252,14 +218,12 @@ struct WorkspaceMCPGatewayConformanceTests {
             )],
             remote: .init(ensure: { _, _ in }, rename: { _, _ in }, delete: { _ in })
         )
-        let permission = RecordingPermissionService(decision: decision)
         let gateway = WorkspaceMCPGateway(
             timelineID: timelineID,
             timelineRegistry: registry,
             workspaceService: service,
-            permissionService: coordinator ?? permission,
             connectionTimeout: connectionTimeout,
-            activeTurn: { _ in ("turn-1", "session-1") }
+            activeTurn: { _ in turn.current }
         )
         guard case let .http(_, endpoint, headers, _) = try gateway.start(),
               let url = URL(string: endpoint),
@@ -271,7 +235,6 @@ struct WorkspaceMCPGatewayConformanceTests {
             timelineID: timelineID,
             registry: registry,
             service: service,
-            permission: permission,
             gateway: gateway,
             endpoint: url,
             authorization: authorization
@@ -548,7 +511,7 @@ struct WorkspaceMCPGatewayConformanceTests {
     }
 
     @Test(
-        "non-object arguments are invalid params before any permission prompt or dispatch",
+        "non-object arguments are invalid params before any dispatch",
         arguments: [
             ACPValue.string("query=needle"),
             .array([.string("needle")]),
@@ -567,7 +530,6 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(reply.message?.error?.code == ACPv2Protocol.ErrorCode.invalidParams)
         #expect(reply.message?.result == nil)
         #expect(fixture.service.invocations.isEmpty)
-        #expect(await fixture.permission.requests.isEmpty)
     }
 
     @Test("omitted arguments dispatch as an empty object")
@@ -761,9 +723,9 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(try await fixture.listedTools()[fixture.toolName] != nil)
     }
 
-    @Test("stopping the gateway releases its sockets while an approved tool invocation is still running")
+    @Test("stopping the gateway releases its sockets while a tool invocation is still running")
     @MainActor
-    func stopDuringApprovedInvocation() async throws {
+    func stopDuringInvocation() async throws {
         let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], connectionTimeout: 30)
         let held = HeldInvocation()
         fixture.service.heldInvocation = held
@@ -944,223 +906,65 @@ struct WorkspaceMCPGatewayConformanceTests {
         #expect(fixture.service.invocations.count == 1)
     }
 
-    @Test("A Workspace approval displays the actual arguments to a Turn observer")
+    @Test("a tool call asks no question, and the tool list says which tools only read", arguments: [true, false])
     @MainActor
-    func workspacePermissionUpdate() async throws {
-        let updates = AscendantTurnUpdateStore()
-        let coordinator = AscendantPermissionCoordinator(updates: updates, unansweredBound: .seconds(5))
-        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], coordinator: coordinator)
+    func toolCallsAskNoQuestion(changes: Bool) async throws {
+        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: changes)])
         defer { await fixture.gateway.stop() }
-        let events = await updates.events()
-        let observer = Task {
-            for await event in events {
-                guard let state = event.update.permissionState, state.permissionStatus == .pending else { continue }
-                #expect(state.detail == TurnPermissionDetail(kind: .toolInput, text: #"{"query":"sample"}"#))
-                return await coordinator.respond(
-                    correlationID: state.correlationID, timelineID: event.timelineID,
-                    clientTurnID: event.clientTurnID, approved: true
-                )
-            }
-            return false
-        }
-        defer { observer.cancel() }
-        let reply = try await fixture.call(arguments: .object(["query": .string("sample")]))
-        try #require(reply.message != nil && reply.message?.error == nil)
-        #expect(await observer.value)
-        #expect(fixture.service.invocations.first?.permissionApproved == true)
-    }
 
-    @Test("a permission requirement added after tools/list applies to the next call")
-    @MainActor
-    func permissionAddedAfterListing() async throws {
-        let fixture = try makeFixture()
-        defer { await fixture.gateway.stop() }
-        #expect(try await fixture.listedTools()[fixture.toolName] != nil)
-        #expect(await fixture.permission.requests.isEmpty)
-
-        fixture.service.workspaceReference = fixture.reference(tools: [Self.searchTool(requiresPermission: true)])
-        let reply = try await fixture.call(arguments: .object(["query": .string("sample")]))
+        let listed = try #require(try await fixture.listedTools()[fixture.toolName])
+        #expect(listed["annotations"] == .object(["readOnlyHint": .bool(!changes)]))
+        let reply = try await fixture.call()
 
         _ = try #require(reply.message, "No reply arrived.")
         #expect(reply.message?.error == nil)
-        #expect(await fixture.permission.requests.count == 1)
-        let detail = try #require(await fixture.permission.requests.first?.detail)
-        #expect(detail.kind == .toolInput)
-        #expect(detail.text == #"{"query":"sample"}"#)
-        #expect(fixture.service.invocations.first?.permissionApproved == true)
-    }
-
-    @Test(
-        "an unapproved permission is a protocol error and never invokes the tool",
-        arguments: [AscendantPermissionDecision.denied, .unavailable(reason: "hostUnavailable")]
-    )
-    @MainActor
-    func unapprovedPermission(decision: AscendantPermissionDecision) async throws {
-        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], decision: decision)
-        defer { await fixture.gateway.stop() }
-
-        let reply = try await fixture.call()
-
-        #expect(reply.message?.error?.code == -32003)
-        #expect(reply.message?.result == nil)
-        #expect(await fixture.permission.requests.count == 1)
-        #expect(fixture.service.invocations.isEmpty)
+        // The owner still refuses a call to such a tool that does not say it passed the gateway.
+        #expect(fixture.service.invocations.map(\.permissionApproved) == [changes])
     }
 
     // MARK: Changes during a call
+
+    /// A state change that lands while the gateway looks up the tools of the call.
+    enum Change: CaseIterable, Sendable {
+        case workspaceDetached, workspaceOffline, turnEnded, turnReplaced
+    }
 
     @MainActor
     private final class MutableTurn {
         var current: (clientTurnID: String, sessionID: String)? = ("turn-1", "session-1")
     }
 
+    @Test("a change during the tool lookup stops a tool that can change something", arguments: Change.allCases)
     @MainActor
-    private func startGateway(
-        service: ScriptedWorkspaceService,
-        registry: AscendantTimelineRegistry,
-        timelineID: UUID,
-        permission: any AscendantBackendPermissionService,
-        journals: TimelineJournalStore? = nil,
-        turn: MutableTurn
-    ) throws -> (gateway: WorkspaceMCPGateway, endpoint: URL, authorization: String) {
-        let gateway = WorkspaceMCPGateway(
-            timelineID: timelineID,
-            timelineRegistry: registry,
-            workspaceService: service,
-            permissionService: permission,
-            timelineJournalRecorder: journals.map { TimelineJournalRecorder(journals: $0) },
-            activeTurn: { _ in turn.current }
-        )
-        guard case let .http(_, endpoint, headers, _) = try gateway.start(),
-              let url = URL(string: endpoint),
-              let authorization = headers?.first(where: { $0.name == "Authorization" })?.value else {
-            throw ProviderOffline()
-        }
-        return (gateway, url, authorization)
-    }
-
-    @MainActor
-    private func rewire(
-        _ base: Fixture,
-        permission: any AscendantBackendPermissionService,
-        journals: TimelineJournalStore? = nil,
-        turn: MutableTurn
-    ) async throws -> Fixture {
-        await base.gateway.stop()
-        let started = try startGateway(
-            service: base.service,
-            registry: base.registry,
-            timelineID: base.timelineID,
-            permission: permission,
-            journals: journals,
-            turn: turn
-        )
-        return Fixture(
-            workspaceID: base.workspaceID,
-            timelineID: base.timelineID,
-            registry: base.registry,
-            service: base.service,
-            permission: base.permission,
-            gateway: started.gateway,
-            endpoint: started.endpoint,
-            authorization: started.authorization,
-            phases: base.phases
-        )
-    }
-
-    @Test("an attachment revoked while approval is pending stops the dispatch")
-    @MainActor
-    func attachmentRevokedDuringApproval() async throws {
-        let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
+    func changeDuringLookup(_ change: Change) async throws {
         let turn = MutableTurn()
-        let registry = base.registry
-        let workspaceID = base.workspaceID
-        let timelineID = base.timelineID
-        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
-            registry.detachWorkspace(workspaceID, from: timelineID)
-        }, turn: turn)
+        let fixture = try makeFixture(tools: [Self.searchTool(requiresPermission: true)], turn: turn)
         defer { await fixture.gateway.stop() }
-
-        let reply = try await fixture.call()
-
-        #expect(reply.message?.error?.code == -32003)
-        #expect(fixture.service.invocations.isEmpty)
-    }
-
-    @Test("a Workspace that goes offline while approval is pending stops the dispatch")
-    @MainActor
-    func workspaceOfflineDuringApproval() async throws {
-        let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
-        let turn = MutableTurn()
-        let service = base.service
-        let offline = base.reference(status: .unavailable, tools: [Self.searchTool(requiresPermission: true)])
-        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
-            service.workspaceReference = offline
-        }, turn: turn)
-        defer { await fixture.gateway.stop() }
-
-        let reply = try await fixture.call()
-
-        #expect(reply.message?.error?.code == -32003)
-        #expect(fixture.service.invocations.isEmpty)
-    }
-
-    @Test("a Turn ending during final Workspace availability lookup prevents dispatch")
-    @MainActor
-    func turnEndedDuringRevalidation() async throws {
-        let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
-        let turn = MutableTurn()
-        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
-            base.service.beforeReference = { turn.current = nil }
-        }, turn: turn)
-        defer { await fixture.gateway.stop() }
-        let reply = try await fixture.call()
-        #expect(turn.current == nil)
-        #expect(reply.message?.error?.code == -32003)
-        #expect(fixture.service.invocations.isEmpty)
-    }
-
-    @Test("an approval granted to a Turn that has since ended does not authorize the call")
-    @MainActor
-    func turnEndedDuringApproval() async throws {
-        let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
-        let turn = MutableTurn()
-        let fixture = try await rewire(base, permission: ChangingPermissionService(phases: base.phases) {
-            turn.current = ("turn-2", "session-1")
-        }, turn: turn)
-        defer { await fixture.gateway.stop() }
-
-        let reply = try await fixture.call()
-
-        #expect(reply.message?.error?.code == -32003)
-        #expect(fixture.service.invocations.isEmpty)
-    }
-
-    @Test("the gateway journals an unavailable decision as unavailable, not as a denial")
-    @MainActor
-    func gatewayJournalsUnavailable() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = TimelineJournalStore(directoryURL: directory)
-        let base = try makeFixture(tools: [Self.searchTool(requiresPermission: true)])
-        let fixture = try await rewire(
-            base,
-            permission: RecordingPermissionService(decision: .unavailable(reason: "hostUnavailable")),
-            journals: store,
-            turn: MutableTurn()
-        )
-        defer { await fixture.gateway.stop() }
-
-        let reply = try await fixture.call()
-
-        #expect(reply.message?.error?.code == -32003)
-        let records = try await store.journal(for: fixture.timelineID).replay()
-        let decisions = records.compactMap { record -> String? in
-            if case let .permissionDecision(_, _, decision, approved) = record.payload, !approved {
-                return decision
+        fixture.service.beforeReference = {
+            switch change {
+            case .workspaceDetached: fixture.registry.detachWorkspace(fixture.workspaceID, from: fixture.timelineID)
+            case .workspaceOffline: fixture.service.workspaceReference = fixture.reference(status: .unavailable, tools: [])
+            case .turnEnded: turn.current = nil
+            case .turnReplaced: turn.current = ("turn-2", "session-1")
             }
-            return nil
         }
-        #expect(decisions == ["unavailable"])
+
+        let reply = try await fixture.call()
+
+        #expect(reply.message?.error?.code == -32003)
+        #expect(fixture.service.invocations.isEmpty)
+    }
+
+    @Test("a tool that only reads needs no active Turn")
+    @MainActor
+    func readWithoutTurn() async throws {
+        let turn = MutableTurn()
+        turn.current = nil
+        let fixture = try makeFixture(turn: turn)
+        defer { await fixture.gateway.stop() }
+        let reply = try await fixture.call()
+        _ = try #require(reply.message, "No reply arrived.")
+        #expect(reply.message?.error == nil)
+        #expect(fixture.service.invocations.count == 1)
     }
 }

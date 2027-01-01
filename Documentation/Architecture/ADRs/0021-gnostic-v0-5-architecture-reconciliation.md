@@ -417,7 +417,9 @@ operating-system permissions of its process owner. Gnostic makes no filesystem
 sandbox claim for either local or scratch Project placement.
 
 The MCP gateway enforces Gnostic's Workspace attachment, effective-status,
-permission, and tool-membership decisions for calls made through the gateway.
+and tool-membership decisions for calls made through the gateway. It asked for a
+permission too, until [ADR 0023](0023-permission-model.md) left the questions to
+Runtimes (2027-01-01).
 It cannot mediate a Runtime's own tools or direct filesystem access. Session
 records and journal metadata contain references to MCP servers, not their
 credentials. Runtime secrets stay with the Runtime instance configuration and

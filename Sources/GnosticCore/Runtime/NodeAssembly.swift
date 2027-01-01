@@ -50,7 +50,9 @@ struct NodeAssembly {
     ) async throws -> WorkspaceProducts {
         var references: [UUID: BackendWorkspaceReference] = [:]
         var workspaces: [UUID: any LocalWorkspace] = [:]
+        let cordon = WorkspaceCordon(plan.node)
         for configuration in plan.workspaces {
+            try cordon.check(configuration)
             let workspace = try adapters.workspaces.makeWorkspace(for: configuration)
             let reference = workspace.reference
             guard reference.id == configuration.id,

@@ -161,7 +161,7 @@ const [path, ascendantId, timelineId, nodeId, agentPath, statePath, host, port, 
 const manifest = {
   schemaVersion: 2,
   broker: { transport, host, port: Number(port), namespace },
-  node: { id: nodeId, kind: "node", approvalMode: "auto", logLevel: "warning" },
+  node: { id: nodeId, kind: "node", logLevel: "warning" },
   ascendants: [{
     id: ascendantId,
     kind: "acp-client",

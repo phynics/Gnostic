@@ -53,7 +53,8 @@ enum FilesystemWorkspaceError: Error, Equatable, Sendable, LocalizedError {
 ///
 /// The Workspace advertises two tools, `list_directory` and `read_file`. Both
 /// take a Workspace-relative `path`, and `read_file` also takes a byte `offset`
-/// and `limit`. The gateway does not validate arguments against the declared
+/// and `limit`. Neither requires permission, because attaching the Workspace is
+/// the consent to read it (ADR 0023). The gateway does not validate arguments against the declared
 /// schema, so the adapter does.
 ///
 /// Containment rests on three checks, applied to every call:
@@ -101,7 +102,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     /// - Throws: ``FilesystemWorkspaceError`` when the root is missing, is not
     ///   an absolute path or `file:` URL, or is not a directory.
     init(configuration: NodeManifest.Workspace) throws {
-        guard let path = Self.rootPath(from: configuration.uri) else {
+        guard let path = configuration.localPath else {
             throw FilesystemWorkspaceError.invalidRootURI(configuration.id)
         }
         guard let resolved = Self.realPath(path) else {
@@ -180,7 +181,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
                 parametersSchema: schema([
                     "path": argument("string", "Workspace-relative directory path. Omit or use '.' for the Workspace root."),
                 ]),
-                requiresPermission: true
+                requiresPermission: false
             ),
             BackendWorkspaceTool(
                 id: readToolID,
@@ -195,7 +196,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
                         ["minimum": Int64(minimumReadBytes), "maximum": Int64(maximumTextBytes)]
                     ),
                 ], required: ["path"]),
-                requiresPermission: true
+                requiresPermission: false
             ),
         ]
     }
@@ -423,18 +424,6 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
-    }
-
-    private static func rootPath(from uri: String) -> String? {
-        guard !uri.isEmpty, !uri.utf8.contains(0) else { return nil }
-        if uri.hasPrefix("file:") {
-            guard let url = URL(string: uri), url.scheme == "file",
-                  url.host == nil || url.host == "" || url.host == "localhost",
-                  url.path.hasPrefix("/"), !uri.contains("%00") else { return nil }
-            return url.path
-        }
-        guard !uri.contains("://"), uri.hasPrefix("/") else { return nil }
-        return uri
     }
 
     private static func isKind(_ info: stat, _ kind: mode_t) -> Bool {

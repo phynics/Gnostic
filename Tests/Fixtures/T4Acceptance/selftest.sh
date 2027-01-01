@@ -157,7 +157,7 @@ check "t4_node_start starts when the recorded process is gone, and records its i
 		[ -e "$T4_WORK/pids/a" ] && kill "$(cat "$T4_WORK/pids/a")" 2> /dev/null
 
 		echo "$other" > "$T4_WORK/pids/b"; [ "$variant" = noid ] || { "$work/gnostic-live" & o2=$!; _t4_record b "$o2"; kill "$o2"; wait "$o2" 2> /dev/null; }
-		echo 'permission request 1: "x"' > "$T4_WORK/log"
+		echo 'update state_update: state=running' > "$T4_WORK/log"
 		t4_kill_during_call "$T4_WORK/log" b 0 > "$work/reuse.out" 2>&1; rc=$?
 		sleep 0.3
 		{ [ "$rc" = 1 ] && [ -n "$(state "$other")" ] && [ "$(state "$other")" != T ]; } || { echo "$variant: t4_kill_during_call froze or killed the other process (rc=$rc state=$(state "$other"))"; fail=1; }
@@ -251,20 +251,19 @@ done
 
 	node_up; : > "$T4_WORK/log"
 	t4_kill_during_call "$T4_WORK/log" b 0 > /dev/null 2>&1; rc=$?
-	[ "$rc" = 1 ] && [ -n "$(state "$NODE")" ] && [ "$(state "$NODE")" != T ] || { echo "no request: rc=$rc"; fail=1; }
+	[ "$rc" = 1 ] && [ -n "$(state "$NODE")" ] && [ "$(state "$NODE")" != T ] || { echo "no Turn: rc=$rc"; fail=1; }
 	kill "$NODE" 2> /dev/null
 
-	node_up; echo 'permission request 1: "x"' > "$T4_WORK/log"
+	node_up; : > "$T4_WORK/log"
+	( sleep 1; echo '{"method":"tools/list","outcome":"success"}' >> "$T4_WORK/fixture/mcp.log" ) &
 	t4_kill_during_call "$T4_WORK/log" b 0 > /dev/null 2>&1; rc=$?
 	sleep 0.3
-	[ "$rc" = 1 ] && [ -n "$(state "$NODE")" ] && [ "$(state "$NODE")" != T ] || { echo "never answered: rc=$rc state=$(state "$NODE")"; fail=1; }
+	[ "$rc" = 0 ] && [ -z "$(state "$NODE")" ] || { echo "in flight: rc=$rc state=$(state "$NODE")"; fail=1; }
 	kill "$NODE" 2> /dev/null
 
-	node_up; echo 'permission request 1: "x"' > "$T4_WORK/log"
-	( sleep 1; echo 'permission request 1: answered allow_once' >> "$T4_WORK/log" ) &
+	node_up; echo '{"method":"tools/call","outcome":"json-rpc-error"}' >> "$T4_WORK/fixture/mcp.log"
 	t4_kill_during_call "$T4_WORK/log" b 0 > /dev/null 2>&1; rc=$?
-	sleep 0.3
-	[ "$rc" = 0 ] && [ -z "$(state "$NODE")" ] || { echo "answered: rc=$rc state=$(state "$NODE")"; fail=1; }
+	[ "$rc" = 1 ] && [ -n "$(state "$NODE")" ] && [ "$(state "$NODE")" != T ] || { echo "call returned first: rc=$rc"; fail=1; }
 	kill "$NODE" 2> /dev/null
 	exit $fail
 ) > "$work/bounded.out" 2>&1 && ok=0 || ok=1
@@ -297,7 +296,7 @@ JS
 	"$work/gnostic-live" & NODE=$!
 	await_exec "$NODE" "$work/gnostic-live"
 	echo "$NODE" > "$T4_WORK/pids/b"; _t4_record b "$NODE"
-	echo 'permission request 1: "x"' > "$T4_WORK/log"
+	: > "$T4_WORK/log"
 	node "$work/interrupt.js" "$t4sh" "$NODE" > "$work/interrupt.out" 2>&1; rc=$?
 	kill -CONT "$NODE" 2> /dev/null; kill "$NODE" 2> /dev/null
 	exit $rc

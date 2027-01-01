@@ -69,7 +69,12 @@ public enum ConfigConsoleLogic {
         do {
             try manifest.validate()
             try manifest.validateBrokerCredentials()
-            return ValidationReport(valid: true, path: path, issues: [])
+            let cordon = WorkspaceCordon(manifest.node)
+            let refused = manifest.workspaces.compactMap { workspace -> ValidationIssue? in
+                do { try cordon.check(workspace) } catch { return issue(for: .cordonedWorkspace(workspace.id)) }
+                return nil
+            }
+            return ValidationReport(valid: refused.isEmpty, path: path, issues: refused)
         } catch let error as NodeManifestError {
             return ValidationReport(valid: false, path: path, issues: [issue(for: error)])
         } catch {
@@ -118,7 +123,13 @@ public enum ConfigConsoleLogic {
             hint = "Set a whole number from 1 to 3600, or remove the key to use 120."
         case .invalidNodeSettings:
             path = "node"
-            hint = "Set `node.approvalMode` to auto or deny, and `node.logLevel` to trace, debug, info, warning, or error."
+            hint = "Set `node.logLevel` to trace, debug, info, warning, or error."
+        case let .invalidCordonedPath(index):
+            path = "node.cordonedPaths[\(index)]"
+            hint = "Write the whole path, without `~` or `..`, or remove the entry."
+        case let .cordonedWorkspace(id):
+            path = "workspaces[\(id.uuidString.lowercased())].uri"
+            hint = "Share a folder that neither contains a cordoned path nor lies inside one. Also check for broken links and folders that Gnostic may not read."
         case let .invalidUUID(id):
             path = id.uuidString.lowercased()
             hint = "Assign a version 4 RFC 4122 UUID."
