@@ -41,7 +41,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/phynics/Axoloty.git",
-            exact: "1.10.0",
+            revision: "a156df8ea2b8501bc7e17356ee31cafee1f114ad",
             traits: [.defaults, .trait(name: "Zenoh", condition: .when(traits: ["Zenoh"]))]
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
@@ -69,7 +69,8 @@ let package = Package(
                 .product(name: "AxolotyMQTT", package: "Axoloty"),
                 .product(name: "AxolotyZenoh", package: "Axoloty", condition: .when(platforms: [.macOS, .linux], traits: ["Zenoh"])),
                 .product(name: "Logging", package: "swift-log"),
-            ]
+            ],
+            swiftSettings: [.define("ORDERED_READER")]
         ),
         .target(
             name: "GnosticClient",
@@ -136,7 +137,8 @@ let package = Package(
                 "GnosticWorkspaceTestSupport",
                 .product(name: "Axoloty", package: "Axoloty"),
                 .product(name: "AxolotyWire", package: "Axoloty"),
-            ]
+            ],
+            swiftSettings: [.define("ORDERED_READER")]
         ),
         .testTarget(
             name: "GnosticClientTests",
