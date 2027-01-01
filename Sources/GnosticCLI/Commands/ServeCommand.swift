@@ -18,9 +18,6 @@ struct ServeCommand: AsyncParsableCommand {
 
     @OptionGroup var configOptions: ConfigPathOptions
 
-    @Option(name: .long, help: "Approval mode for workspace attach/detach (overrides config): auto or deny.")
-    var approveMode: String?
-
     @Option(name: .long, help: "Log level (overrides config): trace, debug, info, warning, or error.")
     var logLevel: String?
 
@@ -82,13 +79,14 @@ struct ServeCommand: AsyncParsableCommand {
         defer { terminationMonitor.cancel() }
 
         let store = configOptions.store()
+        store.warnAboutRemovedKeys()
         do {
             let plan = try ServeLaunchPlan.load(
                 manifest: store.loadManifest,
                 configuration: store.effectiveConfiguration(for:),
                 overrides: .init(
                     host: broker.host, port: broker.port, namespace: broker.namespace,
-                    approvalMode: approveMode, logLevel: logLevel, transport: broker.transport
+                    logLevel: logLevel, transport: broker.transport
                 )
             )
             guard let timelineJournalDirectory = resolveTimelineJournalDirectory() else {
@@ -164,7 +162,6 @@ struct ServeLaunchOverrides: Sendable {
     let host: String?
     let port: Int?
     let namespace: String?
-    let approvalMode: String?
     let logLevel: String?
     var transport: GnosticTransport? = nil
 }
@@ -195,9 +192,6 @@ enum ServeLaunchPlan {
             transport: connection.effectiveTransport
         )
         effective.broker = effective.broker.normalized()
-        if let approvalMode = overrides.approvalMode {
-            effective.node.approvalMode = approvalMode.lowercased()
-        }
         if let logLevel = overrides.logLevel {
             effective.node.logLevel = logLevel.lowercased()
         }

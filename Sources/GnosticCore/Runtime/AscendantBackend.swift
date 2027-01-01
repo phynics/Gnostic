@@ -185,7 +185,8 @@ public struct BackendWorkspaceTool: Sendable, Equatable {
     public let description: String
     /// The tool's JSON Schema parameters, when it declares any.
     public let parametersSchema: GnosticJSONValue?
-    /// Whether invoking the tool requires client approval.
+    /// Whether the tool can change something. The gateway tells the Runtime, which
+    /// decides whether to ask (ADR 0023).
     public let requiresPermission: Bool
 
     /// The tool identifier used to invoke it.
@@ -255,7 +256,8 @@ public struct BackendWorkspaceReference: Sendable, Equatable {
 public struct BackendWorkspaceInvocation: Sendable, Equatable {
     /// The active Timeline authorizing this invocation, when supplied by the MCP gateway.
     public let timelineID: UUID?
-    /// Whether the gateway approved a permission-required tool call.
+    /// Whether the gateway of the Timeline's Node let a call through to a tool that
+    /// can change something. The owner of the Workspace refuses such a call without it.
     public let permissionApproved: Bool
     /// The Workspace that owns the tool.
     public let workspaceID: UUID

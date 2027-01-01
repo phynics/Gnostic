@@ -800,56 +800,6 @@ struct ACPAscendantBackendTests {
         await backend.shutdown()
     }
 
-    @Test("a failed permission journal write prevents Workspace tool invocation")
-    @MainActor
-    func gatewayPermissionJournalFailurePreventsInvocation() async throws {
-        let stateHome = try makeTemporaryStateHome()
-        defer { stateHome.cleanup() }
-        let timelineID = UUID()
-        let runtimeID = UUID()
-        let workspaceID = UUID()
-        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
-        let journal = try await store.journal(for: timelineID)
-        let updates = AscendantTurnUpdateStore(timelineJournals: store)
-        let permission = AscendantPermissionCoordinator(updates: updates)
-        let workspace = GatewayWorkspaceService(workspaceReference: BackendWorkspaceReference(
-            id: workspaceID, uri: "workspace://journal-fault", status: .available,
-            tools: [.init(id: "write", name: "Write", description: "Write", parametersSchema: .dictionary([:]), requiresPermission: true)]
-        ))
-        let registry = AscendantTimelineRegistry(
-            ascendantID: runtimeID, privateTimelineID: timelineID,
-            configured: [.init(id: timelineID, title: "Gateway", operatingAscendantID: runtimeID, attachments: [.local(workspaceID)])],
-            remote: .init(ensure: { _, _ in }, rename: { _, _ in }, delete: { _ in })
-        )
-        let gateway = WorkspaceMCPGateway(
-            timelineID: timelineID, timelineRegistry: registry, workspaceService: workspace,
-            permissionService: permission, activeTurn: { _ in ("gateway-turn", "session") }
-        )
-        guard case let .http(_, endpoint, headers, _) = try gateway.start(),
-              let url = URL(string: endpoint), let token = headers?.first(where: { $0.name == "Authorization" })?.value else {
-            Issue.record("Missing gateway endpoint"); return
-        }
-        defer { await gateway.stop() }
-        let tool = "workspace_\(workspaceID.uuidString.lowercased().replacingOccurrences(of: "-", with: ""))__write"
-        let call = Task { try await mcpRequest(url: url, authorization: token, method: "tools/call", params: ["name": .string(tool)]) }
-        for _ in 0..<100 {
-            if (try? await updates.replay(timelineID: timelineID, clientTurnID: "gateway-turn").updates.contains {
-                $0.permissionState?.status == "pending"
-            }) == true { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let replay = try await updates.replay(timelineID: timelineID, clientTurnID: "gateway-turn")
-        let correlation = try #require(replay.updates.compactMap(\.permissionState?.correlationID).first)
-        let journalURL = await journal.fileURL
-        try FileManager.default.removeItem(at: journalURL)
-        try FileManager.default.createDirectory(at: journalURL, withIntermediateDirectories: false)
-        #expect(!(await permission.respond(correlationID: correlation, timelineID: timelineID, clientTurnID: "gateway-turn", approved: true)))
-        let response = try await call.value
-        #expect(response.message?.error != nil)
-        #expect(workspace.invocations.isEmpty)
-        #expect(try await updates.replay(timelineID: timelineID, clientTurnID: "gateway-turn").updates.allSatisfy { $0.permissionState?.status != "selected" })
-    }
-
     @Test("MCP gateway lists attached tools and rechecks status before each call")
     @MainActor
     func mcpGatewayRechecksStatusAtInvocation() async throws {
@@ -880,12 +830,10 @@ struct ACPAscendantBackendTests {
             )],
             remote: .init(ensure: { _, _ in }, rename: { _, _ in }, delete: { _ in })
         )
-        let permission = RecordingPermissionService(decision: .approved)
         let gateway = WorkspaceMCPGateway(
             timelineID: timelineID,
             timelineRegistry: timelineRegistry,
             workspaceService: workspaceService,
-            permissionService: permission,
             activeTurn: { _ in ("turn-1", "session-1") }
         )
         guard case let .http(_, endpoint, headers, _ ) = try gateway.start(),
@@ -945,7 +893,6 @@ struct ACPAscendantBackendTests {
             toolID: "search",
             arguments: ["query": .string("needle")]
         )])
-        #expect(await permission.requests.count == 1)
 
         timelineRegistry.detachWorkspace(workspaceID, from: timelineID)
         let detachedCall = try await mcpRequest(

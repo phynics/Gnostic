@@ -76,7 +76,10 @@ struct ConfigCommand: AsyncParsableCommand {
 
         func run() async throws {
             let format = try formatOptions.resolved()
-            let report = ConfigConsoleLogic.validationReport(store: configOptions.store())
+            let store = configOptions.store()
+            // Standard error, so the JSON report on standard output stays as it is.
+            store.warnAboutRemovedKeys()
+            let report = ConfigConsoleLogic.validationReport(store: store)
             switch format {
             case .human:
                 if report.valid {
@@ -970,7 +973,11 @@ public enum ConfigCommandLogic {
     public static func addWorkspace(name: String?, uri: String, store: CLIConfigurationStore, writeOutput: (String) -> Void = { print($0) }) throws {
         guard let name, !name.isEmpty else { throw CLIConfigurationError.invalidArgument("A Workspace name is required.") }
         let workspaceID = UUID.makeVersion4()
-        _ = try store.mutateManifest { $0.workspaces.append(.init(id: workspaceID, name: name, uri: uri)) }
+        let workspace = NodeManifest.Workspace(id: workspaceID, name: name, uri: uri)
+        _ = try store.mutateManifest { manifest in
+            try WorkspaceCordon(manifest.node).check(workspace)
+            manifest.workspaces.append(workspace)
+        }
         printID("Added workspace", workspaceID, writeOutput: writeOutput)
     }
 
@@ -979,7 +986,10 @@ public enum ConfigCommandLogic {
         _ = try store.mutateManifest { manifest in
             guard let index = manifest.workspaces.firstIndex(where: { $0.id == workspaceID }) else { throw CLIConfigurationError.resourceNotFound(kind: "workspace", id: workspaceID) }
             if let name { manifest.workspaces[index].name = name }
-            if let uri { manifest.workspaces[index].uri = uri }
+            if let uri {
+                manifest.workspaces[index].uri = uri
+                try WorkspaceCordon(manifest.node).check(manifest.workspaces[index])
+            }
         }
     }
 
@@ -1022,7 +1032,6 @@ public enum ConfigCommandLogic {
         var lines = [
             "schemaVersion = \(manifest.schemaVersion)",
             "node.id = \(manifest.node.id.uuidString.lowercased())",
-            "node.approvalMode = \(manifest.node.approvalMode)",
             "node.logLevel = \(manifest.node.logLevel)",
             "broker.transport = \((manifest.broker.transport ?? .mqtt).rawValue)",
             "broker.host = \(manifest.broker.host)",
@@ -1034,6 +1043,7 @@ public enum ConfigCommandLogic {
         ]
         if let label = manifest.node.label { lines.append("node.label = \(label)") }
         if let seconds = manifest.node.permissionTimeoutSeconds { lines.append("node.permissionTimeoutSeconds = \(seconds)") }
+        for path in manifest.node.cordonedPaths ?? [] { lines.append("node.cordonedPaths = \(path)") }
         if let username = manifest.broker.username { lines.append("broker.username = \(username)") }
         if manifest.broker.password != nil { lines.append("broker.password = <redacted>") }
         for ascendant in manifest.ascendants {

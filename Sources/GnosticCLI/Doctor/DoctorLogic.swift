@@ -125,6 +125,12 @@ public enum DoctorLogic {
     ) -> DoctorReport {
         let manifestPath = store.path().path
         var findings: [DoctorFinding] = []
+        if let notice = store.removedKeyNotice() {
+            findings.append(DoctorFinding(
+                check: "manifest", severity: .warning, message: notice.message, path: notice.path,
+                hint: "Remove the key. The next change through `gnostic config` also removes it."
+            ))
+        }
         let validation = ConfigConsoleLogic.validationReport(store: store)
         if !validation.valid {
             for issue in validation.issues {

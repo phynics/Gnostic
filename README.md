@@ -3,7 +3,7 @@
 Gnostic hosts Runtime processes and exposes Timeline orchestration over
 Axoloty. Every Runtime is a separate process that uses ACP v2 over stdio. This
 repository contains no Runtime. Version 0.6.0 is at the release candidate
-`0.6.0-rc.3` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
+`0.6.0-rc.4` ([#930](https://github.com/phynics/Gnostic/issues/930)). The 0.5.0 line
 stopped at `0.5.0-rc.1`.
 
 The [0.6.0 compatibility declaration](Documentation/Compatibility/0.6.0.md)
@@ -72,8 +72,7 @@ GNOSTIC_STATE_HOME=~/.local/state/gnostic gnostic serve
 ```
 
 Use `--transport`, `--host`, `--port`, and `--namespace` for one serve process without
-changing the manifest. Use `--approve-mode deny` to reject Workspace
-attachment requests.
+changing the manifest.
 
 ## Manage resources
 
@@ -108,13 +107,15 @@ set `kind` by hand:
   directory.
 - The Workspace advertises two tools: `list_directory` and `read_file`. Each
   takes a Workspace-relative `path`; `list_directory` also accepts none for the
-  root. `read_file` also takes a byte `offset` and a `limit`. Both require
-  permission. There are no write tools.
-- The Node that owns the Timeline asks for that permission, and the Workspace
-  Node accepts its answer. The Workspace Node rejects a call from any other
-  Node, but it identifies Nodes by their Axoloty source ID, which is not a
-  credential. Broker access is the trust boundary: give it only to Nodes that
-  may read the root.
+  root. `read_file` also takes a byte `offset` and a `limit`. There are no write
+  tools.
+- Gnostic asks no question before a read. Attaching the Workspace is the consent,
+  so everything in it can reach the model provider, including files such as `.env`.
+  Share the smallest folder that the agent needs. The Runtime can still ask by its
+  own rules. Gnostic tells it that both tools only read.
+- The Workspace Node accepts calls only from the Node that owns the Timeline, but it
+  identifies Nodes by their Axoloty source ID, which is not a credential. Broker
+  access is the trust boundary: give it only to Nodes that may read the root.
 - The Workspace's `uri`, including the root's absolute path, is advertised to
   every Node on the broker. Choose a root whose path you are willing to share.
 - A tool cannot leave the root. The adapter rejects absolute paths, `..`
@@ -129,6 +130,18 @@ set `kind` by hand:
   directory, in sorted order among at most 4,096 entries.
 - The adapter does not sandbox a Runtime process. A Runtime keeps whatever file
   access its operating-system user has.
+
+To keep folders out of every Workspace, list them in the manifest's `node` object:
+
+```json
+"cordonedPaths": ["/home/me/.ssh", "/srv/private"]
+```
+
+The Node does not start with a Workspace that is one of these paths, lies inside one,
+or contains one. Links are followed, and a path does not have to exist yet. `gnostic
+config validate` shows a refused Workspace, and `config workspace add` and `update`
+refuse it. Restart the Node after a change. The list does not limit where a Runtime
+starts or what its own tools reach ([ADR 0023](Documentation/Architecture/ADRs/0023-permission-model.md)).
 
 Inspect the objects that a running Node advertises:
 

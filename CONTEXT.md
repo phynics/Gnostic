@@ -201,8 +201,8 @@ gateway (ADR 0021).
 
 The Gnostic gateway is the MCP server Gnostic passes to a Session. It serves the
 tools of the Workspaces attached to that Timeline and routes remote Workspace
-calls over Axoloty. The gateway checks Timeline attachment and permission for
-each call. The Workspace-owning Node checks the current Timeline attachment,
+calls over Axoloty. The gateway checks Timeline attachment for each call, and it
+tells the Runtime which tools only read. It asks the client nothing (ADR 0023). The Workspace-owning Node checks the current Timeline attachment,
 effective status, and tool membership before it invokes the provider (ADR 0021).
 Transport selection follows the MCP-over-ACP, HTTP, then stdio order in ADR 0019
 and uses only a transport the Runtime advertises. The ACP backend currently

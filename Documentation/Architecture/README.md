@@ -30,6 +30,7 @@ whether its decision is delivered or remains a target.
 19. [ADR 0020 — Timeline-first primitives: no Agent, Session records, Projects, and Runtime kinds](ADRs/0020-timeline-first-primitives.md) — Timeline-first identity, Session records, and Node-scoped Runtime instances. ADR 0021 replaces scratch-only placement and the special-Node execution model with local or scratch Projects and ACP v2 stdio processes. It also makes the Timeline journal durable and fixes one owning Node per Timeline.
 20. [ADR 0021 — Gnostic v0.5 architecture reconciliation](ADRs/0021-gnostic-v0-5-architecture-reconciliation.md) — binding v0.5 contract for durable Timeline authority, the ACP v2 stdio Runtime boundary, single-active-Turn admission, local or scratch Projects, gateway Workspaces, and release and migration scope. It supersedes or amends the conflicting sections of ADRs 0017–0020. Delivery is tracked by [#640](https://github.com/phynics/Gnostic/issues/640), [Epic #602](https://github.com/phynics/Gnostic/issues/602), and [Epic #551](https://github.com/phynics/Gnostic/issues/551). It is also the contract for 0.6.0 ([#930](https://github.com/phynics/Gnostic/issues/930)).
 21. [ADR 0022 — Zenoh transport](ADRs/0022-zenoh-transport.md) — Zenoh is the default transport and MQTT stays supported. A SwiftPM trait links the native library: always on Linux, on macOS where it is installed. Both transports carry the same payload limits.
+22. [ADR 0023 — Limits for hosts and agents, questions by Runtimes](ADRs/0023-permission-model.md) — a host decides what it shares and can cordon off paths, an agent has one level for Workspaces, and the Runtime asks the detailed questions. The Workspace gateway asks nothing.
 
 The [Timeline journal format reference](Timeline-Journal-Format.md) documents
 the versioned JSON-lines record, replay epochs, and recovery rules in ADR 0021 §5.
@@ -147,7 +148,9 @@ The main kinds of state each have one owner (ADR 0021):
 | --- | --- |
 | Timeline, Turn, and orchestration events | The Timeline's owning Node, in its journal |
 | Session records | The Timeline's owning Node, in its journal |
-| Workspace attachment intent, and the attachment and permission check at the gateway | The Timeline's owning Node |
+| Workspace attachment intent, and the attachment check at the gateway | The Timeline's owning Node |
+| What a host shares, and its cordoned paths | The Node that owns the Workspace |
+| Questions before a call, and how long an answer lasts | The ACP Runtime |
 | Workspace availability, tools, and the final check before a call | The Node that owns the Workspace |
 | Runtime instance configuration and secrets | The Node that hosts the Runtime instance |
 | Model conversation, inference, and context | The ACP Runtime |

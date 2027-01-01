@@ -1527,7 +1527,7 @@ struct TwoNodeMQTTIntegrationTests {
             try #require(await workspaceClient.effectiveStatus(workspaceID: workspaceID) == .available)
 
             let client = try session.turnClient(timeout: .seconds(3), promptTimeout: .seconds(8))
-            let result = try await runTurnApprovingWorkspacePermission(
+            let result = try await runWorkspaceTurn(
                 client: client,
                 timelineID: timelineID,
                 clientTurnID: "peer-filesystem-read",
@@ -1627,7 +1627,7 @@ struct TwoNodeMQTTIntegrationTests {
             ])
             try #require(beforeStatus == .available)
 
-            let first = try await runTurnApprovingWorkspacePermission(
+            let first = try await runWorkspaceTurn(
                 client: client,
                 timelineID: timelineID,
                 clientTurnID: "peer-workspace-first",
@@ -1655,7 +1655,7 @@ struct TwoNodeMQTTIntegrationTests {
             trace.record("workspace.owner-health-revocation.request")
             try workspaceNode.revoke()
             trace.record("workspace.owner-health-revocation.written")
-            let rejected = try await runTurnApprovingWorkspacePermission(
+            let rejected = try await runWorkspaceTurn(
                 client: client,
                 timelineID: timelineID,
                 clientTurnID: "peer-workspace-revocation-transition",
@@ -1762,7 +1762,7 @@ struct TwoNodeMQTTIntegrationTests {
     }
 
     @MainActor
-    private func runTurnApprovingWorkspacePermission(
+    private func runWorkspaceTurn(
         client: GnosticTurnClient,
         timelineID: UUID,
         clientTurnID: String,
@@ -1777,43 +1777,22 @@ struct TwoNodeMQTTIntegrationTests {
         ])
         let updates = try await client.updates(for: clientTurnID, timelineID: timelineID, providerID: providerID)
         trace.record("\(stagePrefix).updates.subscribed")
-        let permissionResponder = Task { () async throws -> Bool in
-            var receivedAndAnsweredPermission = false
+        let permissionRequests = Task { () async throws -> Int in
+            var requests = 0
             for try await update in updates {
                 trace.record("\(stagePrefix).update.received", [
                     "clientTurnID": clientTurnID,
                     "sequence": String(update.sequence),
                     "kind": update.kind,
                     "terminal": String(update.terminal),
-                    "hasPermissionState": String(update.permissionState != nil),
                     "permissionStatus": update.permissionState?.status ?? "",
                     "reasonCode": update.reasonCode ?? "",
                     "statusCode": update.statusCode.map { String($0) } ?? "",
                 ])
-                guard let permission = update.permissionState, permission.status == "pending" else { continue }
-                trace.record("\(stagePrefix).permission.pending", [
-                    "clientTurnID": clientTurnID,
-                    "correlationPresent": String(!permission.correlationID.isEmpty),
-                ])
-                do {
-                    try client.respond(
-                        to: TurnPermissionResponse(
-                            correlationID: permission.correlationID,
-                            timelineID: timelineID,
-                            clientTurnID: clientTurnID,
-                            approved: true
-                        ),
-                        providerID: providerID
-                    )
-                } catch {
-                    trace.recordFailure(error)
-                    throw error
-                }
-                trace.record("\(stagePrefix).permission.response-published", ["clientTurnID": clientTurnID])
-                receivedAndAnsweredPermission = true
+                if update.permissionState != nil { requests += 1 }
             }
             trace.record("\(stagePrefix).updates.finished")
-            return receivedAndAnsweredPermission
+            return requests
         }
         trace.record("\(stagePrefix).run.request", [
             "timelineProviderID": providerID,
@@ -1826,9 +1805,9 @@ struct TwoNodeMQTTIntegrationTests {
             providerID: providerID
         )
         trace.record("\(stagePrefix).run.returned", ["clientTurnID": clientTurnID])
-        trace.record("\(stagePrefix).permission-responder.join")
-        try #require(try await permissionResponder.value)
-        trace.record("\(stagePrefix).permission.required-event-asserted")
+        // Gnostic asks no question of its own for a Workspace call (#1018).
+        try #require(try await permissionRequests.value == 0)
+        trace.record("\(stagePrefix).no-permission-request.asserted")
         trace.record("\(stagePrefix).completed")
         return result
     }

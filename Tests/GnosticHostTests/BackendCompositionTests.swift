@@ -41,4 +41,31 @@ struct BackendCompositionTests {
             }
         }
     }
+
+    @Test("a Node does not start with a Workspace in a cordoned path")
+    func nodeEnforcesTheCordon() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let shared = root.appendingPathComponent("shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = UUID.makeVersion4()
+        func start(cordon: String) async throws {
+            let json = """
+                {"schemaVersion": \(NodeManifest.currentSchemaVersion), "ascendants": [], "timelines": [],
+                 "broker": {"host": "127.0.0.1", "port": 1883, "namespace": "cordon"},
+                 "node": {"id": "\(UUID.makeVersion4())", "kind": "node", "approvalMode": "auto", "logLevel": "info",
+                          "cordonedPaths": ["\(cordon)"]},
+                 "workspaces": [{"id": "\(workspace)", "kind": "filesystem", "name": "Files", "uri": "\(shared.path)"}]}
+                """
+            let plan = try JSONDecoder().decode(NodeManifest.self, from: Data(json.utf8)).compileLaunchPlan()
+            _ = try await NodeRuntime(plan: plan, adapters: BackendComposition.default.makeAdapters(for: []))
+        }
+        try await start(cordon: root.appendingPathComponent("other").path)
+        do {
+            try await start(cordon: root.path)
+            Issue.record("The Node shared a cordoned path")
+        } catch let error as NodeManifestError {
+            #expect(error.reasonCode == "cordonedWorkspace")
+        }
+    }
 }

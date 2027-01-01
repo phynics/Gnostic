@@ -143,6 +143,8 @@ struct FilesystemWorkspaceTests {
                 continue
             }
             #expect(properties["path"] != nil)
+            // Both tools only read, so the gateway tells the Runtime that.
+            #expect(!tool.requiresPermission)
         }
         guard case let .dictionary(readSchema)? = tools.first(where: { $0.id == "read_file" })?.parametersSchema else {
             Issue.record("read_file schema missing"); return

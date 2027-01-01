@@ -157,7 +157,7 @@ public struct ProjectFolderPolicy: Sendable {
         return "/" + components.joined(separator: "/")
     }
 
-    private static func components(_ path: String) -> [String] {
+    static func components(_ path: String) -> [String] {
         path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }.filter { $0 != "." }
     }
 
@@ -177,7 +177,7 @@ public struct ProjectFolderPolicy: Sendable {
     }
 
     /// The absolute path with every link resolved, or `nil` when it does not exist.
-    private static func canonical(_ path: String) -> String? {
+    static func canonical(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
