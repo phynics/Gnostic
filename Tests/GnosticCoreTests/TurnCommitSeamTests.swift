@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticEventLog
 import GnosticProtocol
 import Testing
 
@@ -90,6 +91,8 @@ struct TurnCommitSeamTests {
         let timelineID = UUID()
         let journals = TimelineJournalStore(directoryURL: directory)
         let store = TurnUpdateStore(timelineJournals: journals)
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        try await store.enableDurability(at: eventLog)
         let events = await store.events()
         let clientTurnID = try await store.validatedClientTurnID("held-final-1")
         let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "held-final-1")
@@ -113,6 +116,15 @@ struct TurnCommitSeamTests {
             return nil
         }
         #expect(ends == [.endedUnspecified])
+        var logged: [TurnEventKind] = []
+        try DurableReplayJournal<TurnEventRecord>(fileURL: eventLog).recover { logged.append($0.event) }
+        let outcomeIndex = try #require(logged.firstIndex {
+            if case .outcome = $0 { true } else { false }
+        })
+        let finalIndex = try #require(logged.firstIndex {
+            if case let .update(update) = $0 { update.terminal } else { false }
+        })
+        #expect(outcomeIndex < finalIndex)
         await store.finish()
         var published: [TurnUpdate] = []
         for await event in events { published.append(event.update) }
@@ -142,6 +154,61 @@ struct TurnCommitSeamTests {
 
         let finals = await store.replay(timelineID: timelineID, clientTurnID: clientTurnID).updates.filter(\.terminal)
         #expect(finals.map(\.kind) == [TurnUpdateKind.cancellation.rawValue])
+    }
+
+    @Test("without Timeline journals a success that the Turn event log cannot store fails the Turn",
+          arguments: [false, true])
+    func unstoredOutcomeWithoutJournals(cancels: Bool) async throws {
+        let directory = makeDirectory("turn-log-only-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let saved = directory.appendingPathComponent("saved")
+        let store = TurnUpdateStore()
+        try await store.enableDurability(at: eventLog)
+        let events = await store.events()
+        let coordinator = TurnCoordinator(ledger: store)
+        let timelineID = UUID()
+        let clientTurnID = try await store.validatedClientTurnID("log-only-1")
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "log-only-1")
+        let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "log-only-1")
+        // A Turn that failed already keeps its own error.
+        let expected = cancels ? TurnError.cancelled(timelineID: timelineID, clientTurnID: "log-only-1") : unknown
+
+        await #expect(throws: expected) {
+            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                await store.holdFinalUpdate(
+                    timelineID: timelineID, clientTurnID: clientTurnID,
+                    RuntimeBackendUpdate(kind: .completion, terminal: true)
+                )
+                // A folder in the place of the log fails every later write.
+                try FileManager.default.moveItem(at: eventLog, to: saved)
+                try FileManager.default.createDirectory(at: eventLog, withIntermediateDirectories: false)
+                if cancels { throw CancellationError() }
+                return "lost"
+            }
+        }
+        await #expect(throws: expected) {
+            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                Issue.record("An admitted Turn ran twice")
+                return "unexpected"
+            }
+        }
+        await store.finish()
+        var finals: [TurnUpdate] = []
+        for await event in events where event.update.terminal { finals.append(event.update) }
+        #expect(finals.map(\.reasonCode) == [expected.reasonCode])
+
+        // A restarted Node has only the admission.
+        try FileManager.default.removeItem(at: eventLog)
+        try FileManager.default.moveItem(at: saved, to: eventLog)
+        let restarted = TurnUpdateStore()
+        try await restarted.enableDurability(at: eventLog)
+        await #expect(throws: unknown) {
+            _ = try await TurnCoordinator(ledger: restarted).execute(request, runtimeInstanceID: UUID()) {
+                Issue.record("A restart dispatched an admitted Turn.")
+                return "unexpected"
+            }
+        }
     }
 
     @Test("a backend's completion is not published or logged before the end record")

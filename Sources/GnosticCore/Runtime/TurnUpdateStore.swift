@@ -590,8 +590,11 @@ public actor TurnUpdateStore {
     /// because ``append`` returns the retained terminal update once an entry holds
     /// one, so a Turn never gets two.
     ///
+    /// Without Timeline journals, the outcome record of the Turn log is the end record.
+    ///
     /// - Throws: ``TurnError/insertionUnknown(timelineID:clientTurnID:)`` when the end
-    ///   record cannot be stored. The Turn then ends with that outcome.
+    ///   record cannot be stored. The Turn then ends with that outcome. A Turn that
+    ///   failed already keeps its own error when only its outcome record fails.
     internal func recordOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
@@ -618,38 +621,56 @@ public actor TurnUpdateStore {
                 // history cannot say so (ADR 0021). An observer still needs an end.
                 heldFinalUpdates.removeValue(forKey: key)
                 let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
-                publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unknown))
+                try publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unknown))
                 throw unknown
             }
         }
-        publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+        try publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
     }
 
     /// Gives the entry its outcome, publishes its final update and releases its slot.
+    ///
+    /// - Throws: ``TurnError/insertionUnknown(timelineID:clientTurnID:)``, after all
+    ///   of that, when `outcome` is a success that has no durable end.
     private func publishOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
         outcome: TurnLedgerOutcome
-    ) {
+    ) throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard var entry = entries[key], entry.outcome == nil else { return }
         entry.outcome = .live(Self.retainedOutcome(outcome))
         entry.terminal = true
         entries[key] = entry
         touch(key)
-        // A dropped outcome record leaves the identity without an outcome.
-        // Recovery then reports it unavailable rather than rerunning it.
-        try? journalRecord(TurnEventRecord(
-            timelineID: timelineID,
-            clientTurnID: key.clientTurnID,
-            event: .outcome(Self.journalOutcome(outcome))
-        ))
-        appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+        var published = outcome
+        var lostEnd: TurnError?
+        do {
+            // The entry holds the outcome first, because this write can compact the log.
+            try journalRecord(TurnEventRecord(
+                timelineID: timelineID,
+                clientTurnID: key.clientTurnID,
+                event: .outcome(Self.journalOutcome(outcome))
+            ))
+        } catch {
+            // With Timeline journals the end is in the journal. Without them this
+            // record is its only durable copy, and a restart without it does not
+            // know that the Turn succeeded. Recovery never reruns such a Turn.
+            if timelineJournals == nil, case .succeeded = outcome {
+                let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
+                lostEnd = unknown
+                published = .failed(unknown)
+                heldFinalUpdates.removeValue(forKey: key)
+                entries[key]?.outcome = .live(published)
+            }
+        }
+        appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: published)
         // Only a finished entry can be evicted. Before its last update that
         // would open a second entry, which nothing ever finishes.
         entries[key]?.finished = true
         enforceCompletedCapacity()
         evictIfNeeded()
+        if let lostEnd { throw lostEnd }
     }
 
     /// Commits permission before the coordinator publishes or releases it.

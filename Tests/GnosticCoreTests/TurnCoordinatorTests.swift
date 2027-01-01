@@ -434,6 +434,38 @@ struct TurnCoordinatorTests {
         #expect(await replayCheck.sawCommittedReplay)
     }
 
+    @Test("a Turn whose end cannot be stored is observed once as insertionUnknown")
+    func unstoredEndIsObserved() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let observer = TerminalTurnObservationProbe()
+        let coordinator = TurnCoordinator(
+            observers: [observer], ledger: TurnUpdateStore(timelineJournals: journals)
+        )
+        let timelineID = UUID()
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "unstored-observed")
+        let journalFile = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "unstored-observed")
+
+        await #expect(throws: unknown) {
+            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                // A folder in the place of the file fails only the completion write.
+                try FileManager.default.removeItem(at: journalFile)
+                try FileManager.default.createDirectory(at: journalFile, withIntermediateDirectories: false)
+                return "lost"
+            }
+        }
+        // The shutdown drains the observations, so no delivery can follow.
+        await coordinator.cancelAll()
+
+        let records = await observer.records
+        #expect(records.map(\.clientTurnID) == ["unstored-observed"])
+        #expect(records.map(\.outcome) == [.failed(TerminalTurnFailure(
+            reasonCode: unknown.reasonCode, statusCode: unknown.statusCode, retryable: unknown.retryable
+        ))])
+    }
+
     @Test("unidentified admitted turns receive distinct stable observation identities")
     func unidentifiedTurnsReceiveOperationIdentity() async throws {
         let observer = TerminalTurnObservationProbe()
