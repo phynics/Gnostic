@@ -470,13 +470,6 @@ public actor NetworkCatalog {
             providerEvidence[source]?.armed = true
             return
         }
-        // A lease can expire before the client has seen its Workspace. Like a
-        // withdrawal, it then stops the Resolve of an earlier discovery.
-        let providerID = event.sourceId ?? Self.anonymousProviderID
-        for objectID in event.objectIds.compactMap(UUID.init(uuidString:))
-        where objectID.uuidString.caseInsensitiveCompare(providerID) != .orderedSame {
-            recordChange(of: objectID, providerID: providerID)
-        }
         apply(event) { .leasesExpired(providerID: $0, objectIDs: $1) }
     }
 
