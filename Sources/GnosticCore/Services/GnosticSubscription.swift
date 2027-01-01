@@ -209,10 +209,10 @@ public final class GnosticSubscription {
                 await self?.discover(using: manager, timeout: .seconds(3))
                 // Check often: a lost peer must not wait for the next Discover.
                 for _ in 0 ..< 7 {
-                    let full = await manager.isObjectTableFull()
+                    let full = TrialClock.samplesTable ? await manager.isObjectTableFull() : false
                     guard !Task.isCancelled else { return }
                     await catalog.expireZenohResolutions(tableFull: full)
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    do { try await TrialClock.sleep(.seconds(1)) } catch { return }
                 }
             }
         }
@@ -257,10 +257,10 @@ public final class GnosticSubscription {
                 }
                 // A refused Discover ends its stream at once. Advertisements
                 // can still arrive, so the window stays open.
-                try? await Task.sleep(for: remaining)
+                try? await TrialClock.sleep(remaining)
             }
             group.addTask {
-                try? await Task.sleep(for: remaining)
+                try? await TrialClock.sleep(remaining)
             }
             _ = await group.next()
             group.cancelAll()
@@ -291,10 +291,10 @@ public final class GnosticSubscription {
                     )
                     if case .ambiguous = await catalog.workspaceAttachmentStatus(id: workspaceID) { return }
                 }
-                try? await Task.sleep(for: remaining)
+                try? await TrialClock.sleep(remaining)
             }
             group.addTask {
-                try? await Task.sleep(for: remaining)
+                try? await TrialClock.sleep(remaining)
             }
             _ = await group.next()
             group.cancelAll()

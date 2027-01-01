@@ -208,7 +208,7 @@ public actor NetworkCatalog {
         ingestAdvertisement(event, isLiveAdvertisement: true)
     }
 
-    func ingestLeasedAdvertisement(_ event: AdvertiseEventSnapshot, receivedAt: SuspendingClock.Instant = .now) {
+    func ingestLeasedAdvertisement(_ event: AdvertiseEventSnapshot, receivedAt: SuspendingClock.Instant = TrialClock.instant) {
         if let lastTransportLoss, receivedAt < lastTransportLoss { return }
         ingestAdvertisement(event, isLiveAdvertisement: true, observation: .leased(receivedAt: receivedAt))
     }
@@ -377,7 +377,7 @@ public actor NetworkCatalog {
                 let currentGeneration = workspaceAdvertisementGenerations[workspaceID]?[providerKey] ?? 0
                 guard startedGeneration == currentGeneration else { continue }
             }
-            let observation: PresenceObservation = trackZenohPresence ? .provisional(receivedAt: .now) : .untracked
+            let observation: PresenceObservation = trackZenohPresence ? .provisional(receivedAt: TrialClock.instant) : .untracked
             ingestAdvertisement(
                 AdvertiseEventSnapshot(sourceId: providerID, object: object),
                 isLiveAdvertisement: false,
@@ -465,7 +465,7 @@ public actor NetworkCatalog {
         // of a provider that showed life within a lease can still be current.
         // Without another sign of life, `expireZenohResolutions` removes them.
         if let source = event.sourceId, event.objectIds.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }),
-           let evidence = providerEvidence[source], evidence.deadline > .now,
+           let evidence = providerEvidence[source], evidence.deadline > TrialClock.instant,
            records.values.contains(where: { if case .leased? = $0[source] { true } else { false } }) {
             providerEvidence[source]?.armed = true
             return
@@ -516,7 +516,7 @@ public actor NetworkCatalog {
     }
 
     /// Removes provisional Resolve records that never received a leased Advertise.
-    func expireZenohResolutions(now: SuspendingClock.Instant = .now, tableFull: Bool = false) {
+    func expireZenohResolutions(now: SuspendingClock.Instant = TrialClock.instant, tableFull: Bool = false) {
         if tableFull {
             zenohTablePressure = .full
         } else if case .full = zenohTablePressure {
@@ -571,7 +571,7 @@ public actor NetworkCatalog {
             expireProvisionalRecords(at: now)
         case .transportLost:
             zenohTablePressure = .none
-            lastTransportLoss = .now
+            lastTransportLoss = TrialClock.instant
             providerEvidence.removeAll()
             let providers = Set(records.values.flatMap { $0.keys })
                 .union(workspaceToolOwners.keys.map(\.providerID))
@@ -609,7 +609,7 @@ public actor NetworkCatalog {
 
     private func expireProvider(_ providerID: String) {
         evictProvider(providerID)
-        let now = SuspendingClock.now
+        let now = TrialClock.instant
         providersLostByExpiry = providersLostByExpiry.filter { now - $0.value <= Self.lease }
         providersLostByExpiry[providerID] = now
     }

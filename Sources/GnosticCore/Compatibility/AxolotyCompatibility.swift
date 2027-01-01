@@ -476,7 +476,7 @@ public final class CommunicationManager {
 
     private var link: Link
     private let makeLink: @MainActor () throws -> Link
-    private var runtime: AxolotyRuntime { link.runtime }
+    var runtime: AxolotyRuntime { link.runtime }
     private var transport: any AxolotyRuntimeTransport { link.transport }
     let codec: AxolotyPayloadCodec
     private var startTask: Task<Void, Error>?
@@ -713,7 +713,7 @@ public final class CommunicationManager {
         let completes = try builder.events(matching: .family(.complete), buffering: .dropOldest(capacity: 64))
         let allChannels = try builder.events(matching: .family(.channel), buffering: .dropOldest(capacity: 64))
         return Link(
-            runtime: AxolotyRuntime(definition: try builder.finish(), transport: transport),
+            runtime: TrialClock.runtime(try builder.finish(), transport),
             transport: transport,
             // The named channels follow the six leading families, in the order of
             // `registeredChannelIdentifiers`; `startEventPumps` reads them back.
@@ -732,8 +732,8 @@ public final class CommunicationManager {
         let receivedAt: SuspendingClock.Instant
 
         init(
-            value: RuntimeEventValue, now: SuspendingClock.Instant = .now,
-            uptimeNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+            value: RuntimeEventValue, now: SuspendingClock.Instant = TrialClock.instant,
+            uptimeNanoseconds: UInt64 = TrialClock.nanoseconds
         ) {
             self.value = value
             deliveredAtMS = CommunicationManager.uptimeMS(uptimeNanoseconds)
@@ -1080,7 +1080,7 @@ public final class CommunicationManager {
     private func settle(_ expiry: RuntimePresenceExpiry) async {
         let elapsed = max(0, Int32(bitPattern: Self.uptimeMS() &- expiry.atMS))
         // The time counts from the expiry, so many at once wait together.
-        try? await Task.sleep(for: .milliseconds(max(0, Self.expirySettleMS - elapsed)), clock: .suspending)
+        try? await TrialClock.sleep(.milliseconds(max(0, Self.expirySettleMS - elapsed)))
         guard !Task.isCancelled else { return }
         emit(expiry)
     }
@@ -1088,7 +1088,7 @@ public final class CommunicationManager {
     private static let expirySettleMS: Int32 = 500
 
     /// The clock of Axoloty's receipt and expiry times. It wraps at 32 bits.
-    nonisolated static func uptimeMS(_ nanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds) -> UInt32 {
+    nonisolated static func uptimeMS(_ nanoseconds: UInt64 = TrialClock.nanoseconds) -> UInt32 {
         UInt32(truncatingIfNeeded: nanoseconds / 1_000_000)
     }
 
@@ -1275,7 +1275,7 @@ public final class CommunicationManager {
         let responses = subscribeResponse(correlationID: id) { [runtime] in
             await runtime.cancel(correlationID: uuid16(id))
         }
-        let receipt = await runtime.request(request)
+        let receipt = await runtime.request(request, nowMS: TrialClock.requestMS)
         guard receipt == .accepted else {
             ServeLogging.warn("request not sent: \(receipt)", component: "transport")
             return .init { $0.finish() }
@@ -1886,7 +1886,7 @@ public final class CommunicationManager {
 
     func emit(
         _ value: RuntimeEventValue, family: RuntimeEventFamily, channelID: String? = nil,
-        deliveredAtMS: UInt32, receivedAt: SuspendingClock.Instant = .now
+        deliveredAtMS: UInt32, receivedAt: SuspendingClock.Instant = TrialClock.instant
     ) {
         // A channel event reaches both the identifier-scoped pump and the
         // family-wide pump. Project the raw diagnostic once, from the
@@ -2002,9 +2002,9 @@ public final class CommunicationManager {
         return UUID(uuidString: value)
     }
 
-    private func convertAdvertise(_ value: RuntimeEventValue) -> AdvertiseEventSnapshot? { guard let object = objectSnapshot(value.value) else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), object: object) }
+    func convertAdvertise(_ value: RuntimeEventValue) -> AdvertiseEventSnapshot? { guard let object = objectSnapshot(value.value) else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), object: object) }
     private func convertDeadvertise(_ value: RuntimeEventValue) -> DeadvertiseEventSnapshot? { guard let json = try? codec.object(value.value, family: .deadvertise), let ids = json["objectIds"] as? [String] else { return nil }; return .init(sourceId: uuid(value.context.sourceID).uuidString.lowercased(), objectIds: ids) }
-    private func convertResponse(_ value: RuntimeEventValue, family: RuntimeEventFamily) -> ResponseEventSnapshot? {
+    func convertResponse(_ value: RuntimeEventValue, family: RuntimeEventFamily) -> ResponseEventSnapshot? {
         guard let data = try? codec.json(value.value, family: family) else { return nil }
         let payload = String(decoding: data, as: UTF8.self)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
