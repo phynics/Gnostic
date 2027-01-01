@@ -138,7 +138,8 @@ To keep folders out of every Workspace, list them in the manifest's `node` objec
 ```
 
 The Node does not start with a Workspace that is one of these paths, lies inside one,
-or contains one. Links are followed, and a path does not have to exist yet. `gnostic
+or contains one. Links are followed, and a path does not have to exist yet. If a folder
+is mounted in two places, such as with a bind mount, list both paths. `gnostic
 config validate` shows a refused Workspace, and `config workspace add` and `update`
 refuse it. Restart the Node after a change. The list does not limit where a Runtime
 starts or what its own tools reach ([ADR 0023](Documentation/Architecture/ADRs/0023-permission-model.md)).

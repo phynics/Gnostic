@@ -5,9 +5,13 @@ import Foundation
 /// The host paths that no Workspace may share (`node.cordonedPaths`, ADR 0023).
 ///
 /// A Workspace is refused when its root is a cordoned path, lies inside one, or
-/// contains one. Folders are compared by device and file number, so a link, a
-/// bind mount or another spelling of a name does not get past the cordon. A
-/// path that cannot be checked counts as refused.
+/// contains one. Folders are compared by device and file number, so a link or
+/// another spelling of a name does not get past the cordon. A path that cannot
+/// be checked counts as refused.
+///
+/// Limit: the parents of a path are those of its own name. When a folder is
+/// mounted in two places, a Workspace that contains it through the other place
+/// is not recognized.
 package struct WorkspaceCordon {
     private let paths: [String]
 

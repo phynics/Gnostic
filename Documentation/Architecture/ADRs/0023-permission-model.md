@@ -39,7 +39,9 @@ Permissions belong to hosts and agents. Runtimes handle the detail.
 4. **A host can cordon off paths.** `node.cordonedPaths` lists absolute paths. The
    Node refuses a Workspace whose root is such a path, lies inside one, or contains
    one. It compares the files themselves, so a link or another spelling does not get
-   past it. A path that cannot be checked counts as refused. The Node checks when
+   past it. It does not recognize a Workspace that contains the path only through
+   another mount of the same folder; the host then lists both paths. A path that
+   cannot be checked counts as refused. The Node checks when
    it starts. `gnostic config` checks when it adds or changes a Workspace.
 5. **The cordon covers Workspaces only.** The start folder of a Runtime keeps its
    own list, `projectRoots`.

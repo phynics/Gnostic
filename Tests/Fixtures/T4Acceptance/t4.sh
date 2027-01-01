@@ -194,27 +194,31 @@ t4_wait_prompts() {
 	done
 }
 
-# _t4_wait_running <client-log> <seconds>: wait until the client shows a running Turn, then
-# <seconds> more. It fails when the client fails or the bound passes.
-_t4_wait_running() {
+# _t4_wait_call <client-log> <seconds>: wait until the Runtime has listed the Workspace tools,
+# which it does just before it calls one, then <seconds> more. It fails when the client fails,
+# when the bound passes, or when the call has returned by then.
+_t4_wait_call() {
+	_requests=$T4_WORK/fixture/mcp.log
 	_deadline=$(( $(date +%s) + ${T4_WAIT_SECONDS:-30} ))
-	until grep -q "state=running" "$1" 2> /dev/null; do
+	until grep -q '"method":"tools/list"' "$_requests" 2> /dev/null; do
 		if [ "$(date +%s)" -ge "$_deadline" ] || grep -qE "FAILED|TIMED OUT|connection ended" "$1" 2> /dev/null; then
 			return 1
 		fi
 		sleep 0.2
 	done
 	sleep "$2"
+	! grep -q '"method":"tools/call"' "$_requests"
 }
 
 # t4_kill_during_call <client-log> <node> <seconds>: freeze <node> (SIGSTOP), wait until the
-# client shows a running Turn, then kill the Node <seconds> after that. Call it directly after
-# the client starts. The client needs a few seconds to connect, so the Workspace call of its
-# Turn goes to a Node that cannot answer, and it is in flight when the Node dies. The function
-# fails when the Node is not running or its record names another process. It fails and resumes
-# the Node when the client fails first, or when no Turn runs within 30 seconds (T4_WAIT_SECONDS
-# changes the 30). If you interrupt it, it kills the Node, so no Node stays frozen. Every
-# signal goes through _t4_signal, so it never reaches another process.
+# fixture Runtime calls a Workspace tool, then kill the Node <seconds> after that. Remove
+# $T4_WORK/fixture/mcp.log before you start the client, and call this directly after. The client
+# needs a few seconds to connect, so the call goes to a Node that cannot answer, and it is in
+# flight when the Node dies. The function fails when the Node is not running or its record names
+# another process. It fails and resumes the Node when the client fails first, when the call
+# returns before the kill, or when no call starts within 30 seconds (T4_WAIT_SECONDS changes the
+# 30). If you interrupt it, it kills the Node, so no Node stays frozen. Every signal goes through
+# _t4_signal, so it never reaches another process.
 t4_kill_during_call() {
 	_log=$1 _node=$2 _after=$3
 	_interrupted= _waiter=
@@ -227,25 +231,25 @@ t4_kill_during_call() {
 	echo "node $_node frozen (SIGSTOP)"
 	# Wait in the background: a shell can lose an interrupt while a foreground command runs,
 	# but the wait builtin always lets the trap run.
-	_t4_wait_running "$_log" "$_after" &
+	_t4_wait_call "$_log" "$_after" &
 	_waiter=$!
 	[ -z "$_interrupted" ] || kill "$_waiter" 2> /dev/null
-	wait "$_waiter"; _running=$?
+	wait "$_waiter"; _in_flight=$?
 	if [ -n "$_interrupted" ]; then
 		trap - INT TERM HUP
 		echo "interrupted; node $_node killed" >&2
 		return 1
 	fi
-	if [ "$_running" != 0 ]; then
+	if [ "$_in_flight" != 0 ]; then
 		_t4_signal "$_node" CONT
 		trap - INT TERM HUP
-		echo "the client showed no running Turn; node $_node resumed" >&2
+		echo "no Workspace call was in flight; node $_node resumed" >&2
 		return 1
 	fi
 	_t4_owned "$_node" && _killed_pid=$_t4_pid
 	_t4_signal "$_node" KILL
 	trap - INT TERM HUP
-	echo "node $_node killed (SIGKILL, pid $_killed_pid) $_after seconds after the Turn started"
+	echo "node $_node killed (SIGKILL, pid $_killed_pid) $_after seconds into the Workspace call"
 }
 
 # t4_client <client.mjs options>: drive `gnostic acp` against Node A.

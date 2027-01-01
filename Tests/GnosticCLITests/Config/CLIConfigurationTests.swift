@@ -242,9 +242,9 @@ struct CLIConfigurationTests {
         try manager.createSymbolicLink(atPath: base + "/link", withDestinationPath: base + "/home/private")
         try manager.createSymbolicLink(atPath: base + "/broken", withDestinationPath: base + "/nowhere")
         let store = self.store(folder: folder)
-        func refusal(_ root: String, cordon: [String]) throws -> ValidationIssue? {
+        func refusal(_ root: String, scheme: String = "", cordon: [String]) throws -> ValidationIssue? {
             let manifest = try write(
-                workspace: base + "/" + root, node: ["cordonedPaths": cordon.map { base + "/" + $0 }], to: store
+                workspace: scheme + base + "/" + root, node: ["cordonedPaths": cordon.map { base + "/" + $0 }], to: store
             )
             let issue = ConfigConsoleLogic.validationReport(store: store).issues.first
             if let issue {
@@ -258,6 +258,8 @@ struct CLIConfigurationTests {
         for root in ["home/private", "home/private/keys", "home/private/", "home", "link", "link/keys"] {
             #expect(try refusal(root, cordon: ["home/private"]) != nil, "\(root)")
         }
+        #expect(try refusal("home/project/../private", cordon: ["home/private"]) != nil)
+        #expect(try refusal("home/private", scheme: "file://", cordon: ["home/private"]) != nil)
         #expect(try refusal("home/private/keys", cordon: ["link"]) != nil)
         // The cordoned path does not exist yet.
         #expect(try refusal("home", cordon: ["home/later/secret"]) != nil)
@@ -312,12 +314,14 @@ struct CLIConfigurationTests {
         }
         _ = try write(workspace: folder.url.path, node: ["approvalMode": "deny"], to: store)
         #expect(findings().map(\.severity) == [.warning])
+        #expect(store.removedKeyNotice()?.path == "node.approvalMode")
         #expect(ConfigConsoleLogic.validationReport(store: store).valid)
 
         // The next change to the manifest drops the key.
         try store.mutateManifest { $0.node.label = "desk" }
         #expect(try !String(contentsOf: store.path(), encoding: .utf8).contains("approvalMode"))
         #expect(findings().isEmpty)
+        #expect(store.removedKeyNotice() == nil)
     }
 
     @Test("an empty store reports defaults")

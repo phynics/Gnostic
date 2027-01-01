@@ -255,10 +255,15 @@ done
 	kill "$NODE" 2> /dev/null
 
 	node_up; : > "$T4_WORK/log"
-	( sleep 1; echo 'update state_update: state=running' >> "$T4_WORK/log" ) &
+	( sleep 1; echo '{"method":"tools/list","outcome":"success"}' >> "$T4_WORK/fixture/mcp.log" ) &
 	t4_kill_during_call "$T4_WORK/log" b 0 > /dev/null 2>&1; rc=$?
 	sleep 0.3
-	[ "$rc" = 0 ] && [ -z "$(state "$NODE")" ] || { echo "running: rc=$rc state=$(state "$NODE")"; fail=1; }
+	[ "$rc" = 0 ] && [ -z "$(state "$NODE")" ] || { echo "in flight: rc=$rc state=$(state "$NODE")"; fail=1; }
+	kill "$NODE" 2> /dev/null
+
+	node_up; echo '{"method":"tools/call","outcome":"json-rpc-error"}' >> "$T4_WORK/fixture/mcp.log"
+	t4_kill_during_call "$T4_WORK/log" b 0 > /dev/null 2>&1; rc=$?
+	[ "$rc" = 1 ] && [ -n "$(state "$NODE")" ] && [ "$(state "$NODE")" != T ] || { echo "call returned first: rc=$rc"; fail=1; }
 	kill "$NODE" 2> /dev/null
 	exit $fail
 ) > "$work/bounded.out" 2>&1 && ok=0 || ok=1

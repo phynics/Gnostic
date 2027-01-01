@@ -37,13 +37,15 @@ struct ACPAscendantBackendTests {
     final class GatewayWorkspaceService: AscendantBackendWorkspaceService {
         var workspaceReference: BackendWorkspaceReference
         private(set) var invocations: [BackendWorkspaceInvocation] = []
+        var beforeReference: (() async -> Void)?
 
         init(workspaceReference: BackendWorkspaceReference) {
             self.workspaceReference = workspaceReference
         }
 
         func reference(id: UUID) async -> BackendWorkspaceReference? {
-            id == workspaceReference.id ? workspaceReference : nil
+            await beforeReference?()
+            return id == workspaceReference.id ? workspaceReference : nil
         }
 
         func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
@@ -1052,6 +1054,50 @@ struct ACPAscendantBackendTests {
             updates: RecordingUpdateSink()
         )
         #expect(workspaceService.invocations.count == 2)
+    }
+
+    @Test("a tool that can change something runs only for a Turn that is not cancelled", .timeLimit(.minutes(1)))
+    @MainActor
+    func changingToolNeedsTheActiveTurn() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID(), workspaceID = UUID()
+        let service = GatewayWorkspaceService(workspaceReference: .init(
+            id: workspaceID, uri: "workspace://changing", status: .available,
+            tools: [.init(id: "write", name: "Write", description: "Changes a record", requiresPermission: true)]
+        ))
+        let requests = stateHome.url.appendingPathComponent("mcp.log")
+        var settings = try fixtureSettings(stateHome: stateHome.url, mcpGateway: true)
+        settings["env.GNOSTIC_ACP_FIXTURE_MCP_DIAGNOSTICS_FILE"] = .string(requests.path)
+        let backend = try backend(
+            settings: settings,
+            timelines: [.init(id: timelineID, title: "Changing", attachments: [.local(workspaceID)])],
+            workspace: service
+        )
+        defer { await backend.shutdown() }
+        func run(_ message: String, _ turnID: String) async throws {
+            _ = try await backend.runTurn(
+                .init(timelineID: timelineID, message: message, clientTurnID: turnID), updates: RecordingUpdateSink()
+            )
+        }
+        func refusals() -> Int {
+            let log = (try? String(contentsOf: requests, encoding: .utf8)) ?? ""
+            return log.split(separator: "\n").filter { $0.contains("tools/call") && $0.contains("-32003") }.count
+        }
+
+        try await run("[fixture:workspace-tool]", "first")
+        #expect(service.invocations.count == 1)
+
+        // The Runtime goes on to call the tool although its Turn is cancelled.
+        service.beforeReference = { await backend.cancelTurn(timelineID: timelineID, clientTurnID: "cancelled") }
+        try? await run("[fixture:workspace-tool-rejected]", "cancelled")
+        for _ in 0..<500 where refusals() == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(refusals() == 1)
+        #expect(service.invocations.count == 1)
+
+        service.beforeReference = nil
+        try await run("[fixture:workspace-tool]", "next")
+        #expect(service.invocations.count == 2)
     }
 
     @Test("an active ACP Session sees Workspace attachments added and removed at runtime")

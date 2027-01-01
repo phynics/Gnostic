@@ -15,13 +15,13 @@ compatibility pages.
 ## What was proven where
 
 The outputs below come from Zenoh runs of release builds. The latest run used
-`0.6.0-rc.2` (commit `c50731b` of [#1013](https://github.com/phynics/Gnostic/pull/1013))
+`0.6.0-rc.4` (commit `fcfe337` of [#1020](https://github.com/phynics/Gnostic/pull/1020))
 with Axoloty 1.10.0, on Zenoh with router 1.10.2 and again on MQTT. It ran on Linux on
-2026-12-31 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
+2027-01-01 in the development container (x86_64, 4 cores, Podman 6.2.1, Swift 6.4.0).
 Every drill had the documented outcome on both transports, and no prompt was sent
-twice. Drill 5 ran again on both transports with the change of
-[#1007](https://github.com/phynics/Gnostic/issues/1007), and its outputs below come from
-that run. `0.6.0-rc.2` and earlier return only the first 1,070 bytes of `large.txt`.
+twice. In that run, `t4_kill_during_call` killed Node B only after the Workspace call had
+failed. The function was corrected, and step 5 of Drill 4 ran again on both transports
+with the same binary.
 
 **How the Linux run was made.** The release binaries were built first. A script then
 took the `sh` code blocks from [Prepare the shell](#prepare-the-shell) to the end of
@@ -788,11 +788,12 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    A call to a healthy Node B finishes in milliseconds, so freeze Node B to hold
    the call open. `t4_kill_during_call` freezes it (`kill -STOP`) while the client
    still connects. Node A then forwards the call to a Node that cannot answer, so the
-   call is in flight and stays there until something ends it. The function waits until
-   the client shows a running Turn, waits two more seconds, and kills Node B. The wait
-   for the Turn ends after 30 seconds (set `T4_WAIT_SECONDS` to change it). If the
-   client fails first or shows no running Turn, the function resumes Node B, prints
-   why, and fails. If you interrupt it, it kills Node B rather than leave it frozen.
+   call is in flight and stays there until something ends it. The fixture
+   Runtime lists the Workspace tools just before the call, so the function waits for
+   that entry in `mcp.log`, waits two more seconds, and kills Node B. The wait
+   for the entry ends after 30 seconds (set `T4_WAIT_SECONDS` to change it). If the
+   client fails first, no call starts, or the call returns before the kill, the
+   function resumes Node B, prints why, and fails. If you interrupt it, it kills Node B rather than leave it frozen.
    Your shell may print a `Killed` line for the Node B job:
 
    ```sh
@@ -811,13 +812,13 @@ Turn, and that Gnostic never runs an admitted Turn twice.
 
    ```text
    node b frozen (SIGSTOP)
-   node b killed (SIGKILL, pid <pid>) 2 seconds after the Turn started
+   node b killed (SIGKILL, pid <pid>) 2 seconds into the Workspace call
    client exit: 1
    [+  5s] initialize: protocolVersion=2
    [+  5s] session/resume: sessionId=<session-id> timeline=<timeline-id>
    [+  5s] session/prompt 1: "read it [fixture:workspace-tool]" clientTurnID=ws-kill-1
-   [+  5s] update user_message: "read it [fixture:workspace-tool]"
-   [+  5s] update state_update: state=running
+   [+ 10s] update user_message: "read it [fixture:workspace-tool]"
+   [+ 10s] update state_update: state=running
    [+ 10s] update state_update: state=idle stopReason=error
    [+ 15s] session/prompt 1: FAILED code=-32001 message="The serve rejected the operation: The Turn failed. (acpAgentFailure, status 500)."
    [+ 15s] summary: permissionRequests=0 failed=true elapsedSeconds=15
@@ -825,15 +826,17 @@ Turn, and that Gnostic never runs an admitted Turn twice.
    {"method":"initialize","outcome":"success","httpStatus":200}
    {"method":"tools/list","outcome":"success","httpStatus":200,"toolCount":2}
    {"method":"tools/call","outcome":"json-rpc-error","httpStatus":200,"errorCode":-32003,"errorCategory":"unclassified"}
-    38 seq=38 turnAdmitted
-    39 seq=39 turnCompleted failed
+    38 seq=38 turnCompleted completed
+    39 seq=39 turnAdmitted
+    40 seq=40 turnCompleted failed
    ```
 
    What each side saw. The Runtime's call hung for about 5 seconds, with
    no sign that Node B had gone. Then the Runtime received the
    JSON-RPC error -32003 as a normal tool failure (`mcp.log`, category
    `unclassified`). The fixture Runtime throws on any tool failure, so the Turn
-   failed. The client got `state_update: idle stopReason=error` at that moment, and
+   failed. This fixture reports a running Turn only after its tool call, so the client
+   got `state=running` and `state=idle stopReason=error` at that moment, and
    the final failure five seconds later as a generic `acpAgentFailure` (500). The
    journal holds `turnAdmitted` and `turnCompleted failed`, and nothing else for the Turn: no code, no reason, and no mention of the Workspace.
    Discovery no longer listed Node B's Workspace when the client finished, but
