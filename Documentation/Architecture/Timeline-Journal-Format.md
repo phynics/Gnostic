@@ -115,8 +115,9 @@ Turn as `insertionUnknown` when its timeout expires, and a skipped idle
   updates until the answer to `session/new` names the new Session, and drops the
   rest. If the new Session itself lost one, its creation fails and the connection
   stays. After the answer, the new Session has a limit of 1,024 updates of its
-  own, until the journal has recorded them. More than that is an error that ends
-  the connection, because the journal would miss an update.
+  own, until the journal has recorded them. If it loses one, the backend closes
+  the Session, and the operation that created it fails before any prompt. The
+  connection stays, and the next Turn resumes or replaces the unused Session.
 - A line that is not valid JSON-RPC is not a message. The transport drops it
   without a log entry, as it always has. That includes a frame too malformed to
   decode.

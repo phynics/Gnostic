@@ -1635,9 +1635,6 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                 ? pendingSessionUpdates[sessionID, default: []].count
                 : pendingSessionUpdates.values.reduce(0) { $0 + $1.count }
             guard queuedCount < Self.maximumPendingSessionUpdates else {
-                guard !isBound else {
-                    throw TimelineJournalError.invalidPayload("Too many ACP updates arrived while a Session was being recorded")
-                }
                 // The updates can belong to a subagent. Only a new Session that lost one must fail.
                 if sessionIDsWithLostUpdates.count < Self.maximumPendingSessionUpdates {
                     sessionIDsWithLostUpdates.insert(sessionID)
@@ -1763,6 +1760,7 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
         defer {
             bindingTimelineIDsBySessionID.removeValue(forKey: response.sessionId)
             pendingSessionUpdates.removeValue(forKey: response.sessionId)
+            sessionIDsWithLostUpdates.remove(response.sessionId)
         }
         do {
             guard !hasUnnamedLostUpdates, !sessionIDsWithLostUpdates.contains(response.sessionId) else {
@@ -1821,6 +1819,15 @@ public final class ACPAscendantBackend: AscendantBackend, AscendantBackendTurnCa
                     sessionID: response.sessionId, update: entry.update, at: entry.position, turn: nil
                 )
             }
+        }
+        if hasUnnamedLostUpdates || sessionIDsWithLostUpdates.contains(response.sessionId) {
+            // The Session accepted no prompt. Without an active Session, the next Turn
+            // resumes or replaces it in the same folder, as after a restart.
+            activeSessionIDs.remove(timelineID)
+            if sessionCapabilities?.supportsClose == true {
+                _ = try? await connection.closeSession(request: ACPCloseSessionRequest(sessionId: response.sessionId))
+            }
+            throw TimelineJournalError.invalidPayload("Too many ACP updates arrived while a Session was being recorded")
         }
         return response.sessionId
     }

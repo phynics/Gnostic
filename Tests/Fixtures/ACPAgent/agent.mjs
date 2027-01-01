@@ -176,6 +176,18 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     await saveSessions();
     activeSessions.add(sessionId);
     if (toolsOnce) await connectForTools(sessionId, params.mcpServers);
+    const history = Number(process.env.GNOSTIC_ACP_FIXTURE_HISTORY_AFTER_LATER_SESSION ?? 0);
+    if (history && sessions.size > 1) {
+      // Many updates soon after the answer, while Gnostic records the new Session. The last one is for the first Session.
+      const notify = (id, state) => client.notify(acp.methods.client.session.update, {
+        sessionId: id, update: { sessionUpdate: "state_update", state },
+      });
+      const [firstSession] = sessions.keys();
+      setTimeout(async () => {
+        for (let sent = 0; sent < history; sent += 1) await notify(sessionId, "running");
+        await notify(firstSession, "requires_action");
+      }, 250);
+    }
     const trigger = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_TRIGGER;
     if (configurable && trigger) {
       // A Runtime-initiated change, independent of any prompt or set response.

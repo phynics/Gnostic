@@ -1,10 +1,18 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticCore
 import Testing
 
 @testable import GnosticACPRuntime
+@testable import GnosticCore
+
+extension TimelineJournal {
+    /// Keeps the journal busy, like a slow disk, until `release` is signalled.
+    fileprivate func hold(until release: DispatchSemaphore, started: @Sendable () -> Void) {
+        started()
+        _ = release.wait(timeout: .now() + 60)
+    }
+}
 
 extension ACPAscendantBackendTests {
     /// Only one operation at a time opens, replaces or retires the Session of a Timeline (#851).
@@ -13,7 +21,7 @@ extension ACPAscendantBackendTests {
     @MainActor
     private struct SlowRuntime {
         let tests: ACPAscendantBackendTests
-        let stateHome: URL, project: URL
+        let stateHome: URL, project: URL, journals: URL
         let store: TimelineJournalStore
         let runtimeID = UUID()
         let first = NodeManifest.Timeline(id: UUID(), title: "First")
@@ -24,7 +32,8 @@ extension ACPAscendantBackendTests {
             self.stateHome = stateHome
             project = stateHome.appendingPathComponent("project", isDirectory: true)
             try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-            store = TimelineJournalStore(directoryURL: stateHome.appendingPathComponent("journals"))
+            journals = stateHome.appendingPathComponent("journals")
+            store = TimelineJournalStore(directoryURL: journals)
             slow = stateHome.appendingPathComponent("slow")
             newSessions = stateHome.appendingPathComponent("new-sessions")
             wireLog = stateHome.appendingPathComponent("wire.log")
@@ -66,6 +75,14 @@ extension ACPAscendantBackendTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try #require(FileManager.default.fileExists(atPath: slow.path))
+        }
+
+        /// Makes the next append to an open journal fail. The next open drops the partial line.
+        func breakJournal(of id: UUID) throws {
+            let file = try FileHandle(forWritingTo: TimelineJournalStore.fileURL(for: id, in: journals))
+            try file.seekToEnd()
+            try file.write(contentsOf: Data("x".utf8))
+            try file.close()
         }
 
         var openedSessions: Int { (try? String(contentsOf: newSessions, encoding: .utf8))?.split(separator: "\n").count ?? 0 }
@@ -315,5 +332,54 @@ extension ACPAscendantBackendTests {
         let gateways = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
         #expect(gateways.count == 1, "Only the gateway from before the shutdown.")
         try await expectClosedGateway(try #require(URL(string: String(gateways[0]))))
+    }
+
+    @Test("a new Session with more updates than its queue holds fails alone", arguments: [true, false])
+    @MainActor
+    func fullQueueFailsOnlyTheNewSession(_ journalAccepts: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtime = try SlowRuntime(self, stateHome.url)
+        let instance = try await runtime.start(extra: [
+            "env.GNOSTIC_ACP_FIXTURE_HISTORY_AFTER_LATER_SESSION": .string("1100"),
+        ])
+        let created = UUID()
+        try await runtime.admit(created, "Created")
+        _ = try await instance.createTimeline(id: created, title: "Created")
+        let journal = try await runtime.store.journal(for: created)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        await withCheckedContinuation { held in
+            Task.detached { await journal.hold(until: release) { held.resume() } }
+        }
+
+        // The journal cannot record the new Session while its updates arrive. The
+        // Runtime sends an update of the first Session after them.
+        let turn = Task { try await runtime.turn("one", on: created, instance) }
+        let first = try await runtime.store.journal(for: runtime.first.id)
+        func sawLastUpdate() async throws -> Bool {
+            try await first.replay().contains {
+                guard case let .rawACPUpdate(_, _, update) = $0.payload, case .stateUpdate(.requiresAction)? = update.update else { return false }
+                return true
+            }
+        }
+        for _ in 0..<200 {
+            if try await sawLastUpdate() { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if !journalAccepts { try runtime.breakJournal(of: created) }
+        release.signal()
+
+        do {
+            _ = try await turn.value
+            Issue.record("A Session that lost an update was used.")
+        } catch let AscendantBackendError.terminal(failure) {
+            #expect(failure.message.contains(journalAccepts ? "Too many ACP updates arrived" : "could not commit"))
+        }
+        #expect(try await runtime.turn("two", on: runtime.first.id, instance) == "fixture reply: two")
+        if journalAccepts {
+            #expect(try await runtime.turn("three", on: created, instance) == "fixture reply: three")
+        }
+        await instance.shutdown()
     }
 }
