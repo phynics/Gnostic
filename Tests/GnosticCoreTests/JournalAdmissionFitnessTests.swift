@@ -420,6 +420,52 @@ struct JournalAdmissionFitnessTests {
         }
     }
 
+    @Test("a Turn whose end cannot be stored ends insertionUnknown for its caller and its observer")
+    func failedEndRecordEndsInsertionUnknown() async throws {
+        let directory = try Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let ledger = TurnUpdateStore(timelineJournals: journals)
+        let events = await ledger.events()
+        let coordinator = TurnCoordinator(ledger: ledger)
+        let timelineID = UUID()
+        let request = TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "unstored")
+        let clientTurnID = try await ledger.validatedClientTurnID("unstored")
+        let journalFile = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        let saved = directory.appendingPathComponent("saved")
+        let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "unstored")
+
+        await #expect(throws: unknown) {
+            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                await ledger.holdFinalUpdate(
+                    timelineID: timelineID, clientTurnID: clientTurnID,
+                    RuntimeBackendUpdate(kind: .completion, terminal: true)
+                )
+                // A folder in the place of the file fails only the completion write.
+                try FileManager.default.moveItem(at: journalFile, to: saved)
+                try FileManager.default.createDirectory(at: journalFile, withIntermediateDirectories: false)
+                return "lost"
+            }
+        }
+
+        let replay = await ledger.replay(timelineID: timelineID, clientTurnID: clientTurnID)
+        #expect(replay.terminal)
+        await ledger.finish()
+        var finals: [TurnUpdate] = []
+        for await event in events where event.update.terminal { finals.append(event.update) }
+        #expect(finals.map(\.kind) == [TurnUpdateKind.error.rawValue])
+        #expect(finals.first?.reasonCode == "insertionUnknown")
+        #expect(replay.updates.filter(\.terminal) == finals)
+
+        await #expect(throws: unknown) {
+            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                Issue.record("An admitted Turn ran twice")
+                return "unexpected"
+            }
+        }
+    }
+
     @Test("Concurrent cross-Timeline admissions compete cleanly for the last identity and entry slots")
     func concurrentCrossTimelineAdmissionsCompeteCleanlyForLastSlots() async throws {
         enum Outcome: Sendable {

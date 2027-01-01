@@ -161,6 +161,12 @@ private struct BackendTurnUpdateSink: RuntimeBackendUpdateSink {
 
     func append(_ update: RuntimeBackendUpdate) async throws {
         guard let clientTurnID else { return }
+        // The Turn has not ended until its end record is stored. The ledger
+        // publishes the final update after that.
+        if update.terminal {
+            await store.holdFinalUpdate(timelineID: request.timelineID, clientTurnID: clientTurnID, update)
+            return
+        }
         _ = try await store.append(
             timelineID: request.timelineID,
             clientTurnID: clientTurnID,
@@ -169,7 +175,6 @@ private struct BackendTurnUpdateSink: RuntimeBackendUpdateSink {
             toolState: update.toolState,
             permissionState: update.permissionState,
             plan: update.plan,
-            terminal: update.terminal,
             reasonCode: update.reasonCode,
             statusCode: update.statusCode,
             retryable: update.retryable
