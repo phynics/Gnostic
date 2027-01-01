@@ -236,6 +236,26 @@ public enum ConfigurationMigration {
         }
     }
 
+    /// The Project folder settings that stop an ACP Runtime from starting, each
+    /// with its correction. The same rules as in `ACPAscendantBackend`.
+    static func projectFolderProblems(in backend: AscendantBackendConfiguration) -> [(key: String, hint: String)] {
+        guard backend.kind == supportedBackendKind else { return [] }
+        var problems: [(key: String, hint: String)] = []
+        if let roots = backend.settings["projectRoots"],
+           (try? roots.stringValue.map(ProjectFolderPolicy.decodeList)) == nil {
+            problems.append(("projectRoots", "Store `projectRoots` as a JSON array of absolute directory paths without `..`"))
+        }
+        if let scratchRoot = backend.settings["scratchRoot"] {
+            let path = scratchRoot.stringValue ?? ""
+            var isDirectory: ObjCBool = false
+            let isFile = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+            if !path.hasPrefix("/") || path.contains("\0") || isFile {
+                problems.append(("scratchRoot", "Set `scratchRoot` to an absolute directory path"))
+            }
+        }
+        return problems
+    }
+
     private static func validateMappings(_ manifest: NodeManifest) throws {
         // Preserve ACPAscendantBackend.parse's launch constraints here. The
         // CLI cannot construct that backend without starting its owning target.
@@ -329,32 +349,12 @@ public enum ConfigurationMigration {
                     )
                 }
             }
-            if let projectRoots = instance.backend.settings["projectRoots"],
-               (try? projectRoots.stringValue.map(ProjectFolderPolicy.decodeList)) == nil {
+            if let problem = projectFolderProblems(in: instance.backend).first {
                 throw ConfigurationMigrationError(
                     reasonCode: "ambiguousRuntimeMapping",
-                    message: "ACP configuration '\(instance.name)' has an invalid `projectRoots` setting.",
-                    remediation: "Store `projectRoots` as a JSON array of absolute directory paths without `..`, then rerun migration."
+                    message: "ACP configuration '\(instance.name)' has an invalid `\(problem.key)` setting.",
+                    remediation: "\(problem.hint), then rerun migration."
                 )
-            }
-            if let scratchRoot = instance.backend.settings["scratchRoot"] {
-                guard let value = scratchRoot.stringValue,
-                      value.hasPrefix("/"),
-                      !value.contains("\0") else {
-                    throw ConfigurationMigrationError(
-                        reasonCode: "ambiguousRuntimeMapping",
-                        message: "ACP configuration '\(instance.name)' has an invalid `scratchRoot` setting.",
-                        remediation: "Set `scratchRoot` to an absolute directory path, then rerun migration."
-                    )
-                }
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: value, isDirectory: &isDirectory), !isDirectory.boolValue {
-                    throw ConfigurationMigrationError(
-                        reasonCode: "ambiguousRuntimeMapping",
-                        message: "ACP configuration '\(instance.name)' has an invalid `scratchRoot` setting.",
-                        remediation: "Set `scratchRoot` to an absolute directory path, then rerun migration."
-                    )
-                }
             }
             let unknownSecrets = instance.backend.secrets.keys.filter { !$0.hasPrefix("env-secret.") }
             guard unknownSecrets.isEmpty else {
