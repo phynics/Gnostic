@@ -174,15 +174,16 @@ public enum InspectRenderer {
             lines.append("  \(workspaceSummaryLine(workspace))")
         }
         if let recovery = snapshot.sessionRecovery {
-            lines.append("session  state=\(recovery.state?.rawValue ?? "-")  contextLost=\(recovery.contextWasLost)")
+            lines.append("session  state=\(recovery.stateCode ?? "-")  contextLost=\(recovery.contextWasLost)")
             if let message = recovery.message {
                 lines.append("  \(message)")
             }
         }
         if let journal = snapshot.journal {
             switch journal.state {
-            case .writable: lines.append("journal  writable")
-            case .quarantined: lines.append("journal  quarantined  read-only")
+            case .writable?: lines.append("journal  writable")
+            case .quarantined?: lines.append("journal  quarantined  read-only")
+            case nil: lines.append("journal  \(journal.stateCode)  read-only")
             }
             if let message = journal.message { lines.append("  \(message)") }
         }

@@ -137,6 +137,26 @@ struct TurnWireContractTests {
         #expect(throws: GnosticWirePayload.Error.self) { try codec.json(large, family: .channel) }
     }
 
+    @Test(
+        "A large permission event with a new detail kind and key is kept",
+        arguments: [WireProfile.coaty3JSON, .axoloty1CBOR]
+    )
+    func largePermissionEventWithANewDetailKeyIsKept(profile: WireProfile) throws {
+        let codec = AxolotyPayloadCodec(profile: profile)
+        let detail: [String: Any] = [
+            "kind": "future_value", "text": String(repeating: "x", count: 4_096), "truncated": false,
+            "futureKey": "future_value",
+        ]
+        let envelope: [String: Any] = ["privateData": ["update": [
+            "kind": "permission_state",
+            "permissionState": ["status": "pending", "detail": detail],
+        ]]]
+
+        let sent = try codec.encodeChannel(envelope, channelID: TurnProvider.updateChannel)
+        #expect(sent.count > GnosticWirePayload.maximumStandardEventBytes)
+        #expect(throws: Never.self) { try codec.channelObject(sent, channelID: TurnProvider.updateChannel) }
+    }
+
     @Test("A long prompt replay digests the same bytes as its run")
     func longPromptReplayDigestMatchesRun() async throws {
         let message = String(repeating: "p", count: 512)

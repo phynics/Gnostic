@@ -67,7 +67,8 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
         runtimeKind = try container.decode(String.self, forKey: .runtimeKind)
         runtimeVersion = try container.decodeIfPresent(String.self, forKey: .runtimeVersion)
         launchFingerprint = try container.decodeIfPresent(String.self, forKey: .launchFingerprint)
-        health = try container.decodeIfPresent(GnosticRuntimeInstanceHealth.self, forKey: .health) ?? .unknown
+        health = try container.decodeIfPresent(String.self, forKey: .health)
+            .flatMap(GnosticRuntimeInstanceHealth.init(rawValue:)) ?? .unknown
         rawCapabilities = try container.decodeIfPresent([String: GnosticJSONValue].self, forKey: .rawCapabilities) ?? [:]
         try super.init(from: decoder)
     }
