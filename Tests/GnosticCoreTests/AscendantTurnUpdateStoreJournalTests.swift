@@ -512,6 +512,83 @@ struct AscendantTurnUpdateStoreJournalTests {
         #expect(try await reader.admit(timelineID: timelineID, clientTurnID: readerFirstID, message: "a") == .unavailable)
     }
 
+    /// The log of a Turn whose last writes failed: `count` lines are missing at its end.
+    private func dropLastRecords(_ count: Int, at url: URL) throws {
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        try Data(lines.dropLast(count).map { $0 + "\n" }.joined().utf8).write(to: url)
+    }
+
+    @Test("a Turn whose last update was not written returns it after a restart", arguments: [
+        TurnLedgerOutcome.succeeded(text: "done"),
+        .succeeded(text: String(repeating: "a", count: 2_000)),
+        .failed(.insertionUnknown(timelineID: UUID(), clientTurnID: "turn")),
+        .failed(.cancelled(timelineID: UUID(), clientTurnID: "turn")),
+    ])
+    func lostTerminalUpdateIsRebuilt(outcome: TurnLedgerOutcome) async throws {
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let timelineID = UUID()
+        let writer = AscendantTurnUpdateStore()
+        try await writer.enableDurability(at: url)
+        let id = try await writer.validatedClientTurnID("turn")
+        #expect(try await writer.admit(timelineID: timelineID, clientTurnID: id, message: "hello") == .new)
+        _ = try await writer.append(timelineID: timelineID, clientTurnID: id, kind: "assistant_text", text: "do")
+        try await writer.recordOutcome(timelineID: timelineID, clientTurnID: id, outcome: outcome)
+        let live = try #require(await writer.replay(timelineID: timelineID, clientTurnID: id).updates.last)
+        try #require(live.terminal)
+        try dropLastRecords(1, at: url)
+
+        for _ in 0..<2 {
+            let reader = AscendantTurnUpdateStore()
+            try await reader.enableDurability(at: url)
+            // A connected client can have seen the lost update, so its number is taken.
+            let replay = await reader.replay(timelineID: timelineID, clientTurnID: id, afterSequence: live.sequence)
+            #expect(replay.terminal)
+            let last = try #require(replay.updates.first)
+            #expect(replay.updates.count == 1)
+            #expect(last.sequence > live.sequence)
+            #expect(last.terminal)
+            if case .failed(.cancelled) = outcome {
+                // The log does not keep the reason of this failure.
+                #expect(last.updateKind == .error)
+                #expect(last.reasonCode == "replayUnavailable")
+            } else {
+                #expect(last.kind == live.kind)
+                #expect(last.text == live.text)
+                #expect(last.reasonCode == live.reasonCode)
+                #expect(last.statusCode == live.statusCode)
+                #expect(last.retryable == live.retryable)
+            }
+            // The updates that were written stay in front of it.
+            let all = await reader.replay(timelineID: timelineID, clientTurnID: id)
+            #expect(all.updates.map(\.text) == ["do", last.text])
+        }
+    }
+
+    @Test("a client that saw a lost answer does not get it twice after a restart")
+    func lostAnswerIsNotRepeated() async throws {
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let timelineID = UUID()
+        let writer = AscendantTurnUpdateStore()
+        try await writer.enableDurability(at: url)
+        let id = try await writer.validatedClientTurnID("turn")
+        #expect(try await writer.admit(timelineID: timelineID, clientTurnID: id, message: "hello") == .new)
+        try await writer.recordOutcome(timelineID: timelineID, clientTurnID: id, outcome: .succeeded(text: "done"))
+        let live = await writer.replay(timelineID: timelineID, clientTurnID: id).updates
+        let answer = try #require(live.first { $0.carriesAssistantText })
+        #expect(answer.text == "done")
+        try dropLastRecords(live.count, at: url)
+
+        let reader = AscendantTurnUpdateStore()
+        try await reader.enableDurability(at: url)
+        let missed = await reader.replay(timelineID: timelineID, clientTurnID: id, afterSequence: answer.sequence).updates
+        #expect(missed.map(\.updateKind) == [.completion])
+        #expect(missed.first?.terminal == true)
+        // A client that saw nothing finds the answer in the last update.
+        #expect(missed.first?.text == "done")
+    }
+
     @Test("turn event records round trip through JSON")
     func recordRoundTrip() throws {
         let timelineID = UUID()

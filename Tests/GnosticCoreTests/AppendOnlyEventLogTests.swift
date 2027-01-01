@@ -354,6 +354,36 @@ struct AppendOnlyEventLogTests {
         #expect(try log.recover().map(\.payload) == [first, third])
     }
 
+    @Test("a record that the disk refuses to remove stays readable, and an append at a known end stops")
+    func failedRemovalLeavesTheRecord() throws {
+        struct DiskFailure: Error {}
+        let url = makeURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let log = AppendOnlyEventLog<Record>(fileURL: url)
+        let first = Record(id: 1, message: "one"), second = Record(id: 2, message: "two")
+        let third = Record(id: 3, message: "three")
+        try log.append(first)
+        let knownEnd = try log.byteCount()
+
+        var failing = log
+        // A closed handle also refuses the removal that follows the failed flush.
+        failing.synchronize = { handle in
+            try handle.close()
+            throw DiskFailure()
+        }
+        #expect(throws: DiskFailure.self) { try failing.append(second) }
+        let actual = try log.byteCount()
+        try #require(actual > knownEnd)
+
+        // The Timeline journal writes at a known end, so it changes nothing more.
+        #expect(throws: EventLogError.changedByAnotherWriter(
+            expectedByteCount: knownEnd, actualByteCount: actual
+        )) { try log.append(third, at: knownEnd) }
+        // The Turn event log continues after the record.
+        try log.append(third)
+        #expect(try log.recover().map(\.payload) == [first, second, third])
+    }
+
     @Test("records of every size around a chunk keep their content and their place in the file")
     func recordsAcrossChunks() throws {
         let log = AppendOnlyEventLog<Record>(fileURL: makeURL(), synchronizeEachAppend: false)

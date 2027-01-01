@@ -191,6 +191,18 @@ The Turn event log remains a separate ledger and does not replace the Timeline
 journal. It stores each prompt only as a digest, but it does contain conversation
 content: the text of the answers, thoughts, plans and tool state.
 
+A write to the Turn event log can fail, for example on a full disk (#1031). A
+permission request that the log cannot store still reaches the connected clients,
+and they can answer it. After a restart the log has no trace of the request. If the
+last update of a Turn is missing but its outcome is stored, recovery rebuilds that
+update in memory with the sequence number 2,147,483,647, which no client has seen.
+
+When an append fails, the Node removes what it wrote. If the disk refuses the
+removal too, the complete record can stay in the file although the append failed.
+In the Timeline journal the failed append quarantines the Timeline, and the next
+open validates the record. The Turn event log continues after the record, and the
+next update gets a new sequence number.
+
 ## Recovery and replay
 
 The newline commits a record. If the final frame has no newline, recovery

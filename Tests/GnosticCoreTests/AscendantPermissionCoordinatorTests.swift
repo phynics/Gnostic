@@ -94,6 +94,40 @@ struct AscendantPermissionCoordinatorTests {
         #expect(after.sequence == before + 1, "approval=\(approval) before=\(before) after=\(after.sequence) replayed=\(replayed)")
     }
 
+    @Test("a request that the Turn event log cannot store still reaches a client, which can answer it")
+    func unwritableLogKeepsTheRequestAnswerable() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("turn-events.jsonl")
+        let updates = AscendantTurnUpdateStore()
+        try await updates.enableDurability(at: url)
+        let coordinator = AscendantPermissionCoordinator(updates: updates)
+        let timelineID = UUID(), turn = "unwritable-log"
+        try await updates.start(timelineID: timelineID, clientTurnID: turn, message: "go")
+        // Every write fails while a directory is in the place of the log.
+        let saved = directory.appendingPathComponent("saved.jsonl")
+        try FileManager.default.moveItem(at: url, to: saved)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+
+        var events = await updates.events().makeAsyncIterator()
+        async let decision = coordinator.requestApproval(for: BackendPermissionRequest(
+            correlationID: "p1", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1", title: "Write file"
+        ))
+        let event = await events.next()
+        let request = try #require(event).update
+        #expect(request.permissionState?.correlationID == "p1")
+        #expect(request.permissionState?.permissionStatus == .pending)
+        #expect(await coordinator.respond(correlationID: "p1", timelineID: timelineID, clientTurnID: turn, approved: true))
+        #expect(await decision == .approved)
+
+        // A restarted Node has no trace of the request.
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: saved, to: url)
+        let reader = AscendantTurnUpdateStore()
+        try await reader.enableDurability(at: url)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: turn).updates.isEmpty)
+    }
+
     @Test("a request outside an admitted Turn leaves no entry that stays active")
     func unadmittedTurnIsFinished() async throws {
         let updates = AscendantTurnUpdateStore(maxEntries: 2)
