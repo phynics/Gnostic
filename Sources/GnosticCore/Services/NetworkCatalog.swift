@@ -115,7 +115,11 @@ public actor NetworkCatalog {
     private var completeWorkspaceToolCatalogs: [UUID: Set<String>] = [:]
     private var workspaceToolCatalogEpochs: [UUID: [String: UInt64]] = [:]
     private var workspaceAdvertisementGenerations: [UUID: [String: UInt64]] = [:]
-    private var workspaceToolOwners: [UUID: (workspaceID: UUID, providerID: String, toolID: String)] = [:]
+    private struct ToolObjectKey: Hashable {
+        let objectID: UUID
+        let providerID: String
+    }
+    private var workspaceToolOwners: [ToolObjectKey: (workspaceID: UUID, toolID: String)] = [:]
     /// The newest changes that a Resolve of an earlier discovery must not undo,
     /// also for objects that this catalog has not seen. A `nil` object stands
     /// for the whole provider.
@@ -253,7 +257,7 @@ public actor NetworkCatalog {
         let workspaceTool = toolObject?.tool
         if let toolObject, let workspaceTool {
             workspaceTools[toolObject.workspaceID, default: [:]][providerID, default: [:]][workspaceTool.id] = workspaceTool
-            workspaceToolOwners[objectID] = (toolObject.workspaceID, providerID, workspaceTool.id)
+            workspaceToolOwners[ToolObjectKey(objectID: objectID, providerID: providerID)] = (toolObject.workspaceID, workspaceTool.id)
         }
         let workspace = workspaceDescriptor(from: snapshot, id: objectID, providerID: providerID)
         let effectiveStatus = !isProtocolCompatible && snapshot.objectType == GnosticObjectType.workspace
@@ -486,17 +490,15 @@ public actor NetworkCatalog {
                 if completeWorkspaceToolCatalogs[objectID]?.isEmpty == true {
                     completeWorkspaceToolCatalogs[objectID] = nil
                 }
-                for toolObjectID in Array(workspaceToolOwners.keys)
-                    where workspaceToolOwners[toolObjectID]?.workspaceID == objectID
-                        && workspaceToolOwners[toolObjectID]?.providerID == providerID {
-                    workspaceToolOwners[toolObjectID] = nil
+                for key in Array(workspaceToolOwners.keys)
+                    where workspaceToolOwners[key]?.workspaceID == objectID && key.providerID == providerID {
+                    workspaceToolOwners[key] = nil
                 }
             }
-            if workspaceToolOwners[objectID]?.providerID == providerID,
-               let owner = workspaceToolOwners.removeValue(forKey: objectID) {
-                workspaceTools[owner.workspaceID]?[owner.providerID]?[owner.toolID] = nil
-                if workspaceTools[owner.workspaceID]?[owner.providerID]?.isEmpty == true {
-                    workspaceTools[owner.workspaceID]?[owner.providerID] = nil
+            if let owner = workspaceToolOwners.removeValue(forKey: ToolObjectKey(objectID: objectID, providerID: providerID)) {
+                workspaceTools[owner.workspaceID]?[providerID]?[owner.toolID] = nil
+                if workspaceTools[owner.workspaceID]?[providerID]?.isEmpty == true {
+                    workspaceTools[owner.workspaceID]?[providerID] = nil
                 }
                 if workspaceTools[owner.workspaceID]?.isEmpty == true {
                     workspaceTools[owner.workspaceID] = nil
@@ -569,7 +571,7 @@ public actor NetworkCatalog {
             lastTransportLoss = .now
             providerEvidence.removeAll()
             let providers = Set(records.values.flatMap { $0.keys })
-                .union(workspaceToolOwners.values.map(\.providerID))
+                .union(workspaceToolOwners.keys.map(\.providerID))
             for provider in providers { evictProvider(provider) }
         }
     }
@@ -635,8 +637,8 @@ public actor NetworkCatalog {
                 completeWorkspaceToolCatalogs[workspaceID] = nil
             }
         }
-        for objectID in Array(workspaceToolOwners.keys) where workspaceToolOwners[objectID]?.providerID == providerID {
-            workspaceToolOwners[objectID] = nil
+        for key in Array(workspaceToolOwners.keys) where key.providerID == providerID {
+            workspaceToolOwners[key] = nil
         }
         let normalized = providerID.lowercased()
         for observer in providerEvictionContinuations.values
@@ -698,12 +700,11 @@ public actor NetworkCatalog {
     private func removeWorkspaceToolPages(workspaceID: UUID, providerID: String) {
         workspaceTools[workspaceID]?[providerID] = nil
         if workspaceTools[workspaceID]?.isEmpty == true { workspaceTools[workspaceID] = nil }
-        for objectID in Array(workspaceToolOwners.keys)
-            where workspaceToolOwners[objectID]?.workspaceID == workspaceID
-                && workspaceToolOwners[objectID]?.providerID == providerID {
-            workspaceToolOwners[objectID] = nil
-            records[objectID]?[providerID] = nil
-            if records[objectID]?.isEmpty == true { records[objectID] = nil }
+        for key in Array(workspaceToolOwners.keys)
+            where workspaceToolOwners[key]?.workspaceID == workspaceID && key.providerID == providerID {
+            workspaceToolOwners[key] = nil
+            records[key.objectID]?[providerID] = nil
+            if records[key.objectID]?.isEmpty == true { records[key.objectID] = nil }
         }
     }
 

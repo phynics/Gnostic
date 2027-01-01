@@ -486,6 +486,41 @@ struct NetworkCatalogDeadvertiseTests {
         #expect(await catalog.recentChangeCount <= NetworkCatalog.recentChangeLimit)
     }
 
+    @Test("Two providers can supply the same tool, and one withdraws it")
+    func withdrawnToolOfTwoProviders() async throws {
+        let catalog = NetworkCatalog()
+        let workspaceID = UUID(), other = UUID().uuidString.lowercased()
+        let tool = GnosticWorkspaceToolObject(workspaceID: workspaceID, definition: GnosticWorkspaceToolDefinition(
+            id: "read", name: "Read", description: "Reads a file", parametersSchema: ["type": .string("object")],
+            requiresPermission: false
+        ))
+        let toolObject = CoatyObjectSnapshot(
+            objectId: tool.objectId.string, coreType: .coatyObject,
+            objectType: GnosticObjectType.workspaceTool, name: "Read",
+            payload: String(decoding: try JSONEncoder().encode(tool), as: UTF8.self)
+        )
+        for provider in [owner, other] {
+            await catalog.ingest(AdvertiseEventSnapshot(sourceId: provider, object: CoatyObjectSnapshot(
+                objectId: workspaceID.uuidString, coreType: .coatyObject,
+                objectType: GnosticObjectType.workspace, name: "Workspace",
+                payload: String(decoding: try JSONEncoder().encode(GnosticWorkspaceObject(
+                    workspace: GnosticWorkspaceReference(id: workspaceID, uri: "workspace://fixture")
+                )), as: UTF8.self)
+            )))
+        }
+        for provider in [owner, other] {
+            await catalog.ingest(AdvertiseEventSnapshot(sourceId: provider, object: toolObject))
+        }
+        func tools(_ provider: String) async -> [String]? {
+            await catalog.workspaceDescriptor(id: workspaceID, providerID: provider)?.tools.map(\.id)
+        }
+        try #require(await tools(owner) == ["read"])
+        try #require(await tools(other) == ["read"])
+        await catalog.ingest(DeadvertiseEventSnapshot(sourceId: owner, objectIds: [tool.objectId.string]))
+        #expect(await tools(owner) == [])
+        #expect(await tools(other) == ["read"])
+    }
+
     @Test("A provider lost before the table filled is removed within 55 seconds")
     func lossBeforeTheTableFills() async {
         let catalog = NetworkCatalog()
