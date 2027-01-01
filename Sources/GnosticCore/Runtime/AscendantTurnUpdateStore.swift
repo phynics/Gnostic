@@ -226,6 +226,7 @@ public actor AscendantTurnUpdateStore {
         // No Turn from an earlier process still runs, so none may hold an
         // active slot.
         for key in entries.keys { entries[key]?.finished = true }
+        rebuildTerminalUpdates()
         journal = candidate
         oversizedJournalBytes = 0
         compactJournalIfNeeded()
@@ -297,6 +298,42 @@ public actor AscendantTurnUpdateStore {
         entry.terminal = true
         entry.finished = true
         entries[key] = entry
+    }
+
+    /// The sequence of a rebuilt terminal update. A client can have seen live
+    /// updates that the log lost, so the next free number of the log is not safe.
+    /// Live numbers count from 1 and nothing follows this update.
+    private static let rebuiltTerminalSequence = Int(Int32.max)
+
+    /// Rebuilds the last update of each Turn whose log has the outcome but not that
+    /// update, because its write failed. The log keeps the reason of a failure only
+    /// for `insertionUnknown`. Any other failure replays as `replayUnavailable`.
+    private func rebuildTerminalUpdates() {
+        for (key, var entry) in entries {
+            guard case let .recovered(journaled)? = entry.outcome,
+                  !entry.updates.contains(where: \.terminal) else { continue }
+            let outcome: TurnLedgerOutcome = if journaled.succeeded {
+                .succeeded(text: journaled.text ?? "")
+            } else if case let .replay(known) = Self.admission(for: entry, key: key) {
+                known
+            } else {
+                .failed(.replayUnavailable(timelineID: key.timelineID, clientTurnID: key.clientTurnID))
+            }
+            let limit = min(maxBytes / 2, 1_200)
+            if let text = journaled.text, !text.isEmpty, !entry.updates.contains(where: \.carriesAssistantText) {
+                let kind = TurnUpdateKind.assistantText.rawValue
+                let answer = journaled.truncated ? text + Self.truncationMarker : text
+                let pieces = Self.assistantTextPieces(answer, kind: kind, maxBytes: limit)
+                for (index, piece) in pieces.enumerated() {
+                    let sequence = Self.rebuiltTerminalSequence - pieces.count + index
+                    apply(TurnUpdate(sequence: sequence, kind: kind, text: piece), into: &entry)
+                }
+            }
+            let update = Self.terminalUpdate(for: outcome, sequence: Self.rebuiltTerminalSequence)
+            apply(Self.bounded(update, maxBytes: limit), into: &entry)
+            entries[key] = entry
+        }
+        evictIfNeeded()
     }
 
     private func journalRecord(_ record: TurnEventRecord) throws {
@@ -645,37 +682,38 @@ public actor AscendantTurnUpdateStore {
         clientTurnID: ValidatedClientTurnID,
         outcome: TurnLedgerOutcome
     ) {
+        if case let .succeeded(text) = outcome,
+           !replay(timelineID: timelineID, clientTurnID: clientTurnID).updates.contains(where: \.carriesAssistantText) {
+            _ = try? append(
+                timelineID: timelineID,
+                clientTurnID: clientTurnID,
+                kind: TurnUpdateKind.assistantText.rawValue,
+                text: text
+            )
+        }
+        // `append` assigns the real sequence.
+        let update = Self.terminalUpdate(for: outcome, sequence: 0)
+        _ = try? append(
+            timelineID: timelineID,
+            clientTurnID: clientTurnID,
+            kind: update.kind,
+            text: update.text,
+            terminal: true,
+            reasonCode: update.reasonCode,
+            statusCode: update.statusCode,
+            retryable: update.retryable
+        )
+    }
+
+    private static func terminalUpdate(for outcome: TurnLedgerOutcome, sequence: Int) -> TurnUpdate {
         switch outcome {
         case let .succeeded(text):
-            let streamed = replay(timelineID: timelineID, clientTurnID: clientTurnID)
-                .updates
-                .contains(where: \.carriesAssistantText)
-            if !streamed {
-                _ = try? append(
-                    timelineID: timelineID,
-                    clientTurnID: clientTurnID,
-                    kind: TurnUpdateKind.assistantText.rawValue,
-                    text: text
-                )
-            }
-            _ = try? append(
-                timelineID: timelineID,
-                clientTurnID: clientTurnID,
-                kind: TurnUpdateKind.completion.rawValue,
-                text: text,
-                terminal: true
-            )
+            return TurnUpdate(sequence: sequence, kind: .completion, text: text, terminal: true)
         case let .failed(error):
             let kind: TurnUpdateKind = if case .cancelled = error { .cancellation } else { .error }
-            _ = try? append(
-                timelineID: timelineID,
-                clientTurnID: clientTurnID,
-                kind: kind.rawValue,
-                text: error.publicMessage,
-                terminal: true,
-                reasonCode: error.reasonCode,
-                statusCode: error.statusCode,
-                retryable: error.retryable
+            return TurnUpdate(
+                sequence: sequence, kind: kind, text: error.publicMessage, terminal: true,
+                reasonCode: error.reasonCode, statusCode: error.statusCode, retryable: error.retryable
             )
         }
     }
