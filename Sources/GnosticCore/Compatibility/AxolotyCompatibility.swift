@@ -810,7 +810,13 @@ public final class CommunicationManager {
                     let recovers = await transportRecovers(after: diagnostic)
                     guard isStarted, !Task.isCancelled else { return false }
                     guard recovers else { return true }
+                    // The transport survived these drops. Read them with the
+                    // state: the next loss can come before `noteLosses()` does.
+                    let snapshot = await runtime.diagnosticsSnapshot()
                     state = await runtime.state()
+                    if snapshot.lifecycle.current == .running {
+                        knownReceiveDrops = max(knownReceiveDrops, snapshot.receiveDrops)
+                    }
                 }
                 if !isRuntimeReady, state == .running {
                     isRuntimeReady = true

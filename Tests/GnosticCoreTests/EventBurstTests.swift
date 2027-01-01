@@ -148,6 +148,37 @@ struct EventBurstTests {
         await owner.stopAndWait()
     }
 
+    @Test("only a new drop shortens the recovery from a loss right after another one", .enabled(if: zenohPort != nil), arguments: [false, true])
+    func lossRightAfterARecovery(dropsAgain: Bool) async throws {
+        let transports = FloodableTransports()
+        let owner = try Self.manager("owner", namespace: "gnostic-again-\(UUID().uuidString.lowercased())", transports: transports)
+        try await owner.startAndWaitUntilReady()
+        let transport = try #require(transports.current)
+        let states = await owner.observeCommunicationStateStream()
+        let wait = owner.waitForPresence
+        // This runs after the first recovery and before Gnostic reports it.
+        owner.waitForPresence = { task in
+            owner.waitForPresence = wait
+            await task.value
+            if dropsAgain { transport.recordDrop() }
+            transport.fail(.brokerUnavailable)
+            while await owner.runtimeDiagnosticsForTesting().lifecycle.current != .reconnecting {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        transport.recordDrop()
+        transport.fail(.brokerUnavailable)
+        for await state in states where state == .offline { break }
+        transport.recover()
+        for await state in states where state == .online { break }
+        for await state in states where state == .offline { break }
+        // A router that is away for 3 seconds comes back in time. A full queue does not.
+        try await Task.sleep(for: .seconds(3))
+        #expect(transports.count == (dropsAgain ? 2 : 1))
+        transport.recover()
+        await owner.stopAndWait()
+    }
+
     @Test("every object becomes visible after the main actor was busy", .enabled(if: zenohPort != nil))
     func objectsAnnouncedWhileBusy() async throws {
         let namespace = "gnostic-busy-\(UUID().uuidString.lowercased())"
