@@ -241,7 +241,7 @@ struct ClientProjectChoiceTests {
             try await node.withSession { session in
                 _ = try await Self.prompt(session, node.configuredTimelineID, "configured")
                 for timelineID in [used, unused] {
-                    let error = await #expect(throws: GnosticTurnClientError.self) {
+                    let error = await #expect(throws: GnosticClientError.self) {
                         try await Self.prompt(session, timelineID, "blocked")
                     }
                     #expect(error?.reasonCode == code)
@@ -275,7 +275,7 @@ struct ClientProjectChoiceTests {
                 let client = try session.timelineClient(timeout: .seconds(5))
                 bad = try await client.create(title: "Bad", runtimeInstanceID: node.runtimeID, project: .local(work + "/bad")).timelineID
                 good = try await client.create(title: "Good", runtimeInstanceID: node.runtimeID, project: .local(work + "/good")).timelineID
-                await #expect(throws: GnosticTurnClientError.self) { try await Self.prompt(session, bad, "bad") }
+                await #expect(throws: GnosticClientError.self) { try await Self.prompt(session, bad, "bad") }
                 // After a crash this Turn also needs the Runtime to be rebuilt.
                 _ = try await Self.prompt(session, good, "good")
             }
@@ -285,7 +285,7 @@ struct ClientProjectChoiceTests {
             try await node.withSession { session in
                 _ = try await Self.prompt(session, node.configuredTimelineID, "configured")
                 _ = try await Self.prompt(session, good, "good-again")
-                await #expect(throws: GnosticTurnClientError.self) { try await Self.prompt(session, bad, "bad-again") }
+                await #expect(throws: GnosticClientError.self) { try await Self.prompt(session, bad, "bad-again") }
             }
             await node.stop()
 
@@ -314,7 +314,7 @@ struct ClientProjectChoiceTests {
                 let client = try session.timelineClient(timeout: .seconds(5))
                 let chosen = try await client.create(title: "App", runtimeInstanceID: node.runtimeID, project: .local(folder))
                 let other = try await client.create(title: "Other", runtimeInstanceID: node.runtimeID)
-                await #expect(throws: GnosticTurnClientError.self) {
+                await #expect(throws: GnosticClientError.self) {
                     try await Self.prompt(session, other.timelineID, "crash")
                 }
                 _ = try await Self.prompt(session, chosen.timelineID, "after-crash")

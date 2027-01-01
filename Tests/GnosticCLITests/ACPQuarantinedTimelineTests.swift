@@ -3,6 +3,7 @@
 import Foundation
 @testable import GnosticACPFrontend
 import GnosticClient
+import GnosticCore
 import GnosticProtocol
 import Testing
 
@@ -18,7 +19,8 @@ struct ACPQuarantinedTimelineTests {
             handler: { _ in
                 // The error the Turn client throws for the Node's wire rejection.
                 throw await RemoteTurnClient.remoteError(
-                    GnosticTurnClientError.callFailed(reasonCode: "timelineQuarantined", statusCode: 423, retryable: false)
+                    GnosticClientError.callFailed(reasonCode: "timelineQuarantined", statusCode: 423, retryable: false),
+                    ofTurn: true
                 )
             },
             output: { data in wire.record(frame: data) }
@@ -39,17 +41,31 @@ struct ACPQuarantinedTimelineTests {
         #expect(!error.message.contains("/"), "The error message names a path.")
     }
 
+    @Test("a Node's reason code maps to the ACP error of the call that failed")
+    @MainActor
+    func reasonCodesOfTurnsAndTimelineCalls() {
+        func mapped(_ code: String, ofTurn: Bool) -> any Error {
+            RemoteTurnClient.remoteError(
+                GnosticClientError.callFailed(reasonCode: code, statusCode: 409, retryable: false, message: "No."), ofTurn: ofTurn
+            )
+        }
+        #expect(mapped("projectUnavailable", ofTurn: false) as? ProjectSelectionError == .unavailable)
+        #expect(mapped("projectUnavailable", ofTurn: true) is GnosticClientError)
+        #expect((mapped("timelineBusy", ofTurn: true) as? RemoteTurnClientError)?.gnosticCode == "timelineBusy")
+        #expect(mapped("timelineBusy", ofTurn: false) is GnosticClientError)
+    }
+
     @Test("a Timeline call and a Turn report a missing Runtime instance with the same codes")
     @MainActor
     func runtimeInstanceErrorCodes() throws {
         let id = UUID()
-        let errors: [(any Error, String)] = [
-            (GnosticTimelineClientError.runtimeInstanceUnavailable(id), "runtimeUnavailable"),
-            (GnosticTurnClientError.runtimeInstanceUnavailable(id), "runtimeUnavailable"),
-            (GnosticTimelineClientError.runtimeInstanceAmbiguous(id), "ambiguousRuntime"),
+        let errors: [(GnosticClientError, Bool, String)] = [
+            (.runtimeInstanceUnavailable(id), false, "runtimeUnavailable"),
+            (.runtimeInstanceUnavailable(id), true, "runtimeUnavailable"),
+            (.runtimeInstanceAmbiguous(id), false, "ambiguousRuntime"),
         ]
-        for (error, code) in errors {
-            let mapped = try #require(RemoteTurnClient.remoteError(error) as? RemoteTurnClientError)
+        for (error, ofTurn, code) in errors {
+            let mapped = try #require(RemoteTurnClient.remoteError(error, ofTurn: ofTurn) as? RemoteTurnClientError)
             #expect(mapped.gnosticCode == code)
             #expect(mapped.errorDescription?.contains("Ascendant") == false)
         }

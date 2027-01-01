@@ -573,8 +573,8 @@ struct ConfigCommand: AsyncParsableCommand {
             discussion: """
             A host must register a local Workspace adapter for the configured \
             kind before it can serve that Workspace. The default `gnostic` host \
-            registers the read-only `filesystem` kind. Set `kind` and a root \
-            directory `uri` in the manifest to use it.
+            registers one kind, the read-only `filesystem`. Its `--uri` is the \
+            directory to share.
             """,
             subcommands: [WorkspaceAdd.self, WorkspaceUpdate.self, WorkspaceRemove.self]
         )
@@ -586,8 +586,10 @@ struct ConfigCommand: AsyncParsableCommand {
             var nameArgument: String?
             @Option(name: .long, help: "Workspace name. Equivalent to the positional argument.")
             var name: String?
-            @Option(name: .long, help: "Workspace URI.")
+            @Option(name: .long, help: "Workspace URI. For the filesystem kind, an absolute directory path or file: URL.")
             var uri: String
+            @Option(name: .long, help: "Workspace kind. The host must register it.")
+            var kind: String = ConfigCommandLogic.defaultWorkspaceKind
             @Flag(name: .customLong("dry-run"), help: "Print the resulting manifest diff without writing it.")
             var dryRun = false
 
@@ -595,7 +597,7 @@ struct ConfigCommand: AsyncParsableCommand {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.addWorkspace(
-                        name: name ?? nameArgument, uri: uri,
+                        name: name ?? nameArgument, uri: uri, kind: kind,
                         store: target, writeOutput: dryRun ? { _ in } : { print($0) }
                     )
                 }
@@ -970,10 +972,26 @@ public enum ConfigCommandLogic {
         }
     }
 
-    public static func addWorkspace(name: String?, uri: String, store: CLIConfigurationStore, writeOutput: (String) -> Void = { print($0) }) throws {
+    /// The only Workspace kind that the default host registers.
+    public static let defaultWorkspaceKind = "filesystem"
+
+    public static func addWorkspace(
+        name: String?,
+        uri: String,
+        kind: String = defaultWorkspaceKind,
+        store: CLIConfigurationStore,
+        composition: BackendComposition = .default,
+        writeOutput: (String) -> Void = { print($0) }
+    ) throws {
         guard let name, !name.isEmpty else { throw CLIConfigurationError.invalidArgument("A Workspace name is required.") }
+        let kinds = composition.makeAdapters().workspaces.registeredKinds
+        guard kinds.contains(kind) else {
+            throw CLIConfigurationError.invalidArgument(
+                "Workspace kind '\(kind)' is not registered. Registered kinds: \(kinds.sorted().joined(separator: ", "))."
+            )
+        }
         let workspaceID = UUID.makeVersion4()
-        let workspace = NodeManifest.Workspace(id: workspaceID, name: name, uri: uri)
+        let workspace = NodeManifest.Workspace(id: workspaceID, name: name, uri: uri, kind: kind)
         _ = try store.mutateManifest { manifest in
             try WorkspaceCordon(manifest.node).check(workspace)
             manifest.workspaces.append(workspace)

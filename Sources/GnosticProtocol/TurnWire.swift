@@ -3,20 +3,15 @@
 import Foundation
 
 /// The wire payload for a remote Turn.
-public struct TurnRequest: Codable, Sendable {
-    public let protocolMajor: Int
-    public let message: String
-    public let timelineID: UUID
-    public let clientTurnID: String?
+package struct TurnRequest: Codable, Sendable {
+    package let protocolMajor: Int
+    package let message: String
+    package let timelineID: UUID
+    package let clientTurnID: String?
     /// The Session options that the client's user chose. Not part of the Turn's identity.
-    package var expectedOptions: [String: GnosticJSONValue]? {
-        get { options }
-        set { options = newValue }
-    }
-    /// The public API baseline lists each stored `package` property, but no computed one.
-    private var options: [String: GnosticJSONValue]?
+    package var expectedOptions: [String: GnosticJSONValue]?
 
-    public init(message: String, timelineID: UUID, clientTurnID: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    package init(message: String, timelineID: UUID, clientTurnID: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.message = message
         self.timelineID = timelineID
@@ -25,7 +20,7 @@ public struct TurnRequest: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case protocolMajor, message, timelineID, clientTurnID, expectedOptions }
 
-    public func encode(to encoder: Encoder) throws {
+    package func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(protocolMajor, forKey: .protocolMajor)
         try container.encode(try GnosticWirePayload.canonicalTurnMessage(message), forKey: .message)
@@ -34,9 +29,9 @@ public struct TurnRequest: Codable, Sendable {
         try container.encodeIfPresent(expectedOptions, forKey: .expectedOptions)
     }
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        options = try container.decodeIfPresent([String: GnosticJSONValue].self, forKey: .expectedOptions)
+        expectedOptions = try container.decodeIfPresent([String: GnosticJSONValue].self, forKey: .expectedOptions)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         message = try GnosticWirePayload.canonicalTurnMessage(try container.decode(String.self, forKey: .message))
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
@@ -91,14 +86,14 @@ public struct TurnResult: Codable, Sendable {
     }
 }
 
-public struct TurnReplayRequest: Codable, Sendable {
-    public let protocolMajor: Int
-    public let timelineID: UUID
-    public let clientTurnID: String
-    public let message: String?
-    public let afterSequence: Int
+package struct TurnReplayRequest: Codable, Sendable {
+    package let protocolMajor: Int
+    package let timelineID: UUID
+    package let clientTurnID: String
+    package let message: String?
+    package let afterSequence: Int
 
-    public init(timelineID: UUID, clientTurnID: String, message: String? = nil, afterSequence: Int = 0, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    package init(timelineID: UUID, clientTurnID: String, message: String? = nil, afterSequence: Int = 0, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.timelineID = timelineID
         self.clientTurnID = clientTurnID
@@ -108,7 +103,7 @@ public struct TurnReplayRequest: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, clientTurnID, message, afterSequence }
 
-    public func encode(to encoder: Encoder) throws {
+    package func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(protocolMajor, forKey: .protocolMajor)
         try container.encode(timelineID, forKey: .timelineID)
@@ -122,7 +117,7 @@ public struct TurnReplayRequest: Codable, Sendable {
         try container.encode(afterSequence, forKey: .afterSequence)
     }
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
@@ -137,12 +132,12 @@ public struct TurnReplayRequest: Codable, Sendable {
 }
 
 /// Identifies the admitted Turn that an explicit client cancellation targets.
-public struct TurnCancellationRequest: Codable, Sendable {
-    public let protocolMajor: Int
-    public let timelineID: UUID
-    public let clientTurnID: String
+package struct TurnCancellationRequest: Codable, Sendable {
+    package let protocolMajor: Int
+    package let timelineID: UUID
+    package let clientTurnID: String
 
-    public init(timelineID: UUID, clientTurnID: String, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    package init(timelineID: UUID, clientTurnID: String, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.timelineID = timelineID
         self.clientTurnID = clientTurnID
@@ -150,7 +145,7 @@ public struct TurnCancellationRequest: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, clientTurnID }
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         timelineID = try container.decode(UUID.self, forKey: .timelineID)
@@ -160,11 +155,11 @@ public struct TurnCancellationRequest: Codable, Sendable {
     }
 }
 
-public struct TurnCancellationResult: Codable, Sendable {
-    public let protocolMajor: Int
-    public let cancelled: Bool
+package struct TurnCancellationResult: Codable, Sendable {
+    package let protocolMajor: Int
+    package let cancelled: Bool
 
-    public init(cancelled: Bool, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    package init(cancelled: Bool, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.cancelled = cancelled
     }

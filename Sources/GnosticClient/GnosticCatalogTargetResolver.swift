@@ -35,17 +35,16 @@ struct TimelineOwner: Sendable, Equatable {
     let runtimeInstanceID: UUID?
 }
 
-/// The one failure set every consumer client maps to its own public error.
+/// The one failure set that every consumer client maps to ``GnosticClientError``.
 ///
-/// Each client converts these cases in exactly one mapping function, so the
-/// public error vocabulary stays per client while the decision logic lives in
-/// ``CatalogTargetResolver`` alone.
+/// Each client names the target it addressed in exactly one mapping function, and
+/// the decision logic lives in ``CatalogTargetResolver`` alone.
 enum CatalogTargetFailure: Error, Sendable, Equatable {
     /// No live provider advertises the target, or a Timeline names no single
     /// operating identity when its Runtime instance is required.
     case unavailable
 
-    /// More than one provider advertises the target.
+    /// More than one provider advertises the target, and the caller named none.
     case ambiguous
 
     /// The expected provider does not own the target.
@@ -70,7 +69,7 @@ enum CatalogTargetFailure: Error, Sendable, Equatable {
 ///   resolution asks the visible Nodes for it, or only the expected provider.
 ///   It asks before the refresh, and then the Nodes that the refresh found.
 /// - **Ambiguity.** More than one provider advertising the target is
-///   ``CatalogTargetFailure/ambiguous``.
+///   ``CatalogTargetFailure/ambiguous``, unless the caller names one of them.
 /// - **Expected provider.** When an expected provider is supplied and does not
 ///   own the object, the result is ``CatalogTargetFailure/providerMismatch``.
 ///   For a provider-level target, an expected provider outside the advertising

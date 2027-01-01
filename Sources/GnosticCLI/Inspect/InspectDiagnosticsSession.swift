@@ -8,8 +8,8 @@ import GnosticCore
 /// resolve a diagnostics client, read one payload-free snapshot or the bounded
 /// raw wire-event stream, then disconnect.
 ///
-/// Every method maps a ``GnosticDiagnosticsClientError`` to its ``InspectError``
-/// form so the command layer reports one stable failure vocabulary.
+/// Every method throws ``InspectError``, so the command layer reports one stable
+/// failure vocabulary.
 @MainActor
 final class InspectDiagnosticsSession {
     private let values: InspectConnectionValues
@@ -20,7 +20,7 @@ final class InspectDiagnosticsSession {
 
     /// Reads payload-free live diagnostics for the whole Node.
     func node(providerID: String?) async throws -> NodeDiagnostics {
-        try await run { session in
+        try await InspectSession.withRunningSession(values: values) { session in
             try await session.diagnosticsClient(timeout: .seconds(self.values.observeSeconds))
                 .node(providerID: providerID)
         }
@@ -28,7 +28,7 @@ final class InspectDiagnosticsSession {
 
     /// Reads payload-free live diagnostics for one Runtime instance.
     func ascendant(_ ascendantID: UUID, providerID: String?) async throws -> RuntimeInstanceDiagnostics {
-        try await run { session in
+        try await InspectSession.withRunningSession(values: values) { session in
             try await session.diagnosticsClient(timeout: .seconds(self.values.observeSeconds))
                 .runtimeInstance(ascendantID, providerID: providerID)
         }
@@ -36,7 +36,7 @@ final class InspectDiagnosticsSession {
 
     /// Reads payload-free live diagnostics for one Timeline.
     func timeline(_ timelineID: UUID, providerID: String?) async throws -> TimelineDiagnostics {
-        try await run { session in
+        try await InspectSession.withRunningSession(values: values) { session in
             try await session.diagnosticsClient(timeout: .seconds(self.values.observeSeconds))
                 .timeline(timelineID, providerID: providerID)
         }
@@ -62,14 +62,6 @@ final class InspectDiagnosticsSession {
                 count: count,
                 observeSeconds: self.values.observeSeconds
             )
-        }
-    }
-
-    private func run<T>(_ body: (GnosticConsumerSession) async throws -> T) async throws -> T {
-        do {
-            return try await InspectSession.withRunningSession(values: values, body)
-        } catch let error as GnosticDiagnosticsClientError {
-            throw InspectError(error)
         }
     }
 

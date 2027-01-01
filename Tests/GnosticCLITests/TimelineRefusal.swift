@@ -12,7 +12,7 @@ func expectRefusal<Value>(
     do {
         _ = try await operation()
         Issue.record("The operation succeeded.", sourceLocation: sourceLocation)
-    } catch let GnosticTimelineClientError.callFailed(reasonCode, statusCode, retryable, message) {
+    } catch let GnosticClientError.callFailed(reasonCode, statusCode, retryable, message) {
         #expect(reasonCode == code, sourceLocation: sourceLocation)
         #expect(statusCode == status, sourceLocation: sourceLocation)
         #expect(!retryable, sourceLocation: sourceLocation)

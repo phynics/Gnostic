@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
 import GnosticCore
 import GnosticProtocol
@@ -56,46 +57,6 @@ public struct GnosticBrokerSettings: Sendable, Equatable {
     }
 }
 
-/// Failures produced while connecting to and reading from a consumer session.
-public enum GnosticConsumerSessionError: Error, Sendable, Equatable, LocalizedError {
-    /// The broker did not come online within the connect timeout.
-    case brokerUnreachable(String)
-
-    /// The session could not establish its transport or subscription.
-    case connectionFailed(String)
-
-    /// A password was supplied without a username, which MQTT forbids on the wire.
-    case invalidCredentials
-
-    /// An operation required a running session.
-    case notStarted
-
-    /// The session was already stopped; a session is single-use.
-    case alreadyStopped
-
-    /// A stable, machine-readable reason label.
-    public var reasonCode: String {
-        switch self {
-        case .brokerUnreachable: "brokerUnreachable"
-        case .connectionFailed: "connectionFailed"
-        case .invalidCredentials: "invalidCredentials"
-        case .notStarted: "notStarted"
-        case .alreadyStopped: "alreadyStopped"
-        }
-    }
-
-    /// A stable, human-readable description of the failure.
-    public var errorDescription: String? {
-        switch self {
-        case let .brokerUnreachable(detail): "Could not reach the broker or Zenoh router: \(detail)"
-        case let .connectionFailed(detail): "Connection failed: \(detail)"
-        case .invalidCredentials: "A broker password requires a username."
-        case .notStarted: "The consumer session is not started."
-        case .alreadyStopped: "The consumer session was already stopped."
-        }
-    }
-}
-
 /// A public consumer facade over the connect, discover, and catalog seams.
 ///
 /// The facade owns a ``GnosticSubscription`` and a ``NetworkCatalog``. It
@@ -108,7 +69,7 @@ public enum GnosticConsumerSessionError: Error, Sendable, Equatable, LocalizedEr
 ///
 /// `connectTimeout` bounds the wait for the transport to report online. When
 /// it elapses, ``start()`` tears the session down and throws
-/// ``GnosticConsumerSessionError/brokerUnreachable(_:)``. `discoverTimeout`
+/// ``GnosticClientError/brokerUnreachable(_:)``. `discoverTimeout`
 /// bounds how long ``discover(timeout:)`` collects resolve responses; the
 /// broker request stream stays open for the request lifetime, so discovery
 /// returns at the deadline rather than waiting for a stream end. A per-call
@@ -127,7 +88,7 @@ public enum GnosticConsumerSessionError: Error, Sendable, Equatable, LocalizedEr
 ///
 /// A session is single-use. Create one, ``start()`` it once, then ``stop()``
 /// it. Calling ``start()`` again after a failed start or after ``stop()``
-/// throws ``GnosticConsumerSessionError/alreadyStopped``.
+/// throws ``GnosticClientError/alreadyStopped``.
 @MainActor
 public final class GnosticConsumerSession {
     /// The broker endpoint and credentials this session connects with.
@@ -182,7 +143,7 @@ public final class GnosticConsumerSession {
         catalog = NetworkCatalog()
         if broker.transport == .zenoh {
             guard broker.username == nil, broker.password == nil else {
-                throw GnosticConsumerSessionError.connectionFailed("Zenoh does not use MQTT credentials.")
+                throw GnosticClientError.connectionFailed("Zenoh does not use MQTT credentials.")
             }
             manager = try CommunicationManager(
                 identity: Identity(name: identityName),
@@ -214,15 +175,18 @@ public final class GnosticConsumerSession {
     /// Starts the transport, waits for online, then subscribes to Gnostic
     /// advertisements.
     ///
-    /// - Throws: ``GnosticConsumerSessionError`` when credentials are invalid,
-    ///   the broker is unreachable within `connectTimeout`, or the
-    ///   subscription cannot start. The session is torn down on any failure.
+    /// A start that fails at once, such as a refused connection or a rejected
+    /// login, does not wait for `connectTimeout`. The error gives the cause.
+    ///
+    /// - Throws: ``GnosticClientError`` when credentials are invalid, the broker
+    ///   cannot be reached within `connectTimeout`, or the subscription cannot
+    ///   start. The session is torn down on any failure.
     public func start() async throws {
         switch state {
         case .running:
             return
         case .stopped:
-            throw GnosticConsumerSessionError.alreadyStopped
+            throw GnosticClientError.alreadyStopped
         case .ready:
             break
         }
@@ -230,40 +194,49 @@ public final class GnosticConsumerSession {
         guard !(broker.password != nil && broker.username == nil) else {
             state = .stopped
             await teardown()
-            throw GnosticConsumerSessionError.invalidCredentials
+            throw GnosticClientError.invalidCredentials
         }
 
         do {
-            let stateStream = await manager.observeCommunicationStateStream()
+            let stateStream = await transportStates()
+            try requireReady()
             try manager.start()
-            guard await firstOnline(in: stateStream, timeout: connectTimeout) else {
-                if broker.transport == .zenoh {
-                    throw GnosticConsumerSessionError.connectionFailed("The Zenoh router did not come online within \(connectTimeout).")
-                }
-                throw GnosticConsumerSessionError.brokerUnreachable("did not come online within \(connectTimeout)")
+            switch await firstState(in: stateStream, timeout: connectTimeout) {
+            case .online: break
+            case .offline: throw await failedStart()
+            case nil: throw unreachable("did not come online within \(connectTimeout)")
             }
+            try requireReady()
             try await subscription.start()
+            try requireReady()
             state = .running
             monitorConnection()
-        } catch let error as GnosticConsumerSessionError {
-            state = .stopped
-            await teardown()
-            throw error
         } catch {
+            let wasStopped = state == .stopped
             state = .stopped
             await teardown()
-            throw GnosticConsumerSessionError.connectionFailed(String(describing: error))
+            if wasStopped { throw GnosticClientError.alreadyStopped }
+            throw error as? GnosticClientError ?? .connectionFailed(String(describing: error))
         }
+    }
+
+    func transportStates() async -> AsyncStream<CommunicationState> {
+        await manager.observeCommunicationStateStream()
+    }
+
+    /// ``stop()`` can run while ``start()`` waits. The start must not go on then.
+    private func requireReady() throws {
+        guard state == .ready else { throw GnosticClientError.alreadyStopped }
     }
 
     /// Publishes one active discover request and ingests its resolve responses.
     ///
     /// - Parameter timeout: The collection window, or `nil` to use
     ///   ``discoverTimeout``.
-    /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
+    /// - Throws: ``GnosticClientError/notStarted`` when the session is
     ///   not running.
     public func discover(timeout: Duration? = nil) async throws {
-        guard state == .running else { throw GnosticConsumerSessionError.notStarted }
+        guard state == .running else { throw GnosticClientError.notStarted }
         await subscription.discover(using: manager, timeout: timeout ?? discoverTimeout)
     }
 
@@ -294,21 +267,8 @@ public final class GnosticConsumerSession {
     ///   - providerID: The provider identity that advertised the workspace.
     /// - Returns: The workspace descriptor, or `nil` when the catalog has no
     ///   well-formed workspace for that provider.
-    public func workspaceDescriptor(id: UUID, providerID: String) async -> NetworkWorkspaceDescriptor? {
+    package func workspaceDescriptor(id: UUID, providerID: String) async -> NetworkWorkspaceDescriptor? {
         await catalog.workspaceDescriptor(id: id, providerID: providerID)
-    }
-
-    /// Returns the provider-independent attachment status of a discovered
-    /// Workspace.
-    ///
-    /// This is the observable effective usability of a Workspace advertisement,
-    /// including malformed and ambiguous advertisements that a bare descriptor
-    /// cannot express.
-    ///
-    /// - Parameter id: The advertised workspace identifier.
-    /// - Returns: The Workspace attachment status.
-    public func workspaceAttachmentStatus(id: UUID) async -> WorkspaceAttachmentStatus {
-        await catalog.workspaceAttachmentStatus(id: id)
     }
 
     /// Observes advertisements, deadvertisements, and provider evictions
@@ -353,13 +313,13 @@ public final class GnosticConsumerSession {
     ///     client waits a little longer than a Node lets a Turn run, one hour,
     ///     so it gets the Node's answer.
     /// - Returns: A turn client bound to this session's transport.
-    /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
+    /// - Throws: ``GnosticClientError/notStarted`` when the session is
     ///   not running.
     public func turnClient(
         timeout: Duration = .seconds(5),
         promptTimeout: Duration? = nil
     ) throws -> GnosticTurnClient {
-        guard state == .running else { throw GnosticConsumerSessionError.notStarted }
+        guard state == .running else { throw GnosticClientError.notStarted }
         return GnosticTurnClient(
             manager: manager,
             catalog: catalog,
@@ -383,12 +343,12 @@ public final class GnosticConsumerSession {
     ///     Node may first start a stopped Runtime again. A value below `timeout`
     ///     has no effect.
     /// - Returns: A workspace client bound to this session's transport.
-    /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
+    /// - Throws: ``GnosticClientError/notStarted`` when the session is
     ///   not running.
     public func workspaceClient(
         timeout: Duration = .seconds(5), runtimeStartTimeout: Duration = .seconds(65)
     ) throws -> GnosticWorkspaceClient {
-        guard state == .running else { throw GnosticConsumerSessionError.notStarted }
+        guard state == .running else { throw GnosticClientError.notStarted }
         return GnosticWorkspaceClient(
             manager: manager,
             catalog: catalog,
@@ -413,12 +373,12 @@ public final class GnosticConsumerSession {
     ///     again, and a create whose answer comes too late still makes a Timeline.
     ///     A value below `timeout` has no effect.
     /// - Returns: A Timeline client bound to this session's transport.
-    /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
+    /// - Throws: ``GnosticClientError/notStarted`` when the session is
     ///   not running.
     public func timelineClient(
         timeout: Duration = .seconds(5), runtimeStartTimeout: Duration = .seconds(65)
     ) throws -> GnosticTimelineClient {
-        guard state == .running else { throw GnosticConsumerSessionError.notStarted }
+        guard state == .running else { throw GnosticClientError.notStarted }
         return GnosticTimelineClient(
             manager: manager,
             catalog: catalog,
@@ -441,10 +401,10 @@ public final class GnosticConsumerSession {
     /// - Parameter timeout: The bounded window for discovery refreshes and each
     ///   diagnostics call.
     /// - Returns: A diagnostics client bound to this session's transport.
-    /// - Throws: ``GnosticConsumerSessionError/notStarted`` when the session is
+    /// - Throws: ``GnosticClientError/notStarted`` when the session is
     ///   not running.
     public func diagnosticsClient(timeout: Duration = .seconds(5)) throws -> GnosticDiagnosticsClient {
-        guard state == .running else { throw GnosticConsumerSessionError.notStarted }
+        guard state == .running else { throw GnosticClientError.notStarted }
         return GnosticDiagnosticsClient(
             manager: manager,
             catalog: catalog,
@@ -473,23 +433,59 @@ public final class GnosticConsumerSession {
         }
     }
 
-    /// Waits for the first `.online` state within a bounded window.
-    private func firstOnline(in stream: AsyncStream<CommunicationState>, timeout: Duration) async -> Bool {
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                for await state in stream where state == .online {
-                    return true
-                }
-                return false
-            }
+    /// The first state that the transport reports within a bounded window. A start
+    /// that fails reports `.offline`.
+    private func firstState(in stream: AsyncStream<CommunicationState>, timeout: Duration) async -> CommunicationState? {
+        await withTaskGroup(of: CommunicationState?.self) { group in
+            group.addTask { await stream.first { _ in true } }
             group.addTask {
                 try? await Task.sleep(for: timeout)
-                return false
+                return nil
             }
-            let online = await group.next() ?? false
+            let state = await group.next() ?? nil
             group.cancelAll()
-            return online
+            return state
         }
+    }
+
+    /// The error of a transport that went offline before it was online.
+    private func failedStart() async -> GnosticClientError {
+        guard state != .stopped else { return .alreadyStopped }
+        do {
+            try await manager.finishStart()
+            return unreachable("the connection closed during the start")
+        } catch {
+            return unreachable(Self.cause(of: error))
+        }
+    }
+
+    private func unreachable(_ detail: String) -> GnosticClientError {
+        broker.transport == .zenoh ? .connectionFailed("Zenoh router: \(detail)") : .brokerUnreachable(detail)
+    }
+
+    /// The transport's reason in words. It holds no credential, because the
+    /// transport errors name only a status or an address.
+    private static func cause(of error: any Error) -> String {
+        guard let error = error as? AxolotyError else { return String(describing: error) }
+        if case let .network(underlying, reason) = error { return "\(reason): \(underlying)" }
+        return plainCause(error.userFriendlyMessage)
+    }
+
+    /// Axoloty reports a failed start as a printed error chain. This keeps the
+    /// reason and the underlying network error of its first line. A text of
+    /// another shape stays as it is.
+    package static func plainCause(_ text: String) -> String {
+        let line = text.prefix { !$0.isNewline }
+        guard let type = line.range(of: "AxolotyError."),
+              let reason = line.range(of: "reason: \"", options: .backwards),
+              let end = line[reason.upperBound...].lastIndex(of: "\"")
+        else { return text }
+        let message = line[reason.upperBound..<end]
+        let network = "network(error: "
+        guard line[type.upperBound...].hasPrefix(network) else { return String(message) }
+        let start = line.index(type.upperBound, offsetBy: network.count)
+        guard let separator = line[start...].range(of: ", reason: \"", options: .backwards) else { return String(message) }
+        return "\(message): \(line[start..<separator.lowerBound])"
     }
 
     /// Releases the subscription scope and the transport exactly once.

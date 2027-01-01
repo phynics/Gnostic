@@ -25,7 +25,7 @@ import GnosticProtocol
 ///
 /// A refresh is keyed on the Timeline alone. When the Timeline is present but
 /// its operating Runtime instance is absent, resolution reports
-/// ``GnosticTurnClientError/runtimeInstanceUnavailable(_:)`` without a second refresh; a
+/// ``GnosticClientError/runtimeInstanceUnavailable(_:)`` without a second refresh; a
 /// caller can retry after the next catalog change.
 ///
 /// ## Lifetime
@@ -45,7 +45,7 @@ public final class GnosticTurnClient {
     private let manager: CommunicationManager
     private let catalog: NetworkCatalog
     private let resolver: CatalogTargetResolver
-    private let channel: GnosticCallChannel<GnosticTurnClientError>
+    private let channel: GnosticCallChannel
     private let timeout: Duration
     private let turnTimeout: Duration
     var promptTimeout: Duration { turnTimeout }
@@ -75,12 +75,15 @@ public final class GnosticTurnClient {
     /// - Parameters:
     ///   - message: The text prompt.
     ///   - timelineID: The addressed Timeline.
-    ///   - clientTurnID: A stable caller-supplied identifier, or `nil` for a
-    ///     non-idempotent request.
+    ///   - clientTurnID: The identifier of this Turn, a new one by default. The
+    ///     result names it. Supply your own to cancel the Turn, to
+    ///     subscribe to its updates first, or to retry or replay it after an
+    ///     error. A second call without one is a new Turn, also when the first
+    ///     Turn ran and only its answer was lost.
     ///   - providerID: The expected provider, or `nil` to resolve the
     ///     Timeline's provider from the session catalog.
     /// - Returns: The Turn result.
-    /// - Throws: ``GnosticTurnClientError`` when the target cannot be resolved,
+    /// - Throws: ``GnosticClientError`` when the target cannot be resolved,
     ///   the addressed provider does not own the Timeline, or the serve
     ///   rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
     ///   when the prompt exceeds ``GnosticWirePayload/maximumTurnMessageBytes``;
@@ -88,7 +91,7 @@ public final class GnosticTurnClient {
     public func run(
         message: String,
         timelineID: UUID,
-        clientTurnID: String? = nil,
+        clientTurnID: String = UUID().uuidString,
         providerID: String? = nil
     ) async throws -> TurnResult {
         try await run(TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID), providerID: providerID)
@@ -124,10 +127,10 @@ public final class GnosticTurnClient {
     ///     correlate the owner's relayed updates.
     ///   - routerID: The provider that routes the Turn to the owner.
     /// - Returns: The Turn result reported by the owner.
-    /// - Throws: ``GnosticTurnClientError`` when the router rejects the call
+    /// - Throws: ``GnosticClientError`` when the router rejects the call
     ///   or the call fails. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
     ///   when the prompt exceeds ``GnosticWirePayload/maximumTurnMessageBytes``.
-    public func runRouted(
+    package func runRouted(
         message: String,
         timelineID: UUID,
         clientTurnID: String,
@@ -152,7 +155,7 @@ public final class GnosticTurnClient {
     /// The router is expected to forward the cancellation to the Timeline
     /// owner. A `true` result means the owner accepted cancellation for the
     /// matching in-flight Turn.
-    public func cancelRouted(
+    package func cancelRouted(
         timelineID: UUID,
         clientTurnID: String,
         routerID: String
@@ -172,7 +175,7 @@ public final class GnosticTurnClient {
 
     private static func requireRouterID(_ routerID: String) throws {
         guard !routerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw GnosticTurnClientError.callFailed(
+            throw GnosticClientError.callFailed(
                 reasonCode: "invalidRouterID",
                 statusCode: 400,
                 retryable: false
@@ -218,7 +221,7 @@ public final class GnosticTurnClient {
     ///   - providerID: The expected provider, or `nil` to resolve the
     ///     Timeline's provider from the session catalog.
     /// - Returns: The bounded replay, including the updates the serve retained.
-    /// - Throws: ``GnosticTurnClientError`` when the target cannot be resolved,
+    /// - Throws: ``GnosticClientError`` when the target cannot be resolved,
     ///   the addressed provider does not own the Timeline, or the serve
     ///   rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
     ///   when a supplied `message` exceeds
@@ -256,7 +259,7 @@ public final class GnosticTurnClient {
     ///
     /// - It **finishes normally** only after it yields the Turn's terminal
     ///   update. That is the one live signal that the Turn ended.
-    /// - It **throws** a ``GnosticTurnClientError`` when observation is lost.
+    /// - It **throws** a ``GnosticClientError`` when observation is lost.
     ///   The Timeline owner left the network and the catalog evicted it:
     ///   `callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true)`,
     ///   the error ``run(message:timelineID:clientTurnID:providerID:)`` throws
@@ -280,7 +283,7 @@ public final class GnosticTurnClient {
     ///   - timelineID: The Timeline the Turn runs on.
     ///   - providerID: The provider to filter on, or `nil` for every provider.
     /// - Returns: A bounded stream of Turn updates that finishes on the
-    ///   terminal update and throws ``GnosticTurnClientError`` when observation
+    ///   terminal update and throws ``GnosticClientError`` when observation
     ///   is lost.
     /// - Throws: ``GnosticWirePayload`` validation errors for an invalid
     ///   `clientTurnID`.
@@ -310,7 +313,7 @@ public final class GnosticTurnClient {
                           event.clientTurnID == expected else { continue }
                     // A router's report that it lost the owner, not a Turn update.
                     if event.update.sequence == TurnUpdate.observationLostSequence {
-                        continuation.finish(throwing: GnosticTurnClientError.callFailed(
+                        continuation.finish(throwing: GnosticClientError.callFailed(
                             reasonCode: event.update.reasonCode ?? "observationEnded",
                             statusCode: event.update.statusCode ?? 503,
                             retryable: event.update.retryable ?? true
@@ -325,7 +328,7 @@ public final class GnosticTurnClient {
                 }
                 // The transport ended without a terminal update: the Turn may
                 // still be running, so this is a lost observation, not an end.
-                continuation.finish(throwing: GnosticTurnClientError.callFailed(
+                continuation.finish(throwing: GnosticClientError.callFailed(
                     reasonCode: "observationEnded",
                     statusCode: 503,
                     retryable: true
@@ -336,7 +339,7 @@ public final class GnosticTurnClient {
                 for await _ in evictions {
                     // No update is fabricated: a synthetic sequence could equal
                     // a real one that the owner still holds for replay.
-                    continuation.finish(throwing: GnosticTurnClientError.callFailed(
+                    continuation.finish(throwing: GnosticClientError.callFailed(
                         reasonCode: "providerOffline",
                         statusCode: 503,
                         retryable: true
@@ -376,7 +379,7 @@ public final class GnosticTurnClient {
             }
         } catch {
             if evicted.isMarked {
-                throw GnosticTurnClientError.callFailed(
+                throw GnosticClientError.callFailed(
                     reasonCode: "providerOffline",
                     statusCode: 503,
                     retryable: true
@@ -436,7 +439,7 @@ public final class GnosticTurnClient {
     }
 
     /// The one mapping from catalog target failures to Turn client errors.
-    static func error(for failure: CatalogTargetFailure, timeline timelineID: UUID) -> GnosticTurnClientError {
+    static func error(for failure: CatalogTargetFailure, timeline timelineID: UUID) -> GnosticClientError {
         switch failure {
         case .unavailable: .timelineUnavailable(timelineID)
         case .ambiguous: .timelineAmbiguous(timelineID)

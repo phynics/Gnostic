@@ -5,28 +5,12 @@ import Foundation
 import GnosticCore
 import GnosticProtocol
 
-/// The failure vocabulary every public consumer client error shares.
-///
-/// A client error enum conforms through its `providerMismatch` and
-/// `callFailed(reasonCode:statusCode:retryable:message:)` cases, so
-/// ``GnosticCallChannel`` throws the caller's own public error type without a
-/// per-client mapping.
-protocol GnosticClientCallFailure: Error {
-    static var providerMismatch: Self { get }
-    static func callFailed(reasonCode: String, statusCode: Int, retryable: Bool, message: String?) -> Self
-}
-
-extension GnosticTurnClientError: GnosticClientCallFailure {}
-extension GnosticWorkspaceClientError: GnosticClientCallFailure {}
-extension GnosticTimelineClientError: GnosticClientCallFailure {}
-extension GnosticDiagnosticsClientError: GnosticClientCallFailure {}
-
 /// One provider-addressed unary Call/Return exchange for the public consumer
 /// clients.
 ///
 /// The channel encodes the request within the wire payload budget, filters the
 /// call to the addressed provider, ignores a response from any other provider,
-/// and decodes the result. Failures are normalized into `Failure`:
+/// and decodes the result. Failures are normalized into ``GnosticClientError``:
 ///
 /// - a serve's ``GnosticProtocolFailure`` keeps its reason, status,
 ///   retryability, and message; a bare remote failure is `callFailed` with its status;
@@ -39,7 +23,7 @@ extension GnosticDiagnosticsClientError: GnosticClientCallFailure {}
 ///
 /// Request validation errors from ``GnosticWirePayload`` propagate unchanged.
 @MainActor
-struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
+struct GnosticCallChannel {
     let manager: CommunicationManager
 
     func call<Request: Encodable, Response: Decodable>(
@@ -68,16 +52,16 @@ struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
             throw Self.transportFailure(error)
         }
         guard response.sourceId?.lowercased() == providerID.lowercased() else {
-            throw Failure.providerMismatch
+            throw GnosticClientError.providerMismatch
         }
         do {
             return try JSONDecoder().decode(Response.self, from: Data(response.result.utf8))
         } catch {
-            throw Failure.callFailed(reasonCode: "invalidResponse", statusCode: 502, retryable: false, message: nil)
+            throw GnosticClientError.callFailed(reasonCode: "invalidResponse", statusCode: 502, retryable: false, message: nil)
         }
     }
 
-    static func remoteFailure(_ failure: RemoteCallFailure) -> Failure {
+    static func remoteFailure(_ failure: RemoteCallFailure) -> GnosticClientError {
         let decoded = try? JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
         return .callFailed(
             reasonCode: decoded?.reasonCode ?? "callFailed",
@@ -95,11 +79,11 @@ struct GnosticCallChannel<Failure: GnosticClientCallFailure> {
         return line.isEmpty ? nil : line
     }
 
-    static func notSent(_ error: RequestNotSentError) -> Failure {
+    static func notSent(_ error: RequestNotSentError) -> GnosticClientError {
         .callFailed(reasonCode: "callNotSent", statusCode: error.retryable ? 503 : 400, retryable: error.retryable, message: nil)
     }
 
-    static func transportFailure(_ error: AxolotyError) -> Failure {
+    static func transportFailure(_ error: AxolotyError) -> GnosticClientError {
         if case let .runtime(code, _) = error {
             switch code {
             case .timedOut:
@@ -143,8 +127,8 @@ struct GnosticCatalogLookup {
         entries.contains { $0.objectType == objectType && $0.objectID == id }
     }
 
-    /// Resolves the single provider advertising an object, checked against an
-    /// optional expected provider.
+    /// Resolves the provider of an object: the expected one when the caller names
+    /// it and it advertises the object, or else the only one that does.
     static func provider(
         of objectType: String,
         id: UUID,
@@ -152,12 +136,13 @@ struct GnosticCatalogLookup {
         expected explicitProviderID: String? = nil
     ) -> GnosticProviderResolution {
         let matches = entries.filter { $0.objectType == objectType && $0.objectID == id }
-        guard let providerID = matches.first?.providerID else { return .unavailable }
-        guard Set(matches.map { $0.providerID.lowercased() }).count == 1 else { return .ambiguous }
-        if let explicitProviderID, explicitProviderID.caseInsensitiveCompare(providerID) != .orderedSame {
-            return .mismatch
+        guard let first = matches.first?.providerID else { return .unavailable }
+        if let explicitProviderID {
+            let named = matches.first { $0.providerID.caseInsensitiveCompare(explicitProviderID) == .orderedSame }
+            return named.map { .provider($0.providerID) } ?? .mismatch
         }
-        return .provider(providerID)
+        guard Set(matches.map { $0.providerID.lowercased() }).count == 1 else { return .ambiguous }
+        return .provider(first)
     }
 
     /// Returns the Runtime instance a provider reports as operating a Timeline,

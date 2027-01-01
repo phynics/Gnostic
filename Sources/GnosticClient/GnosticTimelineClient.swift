@@ -19,7 +19,7 @@ import GnosticProtocol
 @MainActor
 public final class GnosticTimelineClient {
     private let resolver: CatalogTargetResolver
-    private let channel: GnosticCallChannel<GnosticTimelineClientError>
+    private let channel: GnosticCallChannel
     private let timeout: Duration
     /// The bound of a call for which the Node may first start a stopped Runtime
     /// again. A client that gives up earlier can miss a Timeline that the Node
@@ -59,7 +59,7 @@ public final class GnosticTimelineClient {
     ///     to resolve it from the session catalog.
     /// - Returns: The status returned by the serving Node, with the Project it
     ///   applied when `project` is set.
-    /// - Throws: ``GnosticTimelineClientError`` when the Runtime instance
+    /// - Throws: ``GnosticClientError`` when the Runtime instance
     ///   cannot be resolved, the addressed provider does not own it, or the serve
     ///   rejects the call.
     public func create(
@@ -89,7 +89,7 @@ public final class GnosticTimelineClient {
     ///   - providerID: The expected provider of the Runtime instance, or `nil`
     ///     to resolve it from the session catalog.
     /// - Returns: The absolute folders. An empty list allows only scratch.
-    /// - Throws: ``GnosticTimelineClientError`` when the Runtime instance cannot
+    /// - Throws: ``GnosticClientError`` when the Runtime instance cannot
     ///   be resolved or the serve rejects the call.
     public func projectRoots(runtimeInstanceID: UUID, providerID expectedProviderID: String? = nil) async throws -> [String] {
         let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, expected: expectedProviderID)
@@ -109,7 +109,7 @@ public final class GnosticTimelineClient {
     ///   - timelineID: The Timeline to rename.
     ///   - title: The replacement title.
     /// - Returns: The status returned by the serving Node.
-    /// - Throws: ``GnosticTimelineClientError`` when the Timeline cannot be
+    /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved, its operating Runtime instance is not advertised by the
     ///   Timeline's provider (`runtimeInstanceUnavailable`), or the serve
     ///   rejects the call.
@@ -137,7 +137,7 @@ public final class GnosticTimelineClient {
     ///   - providerID: The provider to ask, or `nil` to resolve the Timeline's
     ///     provider from the session catalog.
     /// - Returns: The status returned by the serving Node.
-    /// - Throws: ``GnosticTimelineClientError`` when the Timeline cannot be
+    /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved or the serve rejects the call.
     public func status(timelineID: UUID, providerID explicitProviderID: String? = nil) async throws -> TimelineStatus {
         let providerID: String
@@ -165,23 +165,18 @@ public final class GnosticTimelineClient {
     /// - Parameter providerID: The Node to ask, or `nil` for the only one that
     ///   advertises a Runtime instance.
     /// - Returns: The Timelines, in the order of the Node.
-    /// - Throws: ``GnosticTimelineClientError`` with reason code
-    ///   `nodeUnavailable` or `nodeAmbiguous` when no single Node matches, with
-    ///   `invalidResponse` when the Node cannot return the complete list, or
-    ///   when the Node rejects the call.
+    /// - Throws: ``GnosticClientError/nodeUnavailable`` or
+    ///   ``GnosticClientError/nodeAmbiguous`` when no single Node matches, or
+    ///   ``GnosticClientError`` with reason code `invalidResponse` when the Node
+    ///   cannot return the complete list, or when the Node rejects the call.
     public func list(providerID expectedProviderID: String? = nil) async throws -> [TimelineStatus] {
         let providerID: String
         switch await resolver.resolveProviderAdvertisingRuntimeInstance(expectedProviderID: expectedProviderID) {
         case let .success(target): providerID = target.providerID
         case .failure(.ambiguous):
-            throw GnosticTimelineClientError.callFailed(
-                reasonCode: "nodeAmbiguous", statusCode: 409, retryable: false,
-                message: "More than one Node is visible. Name one."
-            )
+            throw GnosticClientError.nodeAmbiguous
         case .failure:
-            throw GnosticTimelineClientError.callFailed(
-                reasonCode: "nodeUnavailable", statusCode: 503, retryable: true, message: "The Node is not visible."
-            )
+            throw GnosticClientError.nodeUnavailable
         }
         var timelines: [TimelineStatus] = []
         // A new Timeline can move an entry to the next page while this reads.
@@ -199,7 +194,7 @@ public final class GnosticTimelineClient {
             timelines += page.timelines.filter { listed.insert($0.timelineID).inserted }
             offset = page.nextOffset
             if let offset, offset <= start {
-                throw GnosticTimelineClientError.callFailed(
+                throw GnosticClientError.callFailed(
                     reasonCode: "invalidResponse", statusCode: 502, retryable: false,
                     message: "The Node did not return the rest of its Timelines."
                 )
@@ -229,7 +224,7 @@ public final class GnosticTimelineClient {
     ///   - providerID: The provider to ask, or `nil` to resolve the Timeline's
     ///     provider from the session catalog.
     /// - Returns: The page, with its entries oldest first.
-    /// - Throws: ``GnosticTimelineClientError`` when the Timeline cannot be
+    /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved or the Node rejects the read. Reason code
     ///   `historyCursorInvalid` means the journal no longer holds the cursor's
     ///   entry with the same content: discard the entries you kept and read `newest` again.
@@ -278,7 +273,7 @@ public final class GnosticTimelineClient {
 
     /// The one mapping from catalog target failures to Runtime-instance-addressed
     /// Timeline client errors.
-    static func error(for failure: CatalogTargetFailure, runtimeInstance runtimeInstanceID: UUID) -> GnosticTimelineClientError {
+    static func error(for failure: CatalogTargetFailure, runtimeInstance runtimeInstanceID: UUID) -> GnosticClientError {
         switch failure {
         case .unavailable, .runtimeInstanceUnavailable: .runtimeInstanceUnavailable(runtimeInstanceID)
         case .ambiguous: .runtimeInstanceAmbiguous(runtimeInstanceID)
@@ -288,7 +283,7 @@ public final class GnosticTimelineClient {
 
     /// The one mapping from catalog target failures to Timeline-addressed
     /// client errors.
-    static func error(for failure: CatalogTargetFailure, timeline timelineID: UUID) -> GnosticTimelineClientError {
+    static func error(for failure: CatalogTargetFailure, timeline timelineID: UUID) -> GnosticClientError {
         switch failure {
         case .unavailable: .timelineUnavailable(timelineID)
         case .ambiguous: .timelineAmbiguous(timelineID)
@@ -306,7 +301,7 @@ extension GnosticTimelineClient {
     ) async throws -> SessionConfigSnapshot {
         var request = SessionConfigRequest(target: target, change: change, revision: revision)
         var data = Data()
-        let invalid = GnosticTimelineClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
+        let invalid = GnosticClientError.callFailed(reasonCode: "invalidConfigResponse", statusCode: 502, retryable: false)
         while true {
             let page: SessionConfigPage = try await channel.call(
                 SessionConfigProvider.operation, request: request, context: "session.config request",

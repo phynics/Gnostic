@@ -103,12 +103,12 @@ public final class RemoteTurnClient: Sendable {
         startProviderEvictionMonitor(await session.catalogUpdates())
         do {
             try await session.start()
-        } catch let error as GnosticConsumerSessionError {
+        } catch let error as GnosticClientError {
             providerEvictionTask?.cancel()
             switch error {
             case let .brokerUnreachable(detail), let .connectionFailed(detail):
                 throw RemoteTurnClientError.brokerUnreachable(detail)
-            case .invalidCredentials, .notStarted, .alreadyStopped:
+            default:
                 throw RemoteTurnClientError.brokerUnreachable(error.errorDescription ?? error.reasonCode)
             }
         }
@@ -210,7 +210,7 @@ public final class RemoteTurnClient: Sendable {
         let turns = try connectedTurns()
         var request = TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID)
         request.expectedOptions = expectedOptions
-        return try await tracked(providerID) { [request] in
+        return try await tracked(providerID, isTurn: true) { [request] in
             try await turns.run(request, providerID: providerID)
         }
     }
@@ -222,7 +222,7 @@ public final class RemoteTurnClient: Sendable {
         providerID: String
     ) async throws -> Bool {
         let turns = try connectedTurns()
-        return try await tracked(providerID) {
+        return try await tracked(providerID, isTurn: true) {
             try await turns.cancel(
                 timelineID: timelineID,
                 clientTurnID: clientTurnID,
@@ -255,7 +255,7 @@ public final class RemoteTurnClient: Sendable {
         providerID: String? = nil
     ) async throws -> TurnReplay {
         let turns = try connectedTurns()
-        return try await tracked(providerID) {
+        return try await tracked(providerID, isTurn: true) {
             try await turns.replay(
                 timelineID: timelineID,
                 clientTurnID: clientTurnID,
@@ -284,7 +284,7 @@ public final class RemoteTurnClient: Sendable {
     /// Reads a Timeline's attachment state from the given provider.
     public func timelineStatus(timelineID: UUID, providerID: String? = nil) async throws -> TimelineStatus {
         let timelines = try connectedTimelines()
-        return try await tracked(providerID) {
+        return try await tracked(providerID, isTurn: false) {
             try await timelines.status(timelineID: timelineID, providerID: providerID)
         }
     }
@@ -296,7 +296,7 @@ public final class RemoteTurnClient: Sendable {
         providerID: String? = nil
     ) async throws -> TimelineStatus {
         let timelines = try connectedTimelines()
-        return try await tracked(providerID) {
+        return try await tracked(providerID, isTurn: false) {
             try await timelines.create(title: title, runtimeInstanceID: runtimeID, providerID: providerID)
         }
     }
@@ -308,14 +308,14 @@ public final class RemoteTurnClient: Sendable {
         providerID: String
     ) async throws -> TimelineStatus {
         let timelines = try connectedTimelines()
-        return try await tracked(providerID) {
+        return try await tracked(providerID, isTurn: false) {
             if project != nil {
                 // Pre-D40 Nodes ignore the Project field and create a scratch
                 // Timeline. Probe the same provider before any write. The Node
                 // still authorizes the path at creation.
                 do {
                     _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
-                } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+                } catch GnosticClientError.callFailed("callTimedOut", _, _, _) {
                     throw JSONRPCMethodError.invalidState(
                         "Could not confirm Project selection support. No Timeline create request was sent."
                     )
@@ -326,7 +326,7 @@ public final class RemoteTurnClient: Sendable {
                 return try await timelines.create(
                     title: title, runtimeInstanceID: runtimeID, project: project, providerID: providerID
                 )
-            } catch GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) {
+            } catch GnosticClientError.callFailed("callTimedOut", _, _, _) {
                 throw JSONRPCMethodError.invalidState(
                     "Timeline creation timed out. The Timeline may already exist. Check before retrying."
                 )
@@ -515,7 +515,7 @@ public final class RemoteTurnClient: Sendable {
             do {
                 _ = try await timelineStatus(timelineID: timelineID, providerID: providerID)
                 return .present(providerID: providerID)
-            } catch let GnosticTimelineClientError.callFailed(reasonCode, _, _, _) where reasonCode == "missingTimeline" {
+            } catch let GnosticClientError.callFailed(reasonCode, _, _, _) where reasonCode == "missingTimeline" {
                 missing += 1
             } catch {
                 if Self.gaveNoAnswer(error) { silentProviders.insert(providerID) }
@@ -530,7 +530,7 @@ public final class RemoteTurnClient: Sendable {
     /// or left before it answered.
     static func gaveNoAnswer(_ error: any Error) -> Bool {
         if case RemoteTurnClientError.providerOffline = error { return true }
-        if case GnosticTimelineClientError.callFailed("callTimedOut", _, _, _) = error { return true }
+        if case GnosticClientError.callFailed("callTimedOut", _, _, _) = error { return true }
         return false
     }
 
@@ -546,8 +546,11 @@ public final class RemoteTurnClient: Sendable {
 
     /// Runs one provider-addressed operation so a provider eviction cancels it
     /// and reports ``RemoteTurnClientError/providerOffline(_:)``.
+    ///
+    /// - Parameter isTurn: Whether the operation is a Turn call. See ``remoteError(_:ofTurn:)``.
     func tracked<Value: Sendable>(
         _ providerID: String?,
+        isTurn: Bool,
         _ operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
         if let providerID, offlineProviders.contains(providerID.lowercased()) {
@@ -586,51 +589,58 @@ public final class RemoteTurnClient: Sendable {
             try ensureProviderOnline(providerID)
             // The Turn client watches for the same loss and can see it first.
             // A Node that rejects a call sends a message, so it has none here.
-            if case GnosticTurnClientError.callFailed("providerOffline", _, _, nil) = error, let providerID {
+            if isTurn, case GnosticClientError.callFailed("providerOffline", _, _, nil) = error, let providerID {
                 throw RemoteTurnClientError.providerOffline(providerID)
             }
-            throw Self.remoteError(error)
+            throw Self.remoteError(error, ofTurn: isTurn)
         }
     }
 
     /// Maps the public client failures onto the ACP error vocabulary. Serve
     /// rejections and transport failures keep their public client error.
-    static func remoteError(_ error: any Error) -> any Error {
+    ///
+    /// - Parameter ofTurn: Whether a Turn call failed. A Node uses some reason codes,
+    ///   such as `projectUnavailable`, for Turns and for Timeline calls. Only the
+    ///   Timeline call has an ACP error of its own for them.
+    static func remoteError(_ error: any Error, ofTurn: Bool) -> any Error {
         switch error {
-        case let error as GnosticTurnClientError:
-            switch error {
-            case let .timelineUnavailable(id): RemoteTurnClientError.timelineUnavailable(id)
-            case let .timelineAmbiguous(id): RemoteTurnClientError.timelineAmbiguous(id)
-            case .providerMismatch: RemoteTurnClientError.providerMismatch
-            case let .runtimeInstanceUnavailable(id): RemoteTurnClientError.runtimeUnavailable(id)
-            case let .callFailed(reasonCode, _, _, _):
-                switch reasonCode {
-                case "promptTooLarge": RemoteTurnClientError.promptTooLarge
-                case "timelineBusy": RemoteTurnClientError.timelineBusy
-                case "insertionUnknown": RemoteTurnClientError.insertionUnknown
-                case "timelineQuarantined": RemoteTurnClientError.timelineQuarantined
-                case "sessionOptionsChanged": RemoteTurnClientError.sessionOptionsChanged
-                default: error
-                }
-            }
-        case let error as GnosticWirePayload.Error:
-            if case .tooLarge = error { RemoteTurnClientError.promptTooLarge } else { error }
-        case let error as GnosticTimelineClientError:
+        case let error as GnosticClientError:
             switch error {
             case let .runtimeInstanceUnavailable(id): RemoteTurnClientError.runtimeUnavailable(id)
             case .runtimeInstanceAmbiguous: RemoteTurnClientError.ambiguousRuntime
             case let .timelineUnavailable(id): RemoteTurnClientError.timelineUnavailable(id)
             case let .timelineAmbiguous(id): RemoteTurnClientError.timelineAmbiguous(id)
             case .providerMismatch: RemoteTurnClientError.providerMismatch
-            case .callFailed("projectInvalid", _, _, _): ProjectSelectionError.invalid
-            case .callFailed("projectNotAllowed", _, _, _): ProjectSelectionError.notAllowed
-            case .callFailed("projectUnavailable", _, _, _): ProjectSelectionError.unavailable
-            case .callFailed("capabilityUnavailable", _, _, _):
-                JSONRPCMethodError.invalidState("The Runtime does not support this Timeline operation.")
-            case .callFailed: error
+            case let .callFailed(reasonCode, _, _, _):
+                (ofTurn ? turnRejection(reasonCode) : timelineRejection(reasonCode)) ?? error
+            default: error
             }
+        case let error as GnosticWirePayload.Error:
+            if case .tooLarge = error { RemoteTurnClientError.promptTooLarge } else { error }
         default:
             error
+        }
+    }
+
+    private static func turnRejection(_ reasonCode: String) -> (any Error)? {
+        switch reasonCode {
+        case "promptTooLarge": RemoteTurnClientError.promptTooLarge
+        case "timelineBusy": RemoteTurnClientError.timelineBusy
+        case "insertionUnknown": RemoteTurnClientError.insertionUnknown
+        case "timelineQuarantined": RemoteTurnClientError.timelineQuarantined
+        case "sessionOptionsChanged": RemoteTurnClientError.sessionOptionsChanged
+        default: nil
+        }
+    }
+
+    private static func timelineRejection(_ reasonCode: String) -> (any Error)? {
+        switch reasonCode {
+        case "projectInvalid": ProjectSelectionError.invalid
+        case "projectNotAllowed": ProjectSelectionError.notAllowed
+        case "projectUnavailable": ProjectSelectionError.unavailable
+        case "capabilityUnavailable":
+            JSONRPCMethodError.invalidState("The Runtime does not support this Timeline operation.")
+        default: nil
         }
     }
 }
@@ -645,10 +655,10 @@ extension RemoteTurnClient {
     ) async throws -> SessionConfigSnapshot {
         let timelines = try connectedTimelines()
         do {
-            return try await tracked(providerID) {
+            return try await tracked(providerID, isTurn: false) {
                 try await timelines.sessionConfig(target, providerID: providerID, change: change, revision: revision)
             }
-        } catch let GnosticTimelineClientError.callFailed(reason, _, _, message) {
+        } catch let GnosticClientError.callFailed(reason, _, _, message) {
             let prefix = "runtimeConfigRejected."
             if reason.hasPrefix(prefix), let code = Int(reason.dropFirst(prefix.count)) {
                 throw SessionConfigError.rejected(code: code, message: message ?? "The Runtime refused the Session option.")

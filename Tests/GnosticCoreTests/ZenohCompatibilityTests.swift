@@ -71,6 +71,21 @@ struct ZenohCompatibilityTests {
         #expect(try JSONDecoder().decode([String: String].self, from: Data(privateData.utf8)) == ["message": "世界"])
     }
 
+    @Test func aFailedConsumerStartGivesItsCause() async throws {
+        // Nothing listens on port 1.
+        let session = try GnosticConsumerSession(
+            broker: .init(host: "127.0.0.1", port: 1, namespace: "gnostic-refused", transport: .zenoh),
+            connectTimeout: .seconds(30)
+        )
+        let started = ContinuousClock.now
+        let error = await #expect(throws: GnosticClientError.self) { try await session.start() }
+        #expect(started.duration(to: .now) < .seconds(20))
+        #expect(error?.reasonCode == "connectionFailed")
+        #expect(error?.errorDescription?.contains("did not come online") == false, "\(String(describing: error))")
+        #expect(error?.errorDescription?.contains("AxolotyError") == false, "\(String(describing: error))")
+        await session.stop()
+    }
+
     /// Zenoh limits how many objects one participant advertises. A Node with
     /// more Timelines than that still offers its Runtime instance and its
     /// Workspaces, because no Turn runs without them.

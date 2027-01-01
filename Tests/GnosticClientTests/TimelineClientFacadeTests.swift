@@ -143,7 +143,7 @@ struct TimelineClientFacadeTests {
             #expect(try await client.update(timelineID: hidden[149], title: "Found").title == "Found")
 
             let unknown = UUID()
-            await #expect(throws: GnosticTimelineClientError.timelineUnavailable(unknown)) {
+            await #expect(throws: GnosticClientError.timelineUnavailable(unknown)) {
                 _ = try await client.status(timelineID: unknown)
             }
         }
@@ -158,7 +158,7 @@ struct TimelineClientFacadeTests {
         defer { fixture.teardown() }
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .seconds(2))
-            let error = await #expect(throws: GnosticTimelineClientError.self) { _ = try await client.list() }
+            let error = await #expect(throws: GnosticClientError.self) { _ = try await client.list() }
             #expect(error?.reasonCode == "invalidResponse")
         }
     }
@@ -167,8 +167,22 @@ struct TimelineClientFacadeTests {
     func listWithoutNode() async throws {
         try await withSession(broker: .init(host: host, port: port, namespace: namespaced("no-node"), transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
-            let error = await #expect(throws: GnosticTimelineClientError.self) { _ = try await client.list() }
-            #expect(error?.reasonCode == "nodeUnavailable")
+            await #expect(throws: GnosticClientError.nodeUnavailable) { _ = try await client.list() }
+        }
+    }
+
+    @Test("a list with two visible Nodes needs the name of one")
+    func listWithTwoNodes() async throws {
+        let namespace = namespaced("two-nodes")
+        let first = try await TimelineClientFacadeBridge.makeFixture(namespace: namespace, host: host, port: port)
+        defer { first.teardown() }
+        let second = try await TimelineClientFacadeBridge.makeFixture(namespace: namespace, host: host, port: port)
+        defer { second.teardown() }
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.timelineClient(timeout: .seconds(2))
+            await #expect(throws: GnosticClientError.nodeAmbiguous) { _ = try await client.list() }
+            #expect(try await client.list(providerID: second.providerID).map(\.timelineID) == [second.timelineID])
         }
     }
 
@@ -186,7 +200,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticTimelineClientError.providerMismatch) {
+            await #expect(throws: GnosticClientError.providerMismatch) {
                 _ = try await client.create(title: "Elsewhere", runtimeInstanceID: fixture.ascendantID, providerID: "another-provider")
             }
             #expect(await fixture.recorder.createTitles.isEmpty)
@@ -208,7 +222,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticTimelineClientError
+            await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "timelineConflict", statusCode: 409, retryable: false, message: "The Timeline already exists.")) {
                 _ = try await client.create(title: "Conflict", runtimeInstanceID: fixture.ascendantID)
             }
@@ -230,7 +244,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticTimelineClientError
+            await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "timelineNotFound", statusCode: 404, retryable: false, message: "The Timeline does not exist.")) {
                 _ = try await client.update(timelineID: fixture.timelineID, title: "Nope")
             }
@@ -252,7 +266,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .milliseconds(300), runtimeStartTimeout: .milliseconds(300))
 
-            await #expect(throws: GnosticTimelineClientError
+            await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)) {
                 _ = try await client.create(title: "Slow", runtimeInstanceID: fixture.ascendantID)
             }
@@ -273,7 +287,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(1), runtimeStartTimeout: .seconds(1))
 
-            await #expect(throws: GnosticTimelineClientError
+            await #expect(throws: GnosticClientError
                 .callFailed(reasonCode: "callTimedOut", statusCode: 504, retryable: true)) {
                 _ = try await client.create(title: "Forged", runtimeInstanceID: fixture.ascendantID)
             }
@@ -295,10 +309,10 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticTimelineClientError.runtimeInstanceUnavailable(fixture.ascendantID)) {
+            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(fixture.ascendantID)) {
                 _ = try await client.create(title: "Gated", runtimeInstanceID: fixture.ascendantID)
             }
-            await #expect(throws: GnosticTimelineClientError.runtimeInstanceUnavailable(fixture.ascendantID)) {
+            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(fixture.ascendantID)) {
                 _ = try await client.update(timelineID: fixture.timelineID, title: "Gated")
             }
         }
@@ -311,7 +325,7 @@ struct TimelineClientFacadeTests {
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
-            await #expect(throws: GnosticTimelineClientError.runtimeInstanceUnavailable(ascendantID)) {
+            await #expect(throws: GnosticClientError.runtimeInstanceUnavailable(ascendantID)) {
                 _ = try await client.create(title: "Missing", runtimeInstanceID: ascendantID)
             }
         }
@@ -324,7 +338,7 @@ struct TimelineClientFacadeTests {
 
         try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
             let client = try session.timelineClient(timeout: .milliseconds(300))
-            await #expect(throws: GnosticTimelineClientError.timelineUnavailable(timelineID)) {
+            await #expect(throws: GnosticClientError.timelineUnavailable(timelineID)) {
                 _ = try await client.update(timelineID: timelineID, title: "Missing")
             }
         }
@@ -344,7 +358,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticTimelineClientError.runtimeInstanceAmbiguous(fixture.ascendantID)) {
+            await #expect(throws: GnosticClientError.runtimeInstanceAmbiguous(fixture.ascendantID)) {
                 _ = try await client.create(title: "Ambiguous", runtimeInstanceID: fixture.ascendantID)
             }
         }
@@ -364,7 +378,7 @@ struct TimelineClientFacadeTests {
             try await session.discover()
             let client = try session.timelineClient(timeout: .seconds(2))
 
-            await #expect(throws: GnosticTimelineClientError.timelineAmbiguous(fixture.timelineID)) {
+            await #expect(throws: GnosticClientError.timelineAmbiguous(fixture.timelineID)) {
                 _ = try await client.update(timelineID: fixture.timelineID, title: "Ambiguous")
             }
         }
@@ -381,22 +395,9 @@ struct TimelineClientFacadeTests {
         do {
             _ = try session.timelineClient()
             Issue.record("a timeline client was created without a running session")
-        } catch let error as GnosticConsumerSessionError {
+        } catch let error as GnosticClientError {
             #expect(error == .notStarted)
         }
-    }
-
-    @Test("reason codes are stable")
-    func reasonCodesAreStable() {
-        let id = UUID()
-        #expect(GnosticTimelineClientError.runtimeInstanceUnavailable(id).reasonCode == "runtimeInstanceUnavailable")
-        #expect(GnosticTimelineClientError.runtimeInstanceAmbiguous(id).reasonCode == "runtimeInstanceAmbiguous")
-        #expect(GnosticTimelineClientError.timelineUnavailable(id).reasonCode == "timelineUnavailable")
-        #expect(GnosticTimelineClientError.timelineAmbiguous(id).reasonCode == "timelineAmbiguous")
-        #expect(GnosticTimelineClientError.providerMismatch.reasonCode == "providerMismatch")
-        #expect(GnosticTimelineClientError
-            .callFailed(reasonCode: "timelineConflict", statusCode: 409, retryable: false)
-            .reasonCode == "timelineConflict")
     }
 
     private func namespaced(_ label: String) -> String {

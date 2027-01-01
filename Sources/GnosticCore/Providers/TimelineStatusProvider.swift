@@ -8,11 +8,11 @@ import GnosticProtocol
 public struct TimelineStatusProvider: Sendable {
     public static let statusOperation = "me.atkn.gnostic.timeline.status"
 
-    public typealias StatusExecutor = @Sendable (TimelineStatusRequest) async throws -> TimelineStatus
+    package typealias StatusExecutor = @Sendable (TimelineStatusRequest) async throws -> TimelineStatus
 
     private let executor: StatusExecutor
 
-    public init(execute: @escaping StatusExecutor) {
+    package init(execute: @escaping StatusExecutor) {
         self.executor = execute
     }
 

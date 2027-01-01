@@ -26,7 +26,7 @@ public enum GnosticWirePayload {
     package static let maximumStandardEventBytes = WireBufferConfig.maxPayloadSize
 
     /// Maximum Coaty topic bytes provided by the released Axoloty wire profile.
-    public static let maximumTopicBytes = WireBufferConfig.maxTopicLength
+    package static let maximumTopicBytes = WireBufferConfig.maxTopicLength
 
     /// A conservative application-value budget leaves room for the Axoloty
     /// event envelope when an encoded value is embedded in a Call or Channel.

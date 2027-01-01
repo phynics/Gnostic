@@ -73,8 +73,7 @@ struct GnosticWorkspaceAttach: AsyncParsableCommand {
             let client = try session.workspaceClient(timeout: .seconds(10))
             try await client.attach(
                 workspaceID: workspaceID,
-                to: timelineID,
-                approved: true
+                to: timelineID
             )
             let status = await client.effectiveStatus(workspaceID: workspaceID)
             print("attached workspace \(workspaceID.uuidString.lowercased()) to timeline \(timelineID.uuidString.lowercased()) (effective status: \(status.rawValue))")

@@ -225,8 +225,7 @@ and
 [`node-b.template.json`](../../Tests/Fixtures/T4Acceptance/manifests/node-b.template.json).
 Open the rendered files in `$T4_WORK` when you want to see or change a value.
 
-**Node B** (`node-b.json`) hosts one Workspace. `config workspace add` writes the
-kind `echo`, so the `kind` must be set by hand. The template does it:
+**Node B** (`node-b.json`) hosts one Workspace. The template holds this entry:
 
 ```json
 {

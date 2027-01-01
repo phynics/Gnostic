@@ -273,7 +273,7 @@ struct TwoNodeMQTTIntegrationTests {
                 #expect(prompts.count == 1, "The admitted Turn was executed again")
             }
             let workspaceClient = try session.workspaceClient(timeout: .seconds(10))
-            try await workspaceClient.attach(workspaceID: workspaceID, to: first.timelineID, approved: true, providerID: router)
+            try await workspaceClient.attach(workspaceID: workspaceID, to: first.timelineID, providerID: router)
             let result = try await client.runRouted(message: "after restart", timelineID: second.timelineID, clientTurnID: UUID().uuidString, routerID: router)
             #expect(result.text == "fixture reply: after restart")
             let log = try String(contentsOf: scratch.appendingPathComponent("first/serve.log"), encoding: .utf8)
@@ -488,7 +488,7 @@ struct TwoNodeMQTTIntegrationTests {
                     clientTurnID: activeID, routerID: routerProvider
                 )
                 Issue.record("A conflicting routed retry succeeded.")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error.reasonCode == "turnConflict")
             }
             // ADR 0021: a distinct Turn on the owner's busy Timeline is rejected before
@@ -517,7 +517,7 @@ struct TwoNodeMQTTIntegrationTests {
                 )
             }
             for (label, outcome) in [("routed", routedBusy), ("direct", directBusy)] {
-                guard case let .failure(error)? = outcome, let failure = error as? GnosticTurnClientError else {
+                guard case let .failure(error)? = outcome, let failure = error as? GnosticClientError else {
                     Issue.record("The \(label) distinct Turn was queued instead of rejected: \(String(describing: outcome)).")
                     continue
                 }
@@ -541,7 +541,7 @@ struct TwoNodeMQTTIntegrationTests {
                 do {
                     _ = try await task.value
                     Issue.record("A cancelled routed Turn completed successfully.")
-                } catch let error as GnosticTurnClientError {
+                } catch let error as GnosticClientError {
                     #expect(error.reasonCode == "turnCancelled")
                 }
             }
@@ -573,7 +573,7 @@ struct TwoNodeMQTTIntegrationTests {
                     clientTurnID: activeID, routerID: routerProvider
                 )
                 Issue.record("A completed cancelled retry succeeded.")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 #expect(error.reasonCode == "turnCancelled")
             }
             let failedRetryDeadline = ContinuousClock.now + .seconds(3)
@@ -605,7 +605,7 @@ struct TwoNodeMQTTIntegrationTests {
                     routerID: routerProvider
                 )
                 Issue.record("The router accepted a Turn for an owner-less Timeline.")
-            } catch let error as GnosticTurnClientError {
+            } catch let error as GnosticClientError {
                 guard case let .callFailed(reasonCode, statusCode, _, _) = error else {
                     Issue.record("Unexpected routed failure: \(error)")
                     await session.stop()
@@ -623,7 +623,7 @@ struct TwoNodeMQTTIntegrationTests {
             }
             // A router that never reached an owner reports a lost observation, not an update.
             #expect(missingCollector.received.isEmpty)
-            #expect((missingCollector.observationError as? GnosticTurnClientError)?.reasonCode == "missingTimeline")
+            #expect((missingCollector.observationError as? GnosticClientError)?.reasonCode == "missingTimeline")
 
             await session.stop()
         } catch {
@@ -844,7 +844,7 @@ struct TwoNodeMQTTIntegrationTests {
             }
             let elapsed = clock.now - started
             #expect(elapsed < detection, "The Turn waited \(elapsed) for a dead owner.")
-            let failureReason = (runFailure as? GnosticTurnClientError)?.reasonCode
+            let failureReason = (runFailure as? GnosticClientError)?.reasonCode
             #expect(
                 failureReason == "providerOffline" || failureReason == "transportFailure",
                 Comment(rawValue: "Unexpected failure: \(String(describing: runFailure))")
@@ -860,7 +860,7 @@ struct TwoNodeMQTTIntegrationTests {
             #expect(collector.streamEnded)
             #expect(collector.received.allSatisfy { !$0.terminal })
             #expect(
-                (collector.observationError as? GnosticTurnClientError)?.reasonCode == "providerOffline",
+                (collector.observationError as? GnosticClientError)?.reasonCode == "providerOffline",
                 Comment(rawValue: "Unexpected observation end: \(String(describing: collector.observationError))")
             )
 
@@ -1258,7 +1258,7 @@ struct TwoNodeMQTTIntegrationTests {
             var providerID = try await timelineProviderID(timelineID, in: consumer)
             let client = try consumer.turnClient(timeout: .seconds(3), promptTimeout: .seconds(8))
             try await consumer.workspaceClient(timeout: .seconds(5)).attach(
-                workspaceID: workspaceID, to: timelineID, approved: true, providerID: providerID
+                workspaceID: workspaceID, to: timelineID, providerID: providerID
             )
 
             // Before the restart the attached tool works.
@@ -1521,7 +1521,6 @@ struct TwoNodeMQTTIntegrationTests {
             try await workspaceClient.attach(
                 workspaceID: workspaceID,
                 to: timelineID,
-                approved: true,
                 providerID: timelineProviderID
             )
             try #require(await workspaceClient.effectiveStatus(workspaceID: workspaceID) == .available)
@@ -1585,7 +1584,6 @@ struct TwoNodeMQTTIntegrationTests {
             try await workspaceClient.attach(
                 workspaceID: workspaceID,
                 to: timelineID,
-                approved: true,
                 providerID: providerID
             )
             trace.record("workspace.attach.returned")
