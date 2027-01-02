@@ -26,6 +26,11 @@
 > also covers a new Session, and a live Session whose previous Turn settled. It
 > retires `GNO-EXC-0003`.
 
+> **Amended (2027-01-02, [#1047](https://github.com/phynics/Gnostic/issues/1047)):**
+> §2: a later Turn may repeat the resume of an `ambiguous` Session. Gnostic never
+> prompts before a confirmed resume (ADR 0021, "Session lifecycle and Project
+> placement").
+
 ## Status
 
 > **Amended (2026-10-15):** [ADR 0020](0020-timeline-first-primitives.md)
@@ -149,7 +154,9 @@ reinterpretation.
 
   When Gnostic recovers a Session that may hold context and cannot confirm the
   resume, the Session is `ambiguous`, and Gnostic does not prompt it (ADR 0021
-  §6). Two other resumes do not make a Session `ambiguous`:
+  §6). A later Turn may send that resume again, and Gnostic prompts only after
+  it succeeds (amended 2027-01-02, #1047). Two other resumes do not make a
+  Session `ambiguous`:
   - A resume that only offers changed Workspace tools to an active Session. If
     it is refused or times out, Gnostic prompts the same Session with the old
     tools. If the Runtime needs a close first (Codex), the Turn fails instead,
