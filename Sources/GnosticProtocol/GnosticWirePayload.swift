@@ -57,8 +57,8 @@ public enum GnosticWirePayload {
     /// prompt on. The start of the Runtime and of its Session comes before that.
     package static let maximumTurnDuration: Duration = .seconds(3_600)
     /// The time a client waits for a Turn by default. It is longer than the
-    /// Node's limit and than the wait of a Node that relays the Turn, so the
-    /// client gets the Node's answer about a Turn that reached the limit.
+    /// Node's limit, so the client gets the Node's answer about a Turn that
+    /// reached the limit.
     package static let defaultTurnCallTimeout: Duration = maximumTurnDuration + .seconds(180)
     public static let maximumIdentifierBytes = 128
     public static let maximumAttachedWorkspaceIDs = 32
