@@ -637,6 +637,7 @@ public final class RemoteTurnClient: Sendable {
         case "insertionUnknown": RemoteTurnClientError.insertionUnknown
         case "timelineQuarantined": RemoteTurnClientError.timelineQuarantined
         case "sessionOptionsChanged": RemoteTurnClientError.sessionOptionsChanged
+        case "sessionOptionsUnknown": RemoteTurnClientError.sessionOptionsUnknown
         default: nil
         }
     }

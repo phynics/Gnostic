@@ -1102,7 +1102,9 @@ if (configurable) {
     }
     await saveSessions();
     await delayRequest("set", params.sessionId);
-    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
+    // "1" for each change, or the ID of the one option whose changes are uncertain.
+    const uncertain = process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE;
+    if (uncertain === "1" || uncertain === params.configId) {
       // Apply the change but omit the required response field to simulate an uncertain result.
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});

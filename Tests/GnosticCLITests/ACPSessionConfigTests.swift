@@ -92,6 +92,40 @@ struct ACPSessionConfigTests {
         }
     }
 
+    /// The prompt depends on the model that the user chose. A later change of
+    /// another option is not confirmed, so the Node does not know the options.
+    @Test(.timeLimit(.minutes(2)), arguments: [true, false])
+    func unknownOptionsAreReadBeforeAPromptThatDependsOnThem(readFails: Bool) async throws {
+        let fault = FileManager.default.temporaryDirectory.appendingPathComponent("unread-\(UUID())")
+        let resumes = fault.appendingPathExtension("resumes")
+        let prompted = fault.appendingPathExtension("prompted")
+        defer { [fault, resumes, prompted].forEach { try? FileManager.default.removeItem(at: $0) } }
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "effort-choice",
+            "GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE": fault.path,
+            "GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE": resumes.path,
+            "GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE": prompted.path,
+        ]) { harness in
+            try checkOptions(try await set("model-choice", to: "deep", on: harness).result, model: "deep", effort: "low")
+            #expect(try await set("effort-choice", to: "high", on: harness).error?.message.contains("unknown") == true)
+            if readFails {
+                try Data().write(to: fault)
+                let refused = try await prompt(on: harness)
+                #expect(fields(refused.error?.data)["gnosticCode"] == .string("sessionOptionsUnknown"))
+                #expect(lines(in: resumes) == 1)
+                #expect(lines(in: prompted) == 0, "The refused prompt reached the Runtime.")
+                try FileManager.default.removeItem(at: fault)
+            }
+            // The Node reads the options once, finds the chosen model and sends the prompt.
+            #expect(try await prompt(on: harness).error == nil)
+            #expect(lines(in: resumes) == (readFails ? 2 : 1))
+            #expect(try await prompt(on: harness).error == nil)
+            #expect(lines(in: resumes) == (readFails ? 2 : 1), "Known options are not read again.")
+            #expect(lines(in: prompted) == 2)
+        }
+    }
+
     @Test(.timeLimit(.minutes(2)), arguments: ["", "oversized", "malformed"])
     func sessionWithoutUsableOptions(_ reported: String) async throws {
         try await withHarness(environment: ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": reported]) { harness in
@@ -203,6 +237,10 @@ struct ACPSessionConfigTests {
             // The configured Timeline, the harness Session, and the successful retry.
             #expect(runtimeOpens.count == 3)
         }
+    }
+
+    private func lines(in file: URL) -> Int {
+        ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).count
     }
 
     private func withHarness(

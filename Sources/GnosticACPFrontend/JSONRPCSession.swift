@@ -334,7 +334,8 @@ public actor JSONRPCSession {
         case .noRuntime, .workspaceUnavailable, .workspaceAmbiguous, .timelineNotAttached,
              .ambiguousRuntime, .runtimeUnavailable, .providerUnavailable, .providerOffline, .timelineCreationInterrupted,
              .nodeUnavailable, .timelineUnavailable, .timelineAmbiguous, .providerMismatch,
-             .insertionUnknown, .timelineQuarantined, .timelineBusy, .sessionOptionsChanged: .invalidState
+             .insertionUnknown, .timelineQuarantined, .timelineBusy, .sessionOptionsChanged,
+             .sessionOptionsUnknown: .invalidState
         case .approvalRequired, .toolNotAdvertised, .invalidWorkspaceURI, .promptTooLarge: .invalidParams
         }
         return JSONRPCErrorObject(
