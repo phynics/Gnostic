@@ -522,6 +522,29 @@ extension ACPRuntimeBackendTests {
         }
     }
 
+    @Test("a tool refresh is the one read of unknown options before a prompt", arguments: [false, true])
+    @MainActor
+    func toolRefreshReadsTheOptions(readFails: Bool) async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "1",
+        ]) { fixture in
+            try await fixture.turn()
+            await #expect(throws: SessionConfigError.self) { try await fixture.chooseDeepModel() }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            if readFails {
+                try Data("refuse".utf8).write(to: fixture.directory.appendingPathComponent("resume-fault"))
+                let refusal = await #expect(throws: RuntimeBackendError.self) {
+                    try await fixture.turn(expecting: ["model-choice": .string("deep")])
+                }
+                #expect(refusal?.reasonCode == "sessionOptionsUnknown")
+            } else {
+                try await fixture.turn(expecting: ["model-choice": .string("deep")])
+            }
+            #expect(try fixture.resumeCount() == 1)
+            #expect(try fixture.offers().count == (readFails ? 1 : 2))
+        }
+    }
+
     @Test("a resume that fails while the options are read does not block the next prompt", arguments: ["refuse", "hang"])
     @MainActor
     func failedOptionReadKeepsSession(_ fault: String) async throws {
