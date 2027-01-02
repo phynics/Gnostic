@@ -780,16 +780,7 @@ public actor TurnUpdateStore {
         request: BackendPermissionRequest, decision: PermissionDecision
     ) async throws {
         guard let timelineJournals else { return }
-        let value: String
-        switch decision {
-        case .approved: value = "approved"
-        case .denied: value = "denied"
-        case .unavailable: value = "unavailable"
-        }
-        try await TimelineJournalRecorder(journals: timelineJournals).appendPermissionDecision(
-            timelineID: request.timelineID, clientTurnID: request.clientTurnID,
-            correlationID: request.correlationID, decision: value, approved: decision.isApproved
-        )
+        try await TimelineJournalRecorder(journals: timelineJournals).appendPermissionDecision(decision, for: request)
     }
 
     /// Whether the Runtime ended the Turn with an idle update that carried no stop
@@ -1058,8 +1049,8 @@ public actor TurnUpdateStore {
         retryable: Bool? = nil,
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) throws -> TurnUpdate {
-        let hasDetail = kind == TurnUpdateKind.permissionState.rawValue && permissionState?.detail != nil
-        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumLargeValueBytes : Self.maxUpdateBytes)
+        let isLarge = kind == TurnUpdateKind.permissionState.rawValue && permissionState?.takesLargeBudget == true
+        let limit = min(maxBytes / 2, isLarge ? GnosticWirePayload.maximumLargeValueBytes : Self.maxUpdateBytes)
         // Assistant and thought text longer than one update continues in the next
         // one, so a client assembles all of it. Other text fields are diagnostics.
         if kind == TurnUpdateKind.assistantText.rawValue || kind == TurnUpdateKind.thought.rawValue,
@@ -1245,7 +1236,9 @@ public actor TurnUpdateStore {
             permissionState: TurnPermissionState(
                 correlationID: state.correlationID, toolCallID: state.toolCallID,
                 title: GnosticWirePayload.prefix(state.title, maximumBytes: max(room, 0)), status: state.status,
-                detail: nil, titleTruncated: true, detailUnavailable: state.detailUnavailable
+                titleTruncated: true, detailUnavailable: state.detailUnavailable, options: nil,
+                optionsTruncated: state.options == nil ? state.optionsTruncated : true,
+                selectedOptionID: state.selectedOptionID
             )
         )
     }
@@ -1446,7 +1439,7 @@ public actor TurnUpdateStore {
                 guard updates.isEmpty else { break }
                 // D77 allows only a pending action to take a larger page.
                 // Older compacted snapshots may predate this page bound.
-                if update.updateKind == .permissionState, update.permissionState?.detail != nil {
+                if update.updateKind == .permissionState, update.permissionState?.takesLargeBudget == true {
                     updates.append(update)
                 } else {
                     updates.append(Self.bounded(update, maxBytes: limit))
@@ -1578,7 +1571,7 @@ public actor TurnUpdateStore {
                 retryable: update.retryable
             )
         }
-        if permissionState?.detail != nil, encodedSize(candidate()) > maxBytes {
+        if permissionState?.takesLargeBudget == true, encodedSize(candidate()) > maxBytes {
             permissionState = permissionState?.withoutActionDetail
         }
         // A replay page can be smaller than the retained snapshot. Trim
@@ -1666,6 +1659,19 @@ public actor TurnUpdateStore {
             return id
         }
         return "sha256:" + SHA256.hexDigest(id)
+    }
+
+    /// The ID under which a client sees and names a permission option.
+    static func displayOptionID(_ id: String) -> String { displayToolID(id) }
+
+    private static func bounded(_ option: TurnPermissionOption) -> TurnPermissionOption {
+        let name = GnosticWirePayload.boundedJSONLabel(option.name)
+        return TurnPermissionOption(
+            optionID: displayOptionID(option.optionID),
+            name: name,
+            kind: GnosticWirePayload.boundedIdentifier(option.kind),
+            nameTruncated: name.utf8.count < option.name.utf8.count ? true : option.nameTruncated
+        )
     }
 
     /// The most bytes of an update without a permission detail.
@@ -1763,7 +1769,10 @@ public actor TurnUpdateStore {
             status: GnosticWirePayload.boundedIdentifier(state.status),
             detail: state.detail,
             titleTruncated: title.utf8.count < state.title.utf8.count ? true : state.titleTruncated,
-            detailUnavailable: state.detailUnavailable
+            detailUnavailable: state.detailUnavailable,
+            options: state.options.map { $0.prefix(TurnPermissionOption.maximumCount).map(bounded) },
+            optionsTruncated: (state.options?.count ?? 0) > TurnPermissionOption.maximumCount ? true : state.optionsTruncated,
+            selectedOptionID: state.selectedOptionID.map(displayOptionID)
         )
     }
 
@@ -1812,12 +1821,19 @@ public actor TurnUpdateStore {
     }
 }
 
-private extension TurnPermissionState {
-    var withoutActionDetail: Self {
-        guard detail != nil else { return self }
+extension TurnPermissionState {
+    /// Whether the state carries a display copy or options, which take an update
+    /// beyond the ordinary size.
+    var takesLargeBudget: Bool { detail != nil || options != nil }
+
+    /// Without the display copy and the options. An option name can repeat a command.
+    fileprivate var withoutActionDetail: Self {
+        guard takesLargeBudget else { return self }
         return Self(
             correlationID: correlationID, toolCallID: toolCallID, title: title, status: status,
-            detail: nil, titleTruncated: titleTruncated, detailUnavailable: true
+            titleTruncated: titleTruncated, detailUnavailable: detail == nil ? detailUnavailable : true,
+            options: nil, optionsTruncated: options == nil ? optionsTruncated : true,
+            selectedOptionID: selectedOptionID
         )
     }
 }

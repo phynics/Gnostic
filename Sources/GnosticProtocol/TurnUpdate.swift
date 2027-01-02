@@ -49,7 +49,9 @@ public enum TurnToolStatus: String, Codable, Sendable, Equatable, CaseIterable {
 public enum TurnPermissionStatus: String, Codable, Sendable, Equatable, CaseIterable {
     /// The request is awaiting a decision.
     case pending
-    /// The client approved the request.
+    /// The client approved the request, or chose an option of a kind that the
+    /// Node does not know. ``TurnPermissionState/selectedOptionID`` names the
+    /// chosen option.
     case selected
     /// The client denied the request.
     case denied
@@ -171,6 +173,14 @@ public struct TurnPermissionState: Codable, Sendable, Equatable {
     public let titleTruncated: Bool?
     /// True when replay cannot supply the original detail.
     public let detailUnavailable: Bool?
+    /// The choices of a pending request. `nil` from an older Node, or when they
+    /// were left out. A live event can carry shorter names than the replay.
+    public let options: [TurnPermissionOption]?
+    /// True when some or all options were left out. A live event that carries
+    /// none has them in the replay of the Turn.
+    public let optionsTruncated: Bool?
+    /// The chosen option, in the state of a resolved request.
+    public let selectedOptionID: String?
 
     public init(correlationID: String, toolCallID: String, title: String, status: String) {
         self.init(correlationID: correlationID, toolCallID: toolCallID, title: title, status: status, detail: nil)
@@ -180,6 +190,21 @@ public struct TurnPermissionState: Codable, Sendable, Equatable {
         correlationID: String, toolCallID: String, title: String, status: String,
         detail: TurnPermissionDetail?, titleTruncated: Bool? = nil, detailUnavailable: Bool? = nil
     ) {
+        self.init(
+            correlationID: correlationID, toolCallID: toolCallID, title: title, status: status, detail: detail,
+            titleTruncated: titleTruncated, detailUnavailable: detailUnavailable, options: nil
+        )
+    }
+
+    /// Creates a permission state with the Runtime's options.
+    public init(
+        correlationID: String, toolCallID: String, title: String, status: String,
+        detail: TurnPermissionDetail? = nil, titleTruncated: Bool? = nil, detailUnavailable: Bool? = nil,
+        options: [TurnPermissionOption]?, optionsTruncated: Bool? = nil, selectedOptionID: String? = nil
+    ) {
+        self.options = options
+        self.optionsTruncated = optionsTruncated
+        self.selectedOptionID = selectedOptionID
         self.detail = status == TurnPermissionStatus.pending.rawValue ? detail : nil
         self.titleTruncated = titleTruncated
         self.detailUnavailable = detailUnavailable
@@ -198,7 +223,10 @@ public struct TurnPermissionState: Codable, Sendable, Equatable {
             status: try fields.decode(String.self, forKey: .status),
             detail: try fields.decodeIfPresent(TurnPermissionDetail.self, forKey: .detail),
             titleTruncated: try fields.decodeIfPresent(Bool.self, forKey: .titleTruncated),
-            detailUnavailable: try fields.decodeIfPresent(Bool.self, forKey: .detailUnavailable)
+            detailUnavailable: try fields.decodeIfPresent(Bool.self, forKey: .detailUnavailable),
+            options: try fields.decodeIfPresent([TurnPermissionOption].self, forKey: .options),
+            optionsTruncated: try fields.decodeIfPresent(Bool.self, forKey: .optionsTruncated),
+            selectedOptionID: try fields.decodeIfPresent(String.self, forKey: .selectedOptionID)
         )
     }
 

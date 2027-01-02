@@ -174,27 +174,97 @@ public struct TurnProvider: Sendable {
     }
 
     public static func updateEvent(_ event: TurnUpdateStore.Event) throws -> ChannelEvent {
-        let data: Data
-        if event.update.updateKind == .permissionState, event.update.permissionState?.detail != nil {
-            data = try JSONEncoder().encode(event)
-            try GnosticWirePayload.validateEvent(
-                data, context: "turn.update event", maximumBytes: GnosticWirePayload.maximumLargeValueBytes
+        // Decided on the whole request, so that a fitted copy keeps its allowance.
+        let isLargeRequest = event.update.updateKind == .permissionState
+            && event.update.permissionState?.takesLargeBudget == true
+        let marker = CoatyObject(
+            coreType: .coatyObject,
+            objectType: CoatyObject.objectType,
+            objectId: CoatyUUID(),
+            name: "Gnostic turn update"
+        )
+        func channel(_ event: TurnUpdateStore.Event) throws -> ChannelEvent {
+            let data: Data
+            if isLargeRequest {
+                data = try JSONEncoder().encode(event)
+                try GnosticWirePayload.validateEvent(
+                    data, context: "turn.update event", maximumBytes: GnosticWirePayload.maximumLargeValueBytes
+                )
+            } else {
+                data = try GnosticWirePayload.encode(event, context: "turn.update event")
+            }
+            guard let privateData = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return try ChannelEvent.with(object: marker, channelId: updateChannel, privateData: privateData)
+        }
+
+        let whole = try channel(event)
+        guard let state = event.update.permissionState, state.permissionStatus == .pending, state.options != nil,
+              try !fitsEarlierClients(whole) else { return whole }
+        // The options give way: first their names, then all of them. The replay
+        // of the request keeps them whole.
+        for nameBytes in stride(from: 240, through: 16, by: -16) {
+            let cut = try channel(event.replacing(state.cuttingOptionNames(to: nameBytes)))
+            if try fitsEarlierClients(cut) { return cut }
+        }
+        return try channel(event.replacing(state.leavingOptionsOut()))
+    }
+
+    /// Whether a 0.6.0 client receives a pending request. It takes only the detail
+    /// out before it applies the ordinary event budget, and drops an event over it.
+    /// The JSON size is the larger of the two profiles.
+    private static func fitsEarlierClients(_ channel: ChannelEvent) throws -> Bool {
+        var envelope = try channelEnvelope(channel)
+        guard var event = envelope["privateData"] as? [String: Any],
+              var update = event["update"] as? [String: Any],
+              var state = update["permissionState"] as? [String: Any] else { return true }
+        state["detail"] = nil
+        update["permissionState"] = state
+        event["update"] = update
+        envelope["privateData"] = event
+        let size = try JSONSerialization.data(withJSONObject: envelope).count
+        return size <= GnosticWirePayload.maximumStandardEventBytes
+    }
+}
+
+private extension TurnUpdateStore.Event {
+    func replacing(_ permissionState: TurnPermissionState) -> Self {
+        Self(
+            protocolMajor: protocolMajor, timelineID: timelineID, clientTurnID: clientTurnID,
+            update: TurnUpdate(
+                sequence: update.sequence, kind: update.kind, text: update.text, toolState: update.toolState,
+                toolStates: update.toolStates, permissionState: permissionState,
+                permissionStates: update.permissionStates, plan: update.plan, plans: update.plans,
+                terminal: update.terminal, reasonCode: update.reasonCode, statusCode: update.statusCode,
+                retryable: update.retryable
             )
-        } else {
-            data = try GnosticWirePayload.encode(event, context: "turn.update event")
-        }
-        guard let privateData = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CocoaError(.coderInvalidValue)
-        }
-        return try ChannelEvent.with(
-            object: CoatyObject(
-                coreType: .coatyObject,
-                objectType: CoatyObject.objectType,
-                objectId: CoatyUUID(),
-                name: "Gnostic turn update"
-            ),
-            channelId: updateChannel,
-            privateData: privateData
+        )
+    }
+}
+
+private extension TurnPermissionState {
+    func cuttingOptionNames(to maximumBytes: Int) -> Self {
+        replacingOptions(
+            options?.map { option in
+                let name = GnosticWirePayload.boundedJSONLabel(option.name, maximumBytes: maximumBytes)
+                return TurnPermissionOption(
+                    optionID: option.optionID, name: name, kind: option.kind,
+                    nameTruncated: name.utf8.count < option.name.utf8.count ? true : option.nameTruncated
+                )
+            },
+            truncated: optionsTruncated
+        )
+    }
+
+    /// `optionsTruncated` tells the client to read them from the replay.
+    func leavingOptionsOut() -> Self { replacingOptions(nil, truncated: true) }
+
+    private func replacingOptions(_ options: [TurnPermissionOption]?, truncated: Bool?) -> Self {
+        Self(
+            correlationID: correlationID, toolCallID: toolCallID, title: title, status: status, detail: detail,
+            titleTruncated: titleTruncated, detailUnavailable: detailUnavailable, options: options,
+            optionsTruncated: truncated, selectedOptionID: selectedOptionID
         )
     }
 }

@@ -94,6 +94,129 @@ struct PermissionCoordinatorTests {
         #expect(after.sequence == before + 1, "approval=\(approval) before=\(before) after=\(after.sequence) replayed=\(replayed)")
     }
 
+    private static func fourOptions(turn: String, timelineID: UUID) -> BackendPermissionRequest {
+        BackendPermissionRequest(
+            correlationID: "options", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1",
+            title: "Write file", options: [
+                .init(optionID: "allow-always", name: "Always allow", kind: "allow_always"),
+                .init(optionID: "allow-once", name: "Allow once", kind: "allow_once"),
+                .init(optionID: "reject-always", name: "Always reject", kind: "reject_always"),
+                .init(optionID: "reject-once", name: "Reject once", kind: "reject_once"),
+            ]
+        )
+    }
+
+    private static func answer(
+        _ optionID: String?, approved: Bool, turn: String, timelineID: UUID
+    ) -> TurnPermissionResponse {
+        TurnPermissionResponse(
+            correlationID: "options", timelineID: timelineID, clientTurnID: turn, approved: approved,
+            selectedOptionID: optionID
+        )
+    }
+
+    @Test("an answer selects its option, and one that names no offered option leaves the request open")
+    func namedOptionIsSelected() async throws {
+        let updates = TurnUpdateStore()
+        let coordinator = PermissionCoordinator(updates: updates)
+        let timelineID = UUID(), turn = "named"
+        let decision = try await waiting(Self.fourOptions(turn: turn, timelineID: timelineID), on: coordinator)
+
+        #expect(!(await coordinator.respond(Self.answer("unknown", approved: true, turn: turn, timelineID: timelineID))))
+        #expect(await coordinator.pendingCount == 1)
+        #expect(await coordinator.respond(Self.answer("reject-always", approved: false, turn: turn, timelineID: timelineID)))
+
+        #expect(await decision.value == .selected(optionID: "reject-always"))
+        let states = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates
+            .compactMap(\.permissionState)
+        #expect(states.map(\.permissionStatus) == [.pending, .denied])
+        #expect(states.first?.options?.map(\.optionID) == ["allow-always", "allow-once", "reject-always", "reject-once"])
+        #expect(states.last?.selectedOptionID == "reject-always")
+        #expect(states.last?.options == nil)
+    }
+
+    @Test("a yes or no selects the one-time option", arguments: [true, false])
+    func yesOrNoSelectsTheOneTimeOption(approved: Bool) async throws {
+        let updates = TurnUpdateStore()
+        let coordinator = PermissionCoordinator(updates: updates)
+        let timelineID = UUID(), turn = "one-time"
+        let decision = try await waiting(Self.fourOptions(turn: turn, timelineID: timelineID), on: coordinator)
+
+        #expect(await coordinator.respond(Self.answer(nil, approved: approved, turn: turn, timelineID: timelineID)))
+
+        #expect(await decision.value == (approved ? .approved : .denied))
+        let resolved = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.last
+        #expect(resolved?.permissionState?.selectedOptionID == (approved ? "allow-once" : "reject-once"))
+    }
+
+    @Test("a yes or no without a one-time option ends the request as unavailable")
+    func lastingOptionsOnlyNeedAChoice() async throws {
+        let updates = TurnUpdateStore()
+        let coordinator = PermissionCoordinator(updates: updates)
+        let timelineID = UUID(), turn = "lasting"
+        let decision = try await waiting(BackendPermissionRequest(
+            correlationID: "options", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1", title: "Write file",
+            options: [.init(optionID: "allow-always", name: "Always allow", kind: "allow_always")]
+        ), on: coordinator)
+
+        #expect(await coordinator.respond(Self.answer(nil, approved: true, turn: turn, timelineID: timelineID)))
+
+        #expect(await decision.value == .unavailable(reason: "permissionOptionRequired"))
+        let resolved = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.last
+        #expect(resolved?.permissionState?.permissionStatus == .unavailable)
+    }
+
+    @Test("many options with the longest names reach a client live and in replay, and the log keeps no name")
+    func longestOptionsFitTheBudget() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = directory.appendingPathComponent("turn-events.jsonl")
+        let updates = TurnUpdateStore(maxEvents: 4)
+        try await updates.enableDurability(at: log)
+        let coordinator = PermissionCoordinator(updates: updates)
+        let timelineID = UUID(), turn = "longest"
+        try await updates.start(timelineID: timelineID, clientTurnID: turn, message: "go")
+        let name = "secret-command " + String(repeating: "\"", count: 300)
+        let options = (0..<20).map { index in
+            BackendPermissionOption(
+                optionID: "\(index)-" + String(repeating: "i", count: 200), name: name, kind: "allow_always"
+            )
+        }
+        let events = await updates.events()
+        async let decision = coordinator.requestApproval(for: BackendPermissionRequest(
+            correlationID: "options", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1",
+            title: "Write file", options: options
+        ))
+        var iterator = events.makeAsyncIterator()
+        let event = try #require(await iterator.next())
+
+        let state = try #require(event.update.permissionState)
+        let offered = try #require(state.options)
+        #expect(offered.count == 16)
+        #expect(state.optionsTruncated == true)
+        #expect(offered.allSatisfy { $0.nameTruncated == true && $0.optionID.hasPrefix("sha256:") })
+        #expect(try JSONEncoder().encode(event).count > 2_048)
+        _ = try TurnProvider.updateEvent(event)
+        let replayed = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates
+        #expect(replayed.compactMap(\.permissionState).first?.options == offered)
+        let stored = try String(contentsOf: log, encoding: .utf8)
+        #expect(!stored.contains("secret-command"))
+
+        // A compacted snapshot keeps the request and says that it left the options out.
+        for _ in 0..<6 {
+            try await updates.append(timelineID: timelineID, clientTurnID: turn, kind: "assistant_text", text: "more")
+        }
+        let snapshot = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.first
+        let kept = try #require(snapshot?.permissionStates.first)
+        #expect(kept.correlationID == "options")
+        #expect(kept.options == nil)
+        #expect(kept.optionsTruncated == true)
+
+        // The client names an option by the ID that it saw.
+        #expect(await coordinator.respond(Self.answer(offered[3].optionID, approved: true, turn: turn, timelineID: timelineID)))
+        #expect(await decision == .selected(optionID: options[3].optionID))
+    }
+
     @Test("a request that the Turn event log cannot store still reaches a client, which can answer it")
     func unwritableLogKeepsTheRequestAnswerable() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -380,7 +503,7 @@ struct PermissionCoordinatorTests {
         #expect(await decision.value == .approved)
         let journal = try await journals.journal(for: timelineID)
         #expect(try await journal.replay().contains { record in
-            if case let .permissionDecision(correlationID, clientTurnID, decision, approved) = record.payload {
+            if case let .permissionDecision(correlationID, clientTurnID, decision, approved, _, _, _) = record.payload {
                 return correlationID == "permission-1" && clientTurnID == "turn-1" && decision == "approved" && approved
             }
             return false
@@ -462,6 +585,29 @@ struct PermissionCoordinatorTests {
         #expect(!(await decision.value.isApproved))
     }
 
+    /// Starts `request` and returns its decision once the request waits for an
+    /// answer. A request that ends without waiting fails with its decision.
+    private func waiting(
+        _ request: BackendPermissionRequest, on coordinator: PermissionCoordinator
+    ) async throws -> Task<PermissionDecision, Never> {
+        let observed = ObservedDecision()
+        let decision = Task {
+            let value = await coordinator.requestApproval(for: request)
+            await observed.record(value)
+            return value
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if await coordinator.pendingCount > 0 { return decision }
+            if await observed.value != nil { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let ended = await observed.value
+        decision.cancel()
+        Issue.record("The request did not wait for an answer. Decision: \(ended.map { "\($0)" } ?? "none")")
+        throw CancellationError()
+    }
+
     private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async throws {
         for _ in 0..<100 {
             if await condition() { return }
@@ -469,4 +615,10 @@ struct PermissionCoordinatorTests {
         }
         Issue.record("condition was not satisfied")
     }
+}
+
+private actor ObservedDecision {
+    private(set) var value: PermissionDecision?
+
+    func record(_ decision: PermissionDecision) { value = decision }
 }

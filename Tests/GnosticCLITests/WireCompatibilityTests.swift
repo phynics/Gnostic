@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import AxolotyWire
 import Foundation
 @testable import GnosticCore
 import GnosticProtocol
@@ -21,9 +22,18 @@ struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
     /// `entries.stateCode`. Name each new key here.
     private static let addedKeys: [String: [String]] = [
-        "channel.turn-update.synthetic.json": toolStateKeys(at: "update"),
+        // The permission options of #1044.
+        "permission.respond.request.json": ["selectedOptionID"],
+        "channel.permission-response.json": ["selectedOptionID"],
+        "channel.turn-update.synthetic.json": [
+            "update.permissionState.options", "update.permissionState.optionsTruncated",
+            "update.permissionStates.selectedOptionID",
+        ] + toolStateKeys(at: "update"),
         "timeline.list.response.synthetic.json": ["timelines.activeClientTurnID"],
-        "turn.replay.response.synthetic.json": toolStateKeys(at: "updates") + ["state"],
+        "turn.replay.response.synthetic.json": [
+            "state", "updates.permissionState.options", "updates.permissionState.optionsTruncated",
+            "updates.permissionStates.selectedOptionID",
+        ] + toolStateKeys(at: "updates"),
     ]
 
     /// The keys that 0.7.0 adds to each tool state of an update (#1045).
@@ -97,6 +107,7 @@ struct WireCompatibilityTests {
         try await read(Release060.TurnResult.self, "turn.response")
         try await read(Release060.TurnReplay.self, "turn.replay.response")
         try await read(Release060.TurnUpdateEvent.self, "channel.turn-update")
+        try await read(Release060.TurnPermissionResponse.self, "channel.permission-response")
         try await read(Release060.DiagnosticsPage<Release060.NodeDiagnostics>.self, "diagnostics.node.response")
         try await read(
             Release060.DiagnosticsPage<Release060.RuntimeInstanceDiagnostics>.self,
@@ -118,6 +129,78 @@ struct WireCompatibilityTests {
             let event = try JSONSerialization.jsonObject(with: try await update.encode())
             #expect(Release060.hasPermissionDetail(["privateData": event]), "\(file)")
         }
+    }
+
+    /// A 0.6.0 client drops a live event over its budget, and the request then
+    /// stays unanswered. The options of a Runtime must not cause that (#1044).
+    /// A Node shortens names, or leaves the options to the replay.
+    @Test(
+        "A 0.6.0 client receives each pending permission request, and the replay has every option",
+        arguments: [4, 16], [false, true]
+    )
+    func release060ClientReceivesPendingPermissions(optionCount: Int, hasDetail: Bool) async throws {
+        // The longest IDs, names and title that an option and a request keep.
+        func padded(_ index: Int, _ pad: String, to length: Int) -> String {
+            "\(index)-".padding(toLength: length, withPad: pad, startingAt: 0)
+        }
+        let options = (0..<optionCount).map { index in
+            TurnPermissionOption(optionID: padded(index, "i", to: 128), name: padded(index, "n", to: 256), kind: "allow_once")
+        }
+        let detail = hasDetail
+            ? TurnPermissionDetail(kind: .command, text: String(repeating: "c", count: 4_000), cwd: "/workspace") : nil
+        let store = TurnUpdateStore()
+        let update = try await store.append(
+            timelineID: WireValues.timelineID,
+            clientTurnID: "turn-1",
+            kind: TurnUpdateKind.permissionState.rawValue,
+            permissionState: TurnPermissionState(
+                correlationID: "permission-1", toolCallID: String(repeating: "t", count: 128),
+                title: String(repeating: "T", count: 256), status: TurnPermissionStatus.pending.rawValue,
+                detail: detail, options: options
+            )
+        )
+
+        let envelope = try channelEnvelope(TurnProvider.updateEvent(WireValues.event(update)))
+
+        for profile in [WireProfile.coaty3JSON, .axoloty1CBOR] {
+            let codec = AxolotyPayloadCodec(profile: profile)
+            let bytes = try codec.encodeChannel(envelope, channelID: TurnProvider.updateChannel)
+            let received = try codec.channelObject(bytes, channelID: TurnProvider.updateChannel)
+            #expect(bytes.count <= 2_048 || Release060.hasPermissionDetail(received), "\(profile): \(bytes.count) bytes")
+
+            let event = try JSONSerialization.data(withJSONObject: try #require(received["privateData"]))
+            let read = try JSONDecoder().decode(TurnUpdateStore.Event.self, from: event)
+            let state = try #require(read.update.permissionState)
+            _ = try JSONDecoder().decode(Release060.TurnUpdateEvent.self, from: event)
+            #expect(state.permissionStatus == .pending)
+            #expect(state.detail == detail)
+            if let live = state.options {
+                #expect(live.map(\.optionID) == options.map(\.optionID))
+                #expect(live.map(\.kind) == options.map(\.kind))
+                for (sent, offered) in zip(live, options) {
+                    #expect(sent.nameTruncated == (sent.name == offered.name ? nil : true))
+                }
+            } else {
+                #expect(state.optionsTruncated == true)
+            }
+        }
+
+        // The replay has every option in full.
+        let provider = TurnProvider(execute: { _ in throw CancellationError() }, replayStore: store)
+        let request = TurnReplayRequest(
+            timelineID: WireValues.timelineID, clientTurnID: "turn-1", afterSequence: update.sequence - 1
+        )
+        let answer = try await provider.handle(
+            operation: TurnProvider.replayOperation,
+            parameters: String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        )
+        guard case let .success(result, _) = answer else {
+            Issue.record("turn.replay failed: \(answer)")
+            return
+        }
+        let replay = try JSONDecoder().decode(TurnReplay.self, from: Data(result.utf8))
+        #expect(replay.updates.first?.permissionState?.options == options)
+        #expect(replay.updates.first?.permissionState?.optionsTruncated != true)
     }
 
     /// The status is an old key, and a 0.7.0 Node can put a word under it that
@@ -462,7 +545,7 @@ private enum WireValues {
 
     static let permissionResponse = TurnPermissionResponse(
         correlationID: "permission-1", timelineID: timelineID, clientTurnID: "turn-1", approved: false,
-        targetProviderID: providerID, unavailableReason: "permissionUnanswered"
+        targetProviderID: providerID, unavailableReason: "permissionUnanswered", selectedOptionID: "allow-once"
     )
 
     static let workspaceOps = WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID)
@@ -563,10 +646,16 @@ private enum WireValues {
         permissionState: TurnPermissionState(
             correlationID: "permission-1", toolCallID: "tool-1", title: "Run a command", status: "pending",
             detail: TurnPermissionDetail(kind: .command, text: "ls notes", cwd: "/srv/project", truncated: true),
-            titleTruncated: true, detailUnavailable: true
+            titleTruncated: true, detailUnavailable: true,
+            options: [
+                TurnPermissionOption(optionID: "allow-always", name: "Always allow", kind: "allow_always"),
+                TurnPermissionOption(optionID: "ask", name: "Ask", kind: "_vendor_ask", nameTruncated: true),
+            ],
+            optionsTruncated: true
         ),
         permissionStates: [TurnPermissionState(
-            correlationID: "permission-0", toolCallID: "tool-0", title: "Read a file", status: .selected
+            correlationID: "permission-0", toolCallID: "tool-0", title: "Read a file",
+            status: TurnPermissionStatus.selected.rawValue, options: nil, selectedOptionID: "allow-once"
         )],
         plan: plan,
         plans: [plan],

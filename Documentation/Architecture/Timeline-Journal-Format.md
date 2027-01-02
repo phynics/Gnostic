@@ -156,6 +156,17 @@ Session that `session/list` omits is not a proof of loss: the next Turn tries to
 resume the Session. The backend logs a warning if the Session is used and not
 active in the current Runtime process.
 
+A `permissionDecision` holds the correlation ID, the `clientTurnID`, the word
+`decision` and the flag `approved`. From 0.7.0 it can also hold `toolCallID`,
+the Runtime's ID of the tool call, and `optionID` and `optionKind` of the option
+that was chosen. All three are optional, and a record of an older Node has none.
+The Node leaves `toolCallID` out when the Runtime gave none. A record of a
+decision that chose no option has no `optionID` and no `optionKind`. The `decision`
+is `approved`, `denied`, `unavailable`, or `selected` for an option of a kind that
+Gnostic does not know, with `approved: false`. The record holds no title and no
+option name, which can repeat a command. A 0.6.0 Node ignores the three fields.
+The committed fixture `timeline-permission-v1.golden.jsonl` pins them.
+
 On explicit operator abandonment, a `sessionTransition` records `lost`
 and `operatorAbandoned: true` for the ambiguous Session. The optional
 marker distinguishes the operator's action from a Runtime-confirmed
