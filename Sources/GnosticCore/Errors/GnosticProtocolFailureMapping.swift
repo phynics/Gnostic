@@ -87,6 +87,16 @@ extension GnosticProtocol {
                 retryable: true
             )
         }
+        if case .bindingChanged? = error as? WorkspaceServiceError {
+            return GnosticPublicFailure(
+                code: 409,
+                message: failureMessage(
+                    reasonCode: WorkspaceInvocation.bindingChangedReasonCode,
+                    message: WorkspaceServiceError.bindingChanged.localizedDescription,
+                    statusCode: 409
+                )
+            )
+        }
         if let error = error as? DiscoveredWorkspaceAttachmentError {
             switch error {
             case .approvalRequired:

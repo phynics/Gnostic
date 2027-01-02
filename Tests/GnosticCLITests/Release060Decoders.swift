@@ -151,6 +151,32 @@ enum Release060 {
         }
     }
 
+    // MARK: Workspace invocation
+
+    /// The request as a 0.6.0 Node that serves a Workspace reads it, from tag 0.6.0.
+    struct WorkspaceInvocation: Decodable {
+        let protocolMajor: Int
+        let timelineID: UUID?
+        let permissionApproved: Bool
+        let workspaceID: UUID
+        let providerID: String?
+        let toolID: String
+        let arguments: [String: GnosticJSONValue]
+
+        private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, permissionApproved, workspaceID, providerID, toolID, arguments }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            protocolMajor = try major(container, .protocolMajor)
+            timelineID = try container.decodeIfPresent(UUID.self, forKey: .timelineID)
+            permissionApproved = try container.decodeIfPresent(Bool.self, forKey: .permissionApproved) ?? false
+            workspaceID = try container.decode(UUID.self, forKey: .workspaceID)
+            providerID = try container.decodeIfPresent(String.self, forKey: .providerID)
+            toolID = try container.decode(String.self, forKey: .toolID)
+            arguments = try container.decode([String: GnosticJSONValue].self, forKey: .arguments)
+        }
+    }
+
     // MARK: Turn result, update, and replay
 
     struct TurnResult: Decodable {

@@ -20,6 +20,7 @@ public final class WorkspaceInvocationTestWorkspace: LocalWorkspace, LocalWorksp
     public init(
         id: UUID,
         tools: [GnosticWorkspaceToolDefinition],
+        uri: String = "workspace://fixture",
         execute: @escaping @Sendable (String, [String: GnosticJSONValue]) async throws -> BackendWorkspaceResult = { _, _ in .success("ok") }
     ) {
         let definitions = tools.map {
@@ -28,7 +29,7 @@ public final class WorkspaceInvocationTestWorkspace: LocalWorkspace, LocalWorksp
                 parametersSchema: .dictionary($0.parametersSchema), requiresPermission: $0.requiresPermission
             )
         }
-        reference = BackendWorkspaceReference(id: id, uri: "workspace://fixture", status: .available, tools: definitions)
+        reference = BackendWorkspaceReference(id: id, uri: uri, status: .available, tools: definitions)
         self.tools = definitions
         self.execute = execute
     }

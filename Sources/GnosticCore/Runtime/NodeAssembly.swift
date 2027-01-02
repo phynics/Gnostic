@@ -273,6 +273,9 @@ struct NodeAssembly {
             infrastructure.backendWorkspaceService.attachmentConflict = { [registry] timelineID, workspaceID in
                 await registry.attachmentConflict(timelineID: timelineID, workspaceID: workspaceID)
             }
+            infrastructure.backendWorkspaceService.committedAttachment = { [registry] timelineID, workspaceID in
+                await registry.attachmentIntent(for: timelineID).first { $0.workspaceID == workspaceID }
+            }
             let supervisor = RuntimeBackendSupervisor(
                 plan: plan,
                 adapters: adapters,

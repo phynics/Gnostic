@@ -265,14 +265,19 @@ public struct BackendWorkspaceInvocation: Sendable, Equatable {
     public let toolID: String
     /// The tool arguments, matching its declared schema.
     public let arguments: [String: GnosticJSONValue]
+    /// The URI that the Timeline was attached with. The Node's Workspace service
+    /// sets it from its own record before it calls another Node, which gets
+    /// only a digest of it.
+    public var workspaceURI: String?
 
     /// Creates a Workspace tool invocation.
-    public init(timelineID: UUID? = nil, permissionApproved: Bool = false, workspaceID: UUID, toolID: String, arguments: [String: GnosticJSONValue] = [:]) {
+    public init(timelineID: UUID? = nil, permissionApproved: Bool = false, workspaceID: UUID, toolID: String, arguments: [String: GnosticJSONValue] = [:], workspaceURI: String? = nil) {
         self.timelineID = timelineID
         self.permissionApproved = permissionApproved
         self.workspaceID = workspaceID
         self.toolID = toolID
         self.arguments = arguments
+        self.workspaceURI = workspaceURI
     }
 }
 
