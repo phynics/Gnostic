@@ -35,14 +35,17 @@ public struct GnosticSessionOptionChoice: Codable, Sendable, Equatable {
     public let value: String
     /// The Runtime's label for a person.
     public let name: String
-    /// The label of the Runtime's group of this choice, at most 64 bytes of JSON
+    /// The label of the Runtime's group of this choice, at most 40 bytes of JSON
     /// string content, or `nil` without a group.
     public let group: String?
+    /// `true` only when the Node cut ``group``.
+    public let groupTruncated: Bool?
 
-    public init(value: String, name: String, group: String? = nil) {
+    public init(value: String, name: String, group: String? = nil, groupTruncated: Bool? = nil) {
         self.value = value
         self.name = name
         self.group = group
+        self.groupTruncated = groupTruncated
     }
 }
 
@@ -56,7 +59,8 @@ public struct GnosticSessionOption: Codable, Sendable, Equatable, Identifiable {
     public let category: String?
     /// `select`, `boolean`, or the word of a type that this build does not know.
     public let type: String
-    /// `false` for an option to show and not to change.
+    /// `false` for an option to show and not to change. A decoded option is also
+    /// `false` when this build cannot change its ``type``, whatever the Node says.
     public let isSupported: Bool
     /// `nil` when the Runtime's value is neither a string nor a boolean.
     public let currentValue: GnosticSessionOptionValue?
@@ -91,8 +95,12 @@ public struct GnosticSessionOption: Codable, Sendable, Equatable, Identifiable {
         description = try container.decodeIfPresent(String.self, forKey: .description)
         category = try container.decodeIfPresent(String.self, forKey: .category)
         type = try container.decode(String.self, forKey: .type)
-        isSupported = try container.decode(Bool.self, forKey: .isSupported)
         currentValue = try? container.decodeIfPresent(GnosticSessionOptionValue.self, forKey: .currentValue)
+        let reported = try container.decode(Bool.self, forKey: .isSupported)
+        isSupported = switch (type, currentValue) {
+        case ("select", .choice?), ("boolean", .toggle?): reported
+        default: false
+        }
         choices = try container.decodeIfPresent([GnosticSessionOptionChoice].self, forKey: .choices) ?? []
     }
 }

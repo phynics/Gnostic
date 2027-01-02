@@ -314,6 +314,22 @@ struct WireCompatibilityTests {
         }
     }
 
+    /// A later Node can offer a kind of option that this build cannot change, and
+    /// say that it is supported (#1057).
+    @Test(
+        "A client does not trust the support flag of an option that it cannot change",
+        arguments: ["number", "select", "boolean"]
+    )
+    func unchangeableOptionIsNotSupported(_ type: String) throws {
+        let data = Data(#"{"id":"budget","name":"Budget","type":"\#(type)","isSupported":true,"currentValue":5}"#.utf8)
+
+        let option = try JSONDecoder().decode(GnosticSessionOption.self, from: data)
+
+        #expect(!option.isSupported)
+        #expect(option.currentValue == nil)
+        #expect(option.type == type)
+    }
+
     @Test("A value from a newer Node does not fail a decoder", arguments: UnknownValue.all)
     func unknownValuesDoNotFailADecoder(_ value: UnknownValue) throws {
         let recorded = try Self.json(value.source())
@@ -469,7 +485,10 @@ struct WireSample: Sendable, CustomTestStringConvertible {
                 .init(
                     id: "model-choice", name: "Model", description: "The model of the Session.", category: "model",
                     type: "select", isSupported: true, currentValue: .choice("deep"),
-                    choices: [.init(value: "compact", name: "Compact", group: "Fast"), .init(value: "deep", name: "Deep")]
+                    choices: [
+                        .init(value: "compact", name: "Compact", group: "Fast", groupTruncated: true),
+                        .init(value: "deep", name: "Deep"),
+                    ]
                 ),
                 .init(id: "auto-summary", name: "Auto summary", type: "boolean", isSupported: true, currentValue: .toggle(false)),
                 .init(id: "budget", name: "Budget", type: "number", isSupported: false),

@@ -101,18 +101,24 @@ struct ACPSessionConfiguration {
     }
 
     /// The choices without their groups. The label of a group repeats for each of
-    /// its choices, so it is cut to 64 bytes: the largest list then fits one reply.
-    private static func clientChoices(in value: GnosticJSONValue?, group: String?) -> [GnosticSessionOptionChoice] {
+    /// its choices, so it is cut to 40 bytes and marked: the largest list then
+    /// fits one reply.
+    private static func clientChoices(
+        in value: GnosticJSONValue?, group: (label: String, isCut: Bool)?
+    ) -> [GnosticSessionOptionChoice] {
         guard case let .array(entries)? = value else { return [] }
         return entries.flatMap { entry -> [GnosticSessionOptionChoice] in
             guard case let .dictionary(fields) = entry else { return [] }
             let name: String? = if case let .string(text)? = fields["name"] { text } else { nil }
             if case let .string(groupID)? = fields["groupId"], case .array? = fields["options"] {
-                let label = GnosticWirePayload.boundedJSONLabel(name ?? groupID, maximumBytes: 64)
-                return clientChoices(in: fields["options"], group: label)
+                let full = name ?? groupID
+                let label = GnosticWirePayload.boundedJSONLabel(full, maximumBytes: 40)
+                return clientChoices(in: fields["options"], group: (label, label.utf8.count < full.utf8.count))
             }
             guard case let .string(id)? = fields["value"] else { return [] }
-            return [GnosticSessionOptionChoice(value: id, name: name ?? id, group: group)]
+            return [GnosticSessionOptionChoice(
+                value: id, name: name ?? id, group: group?.label, groupTruncated: group?.isCut == true ? true : nil
+            )]
         }
     }
 

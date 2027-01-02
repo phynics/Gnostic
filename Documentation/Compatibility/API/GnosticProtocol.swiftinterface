@@ -301,7 +301,8 @@ public struct GnosticSessionOptionChoice : Swift::Codable, Swift::Sendable, Swif
   public let value: Swift::String
   public let name: Swift::String
   public let group: Swift::String?
-  public init(value: Swift::String, name: Swift::String, group: Swift::String? = nil)
+  public let groupTruncated: Swift::Bool?
+  public init(value: Swift::String, name: Swift::String, group: Swift::String? = nil, groupTruncated: Swift::Bool? = nil)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::GnosticSessionOptionChoice, _ b: GnosticProtocol::GnosticSessionOptionChoice) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
   public init(from decoder: any Swift::Decoder) throws

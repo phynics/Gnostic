@@ -96,7 +96,7 @@ package struct SessionConfigPage: Codable, Sendable {
 
 /// Reads the options of a Timeline's Session, or changes one, for a native
 /// client. The Node finds the Runtime instance of the Timeline.
-package struct SessionOptionsRequest: Codable, Sendable {
+package struct SessionOptionsRequest: Codable, Sendable, SessionOptionRequestPayload {
     package struct Change: Codable, Sendable {
         package let id: String
         package let value: GnosticSessionOptionValue

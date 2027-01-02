@@ -59,18 +59,74 @@ struct SessionOptionsClientTests {
         }
     }
 
-    /// The largest option list that a Node keeps fits one reply.
+    /// A list of exactly the largest size that a Node keeps arrives whole. One
+    /// byte more, and the Node keeps none of it.
+    @Test(.timeLimit(.minutes(2)), arguments: [65_536, 65_537])
+    func largestOptionListArrives(bytes: Int) async throws {
+        let values = (0..<2_300).map { String(format: "%04d", $0) }
+        func list(groupName: String) -> [GnosticJSONValue] {
+            [.dictionary([
+                "configId": "model-choice", "name": "Model", "type": "select", "currentValue": "0000",
+                "options": .array([.dictionary([
+                    "groupId": "all", "name": .string(groupName),
+                    "options": .array(values.map { .dictionary(["value": .string($0), "name": "n"]) }),
+                ])]),
+            ])]
+        }
+        let padding = bytes - (try JSONEncoder().encode(list(groupName: "")).count)
+        try #require(padding > 64)
+        let encoded = try JSONEncoder().encode(list(groupName: String(repeating: "g", count: padding)))
+        #expect(encoded.count == bytes)
+
+        try await withOptions(encoded) { client, node in
+            let option = try await client.sessionOptions(timelineID: node.timelineID).options?.first
+            guard bytes <= 65_536 else {
+                #expect(option == nil)
+                return
+            }
+            let choices = try #require(option).choices
+            #expect(choices.map(\.value) == values)
+            let label = String(repeating: "g", count: 40)
+            #expect(choices.allSatisfy { $0.name == "n" && $0.group == label && $0.groupTruncated == true })
+        }
+    }
+
+    /// A choice that the Runtime advertises can be longer than an ordinary
+    /// request.
     @Test(.timeLimit(.minutes(2)))
-    func largestOptionsFitOneReply() async throws {
+    func longAdvertisedChoiceCanBeChosen() async throws {
+        let long = String(repeating: "v", count: 30_000)
+        let list: [GnosticJSONValue] = [.dictionary([
+            "configId": "model-choice", "name": "Model", "type": "select", "currentValue": "short",
+            "options": .array(["short", long].map { .dictionary(["value": .string($0), "name": "n"]) }),
+        ])]
+        try await withOptions(JSONEncoder().encode(list)) { client, node in
+            let changed = try await client.setSessionOption("model-choice", to: .choice(long), timelineID: node.timelineID)
+            #expect(changed.options?.first?.currentValue == .choice(long))
+
+            // No list that a Node keeps has a value of this size, so it is not sent.
+            await expectRefusal("callNotSent", 400) {
+                try await client.setSessionOption(
+                    "model-choice", to: .choice(String(repeating: "v", count: 70_000)), timelineID: node.timelineID
+                )
+            }
+        }
+    }
+
+    /// A Node whose Runtime reports the option list `encoded`.
+    private func withOptions(
+        _ encoded: Data, _ body: (GnosticTimelineClient, TimelineTestNode) async throws -> Void
+    ) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("options-list-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try encoded.write(to: file)
         let node = try TimelineTestNode()
-        node.fixtureEnvironment = ["GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "large"]
+        node.fixtureEnvironment = [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "file", "GNOSTIC_ACP_FIXTURE_CONFIG_FILE": file.path,
+        ]
         try await TimelineTestNode.run(node) { node in
             try await node.withSession { session in
-                let client = try session.timelineClient(timeout: .seconds(5), runtimeStartTimeout: .seconds(20))
-                let read = try await client.sessionOptions(timelineID: node.timelineID)
-                let option = try #require(read.options?.first)
-                #expect(option.choices.count == 2_000)
-                #expect(option.choices.allSatisfy { $0.group?.utf8.count == 64 })
+                try await body(session.timelineClient(timeout: .seconds(5), runtimeStartTimeout: .seconds(20)), node)
             }
         }
     }

@@ -391,8 +391,9 @@ public final class GnosticTimelineClient {
     /// - Throws: ``GnosticClientError`` when the Timeline cannot be resolved or
     ///   the change is not confirmed. Reason codes include `invalidOption`,
     ///   `runtimeConfigRejected.<code>` with the Runtime's message,
-    ///   `timelineBusy`, `configUnavailable`, `sessionUnavailable` and
-    ///   `configOutcomeUnknown`.
+    ///   `timelineBusy`, `configUnavailable`, `sessionUnavailable`,
+    ///   `configOutcomeUnknown`, and `callNotSent` for a value that is longer
+    ///   than any choice a Node can advertise.
     public func setSessionOption(
         _ id: String, to value: GnosticSessionOptionValue, timelineID: UUID, nodeID: UUID? = nil
     ) async throws -> GnosticSessionOptions {
@@ -405,10 +406,18 @@ public final class GnosticTimelineClient {
         let providerID = try await resolvedTimelineProvider(
             for: request.timelineID, at: NodeAddress(nodeID: nodeID), requiringRuntimeInstance: true
         )
-        let reply: SessionOptionsReply = try await channel.call(
-            SessionConfigProvider.optionsOperation, request: request, context: "session.options request",
-            providerID: providerID, timeout: runtimeStartTimeout
-        )
+        let reply: SessionOptionsReply
+        do {
+            reply = try await channel.call(
+                SessionConfigProvider.optionsOperation, request: request, context: "session.options request",
+                providerID: providerID, timeout: runtimeStartTimeout
+            )
+        } catch is GnosticWirePayload.Error {
+            throw GnosticClientError.callFailed(
+                reasonCode: "callNotSent", statusCode: 400, retryable: false,
+                message: "The Session option request is too large."
+            )
+        }
         guard reply.protocolMajor == GnosticProtocol.currentMajor, reply.timelineID == request.timelineID else {
             throw GnosticClientError.callFailed(reasonCode: "invalidResponse", statusCode: 502, retryable: false)
         }

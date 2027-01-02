@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { appendFile, readFile, unlink, writeFile } from "node:fs/promises";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk/experimental/v2";
 
@@ -32,7 +32,7 @@ if (process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE) {
   await appendFile(process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE, "started\n");
 }
 // "1" stores the options with the Session, "forget" loses them when the process ends,
-// "large" reports a list close to the largest that Gnostic keeps, and
+// "file" reports the list in GNOSTIC_ACP_FIXTURE_CONFIG_FILE, and
 // "oversized" and "malformed" report options that Gnostic cannot offer.
 const configurable = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS;
 const sessions = await loadSessions();
@@ -42,14 +42,12 @@ function sessionConfig(session) {
   if (!configurable) return {};
   if (configurable === "oversized") return { configOptions: [{ configId: "large", description: "m".repeat(70_000) }] };
   if (configurable === "malformed") return { configOptions: [{ name: "An option without an ID" }] };
-  // Grouped choices take the most room in the form of a Gnostic client.
-  if (configurable === "large") return { configOptions: [{
-    configId: "model-choice", name: "Model", type: "select", currentValue: "0000",
-    options: [{ groupId: "all", name: "g".repeat(6_000), options: Array.from({ length: 2_000 }, (_, index) => {
-      const value = String(index).padStart(4, "0");
-      return { value, name: "n" };
-    }) }],
-  }] };
+  // The list of a test. A change sets the value of its first option.
+  if (configurable === "file") {
+    const configOptions = JSON.parse(readFileSync(process.env.GNOSTIC_ACP_FIXTURE_CONFIG_FILE, "utf8"));
+    if (session.model !== undefined) configOptions[0].currentValue = session.model;
+    return { configOptions };
+  }
   const model = session.model ?? "compact";
   const efforts = model === "deep" ? ["low", "high"] : ["low"];
   return {

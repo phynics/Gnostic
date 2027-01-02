@@ -87,7 +87,9 @@ struct ACPSessionConfigurationTests {
             timelineID: UUID(), revision: .max, options: snapshot.clientOptions
         ))
 
-        #expect(snapshot.clientOptions?.first?.choices.count == 5_000)
+        let read = try #require(snapshot.clientOptions?.first).choices
+        #expect(read.count == 5_000)
+        #expect(read.allSatisfy { $0.group == String(repeating: "/", count: 20) && $0.groupTruncated == true })
         #expect(reply.count > 400_000 && reply.count <= GnosticWirePayload.maximumLargeValueBytes)
     }
 
