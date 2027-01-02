@@ -328,7 +328,10 @@ public final class GnosticTurnClient {
     /// decision. It does not prove that the Runtime acted on it, or which client
     /// answered first. A Node up to 0.6.0 gives one reason for every refusal, so
     /// its refusal reads as ``TurnPermissionAnswerResult/unknown``, and so does a
-    /// lost reply. Read the updates of the Turn then.
+    /// lost reply. Such a Node also accepts an answer with
+    /// ``TurnPermissionResponse/unavailableReason`` that it did not record, so its
+    /// yes to such an answer reads as unknown too. Read the updates of the Turn
+    /// then.
     ///
     /// - Parameters:
     ///   - response: The correlated permission decision.
@@ -360,7 +363,10 @@ public final class GnosticTurnClient {
                     returning: PermissionAnswerReply.self
                 )
             }
-            return reply.accepted ? .accepted : .unknown
+            // A Node up to 0.6.0 does not confirm the record, and accepts an
+            // answer without a decision also when it could not record it.
+            let confirmed = response.unavailableReason == nil || reply.recorded == true
+            return reply.accepted && confirmed ? .accepted : .unknown
         } catch let error as GnosticClientError {
             return try Self.answerResult(for: error)
         }
@@ -448,6 +454,17 @@ public final class GnosticTurnClient {
 
 private struct PermissionAnswerReply: Decodable, Sendable {
     let accepted: Bool
+    /// A Node from 0.7.0 confirms that it recorded the answer.
+    let recorded: Bool?
+
+    private enum CodingKeys: String, CodingKey { case protocolMajor, accepted, recorded }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        _ = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        accepted = try container.decode(Bool.self, forKey: .accepted)
+        recorded = try container.decodeIfPresent(Bool.self, forKey: .recorded)
+    }
 }
 
 @MainActor

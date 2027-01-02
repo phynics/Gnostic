@@ -34,7 +34,8 @@ enum PermissionAnswerOutcome: Sendable, Equatable {
     case journalFailed
     /// The Node stopped before it took the answer.
     case stopped
-    /// The Node stopped after it committed the decision. The Turn did not get it.
+    /// The Node stopped after it committed the decision. The Turn can have got no
+    /// decision.
     case stoppedAfterRecord
 }
 
@@ -63,6 +64,7 @@ public actor PermissionCoordinator {
 
     private let updates: TurnUpdateStore
     private let recordDecision: DecisionRecorder
+    private let willRelease: @Sendable () async -> Void
     private let logger: Logger
     private var pending: [String: Pending] = [:]
     private let unansweredBound: Duration
@@ -79,19 +81,21 @@ public actor PermissionCoordinator {
     ///   - unansweredBound: How long to wait for a client answer before the
     ///     request resolves as unavailable (ADR 0019 §4).
     public init(updates: TurnUpdateStore, unansweredBound: Duration = defaultUnansweredBound) {
-        self.init(updates: updates, unansweredBound: unansweredBound) {
+        self.init(updates: updates, unansweredBound: unansweredBound, recordDecision: {
             try await updates.recordPermissionDecision(request: $0, decision: $1)
-        }
+        })
     }
 
-    /// A test passes its own `recordDecision` to fail the write, or to stop the
-    /// Node while it runs.
+    /// A test passes its own `recordDecision` to fail the write, and either
+    /// closure to stop the Node there. `willRelease` is the last suspension before
+    /// the Turn gets a committed decision.
     init(
         updates: TurnUpdateStore, unansweredBound: Duration = defaultUnansweredBound,
-        recordDecision: @escaping DecisionRecorder
+        recordDecision: @escaping DecisionRecorder, willRelease: @escaping @Sendable () async -> Void = {}
     ) {
         self.updates = updates
         self.recordDecision = recordDecision
+        self.willRelease = willRelease
         self.unansweredBound = unansweredBound
         self.logger = ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).permission")
     }
@@ -179,6 +183,7 @@ public actor PermissionCoordinator {
         }
         await append(value.request, clientTurnID: value.clientTurnID, status: status)
         await finishOwnedEntry(of: value)
+        await willRelease()
         value.continuation.yield(.unavailable(reason: reason))
         value.continuation.finish()
         return committed
@@ -234,8 +239,10 @@ public actor PermissionCoordinator {
         }
         pending[correlationID] = nil
         if let unavailableReason = response.unavailableReason {
-            let committed = await resolveUnavailable(value, reason: unavailableReason, status: .unavailable)
-            return committed ? .recorded : .journalFailed
+            guard await resolveUnavailable(value, reason: unavailableReason, status: .unavailable) else {
+                return .journalFailed
+            }
+            return acceptingResponses ? .recorded : .stoppedAfterRecord
         }
         guard let resolution = value.request.resolution(of: decision) else {
             let committed = await resolveUnavailable(value, reason: "permissionOptionRequired", status: .unavailable)
@@ -250,19 +257,25 @@ public actor PermissionCoordinator {
             value.continuation.finish()
             return .journalFailed
         }
-        guard acceptingResponses else {
-            value.continuation.yield(.unavailable(reason: "permissionMediationStopped"))
-            value.continuation.finish()
-            return .stoppedAfterRecord
-        }
+        guard acceptingResponses else { return endAsStopped(value) }
         await append(
             value.request, clientTurnID: value.clientTurnID, status: resolution.status,
             selectedOptionID: resolution.option?.optionID
         )
         await finishOwnedEntry(of: value)
+        await willRelease()
+        // The Node can stop during the writes above.
+        guard acceptingResponses else { return endAsStopped(value) }
         value.continuation.yield(decision)
         value.continuation.finish()
         return .recorded
+    }
+
+    /// Keeps a committed decision from the Turn of a stopped Node.
+    private func endAsStopped(_ value: Pending) -> PermissionAnswerOutcome {
+        value.continuation.yield(.unavailable(reason: "permissionMediationStopped"))
+        value.continuation.finish()
+        return .stoppedAfterRecord
     }
 
     public func denyAll(reason: TurnPermissionStatus) async {

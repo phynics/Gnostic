@@ -13,14 +13,36 @@ import Synchronization
 /// update publish loop.
 @MainActor
 enum TurnClientFacadeServeBridge {
-    /// A coordinator whose Node stops while it commits a decision.
-    static func coordinatorThatStopsWhileItRecords() -> PermissionCoordinator {
+    /// Where an injected stop hits an answer.
+    enum StopPoint: CaseIterable, Sendable {
+        /// Right after the journal write, before the write returns.
+        case whileItRecords
+        /// After the writes, before the Turn gets the decision.
+        case beforeItReleases
+    }
+
+    /// A coordinator that records in `journals`, and whose Node stops at `point`.
+    static func coordinator(stoppingAt point: StopPoint, journals: TimelineJournalStore) -> PermissionCoordinator {
         let node = StoppingNode()
-        let coordinator = PermissionCoordinator(updates: TurnUpdateStore(), recordDecision: { _, _ in
-            await node.stop()
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let coordinator = PermissionCoordinator(updates: updates, recordDecision: { request, decision in
+            try await updates.recordPermissionDecision(request: request, decision: decision)
+            if point == .whileItRecords { await node.stop() }
+        }, willRelease: {
+            if point == .beforeItReleases { await node.stop() }
         })
         node.coordinator.withLock { $0 = coordinator }
         return coordinator
+    }
+
+    /// The decisions that the journal of a Timeline holds for one request.
+    static func decisions(
+        of correlationID: String, timelineID: UUID, in journals: TimelineJournalStore
+    ) async throws -> [String] {
+        try await journals.journal(for: timelineID).replay().compactMap { record in
+            guard case .permissionDecision(correlationID, _, let decision, _, _, _, _) = record.payload else { return nil }
+            return decision
+        }
     }
 
     private final class StoppingNode: Sendable {

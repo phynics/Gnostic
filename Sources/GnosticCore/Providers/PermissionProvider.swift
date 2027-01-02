@@ -37,7 +37,9 @@ public struct PermissionProvider: Sendable {
     private static func reply(to outcome: PermissionAnswerOutcome) -> CallHandlerResult {
         switch outcome {
         case .recorded:
-            .success(result: "{\"protocolMajor\":\(GnosticProtocol.currentMajor),\"accepted\":true}")
+            // 0.6.0 sends `accepted` also when it could not record an answer
+            // without a decision, so `recorded` confirms the record.
+            .success(result: "{\"protocolMajor\":\(GnosticProtocol.currentMajor),\"accepted\":true,\"recorded\":true}")
         case .notPending:
             .failure(code: 409, reasonCode: "permissionNotPending", message: "The permission request is not pending")
         case .unknownOption:

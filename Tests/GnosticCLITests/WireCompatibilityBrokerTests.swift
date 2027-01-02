@@ -60,7 +60,8 @@ struct WireCompatibilityBrokerTests {
             correlationID: request.correlationID, timelineID: request.timelineID,
             clientTurnID: request.clientTurnID, approved: true, selectedOptionID: "allow-always"
         )
-        let decision = Task { await coordinator.requestApproval(for: request) }
+        let received = ReceivedDecision()
+        let decision = Task { await received.record(coordinator.requestApproval(for: request)) }
         try await Self.wait { await coordinator.pendingCount == 1 }
 
         if oneWay {
@@ -81,6 +82,8 @@ struct WireCompatibilityBrokerTests {
                 caller.publishChannel(event)
                 return await coordinator.pendingCount == 0
             }
+            // The request leaves the list before the Turn gets the decision.
+            try await Self.wait { await received.value != nil }
         } else {
             let answer = try await provider.handle(
                 parameters: String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
@@ -94,7 +97,8 @@ struct WireCompatibilityBrokerTests {
         // A request that still waits ends here, so a lost answer cannot hang the test.
         await coordinator.denyAll(reason: .connectionLost)
 
-        #expect(await decision.value == .selected(optionID: "allow-always"))
+        await decision.value
+        #expect(await received.value == .selected(optionID: "allow-always"))
     }
 
     /// The one-way answer of a 0.6.0 client, as recorded and as a plain yes.
@@ -115,7 +119,8 @@ struct WireCompatibilityBrokerTests {
             toolCallID: "tool-1", title: "Write file",
             options: [.init(optionID: "allow-once", name: "Allow once", kind: "allow_once")]
         )
-        let decision = Task { await coordinator.requestApproval(for: request) }
+        let received = ReceivedDecision()
+        let decision = Task { await received.record(coordinator.requestApproval(for: request)) }
         try await Self.wait { await coordinator.pendingCount == 1 }
 
         let namespace = "wire-\(UUID().uuidString.lowercased())"
@@ -139,12 +144,14 @@ struct WireCompatibilityBrokerTests {
         )
         try await Self.wait {
             caller.publishChannel(event)
-            return await coordinator.pendingCount == 0
+            return await received.value != nil
         }
+        // A request that still waits ends here, so a lost answer cannot hang the test.
         await coordinator.denyAll(reason: .connectionLost)
 
+        await decision.value
         let expected: PermissionDecision = asYes ? .approved : .unavailable(reason: "permissionUnanswered")
-        #expect(await decision.value == expected)
+        #expect(await received.value == expected)
     }
 
     private static func wait(_ condition: @MainActor () async -> Bool) async throws {
@@ -166,4 +173,10 @@ struct WireCompatibilityBrokerTests {
             payload: String(decoding: try JSONEncoder().encode(object), as: UTF8.self)
         ))
     }
+}
+
+private actor ReceivedDecision {
+    private(set) var value: PermissionDecision?
+
+    func record(_ decision: PermissionDecision) { value = decision }
 }

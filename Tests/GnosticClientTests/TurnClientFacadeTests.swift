@@ -261,20 +261,52 @@ struct TurnClientFacadeTests {
         }
     }
 
-    @Test("a Node that stops while it records the answer leaves the result unknown")
-    func answerReportsAStopDuringTheRecordAsUnknown() async throws {
-        let coordinator = TurnClientFacadeServeBridge.coordinatorThatStopsWhileItRecords()
+    @Test(
+        "a Node that stops while it takes the answer records it once and leaves the result unknown",
+        arguments: TurnClientFacadeServeBridge.StopPoint.allCases, [nil, "clientCancelled"]
+    )
+    func answerReportsAStopDuringTheAnswerAsUnknown(
+        point: TurnClientFacadeServeBridge.StopPoint, unavailableReason: String?
+    ) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let coordinator = TurnClientFacadeServeBridge.coordinator(stoppingAt: point, journals: journals)
         try await withPendingPermission("stopping", coordinator: coordinator) { client, pending in
-            let result = try await client.answer(pending.allow)
+            let result = try await client.answer(TurnPermissionResponse(
+                correlationID: pending.allow.correlationID, timelineID: pending.allow.timelineID,
+                clientTurnID: pending.allow.clientTurnID, approved: unavailableReason == nil,
+                unavailableReason: unavailableReason
+            ))
             #expect(result == .unknown)
-            #expect(await pending.decision.value == .unavailable(reason: "permissionMediationStopped"))
+            // The Turn never gets an approval from the stopped Node.
+            #expect(await pending.decision.value == .unavailable(reason: unavailableReason ?? "permissionMediationStopped"))
+            let recorded = try await TurnClientFacadeServeBridge.decisions(
+                of: pending.allow.correlationID, timelineID: pending.allow.timelineID, in: journals
+            )
+            #expect(recorded == [unavailableReason == nil ? "approved" : "unavailable"])
+        }
+    }
+
+    @Test("an answer without a decision is accepted by a Node that confirms the record")
+    func answerWithoutADecisionIsAccepted() async throws {
+        try await withPendingPermission("no-decision") { client, pending in
+            let result = try await client.answer(TurnPermissionResponse(
+                correlationID: pending.allow.correlationID, timelineID: pending.allow.timelineID,
+                clientTurnID: pending.allow.clientTurnID, approved: false, unavailableReason: "clientCancelled"
+            ))
+            #expect(result == .accepted)
+            #expect(await pending.decision.value == .unavailable(reason: "clientCancelled"))
         }
     }
 
     /// The replies of `PermissionProvider` in 0.6.0, which the client reads as it
     /// reads any reply.
-    @Test("the replies of a 0.6.0 Node read as accepted or unknown", arguments: [true, false])
-    func answerReadsA060Node(accepted: Bool) async throws {
+    @Test(
+        "the replies of a 0.6.0 Node read as accepted or unknown",
+        arguments: [true, false], [nil, "clientCancelled"]
+    )
+    func answerReadsA060Node(accepted: Bool, unavailableReason: String?) async throws {
         let recorded = try String(
             contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("Fixtures/Wire/0.6.0/permission.respond.response.json"),
@@ -289,9 +321,24 @@ struct TurnClientFacadeTests {
         )
         let calls = CallCounter()
         try await withScriptedNode("release060", reply: { await calls.count(); return reply }) { client, answer in
-            let result = try await client.answer(answer)
-            #expect(result == (accepted ? .accepted : .unknown))
+            let result = try await client.answer(TurnPermissionResponse(
+                correlationID: answer.correlationID, timelineID: answer.timelineID, clientTurnID: answer.clientTurnID,
+                approved: unavailableReason == nil, unavailableReason: unavailableReason
+            ))
+            // A 0.6.0 Node accepts an answer without a decision also when it
+            // could not record it.
+            #expect(result == (accepted && unavailableReason == nil ? .accepted : .unknown))
             #expect(await calls.value == 1)
+        }
+    }
+
+    @Test("a reply without a compatible protocol major is unknown", arguments: [
+        #"{"accepted":true,"recorded":true}"#, #"{"protocolMajor":2,"accepted":true,"recorded":true}"#,
+    ])
+    func answerReadsAnIncompatibleReplyAsUnknown(reply: String) async throws {
+        try await withScriptedNode("major", reply: { .success(result: reply) }) { client, answer in
+            let result = try await client.answer(answer)
+            #expect(result == .unknown)
         }
     }
 
