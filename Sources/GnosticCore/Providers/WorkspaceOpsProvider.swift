@@ -58,8 +58,8 @@ public struct WorkspaceListing: Codable, Sendable {
         protocolMajor = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
         id = try container.decode(UUID.self, forKey: .id)
         name = GnosticWirePayload.boundedLabel(try container.decode(String.self, forKey: .name))
-        if let status = try container.decodeIfPresent(GnosticWorkspaceEffectiveStatus.self, forKey: .status) {
-            self.status = status
+        if let status = try container.decodeIfPresent(String.self, forKey: .status) {
+            self.status = GnosticWorkspaceEffectiveStatus(rawValue: status) ?? .unsupported
         } else {
             self.status = (try container.decode(Bool.self, forKey: .isAvailable)) ? .available : .unavailable
         }

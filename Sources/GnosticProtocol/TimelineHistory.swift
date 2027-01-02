@@ -54,10 +54,9 @@ public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
     public let kind: String
     /// The text of a `prompt` or `assistant_text` entry.
     public let text: String?
-    /// How the Turn ended, on an `outcome` entry. It is
-    /// ``TurnTerminalOutcome/insertionUnknown`` when the owning Node has no
-    /// record of the end and the Turn can no longer finish.
-    public let outcome: TurnTerminalOutcome?
+    /// How the Turn ended, on an `outcome` entry, as the Node wrote it. See
+    /// ``outcome``.
+    public let outcomeCode: String?
     /// When the owning Node recorded what the entry holds.
     public let timestamp: Date
     /// Whether the Turn was still running when the Node read it. Such a Turn has
@@ -67,6 +66,12 @@ public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
 
     /// The declared kind, or `nil` when the Node sent a kind this build does not know.
     public var entryKind: TimelineHistoryEntryKind? { .init(rawValue: kind) }
+
+    /// How the Turn ended, on an `outcome` entry. It is
+    /// ``TurnTerminalOutcome/insertionUnknown`` when the owning Node has no
+    /// record of the end and the Turn can no longer finish. It is `nil` on other
+    /// entries, and when the Node sent an outcome this build does not know.
+    public var outcome: TurnTerminalOutcome? { outcomeCode.flatMap(TurnTerminalOutcome.init(rawValue:)) }
 
     public init(
         clientTurnID: String,
@@ -83,9 +88,13 @@ public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
         self.part = part
         self.kind = kind.rawValue
         self.text = text
-        self.outcome = outcome
+        self.outcomeCode = outcome?.rawValue
         self.timestamp = timestamp
         self.turnIsRunning = turnIsRunning
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case clientTurnID, turnSequence, part, kind, text, outcomeCode = "outcome", timestamp, turnIsRunning
     }
 }
 
@@ -103,9 +112,15 @@ public struct TimelineHistoryPage: Codable, Sendable, Equatable {
     /// Whether more entries exist in the direction of the read: older ones for
     /// `newest` and `before`, later ones for `oldest` and `after`.
     public let hasMore: Bool
+    /// The state of the journal the page was read from, as the Node wrote it.
+    /// See ``journalState``.
+    public let journalStateCode: String
+
     /// The state of the journal the page was read from. A quarantined journal is
-    /// read-only, and its latest Turns can be missing from the history.
-    public let journalState: DiagnosticsTimelineJournalState
+    /// read-only, and its latest Turns can be missing from the history. It is
+    /// `nil` when the Node sent a state this build does not know: do not treat
+    /// such a journal as writable.
+    public var journalState: DiagnosticsTimelineJournalState? { .init(rawValue: journalStateCode) }
 
     public init(
         timelineID: UUID,
@@ -122,11 +137,11 @@ public struct TimelineHistoryPage: Codable, Sendable, Equatable {
         self.startCursor = startCursor
         self.endCursor = endCursor
         self.hasMore = hasMore
-        self.journalState = journalState
+        self.journalStateCode = journalState.rawValue
     }
 
     private enum CodingKeys: String, CodingKey {
-        case protocolMajor, timelineID, entries, startCursor, endCursor, hasMore, journalState
+        case protocolMajor, timelineID, entries, startCursor, endCursor, hasMore, journalStateCode = "journalState"
     }
 
     public init(from decoder: Decoder) throws {
@@ -137,6 +152,6 @@ public struct TimelineHistoryPage: Codable, Sendable, Equatable {
         startCursor = try container.decodeIfPresent(String.self, forKey: .startCursor)
         endCursor = try container.decodeIfPresent(String.self, forKey: .endCursor)
         hasMore = try container.decode(Bool.self, forKey: .hasMore)
-        journalState = try container.decode(DiagnosticsTimelineJournalState.self, forKey: .journalState)
+        journalStateCode = try container.decode(String.self, forKey: .journalStateCode)
     }
 }

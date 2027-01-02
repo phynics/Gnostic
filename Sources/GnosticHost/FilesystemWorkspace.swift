@@ -69,6 +69,12 @@ enum FilesystemWorkspaceError: Error, Equatable, Sendable, LocalizedError {
 ///
 /// Results are bounded so that the encoded result fits the Gnostic wire
 /// payload, and say so when they are cut.
+///
+/// A file call can block for a long time, so the tools and the health probe run
+/// on ``BoundedBlockingWork``, not on the main actor. At most four tool calls
+/// that have not returned are admitted, and a further one fails with
+/// ``WorkspaceServiceError/busy``. The root is resolved synchronously when the
+/// Node starts.
 @MainActor
 final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     /// The manifest `workspaces[].kind` this adapter serves.
@@ -80,15 +86,38 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     /// The most bytes of text in one result, without its marker line. JSON can
     /// spend six bytes on one, so the result fits a large event
     /// (``GnosticWirePayload/maximumBytes``).
-    private static let maximumTextBytes = 65_536
+    nonisolated private static let maximumTextBytes = 65_536
     /// The longest UTF-8 character. A smaller read could return no text.
-    private static let minimumReadBytes = 4
-    private static let maximumPathBytes = 1_024
-    private static let maximumEnumeratedEntries = 4_096
+    nonisolated private static let minimumReadBytes = 4
+    nonisolated private static let maximumPathBytes = 1_024
+    nonisolated private static let maximumEnumeratedEntries = 4_096
+    private static let maximumOutstandingCalls = 4
+    private static let healthTimeout = Duration.milliseconds(500)
+
+    /// The resolved root, as the file work sees it.
+    private struct Root: Sendable {
+        let path: String
+        let prefix: String
+    }
 
     let reference: BackendWorkspaceReference
-    private let root: String
-    private let rootPrefix: String
+    private let root: Root
+    private let beforeFileAccess: @Sendable () -> Void
+    private let fileWork = BoundedBlockingWork(
+        label: "me.atkn.gnostic.filesystem-workspace.files", maximumOutstanding: maximumOutstandingCalls
+    )
+    /// Apart from ``fileWork``, so that busy tools do not delay the health probe.
+    private let healthWork = BoundedBlockingWork(
+        label: "me.atkn.gnostic.filesystem-workspace.health", maximumOutstanding: 1
+    )
+    /// The one bounded wait on the outstanding health probe. It ends at the
+    /// deadline or with the probe, and it is cleared when the probe ends.
+    private var healthWait: Task<Void, Never>?
+    /// The detached tasks that wait for a health probe to end. A timeout does
+    /// not end one, so each probe gets only one.
+    private(set) var healthWaiterCount = 0
+    /// The root was a directory when the Workspace was created.
+    private var lastKnownHealth = true
 
     /// Registers the kind in a Workspace registry.
     nonisolated static func register(in registry: inout WorkspaceAdapterRegistry) {
@@ -99,9 +128,14 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
 
     /// Creates the Workspace from its manifest entry.
     ///
+    /// - Parameters:
+    ///   - configuration: The manifest entry.
+    ///   - beforeFileAccess: Runs on the thread of each tool call and health
+    ///     probe, before it touches the filesystem. Tests delay the volume here.
     /// - Throws: ``FilesystemWorkspaceError`` when the root is missing, is not
     ///   an absolute path or `file:` URL, or is not a directory.
-    init(configuration: NodeManifest.Workspace) throws {
+    init(configuration: NodeManifest.Workspace, beforeFileAccess: @escaping @Sendable () -> Void = {}) throws {
+        self.beforeFileAccess = beforeFileAccess
         guard let path = configuration.localPath else {
             throw FilesystemWorkspaceError.invalidRootURI(configuration.id)
         }
@@ -115,8 +149,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         guard Self.isKind(info, S_IFDIR) else {
             throw FilesystemWorkspaceError.rootNotDirectory(configuration.id)
         }
-        root = resolved
-        rootPrefix = resolved == "/" ? "/" : resolved + "/"
+        root = Root(path: resolved, prefix: resolved == "/" ? "/" : resolved + "/")
         reference = BackendWorkspaceReference(
             id: configuration.id,
             uri: configuration.uri,
@@ -125,9 +158,39 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         )
     }
 
+    /// Whether the root is still a directory.
+    ///
+    /// A probe that does not answer in time gives the last known health, until
+    /// it ends. A slow volume is not an unhealthy one, and nothing sets an
+    /// unavailable local Workspace back.
     var isHealthy: Bool {
-        var info = stat()
-        return stat(root, &info) == 0 && Self.isKind(info, S_IFDIR)
+        get async {
+            await (healthWait ?? startHealthProbe()).value
+            return lastKnownHealth
+        }
+    }
+
+    /// Starts the one outstanding probe and the one wait on it. The tasks only
+    /// wait: the file call runs on ``healthWork``.
+    private func startHealthProbe() -> Task<Void, Never> {
+        let probe = Task { [path = root.path, healthWork, beforeFileAccess] in
+            let answer = try? await healthWork.run {
+                beforeFileAccess()
+                var info = stat()
+                return stat(path, &info) == 0 && Self.isKind(info, S_IFDIR)
+            }
+            if let answer { lastKnownHealth = answer }
+            healthWait = nil
+        }
+        healthWaiterCount += 1
+        let wait = Task {
+            _ = await BoundedWait.run(timeout: Self.healthTimeout) { @MainActor in
+                await probe.value
+                self.healthWaiterCount -= 1
+            }
+        }
+        healthWait = wait
+        return wait
     }
 
     func listTools() async throws -> [BackendWorkspaceTool] { Self.tools }
@@ -137,16 +200,28 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         guard accepted.isSuperset(of: parameters.keys) else {
             return .failure("Only these arguments are accepted: \(accepted.sorted().joined(separator: ", ")).")
         }
+        let work: @Sendable () -> BackendWorkspaceResult
         do {
             let path = try Self.pathArgument(parameters, required: id == Self.readToolID).get()
-            guard id == Self.readToolID else { return listDirectory(path) }
-            let offset = try Self.integerArgument("offset", in: parameters, minimum: 0, default: 0).get()
-            let limit = try Self.integerArgument(
-                "limit", in: parameters, minimum: Self.minimumReadBytes, default: Self.maximumTextBytes
-            ).get()
-            return readFile(path, offset: offset, limit: min(limit, Self.maximumTextBytes))
+            if id == Self.readToolID {
+                let offset = try Self.integerArgument("offset", in: parameters, minimum: 0, default: 0).get()
+                let limit = try Self.integerArgument(
+                    "limit", in: parameters, minimum: Self.minimumReadBytes, default: Self.maximumTextBytes
+                ).get()
+                work = { [root] in Self.readFile(path, offset: offset, limit: min(limit, Self.maximumTextBytes), in: root) }
+            } else {
+                work = { [root] in Self.listDirectory(path, in: root) }
+            }
         } catch {
             return .failure(error.message)
+        }
+        do {
+            return try await fileWork.run { [beforeFileAccess] in
+                beforeFileAccess()
+                return work()
+            }
+        } catch BoundedBlockingWork.Failure.busy {
+            throw WorkspaceServiceError.busy
         }
     }
 
@@ -239,13 +314,13 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
 
     // MARK: - Tools
 
-    private func listDirectory(_ relative: String) -> BackendWorkspaceResult {
+    nonisolated private static func listDirectory(_ relative: String, in root: Root) -> BackendWorkspaceResult {
         let resolved: String
-        switch resolve(relative) {
+        switch resolve(relative, in: root) {
         case let .failure(failure): return .failure(failure.message)
         case let .success(path): resolved = path
         }
-        guard let descriptor = openContained(resolved, directory: true) else {
+        guard let descriptor = openContained(resolved, directory: true, in: root) else {
             return .failure("The path is not a readable directory in the Workspace.")
         }
         guard let stream = fdopendir(descriptor) else {
@@ -289,16 +364,18 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         return BackendWorkspaceResult(value: .string(output))
     }
 
-    private func readFile(_ relative: String, offset: Int, limit: Int) -> BackendWorkspaceResult {
+    nonisolated private static func readFile(
+        _ relative: String, offset: Int, limit: Int, in root: Root
+    ) -> BackendWorkspaceResult {
         guard !relative.hasSuffix("/") else {
             return .failure("The path is not a regular file.")
         }
         let resolved: String
-        switch resolve(relative) {
+        switch resolve(relative, in: root) {
         case let .failure(failure): return .failure(failure.message)
         case let .success(path): resolved = path
         }
-        guard let descriptor = openContained(resolved, directory: false) else {
+        guard let descriptor = openContained(resolved, directory: false, in: root) else {
             return .failure("The file could not be opened in the Workspace.")
         }
         defer { close(descriptor) }
@@ -352,7 +429,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         return BackendWorkspaceResult(value: .string("\(text)\n\(marker)"))
     }
 
-    private static func modificationTime(_ info: stat) -> String {
+    nonisolated private static func modificationTime(_ info: stat) -> String {
         #if canImport(Darwin)
         let time = info.st_mtimespec
         #else
@@ -370,8 +447,8 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     }
 
     /// Resolves a Workspace-relative path to a real path inside the root.
-    private func resolve(_ relative: String) -> Result<String, ToolFailure> {
-        guard relative.utf8.count <= Self.maximumPathBytes, !relative.utf8.contains(0) else {
+    nonisolated private static func resolve(_ relative: String, in root: Root) -> Result<String, ToolFailure> {
+        guard relative.utf8.count <= maximumPathBytes, !relative.utf8.contains(0) else {
             return .failure(ToolFailure("The path is not valid."))
         }
         let notWithin = ToolFailure("The path is not within the Workspace.")
@@ -379,35 +456,35 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         let components = relative.split(separator: "/", omittingEmptySubsequences: true)
         if components.contains("..") { return .failure(notWithin) }
         let kept = components.filter { $0 != "." }
-        let candidate = kept.isEmpty ? root : rootPrefix + kept.joined(separator: "/")
-        guard let resolved = Self.realPath(candidate) else {
+        let candidate = kept.isEmpty ? root.path : root.prefix + kept.joined(separator: "/")
+        guard let resolved = realPath(candidate) else {
             return .failure(ToolFailure("The path was not found or cannot be accessed."))
         }
-        guard contains(resolved) else { return .failure(notWithin) }
+        guard contains(resolved, in: root) else { return .failure(notWithin) }
         return .success(resolved)
     }
 
-    private func contains(_ resolved: String) -> Bool {
+    nonisolated private static func contains(_ resolved: String, in root: Root) -> Bool {
         // Bytes, not `String` comparison: canonically equal names are different
         // directories on a filesystem that does not normalize them.
-        resolved.utf8.elementsEqual(root.utf8) || resolved.utf8.starts(with: rootPrefix.utf8)
+        resolved.utf8.elementsEqual(root.path.utf8) || resolved.utf8.starts(with: root.prefix.utf8)
     }
 
     /// Opens an already-resolved path without following a final symlink, then
     /// checks where the descriptor really points.
-    private func openContained(_ resolved: String, directory: Bool) -> Int32? {
+    nonisolated private static func openContained(_ resolved: String, directory: Bool, in root: Root) -> Int32? {
         var flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY
         if directory { flags |= O_DIRECTORY }
         let descriptor = open(resolved, flags)
         guard descriptor >= 0 else { return nil }
-        guard let actual = Self.descriptorPath(descriptor), contains(actual) else {
+        guard let actual = descriptorPath(descriptor), contains(actual, in: root) else {
             close(descriptor)
             return nil
         }
         return descriptor
     }
 
-    private static func descriptorPath(_ descriptor: Int32) -> String? {
+    nonisolated private static func descriptorPath(_ descriptor: Int32) -> String? {
         #if canImport(Darwin)
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(descriptor, F_GETPATH, &buffer) != -1 else { return nil }
@@ -420,26 +497,26 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
         #endif
     }
 
-    private static func realPath(_ path: String) -> String? {
+    nonisolated private static func realPath(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
     }
 
-    private static func isKind(_ info: stat, _ kind: mode_t) -> Bool {
+    nonisolated private static func isKind(_ info: stat, _ kind: mode_t) -> Bool {
         info.st_mode & S_IFMT == kind
     }
 
     // MARK: - Output bounds
 
-    private static func name(of entry: UnsafeMutablePointer<dirent>) -> String {
+    nonisolated private static func name(of entry: UnsafeMutablePointer<dirent>) -> String {
         withUnsafePointer(to: &entry.pointee.d_name) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) }
         }
     }
 
     /// Replaces control characters so a file name cannot forge a listing line.
-    private static func display(_ name: String) -> String {
+    nonisolated private static func display(_ name: String) -> String {
         String(String.UnicodeScalarView(name.unicodeScalars.map { scalar in
             scalar.value < 0x20 || scalar.value == 0x7F ? "?" : scalar
         }))

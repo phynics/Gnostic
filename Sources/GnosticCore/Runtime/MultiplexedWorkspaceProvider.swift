@@ -90,7 +90,7 @@ public actor MultiplexedWorkspaceProvider {
     private func requireAvailable(workspaceID: UUID) async throws {
         guard await isAvailable() else { throw NodeRuntimeError.notRunning }
         if let workspace = workspaces[workspaceID],
-           let healthy = await MainActor.run(body: { (workspace as? any LocalWorkspaceHealth)?.isHealthy }),
+           let healthy = await (workspace as? any LocalWorkspaceHealth)?.isHealthy,
            !healthy, await workspaceStatus(workspaceID) == .available {
             // Persist an owner-local health revocation in the authoritative registry.
             guard await setWorkspaceStatus(workspaceID, .unavailable) else {

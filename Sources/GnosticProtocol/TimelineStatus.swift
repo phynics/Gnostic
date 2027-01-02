@@ -43,7 +43,8 @@ public struct TimelineStatus: Codable, Sendable {
     public let runtimeInstanceID: UUID?
     /// The Project the Node applied, in the answer to a create request that
     /// chose one. A local path is canonical, so it can differ from the requested
-    /// path. It is `nil` in every other answer.
+    /// path. It is `nil` in every other answer, and when the Node applied a kind
+    /// of Project that this build does not know.
     public let project: Project?
     /// Only a list row reports activity. A missing, unrecognized or uncertain
     /// observation is `nil`. Rows and pages can reflect different instants.
@@ -94,7 +95,16 @@ public struct TimelineStatus: Codable, Sendable {
         isPrivate = try container.decode(Bool.self, forKey: .isPrivate)
         activeClientTurnID = try? container.decodeIfPresent(String.self, forKey: .activeClientTurnID)
         runtimeInstanceID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
-        project = try container.decodeIfPresent(Project.self, forKey: .project)
+        project = try Self.knownProject(in: container)
         activity = try? container.decode(TimelineActivity.self, forKey: .activity)
+    }
+
+    /// Leaves out a Project of a kind that this build does not know. A Project of
+    /// a known kind must still decode.
+    private static func knownProject(in container: KeyedDecodingContainer<CodingKeys>) throws -> Project? {
+        struct Tag: Decodable { let kind: String }
+        guard let tag = try container.decodeIfPresent(Tag.self, forKey: .project),
+              Project.Kind(rawValue: tag.kind) != nil else { return nil }
+        return try container.decode(Project.self, forKey: .project)
     }
 }

@@ -668,6 +668,37 @@ final class WarmAmbiguousWorkspaceResolutionDiscovery: WorkspaceResolutionDiscov
     }
 }
 
+/// Reports an available Workspace, and then a final descriptor that says
+/// otherwise, as when a provider readvertises between the two reads.
+@MainActor
+final class StatusChangingWorkspaceDiscovery: WorkspaceDiscovery {
+    private let workspaceID: UUID
+    private let uri: String
+    private let finalStatus: GnosticWorkspaceEffectiveStatus
+    private let registry: NodeRegistry
+    /// What the registry had recorded each time the descriptor was read.
+    private(set) var recordedAtDescriptorRead: [NodeRegistry.WorkspaceEffectiveStatus?] = []
+
+    init(workspaceID: UUID, uri: String, finalStatus: GnosticWorkspaceEffectiveStatus, registry: NodeRegistry) {
+        self.workspaceID = workspaceID
+        self.uri = uri
+        self.finalStatus = finalStatus
+        self.registry = registry
+    }
+
+    func discover(timeout _: Duration) async {}
+    func objects() async -> [NetworkCatalogEntry] { [] }
+    func attachmentStatus(id _: UUID) async -> WorkspaceAttachmentStatus { .available(providerID: "peer", uri: uri) }
+    func queryTools(workspaceID _: UUID, timeout _: Duration) async {}
+
+    func descriptor(workspaceID _: UUID, providerID _: String) async -> NetworkWorkspaceDescriptor? {
+        recordedAtDescriptorRead.append(await registry.effectiveWorkspaceStatus(id: workspaceID))
+        return NetworkWorkspaceDescriptor(
+            id: workspaceID, uri: uri, isAvailable: false, effectiveStatus: finalStatus, tools: [], toolsComplete: true
+        )
+    }
+}
+
 actor WorkspaceResolutionGate {
     private var started = false
     private var released = false
