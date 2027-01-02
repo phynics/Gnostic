@@ -77,6 +77,16 @@ extension GnosticProtocol {
                 retryable: false
             )
         }
+        if case .busy? = error as? WorkspaceServiceError {
+            return GnosticPublicFailure(
+                code: 503,
+                message: failureMessage(
+                    reasonCode: "workspaceBusy", message: WorkspaceServiceError.busy.localizedDescription,
+                    statusCode: 503, retryable: true
+                ),
+                retryable: true
+            )
+        }
         if let error = error as? DiscoveredWorkspaceAttachmentError {
             switch error {
             case .approvalRequired:
