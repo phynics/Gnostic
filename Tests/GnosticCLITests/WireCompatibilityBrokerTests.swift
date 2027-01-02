@@ -137,9 +137,11 @@ struct WireCompatibilityBrokerTests {
         (WorkspaceServiceError.outcomeUnknown, true),
     ])
     func invokerReadsTheRefusal(refusal: WorkspaceServiceError, isLocal: Bool) async throws {
+        let received = ReceivedRequests()
         try await withInvoker(
-            answer: { _ in
-                .failure(GnosticProtocol.publicFailure(
+            answer: { parameters in
+                await received.record(parameters)
+                return .failure(GnosticProtocol.publicFailure(
                     for: refusal, fallbackCode: 500, fallbackReasonCode: "failed", fallbackMessage: "Failed."
                 ))
             }
@@ -154,6 +156,7 @@ struct WireCompatibilityBrokerTests {
             } else {
                 #expect((error as? RemoteCallFailure)?.code == 503)
             }
+            #expect(await received.values.count == 1)
         }
     }
 
@@ -173,6 +176,7 @@ struct WireCompatibilityBrokerTests {
                 try await invoker.invoke(BackendWorkspaceInvocation(workspaceID: workspaceID, toolID: "read"))
             }
             try await Self.wait { await !received.values.isEmpty }
+            #expect(await received.values.count == 1)
         }
     }
 
