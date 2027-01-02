@@ -180,7 +180,7 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeB
         if let timelineID = invocation.timelineID,
            let conflict = await attachmentConflict?(timelineID, invocation.workspaceID) {
             throw RuntimeBackendError.invalidConfiguration(
-                "Workspace \(conflict.workspaceID.uuidString) is attached but unavailable: its recovered URI conflicts with the Node's record. Detach it or correct the URI."
+                "Workspace \(conflict.workspaceID.uuidString) is attached but unavailable: its attached URI conflicts with the Node's record. Detach it or correct the URI."
             )
         }
         guard let reference = await reference(id: invocation.workspaceID), reference.status == .available else {

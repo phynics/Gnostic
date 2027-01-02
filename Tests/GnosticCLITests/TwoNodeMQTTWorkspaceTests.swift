@@ -448,10 +448,11 @@ extension TwoNodeMQTTIntegrationTests {
     }
 
     /// Node A attached the Workspace with its first folder. Node B starts again
-    /// with another folder under the same Workspace ID (#1046).
-    @Test("an old attachment does not reach a Workspace's new folder")
+    /// with another folder under the same Workspace ID. A detach and a new
+    /// attach reach that folder while Node A keeps running (#1046).
+    @Test("only a new attachment reaches a Workspace's new folder")
     @MainActor
-    func changedFolderRefusesAnOldAttachment() async throws {
+    func newAttachmentAllowsTheNewFolder() async throws {
         let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
         let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
         let namespace = "changed-folder-\(UUID().uuidString.lowercased())"
@@ -561,6 +562,19 @@ extension TwoNodeMQTTIntegrationTests {
                 }
             }
             #expect(decided?["errorCategory"] as? String == "gateway-workspace-binding-changed", "\(String(describing: decided))")
+
+            try await workspaceClient.detach(workspaceID: workspaceID, from: timelineID, providerID: timelineProviderID)
+            try await workspaceClient.attach(workspaceID: workspaceID, to: timelineID, providerID: timelineProviderID)
+            let after = try await runWorkspaceTurn(
+                client: client,
+                timelineID: timelineID,
+                clientTurnID: "new-attachment-read",
+                providerID: timelineProviderID,
+                message: "[fixture:workspace-tool]",
+                trace: WorkspaceScenarioTrace(),
+                stagePrefix: "folder.attached-again"
+            )
+            #expect(after.text.contains("second folder words"), Comment(rawValue: after.text))
         } catch {
             await session?.stop()
             await owner.shutdown()

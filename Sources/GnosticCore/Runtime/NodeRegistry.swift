@@ -53,12 +53,13 @@ public actor NodeRegistry {
         }
     }
 
-    /// A recovered attachment whose URI differs from the URI the Node already
-    /// holds for the same Workspace.
+    /// An attachment whose URI differs from the URI the Node records for the
+    /// same Workspace: recovered at launch, or older than a new attach.
     struct WorkspaceAttachmentConflict: Sendable, Equatable {
         enum Source: Sendable, Equatable {
             case configuration
             case recoveredAttachment
+            case newAttachment
         }
 
         let timelineID: UUID
@@ -69,7 +70,11 @@ public actor NodeRegistry {
 
         /// The operator-facing warning. It names no Runtime content.
         var warning: String {
-            let winner = recordedBy == .configuration ? "the configured URI" : "another recovered attachment's URI"
+            let winner = switch recordedBy {
+            case .configuration: "the configured URI"
+            case .recoveredAttachment: "another recovered attachment's URI"
+            case .newAttachment: "the URI of a newer attachment"
+            }
             // A URI can carry credentials, so the warning shows only its log form.
             return "Workspace \(workspaceID.uuidString) is attached to Timeline \(timelineID.uuidString) with URI "
                 + "\(WorkspaceURILogForm.redacted(attachedURI)), which differs from \(winner) "
@@ -100,12 +105,23 @@ public actor NodeRegistry {
         }
     }
 
+    /// What a client's new attach did to a Workspace record that has another URI.
+    enum WorkspaceRebind: Sendable, Equatable {
+        case rebound
+        case configuredURIWins
+        case superseded
+    }
+
     struct WorkspaceAdmissionSnapshot: Sendable, Equatable {
         let workspaceID: UUID
         let status: WorkspaceEffectiveStatus
         let revision: UInt64
         let lifecycleGeneration: UInt64
     }
+
+    /// Whether two URIs have the same bytes. Swift string equality calls a
+    /// precomposed and a decomposed spelling equal, and on Linux they name two folders.
+    static func isSameURI(_ lhs: String, _ rhs: String) -> Bool { lhs.utf8.elementsEqual(rhs.utf8) }
 
     private let nodeID: UUID
     private let runtimeInstanceIDs: Set<UUID>
@@ -123,6 +139,8 @@ public actor NodeRegistry {
     private var timelineMutationWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     private var lifecycleGeneration: UInt64 = 0
     private var attachmentConflicts: [WorkspaceAttachmentConflict] = []
+    /// The Workspaces whose URI the configuration gave at launch.
+    private let configuredURIWorkspaceIDs: Set<UUID>
 
     public init(
         plan: NodeLaunchPlan,
@@ -276,7 +294,7 @@ public actor NodeRegistry {
                 // that before comparing, so the order of the Timelines in the
                 // manifest does not matter.
                 guard attachmentIntents[timeline.id]?.contains(attachment) == true else { continue }
-                if let existing = configuredURIs[attachment.workspaceID], existing != uri {
+                if let existing = configuredURIs[attachment.workspaceID], !Self.isSameURI(existing, uri) {
                     throw NodeRuntimeError.invalidWorkspaceURI(attachment.workspaceID)
                 }
                 configuredURIs[attachment.workspaceID] = uri
@@ -295,11 +313,12 @@ public actor NodeRegistry {
         // URI wins. Between recovered attachments the first one wins, in
         // Timeline UUID order, then attachment order. The loser keeps its
         // intent so a detach can remove it, but it never resolves.
+        configuredURIWorkspaceIDs = Set(configuredURIs.keys)
         var recordedURIs = configuredURIs
         for (timelineID, intents) in attachmentIntents.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
             for attachment in intents where attachment.scope == .network {
                 guard let uri = attachment.uri else { continue }
-                if let recorded = recordedURIs[attachment.workspaceID], recorded != uri {
+                if let recorded = recordedURIs[attachment.workspaceID], !Self.isSameURI(recorded, uri) {
                     attachmentConflicts.append(.init(
                         timelineID: timelineID,
                         workspaceID: attachment.workspaceID,
@@ -662,8 +681,7 @@ public actor NodeRegistry {
         }
     }
 
-    /// The recovered attachments that conflict with the Node's Workspace
-    /// records, in Timeline order.
+    /// The attachments that conflict with the Node's Workspace records.
     func recoveredAttachmentConflicts() -> [WorkspaceAttachmentConflict] { attachmentConflicts }
 
     func attachmentConflict(timelineID: UUID, workspaceID: UUID) -> WorkspaceAttachmentConflict? {
@@ -687,10 +705,34 @@ public actor NodeRegistry {
             advanceWorkspaceAdmissionRevision(id)
             return true
         }
-        guard current.uri == uri else { return false }
+        guard Self.isSameURI(current.uri, uri) else { return false }
         workspaces[id] = .init(id: id, uri: current.uri, status: .available, toolIDs: toolIDs.sorted())
         advanceWorkspaceAdmissionRevision(id)
         return true
+    }
+
+    func hasConfiguredURI(workspaceID: UUID) -> Bool { configuredURIWorkspaceIDs.contains(workspaceID) }
+
+    /// Replaces the recorded URI of a Workspace for a client's new attach,
+    /// unless the configuration gave that URI. Each Timeline that holds another
+    /// URI gets an attachment conflict. Nothing is journaled: a restart builds
+    /// the record and the conflicts again from the attachments.
+    func rebindWorkspace(id: UUID, uri: String, toolIDs: [String], generation: UInt64) -> WorkspaceRebind {
+        guard lifecycleGeneration == generation else { return .superseded }
+        guard !configuredURIWorkspaceIDs.contains(id) else { return .configuredURIWins }
+        workspaces[id] = .init(id: id, uri: uri, status: .available, toolIDs: toolIDs.sorted())
+        advanceWorkspaceAdmissionRevision(id)
+        attachmentConflicts.removeAll { $0.workspaceID == id }
+        for (timelineID, intents) in attachmentIntents {
+            for attachment in intents where attachment.workspaceID == id && attachment.scope == .network {
+                guard let attached = attachment.uri, !Self.isSameURI(attached, uri) else { continue }
+                attachmentConflicts.append(.init(
+                    timelineID: timelineID, workspaceID: id,
+                    attachedURI: attached, recordedURI: uri, recordedBy: .newAttachment
+                ))
+            }
+        }
+        return .rebound
     }
 
     /// Updates effective runtime status while retaining the record and its
