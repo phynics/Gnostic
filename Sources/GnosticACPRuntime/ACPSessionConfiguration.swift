@@ -64,10 +64,11 @@ struct ACPSessionConfiguration {
         return values.map(GnosticJSONValue.init(acp:))
     }
 
-    /// Whether the Session has the values that the user chose. Unknown options pass.
+    /// Whether the Session has the values that the user chose. Unknown options
+    /// have none of them. An empty expectation checks nothing.
     func satisfies(_ expected: [String: GnosticJSONValue]) -> Bool {
         let values = snapshot.values
-        return !isKnown || expected.allSatisfy { values[$0.key] == $0.value }
+        return expected.isEmpty || isKnown && expected.allSatisfy { values[$0.key] == $0.value }
     }
 
     func request(sessionID: String, change: SessionConfigChange) throws -> ACPSetConfigRequest {

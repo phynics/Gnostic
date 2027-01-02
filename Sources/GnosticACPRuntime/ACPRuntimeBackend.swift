@@ -78,6 +78,8 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
     private var pendingSessionUpdates: [String: [(update: ReceivedACPUpdate, position: UInt64)]] = [:]
     private let configOrder = ACPConfigOrder()
     private var sessionConfigurations: [UUID: ACPSessionConfiguration] = [:]
+    /// The Timelines that got a `session/resume` since a prompt last removed them.
+    private var resumedTimelines: Set<UUID> = []
     package var sessionConfigUpdated: (@MainActor @Sendable (UUID, SessionConfigSnapshot) -> Void)?
     /// Sessions that lost an update because the queue was full while a Session was created.
     private var sessionIDsWithLostUpdates: Set<String> = []
@@ -658,27 +660,23 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
                 guard timelineRegistry.contains(id: request.timelineID) else {
                     throw RuntimeBackendError.timelineNotFound(request.timelineID)
                 }
-                guard activeTurns[request.timelineID] == nil else {
-                    throw RuntimeBackendError.terminal(.init(
-                        code: "acpTurnAlreadyActive",
-                        message: "An ACP Turn is already active for this Timeline."
-                    ))
-                }
+                try requireNoActiveTurn(on: request.timelineID)
+                resumedTimelines.remove(request.timelineID)
                 let sessionID = try await requireSession(for: request.timelineID, connection: connection, beforePrompt: true)
+                let expected = request.expectedOptions ?? [:]
+                // A resume of this setup, for example for changed tools, was the read.
+                if !expected.isEmpty, sessionConfigurations[request.timelineID]?.isKnown != true,
+                   !resumedTimelines.contains(request.timelineID) {
+                    await readOptionsAgain(for: request.timelineID, using: connection)
+                    try requireNoActiveTurn(on: request.timelineID)
+                }
                 guard !isShuttingDown else {
                     throw RuntimeBackendError.lifecycleUnusable(.init(
                         code: "acpBackendShuttingDown",
                         message: "The ACP backend is shutting down."
                     ))
                 }
-                if let expected = request.expectedOptions,
-                   sessionConfigurations[request.timelineID]?.satisfies(expected) == false {
-                    announceConfiguration(of: request.timelineID)
-                    throw RuntimeBackendError.terminal(.init(
-                        code: "sessionOptionsChanged",
-                        message: "The Session lost an option that the user chose. The prompt was not sent."
-                    ))
-                }
+                if !expected.isEmpty { try requireOptions(expected, on: request.timelineID) }
                 let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
                 activeTurn.updateSink = updates
                 activeTurns[request.timelineID] = activeTurn
@@ -834,6 +832,33 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             throw error
         } catch {
             throw map(error, context: "ACP Turn failed")
+        }
+    }
+
+    private func requireNoActiveTurn(on timelineID: UUID) throws {
+        guard activeTurns[timelineID] == nil else {
+            throw RuntimeBackendError.terminal(.init(
+                code: "acpTurnAlreadyActive",
+                message: "An ACP Turn is already active for this Timeline."
+            ))
+        }
+    }
+
+    /// Refuses a prompt that depends on values which the Session does not have,
+    /// or which the Node does not know.
+    private func requireOptions(_ expected: [String: GnosticJSONValue], on timelineID: UUID) throws {
+        guard let configuration = sessionConfigurations[timelineID], configuration.isKnown else {
+            throw RuntimeBackendError.terminal(.init(
+                code: "sessionOptionsUnknown",
+                message: "The Session options are unknown. The prompt was not sent."
+            ))
+        }
+        guard configuration.satisfies(expected) else {
+            announceConfiguration(of: timelineID)
+            throw RuntimeBackendError.terminal(.init(
+                code: "sessionOptionsChanged",
+                message: "The Session lost an option that the user chose. The prompt was not sent."
+            ))
         }
     }
 
@@ -1361,6 +1386,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
     private func resumeSession(
         _ request: ACPResumeSessionRequest, for timelineID: UUID, using connection: ACPProtocolLayer
     ) async throws {
+        resumedTimelines.insert(timelineID)
         let (reply, position) = try await configurationRequest(
             ACPv2Protocol.AgentMethod.sessionResume, request, for: timelineID, using: connection
         )
