@@ -91,7 +91,7 @@ extension GnosticProtocol {
             return GnosticPublicFailure(
                 code: 409,
                 message: failureMessage(
-                    reasonCode: "workspaceBindingChanged",
+                    reasonCode: WorkspaceInvocation.bindingChangedReasonCode,
                     message: WorkspaceServiceError.bindingChanged.localizedDescription,
                     statusCode: 409
                 )

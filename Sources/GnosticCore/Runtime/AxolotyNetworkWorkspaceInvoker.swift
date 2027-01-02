@@ -42,12 +42,18 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
         self.timeout = timeout
     }
 
+    private static func isBindingChanged(_ failure: RemoteCallFailure) -> Bool {
+        let decoded = try? JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
+        return decoded?.reasonCode == WorkspaceInvocation.bindingChangedReasonCode
+    }
+
     func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
         guard case let .available(providerID, uri) = await catalog.workspaceAttachmentStatus(id: invocation.workspaceID) else {
             throw WorkspaceServiceError.workspaceNotFound
         }
+        let folderDigest = invocation.workspaceURI.flatMap { $0.isEmpty ? nil : WorkspaceInvocation.folderDigest(of: $0) }
         // A 0.6.0 owner does not check the folder, so the caller does too.
-        guard WorkspaceInvocation.isSameFolder(attached: invocation.workspaceURI, current: uri) else {
+        if let folderDigest, folderDigest != WorkspaceInvocation.folderDigest(of: uri) {
             throw WorkspaceServiceError.bindingChanged
         }
 
@@ -58,16 +64,29 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
             providerID: providerID,
             toolID: invocation.toolID,
             arguments: invocation.arguments,
-            workspaceURI: invocation.workspaceURI.flatMap { $0.isEmpty ? nil : GnosticWirePayload.boundedLabel($0) }
+            folderDigest: folderDigest
         )
-        let payload = try GnosticWirePayload.encode(request, context: "workspace.invoke request")
-        let response = try await communication.call(
-            operation: GnosticWorkspaceProtocol.invocationOperation,
-            parameters: String(decoding: payload, as: UTF8.self),
-            context: .provider(providerID),
-            answeredBy: providerID,
-            timeout: timeout
-        )
+        let payload = try JSONEncoder().encode(request)
+        // The digest takes nothing from the room that a 0.6.0 request had.
+        let limit = GnosticWirePayload.maximumEmbeddedValueBytes
+            + (folderDigest == nil ? 0 : WorkspaceInvocation.folderDigestMemberBytes)
+        guard payload.count <= limit else {
+            throw GnosticWirePayload.Error.tooLarge(
+                context: "workspace.invoke request", actualBytes: payload.count, maximumBytes: limit
+            )
+        }
+        let response: UnaryCallResult
+        do {
+            response = try await communication.call(
+                operation: GnosticWorkspaceProtocol.invocationOperation,
+                parameters: String(decoding: payload, as: UTF8.self),
+                context: .provider(providerID),
+                answeredBy: providerID,
+                timeout: timeout
+            )
+        } catch let failure as RemoteCallFailure where Self.isBindingChanged(failure) {
+            throw WorkspaceServiceError.bindingChanged
+        }
         guard response.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame else {
             throw WorkspaceServiceError.connectionFailed
         }

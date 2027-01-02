@@ -266,7 +266,8 @@ public struct BackendWorkspaceInvocation: Sendable, Equatable {
     /// The tool arguments, matching its declared schema.
     public let arguments: [String: GnosticJSONValue]
     /// The URI that the Timeline was attached with. The Node's Workspace service
-    /// sets it from its own record before it calls another Node.
+    /// sets it from its own record before it calls another Node, which gets
+    /// only a digest of it.
     public var workspaceURI: String?
 
     /// Creates a Workspace tool invocation.

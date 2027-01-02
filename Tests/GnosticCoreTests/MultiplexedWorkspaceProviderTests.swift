@@ -290,9 +290,31 @@ struct MultiplexedWorkspaceProviderTests {
             reason: "workspaceBindingChanged"
         )
 
-        #expect(failure.message == "The Workspace has another folder now. Detach it and attach it again.")
+        #expect(failure.message == "The Workspace's folder changed since it was attached. Attach the Workspace again.")
         #expect(!failure.retryable)
         #expect(workspace.invocationCount == 0)
+    }
+
+    /// Swift calls the two strings equal. On Linux they name two folders.
+    @Test("a precomposed and a decomposed spelling are two folders")
+    func comparesTheBytesOfTheFolder() async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], uri: "/work/caf\u{00E9}")
+        let provider = provider(for: workspace, registry: try registry(for: workspace))
+
+        try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace, workspaceURI: "/work/cafe\u{0301}")),
+            code: 409,
+            reason: "workspaceBindingChanged"
+        )
+        #expect(workspace.invocationCount == 0)
+    }
+
+    /// Both Nodes build the value, so its input and form are part of the protocol.
+    @Test("the folder digest is 128 bits of SHA-256 of the advertised bytes")
+    func folderDigestHasAFixedForm() {
+        #expect(WorkspaceInvocation.folderDigest(of: "workspace://notes") == "5313eeb958f88c621f350f7788e6699f")
+        let long = "workspace://" + String(repeating: "a", count: 300)
+        #expect(WorkspaceInvocation.folderDigest(of: long) == WorkspaceInvocation.folderDigest(of: String(long.prefix(256))))
     }
 
     @Test("a stopped Node cannot dispatch a Workspace tool")
@@ -407,7 +429,7 @@ struct MultiplexedWorkspaceProviderTests {
             permissionApproved: permissionApproved,
             workspaceID: workspace.reference.id,
             toolID: toolID,
-            workspaceURI: workspaceURI
+            folderDigest: workspaceURI.flatMap { $0.isEmpty ? nil : WorkspaceInvocation.folderDigest(of: $0) }
         )), as: UTF8.self)
     }
 

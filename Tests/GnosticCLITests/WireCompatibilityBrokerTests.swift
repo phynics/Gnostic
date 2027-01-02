@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Axoloty
+import AxolotyWire
 import Foundation
 @testable import GnosticCore
 import GnosticProtocol
@@ -80,7 +81,107 @@ struct WireCompatibilityBrokerTests {
         let requests = await received.values
         #expect(requests.count == 1)
         let sent = try JSONDecoder().decode(WorkspaceInvocation.self, from: Data(try #require(requests.first ?? nil).utf8))
-        #expect(sent.workspaceURI == "workspace://notes")
+        #expect(sent.folderDigest == WorkspaceInvocation.folderDigest(of: "workspace://notes"))
+    }
+
+    /// A 0.6.0 request takes up to 1,800 bytes. The folder of 0.7.0 must not
+    /// take from the room of the arguments (#1046).
+    @Test("A call that fit in 0.6.0 still fits", .timeLimit(.minutes(1)))
+    func callAtTheOldLimitStillFits() async throws {
+        let received = ReceivedRequests()
+        try await withInvoker(
+            answer: { parameters in
+                await received.record(parameters)
+                return .success(result: #"{"isSuccess":true,"output":"","protocolMajor":3}"#)
+            }
+        ) { invoker, workspaceID, providerID in
+            let timelineID = UUID()
+            // The request as 0.6.0 writes it, with an empty query.
+            let empty = try JSONEncoder().encode(WorkspaceInvocation(
+                timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID,
+                providerID: providerID, toolID: "search", arguments: ["query": .string("")]
+            ))
+            func invocation(querySize: Int) -> BackendWorkspaceInvocation {
+                BackendWorkspaceInvocation(
+                    timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID, toolID: "search",
+                    arguments: ["query": .string(String(repeating: "q", count: querySize))],
+                    workspaceURI: "workspace://notes"
+                )
+            }
+            let largest = GnosticWirePayload.maximumEmbeddedValueBytes - empty.count
+
+            _ = try await invoker.invoke(invocation(querySize: largest))
+            await #expect(throws: GnosticWirePayload.Error.self) {
+                try await invoker.invoke(invocation(querySize: largest + 1))
+            }
+
+            let requests = await received.values
+            #expect(requests.count == 1)
+            let sent = try #require(requests.first ?? nil)
+            let envelope: [String: Any] = [
+                "filter": ["conditions": ["objectId", [7, providerID.lowercased()] as [Any]] as [Any]],
+                "parameters": try JSONSerialization.jsonObject(with: Data(sent.utf8)),
+            ]
+            for profile in [WireProfile.coaty3JSON, .axoloty1CBOR] {
+                let event = try AxolotyPayloadCodec(profile: profile).encode(envelope, family: .call)
+                print("largest workspace.invoke: request \(sent.utf8.count) bytes, \(profile) event \(event.count) bytes")
+                #expect(event.count <= GnosticWirePayload.maximumStandardEventBytes)
+            }
+        }
+    }
+
+    /// Only the Workspace's Node sees the difference when the caller still holds
+    /// the old advertisement (#1046).
+    @Test("The invoker keeps the text of a refusal for another folder, and no other", .timeLimit(.minutes(1)), arguments: [
+        (WorkspaceServiceError.bindingChanged, true), (WorkspaceServiceError.busy, false),
+    ])
+    func invokerReadsTheRefusalForAnotherFolder(refusal: WorkspaceServiceError, isLocal: Bool) async throws {
+        try await withInvoker(
+            answer: { _ in
+                .failure(GnosticProtocol.publicFailure(
+                    for: refusal, fallbackCode: 500, fallbackReasonCode: "failed", fallbackMessage: "Failed."
+                ))
+            }
+        ) { invoker, workspaceID, _ in
+            let error = await #expect(throws: (any Error).self) {
+                try await invoker.invoke(BackendWorkspaceInvocation(
+                    workspaceID: workspaceID, toolID: "read", workspaceURI: "workspace://notes"
+                ))
+            }
+            if isLocal {
+                #expect(error as? WorkspaceServiceError == .bindingChanged)
+            } else {
+                #expect((error as? RemoteCallFailure)?.code == 503)
+            }
+        }
+    }
+
+    /// Runs `body` with an invoker whose catalogue holds `workspace://notes` of a
+    /// peer that answers each call with `answer`.
+    private func withInvoker(
+        answer: @escaping @Sendable (String?) async -> CallHandlerResult,
+        body: @MainActor (AxolotyNetworkWorkspaceInvoker, UUID, String) async throws -> Void
+    ) async throws {
+        let namespace = "wire-\(UUID().uuidString.lowercased())"
+        let owner = try TestBroker.makeManager(name: "wire-owner", namespace: namespace)
+        let caller = try TestBroker.makeManager(name: "wire-caller", namespace: namespace)
+        let registration = try await owner.registerCallHandler(
+            operation: GnosticWorkspaceProtocol.invocationOperation, context: owner.identity
+        ) { request in await answer(request.parameters) }
+        defer {
+            registration.cancel()
+            owner.stop()
+            caller.stop()
+        }
+        try await owner.startAndWaitUntilReady()
+        try await caller.startAndWaitUntilReady()
+
+        let workspaceID = UUID()
+        let providerID = owner.identity.objectId.string
+        let catalog = NetworkCatalog()
+        await catalog.ingest(try Self.advertisement(of: workspaceID, from: providerID))
+        let invoker = AxolotyNetworkWorkspaceInvoker(catalog: catalog, communication: caller, timeout: .seconds(20))
+        try await body(invoker, workspaceID, providerID)
     }
 
     @Test("A named choice selects its option, by call and by the one-way channel", .timeLimit(.minutes(1)), arguments: [

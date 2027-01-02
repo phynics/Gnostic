@@ -79,7 +79,8 @@ public actor MultiplexedWorkspaceProvider {
                 return admission == .ownerDidNotAnswer ? Self.ownerDidNotAnswer : Self.notAttached
             }
             // The URI of this Workspace is fixed while its Node runs.
-            guard await WorkspaceInvocation.isSameFolder(attached: invocation.workspaceURI, current: workspace.reference.uri) else {
+            if let folderDigest = invocation.folderDigest,
+               await folderDigest != WorkspaceInvocation.folderDigest(of: workspace.reference.uri) {
                 throw WorkspaceServiceError.bindingChanged
             }
             try Task.checkCancellation()

@@ -16,7 +16,7 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
     case fileAccessNotSupported
     /// The Workspace has as much unfinished work as it admits. A later call can succeed.
     case busy
-    /// The Workspace has another URI than the one the Timeline was attached with.
+    /// The Workspace's URI changed since the Timeline was attached to it.
     case bindingChanged
 
     /// A client-safe description of the failure.
@@ -27,7 +27,7 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
         case .toolExecutionNotSupported: "The workspace does not support tool execution."
         case .fileAccessNotSupported: "The workspace does not support direct file access."
         case .busy: "The workspace is busy with earlier calls. Try again later."
-        case .bindingChanged: "The Workspace has another folder now. Detach it and attach it again."
+        case .bindingChanged: "The Workspace's folder changed since it was attached. Attach the Workspace again."
         }
     }
 }
@@ -118,8 +118,8 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeB
     /// Reports a recovered attachment whose URI conflicts with the Node's Workspace record.
     /// The Node sets it once its registry exists.
     var attachmentConflict: (@MainActor @Sendable (UUID, UUID) async -> NodeRegistry.WorkspaceAttachmentConflict?)?
-    /// Reads the URI that a Timeline was attached with. The Node sets it once its registry exists.
-    var attachedURI: (@MainActor @Sendable (UUID, UUID) async -> String?)?
+    /// Reads the committed attachment of a Timeline and a Workspace. The Node sets it once its registry exists.
+    var committedAttachment: (@MainActor @Sendable (UUID, UUID) async -> NodeManifest.WorkspaceAttachment?)?
 
     init(
         localWorkspaces: [UUID: any LocalWorkspace],
@@ -193,8 +193,12 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeB
             throw RuntimeBackendError.invalidConfiguration("Network Workspace invocation is unavailable.")
         }
         var request = invocation
-        if let timelineID = invocation.timelineID, let attachedURI {
-            request.workspaceURI = await attachedURI(timelineID, invocation.workspaceID)
+        if let timelineID = invocation.timelineID, let committedAttachment {
+            let attachment = await committedAttachment(timelineID, invocation.workspaceID)
+            // A local attachment means this Node's own Workspace, not one that
+            // another Node advertises under the same ID.
+            guard attachment?.scope != .local else { throw WorkspaceServiceError.workspaceNotFound }
+            request.workspaceURI = attachment?.uri
         }
         return try await networkWorkspaceInvoker.invoke(request)
     }

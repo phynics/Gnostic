@@ -27,7 +27,7 @@ struct WireCompatibilityTests {
         // The permission options of #1044.
         "permission.respond.request.json": ["selectedOptionID"],
         // The folder that the Timeline was attached with (#1046).
-        "workspace.invoke.request.json": ["workspaceURI"],
+        "workspace.invoke.request.json": ["folderDigest"],
         "channel.permission-response.json": ["selectedOptionID"],
         "channel.turn-update.synthetic.json": [
             "update.permissionState.options", "update.permissionState.optionsTruncated",
@@ -593,7 +593,7 @@ private enum WireValues {
     static let invocation = WorkspaceInvocation(
         timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID, providerID: providerID,
         toolID: "read", arguments: ["path": "notes/today.md", "limit": 20, "follow": true],
-        workspaceURI: "workspace://notes"
+        folderDigest: WorkspaceInvocation.folderDigest(of: "workspace://notes")
     )
 
     static let turnRequest: TurnRequest = {

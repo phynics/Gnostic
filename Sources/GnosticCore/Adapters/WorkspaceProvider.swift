@@ -22,12 +22,12 @@ public struct WorkspaceInvocation: Codable, Sendable {
     /// The tool arguments supplied by the caller.
     public let arguments: [String: GnosticJSONValue]
 
-    /// The URI that the Timeline was attached with, cut as an advertisement cuts
-    /// it. Absent when the caller has none, as a 0.6.0 Node.
-    public let workspaceURI: String?
+    /// The digest of the URI that the Timeline was attached with, from
+    /// ``folderDigest(of:)``. Absent when the caller has none, as a 0.6.0 Node.
+    public let folderDigest: String?
 
     /// Creates an invocation payload.
-    public init(timelineID: UUID? = nil, permissionApproved: Bool = false, workspaceID: UUID, providerID: String? = nil, toolID: String, arguments: [String: GnosticJSONValue] = [:], workspaceURI: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    public init(timelineID: UUID? = nil, permissionApproved: Bool = false, workspaceID: UUID, providerID: String? = nil, toolID: String, arguments: [String: GnosticJSONValue] = [:], folderDigest: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.timelineID = timelineID
         self.permissionApproved = permissionApproved
@@ -35,10 +35,10 @@ public struct WorkspaceInvocation: Codable, Sendable {
         self.providerID = providerID
         self.toolID = toolID
         self.arguments = arguments
-        self.workspaceURI = workspaceURI
+        self.folderDigest = folderDigest
     }
 
-    private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, permissionApproved, workspaceID, providerID, toolID, arguments, workspaceURI }
+    private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, permissionApproved, workspaceID, providerID, toolID, arguments, folderDigest }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -49,14 +49,20 @@ public struct WorkspaceInvocation: Codable, Sendable {
         providerID = try container.decodeIfPresent(String.self, forKey: .providerID)
         toolID = try container.decode(String.self, forKey: .toolID)
         arguments = try container.decode([String: GnosticJSONValue].self, forKey: .arguments)
-        workspaceURI = try container.decodeIfPresent(String.self, forKey: .workspaceURI)
+        folderDigest = try container.decodeIfPresent(String.self, forKey: .folderDigest)
     }
 
-    /// Whether the folder that a Timeline was attached with is still the folder
-    /// of the Workspace. An advertisement cuts a URI to 256 bytes, so both values
-    /// are cut before the comparison. No attached URI means nothing to check.
-    static func isSameFolder(attached: String?, current: String) -> Bool {
-        guard let attached, !attached.isEmpty else { return true }
-        return GnosticWirePayload.boundedLabel(attached) == GnosticWirePayload.boundedLabel(current)
+    /// What the `folderDigest` key and its value add to an encoded request.
+    static let folderDigestMemberBytes = 50
+
+    static let bindingChangedReasonCode = "workspaceBindingChanged"
+
+    /// The first 128 bits of the SHA-256 digest of a Workspace URI, as 32
+    /// hexadecimal digits.
+    ///
+    /// It covers the UTF-8 bytes of the URI as an advertisement carries it, so of
+    /// at most its first 256 bytes: the Node of a Timeline knows no more of it.
+    static func folderDigest(of uri: String) -> String {
+        String(SHA256.hexDigest(GnosticWirePayload.boundedLabel(uri)).prefix(32))
     }
 }
