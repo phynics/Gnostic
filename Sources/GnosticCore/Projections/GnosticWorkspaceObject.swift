@@ -88,8 +88,12 @@ public final class GnosticWorkspaceObject: CoatyObject, @unchecked Sendable { //
         uri = GnosticWirePayload.boundedLabel(try container.decode(String.self, forKey: .uri))
         let legacyAvailability = try container.decodeIfPresent(Bool.self, forKey: .isAvailable)
         trustLevel = try container.decodeIfPresent(GnosticWorkspaceTrustLevel.self, forKey: .trustLevel) ?? .full
-        status = try container.decodeIfPresent(GnosticWorkspaceStatus.self, forKey: .status) ?? .unknown
-        effectiveStatus = try container.decodeIfPresent(GnosticWorkspaceEffectiveStatus.self, forKey: .effectiveStatus)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+            .flatMap(GnosticWorkspaceStatus.init(rawValue:)) ?? .unknown
+        // A status that this build does not know is not usable, whatever the
+        // older availability flag says.
+        effectiveStatus = try container.decodeIfPresent(String.self, forKey: .effectiveStatus)
+            .map { GnosticWorkspaceEffectiveStatus(rawValue: $0) ?? .unsupported }
             ?? legacyAvailability.map { $0 ? .available : .unavailable }
             ?? GnosticWorkspaceEffectiveStatus(providerStatus: status)
         tools = try container.decodeIfPresent([GnosticWorkspaceTool].self, forKey: .tools) ?? []

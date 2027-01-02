@@ -14,6 +14,8 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
     case toolExecutionNotSupported
     /// The Workspace does not support direct file access.
     case fileAccessNotSupported
+    /// The Workspace has as much unfinished work as it admits. A later call can succeed.
+    case busy
 
     /// A client-safe description of the failure.
     public var errorDescription: String? {
@@ -22,6 +24,7 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
         case .workspaceNotFound: "The workspace is not known to this runtime."
         case .toolExecutionNotSupported: "The workspace does not support tool execution."
         case .fileAccessNotSupported: "The workspace does not support direct file access."
+        case .busy: "The workspace is busy with earlier calls. Try again later."
         }
     }
 }
@@ -133,7 +136,7 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeB
         if let reference = references[id] {
             let status: BackendWorkspaceStatus
             if let localWorkspace = localWorkspaces[id] {
-                if (localWorkspace as? any LocalWorkspaceHealth)?.isHealthy == false {
+                if await (localWorkspace as? any LocalWorkspaceHealth)?.isHealthy == false {
                     status = .unavailable
                 } else {
                     status = reference.status

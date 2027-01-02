@@ -54,6 +54,8 @@ struct AxolotyPayloadCodec: Sendable {
 
     /// Only the detail itself gets extra space. Keep unrelated fields and the
     /// rest of the envelope within the normal event budget on both transports.
+    /// A newer Node can send a detail with a new kind or key. The limits of
+    /// `text` and `cwd` still apply to it.
     private static func hasPermissionDetail(_ envelope: [String: Any]) -> Bool {
         guard var event = envelope["privateData"] as? [String: Any],
               var update = event["update"] as? [String: Any],
@@ -64,8 +66,7 @@ struct AxolotyPayloadCodec: Sendable {
               let data = try? JSONSerialization.data(withJSONObject: detail),
               let decoded = try? JSONDecoder().decode(TurnPermissionDetail.self, from: data),
               decoded.text == detail["text"] as? String,
-              decoded.cwd == detail["cwd"] as? String,
-              detail.keys.allSatisfy({ ["kind", "text", "cwd", "truncated"].contains($0) }) else { return false }
+              decoded.cwd == detail["cwd"] as? String else { return false }
         update["permissionState"] = state
         event["update"] = update
         var ordinary = envelope

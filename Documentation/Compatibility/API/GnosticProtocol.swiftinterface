@@ -14,9 +14,9 @@ public struct DiagnosticsRuntimeInstanceSummary : Swift::Codable, Swift::Sendabl
   public let health: GnosticProtocol::GnosticRuntimeInstanceHealth
   public let quarantined: Swift::Bool
   public init(id: FoundationEssentials::UUID, name: Swift::String, health: GnosticProtocol::GnosticRuntimeInstanceHealth, quarantined: Swift::Bool)
+  public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::DiagnosticsRuntimeInstanceSummary, _ b: GnosticProtocol::DiagnosticsRuntimeInstanceSummary) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
-  public init(from decoder: any Swift::Decoder) throws
 }
 public struct DiagnosticsTimelineSummary : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let id: FoundationEssentials::UUID
@@ -32,9 +32,9 @@ public struct DiagnosticsWorkspaceSummary : Swift::Codable, Swift::Sendable, Swi
   public let uri: Swift::String
   public let status: GnosticProtocol::GnosticWorkspaceEffectiveStatus
   public init(id: FoundationEssentials::UUID, uri: Swift::String, status: GnosticProtocol::GnosticWorkspaceEffectiveStatus)
+  public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::DiagnosticsWorkspaceSummary, _ b: GnosticProtocol::DiagnosticsWorkspaceSummary) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
-  public init(from decoder: any Swift::Decoder) throws
 }
 public enum DiagnosticsTimelineSessionState : Swift::String, Swift::Codable, Swift::Sendable, Swift::Equatable {
   case live
@@ -48,9 +48,12 @@ public enum DiagnosticsTimelineSessionState : Swift::String, Swift::Codable, Swi
   }
 }
 public struct DiagnosticsTimelineSessionRecovery : Swift::Codable, Swift::Sendable, Swift::Equatable {
-  public let state: GnosticProtocol::DiagnosticsTimelineSessionState?
+  public let stateCode: Swift::String?
   public let contextWasLost: Swift::Bool
   public let message: Swift::String?
+  public var state: GnosticProtocol::DiagnosticsTimelineSessionState? {
+    get
+  }
   public init(state: GnosticProtocol::DiagnosticsTimelineSessionState?, contextWasLost: Swift::Bool, message: Swift::String?)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::DiagnosticsTimelineSessionRecovery, _ b: GnosticProtocol::DiagnosticsTimelineSessionRecovery) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
@@ -66,8 +69,11 @@ public enum DiagnosticsTimelineJournalState : Swift::String, Swift::Codable, Swi
   }
 }
 public struct DiagnosticsTimelineJournal : Swift::Codable, Swift::Sendable, Swift::Equatable {
-  public let state: GnosticProtocol::DiagnosticsTimelineJournalState
+  public let stateCode: Swift::String
   public let message: Swift::String?
+  public var state: GnosticProtocol::DiagnosticsTimelineJournalState? {
+    get
+  }
   public init(state: GnosticProtocol::DiagnosticsTimelineJournalState, message: Swift::String? = nil)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::DiagnosticsTimelineJournal, _ b: GnosticProtocol::DiagnosticsTimelineJournal) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
@@ -502,10 +508,13 @@ public struct TimelineHistoryEntry : Swift::Codable, Swift::Sendable, Swift::Equ
   public let part: Swift::Int
   public let kind: Swift::String
   public let text: Swift::String?
-  public let outcome: GnosticProtocol::TurnTerminalOutcome?
+  public let outcomeCode: Swift::String?
   public let timestamp: FoundationEssentials::Date
   public let turnIsRunning: Swift::Bool
   public var entryKind: GnosticProtocol::TimelineHistoryEntryKind? {
+    get
+  }
+  public var outcome: GnosticProtocol::TurnTerminalOutcome? {
     get
   }
   public init(clientTurnID: Swift::String, turnSequence: Swift::Int, part: Swift::Int, kind: GnosticProtocol::TimelineHistoryEntryKind, text: Swift::String? = nil, outcome: GnosticProtocol::TurnTerminalOutcome? = nil, timestamp: FoundationEssentials::Date, turnIsRunning: Swift::Bool = false)
@@ -520,7 +529,10 @@ public struct TimelineHistoryPage : Swift::Codable, Swift::Sendable, Swift::Equa
   public let startCursor: Swift::String?
   public let endCursor: Swift::String?
   public let hasMore: Swift::Bool
-  public let journalState: GnosticProtocol::DiagnosticsTimelineJournalState
+  public let journalStateCode: Swift::String
+  public var journalState: GnosticProtocol::DiagnosticsTimelineJournalState? {
+    get
+  }
   public init(timelineID: FoundationEssentials::UUID, entries: [GnosticProtocol::TimelineHistoryEntry], startCursor: Swift::String? = nil, endCursor: Swift::String? = nil, hasMore: Swift::Bool = false, journalState: GnosticProtocol::DiagnosticsTimelineJournalState = .writable, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
   public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TimelineHistoryPage, _ b: GnosticProtocol::TimelineHistoryPage) -> Swift::Bool
@@ -580,10 +592,13 @@ public struct TurnPermissionDetail : Swift::Codable, Swift::Sendable, Swift::Equ
       @inlinable get
     }
   }
-  public let kind: GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind
+  public let kind: Swift::String
   public let text: Swift::String
   public let cwd: Swift::String?
   public let truncated: Swift::Bool
+  public var detailKind: GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind? {
+    get
+  }
   public init(kind: GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind, text: Swift::String, cwd: Swift::String? = nil, truncated: Swift::Bool = false)
   public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnPermissionDetail, _ b: GnosticProtocol::TurnPermissionDetail) -> Swift::Bool

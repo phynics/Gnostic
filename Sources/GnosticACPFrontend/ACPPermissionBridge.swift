@@ -26,14 +26,15 @@ enum ACPPermissionBridge {
                 ]),
             ]),
         ]
-        if let detail = state.detail, detail.truncated || detail.kind == .other {
+        // The client must also see an action of a kind that this build does not know.
+        if let detail = state.detail, detail.truncated || detail.detailKind == .other || detail.detailKind == nil {
             fields["description"] = .string(detail.text)
         }
         return .dictionary(fields)
     }
 
     private static func subject(_ state: TurnPermissionState, title: String) -> GnosticJSONValue {
-        if let detail = state.detail, detail.kind == .command, let cwd = detail.cwd {
+        if let detail = state.detail, detail.detailKind == .command, let cwd = detail.cwd {
             return .dictionary([
                 "type": .string("command"), "command": .string(detail.text),
                 "cwd": .string(cwd), "toolCallId": .string(state.toolCallID),
@@ -42,7 +43,7 @@ enum ACPPermissionBridge {
         var call: [String: GnosticJSONValue] = [
             "toolCallId": .string(state.toolCallID), "title": .string(title), "status": .string("pending"),
         ]
-        if let detail = state.detail, detail.kind == .toolInput, !detail.truncated {
+        if let detail = state.detail, detail.detailKind == .toolInput, !detail.truncated {
             call["rawInput"] = try? JSONDecoder().decode(GnosticJSONValue.self, from: Data(detail.text.utf8))
         }
         return .dictionary(["type": .string("tool_call"), "toolCall": .dictionary(call)])

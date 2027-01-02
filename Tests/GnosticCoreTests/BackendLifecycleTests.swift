@@ -425,6 +425,36 @@ struct BackendLifecycleTests {
         #expect(await service.reference(id: workspaceID) == nil)
     }
 
+    @Test(
+        "an attach stops when the final Workspace descriptor is not available",
+        arguments: [GnosticWorkspaceEffectiveStatus.unavailable, .unsupported]
+    )
+    @MainActor
+    func attachResolutionChecksTheFinalDescriptor(finalStatus: GnosticWorkspaceEffectiveStatus) async throws {
+        let fixture = try await StatusChangeFixture(finalStatus: finalStatus)
+        let refusal: WorkspaceAttachmentStatus = finalStatus == .unavailable ? .unavailable : .unsupported
+
+        await #expect(throws: DiscoveredWorkspaceAttachmentError.unavailable(refusal)) {
+            _ = try await fixture.service.resolveNetworkWorkspace(workspaceID: fixture.workspaceID)
+        }
+
+        await fixture.expectUnresolved(as: finalStatus)
+    }
+
+    @Test(
+        "a refresh stops when the final Workspace descriptor is not available",
+        arguments: [GnosticWorkspaceEffectiveStatus.unavailable, .unsupported]
+    )
+    @MainActor
+    func refreshResolutionChecksTheFinalDescriptor(finalStatus: GnosticWorkspaceEffectiveStatus) async throws {
+        let fixture = try await StatusChangeFixture(finalStatus: finalStatus)
+
+        let reference = try await fixture.service.resolveAvailableNetworkWorkspace(fixture.workspaceID)
+
+        #expect(reference == nil)
+        await fixture.expectUnresolved(as: finalStatus)
+    }
+
     @Test("a Workspace change after a lifecycle failure uses a new backend, never the failed one")
     @MainActor
     func workspaceMutationQuarantinesFailedBackend() async throws {
@@ -902,5 +932,77 @@ struct BackendLifecycleTests {
             _ = try await provider.usableSession(for: id, within: .milliseconds(200))
         } throws: { ($0 as? NodeRuntimeError)?.reasonCode == "runtimeInstanceUnavailable" }
         #expect(ContinuousClock.now - start < .seconds(10))
+    }
+}
+
+/// A Timeline with one network Workspace that changes between the two reads of
+/// a resolution.
+@MainActor
+private struct StatusChangeFixture {
+    let workspaceID = UUID()
+    let service: WorkspaceService
+    private let registry: NodeRegistry
+    private let discovery: StatusChangingWorkspaceDiscovery
+    private let probe = LifecycleBackendProbe()
+
+    init(finalStatus: GnosticWorkspaceEffectiveStatus) async throws {
+        let runtimeInstanceID = UUID()
+        let timelineID = UUID()
+        let uri = "workspace://status-change"
+        let manifest = BackendLifecycleTests().makeManifest(
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(
+                id: timelineID,
+                title: "Owner Timeline",
+                runtimeInstanceID: runtimeInstanceID,
+                attachments: [.network(workspaceID, uri: uri)]
+            )]
+        )
+        let plan = try manifest.compileLaunchPlan()
+        let provider = StubBackendSessionProvider(lifecycleGeneration: 1)
+        let backend = LifecycleFixtureBackend(
+            runtimeInstance: manifest.runtimeInstances[0],
+            timelines: manifest.timelines,
+            probe: probe,
+            outcome: .success
+        )
+        _ = provider.install(backend, for: runtimeInstanceID, generation: 1)
+        registry = try NodeRegistry(
+            plan: plan,
+            operatedTimelines: [RuntimeInstanceTimeline(
+                id: timelineID,
+                title: "Owner Timeline",
+                attachedWorkspaceIDs: [workspaceID],
+                runtimeInstanceID: runtimeInstanceID,
+                isArchived: false,
+                isPrivate: false,
+                createdAt: Date(),
+                updatedAt: Date()
+            )]
+        )
+        await registry.setLifecycleGeneration(1)
+        discovery = StatusChangingWorkspaceDiscovery(
+            workspaceID: workspaceID, uri: uri, finalStatus: finalStatus, registry: registry
+        )
+        service = WorkspaceService(
+            plan: plan,
+            registry: registry,
+            discovery: discovery,
+            localWorkspaces: [:],
+            references: [:],
+            backendProvider: provider,
+            readvertiseTimeline: { _ in }
+        )
+    }
+
+    /// Nothing recorded `available`, nothing was installed, and a later refresh
+    /// still looks at the Workspace.
+    func expectUnresolved(as finalStatus: GnosticWorkspaceEffectiveStatus) async {
+        #expect(!discovery.recordedAtDescriptorRead.isEmpty)
+        #expect(!discovery.recordedAtDescriptorRead.contains(.available))
+        #expect(await registry.effectiveWorkspaceStatus(id: workspaceID)?.rawValue == finalStatus.rawValue)
+        #expect(await registry.unresolvedWorkspaceIDs() == [workspaceID])
+        #expect(await probe.workspaceAttachCount == 0)
+        #expect(await service.reference(id: workspaceID)?.status != .available)
     }
 }
