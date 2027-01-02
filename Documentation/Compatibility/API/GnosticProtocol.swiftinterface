@@ -560,6 +560,7 @@ public enum TimelineActivity : Swift::String, Swift::Codable, Swift::Sendable, S
   case idle
   case running
   case waiting
+  case blocked
   @inlinable public init?(rawValue: Swift::String)
   public typealias RawValue = Swift::String
   public var rawValue: Swift::String {

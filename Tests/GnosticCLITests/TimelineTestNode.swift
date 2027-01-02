@@ -24,7 +24,7 @@ final class TimelineTestNode {
     /// The Runtime backend of the running Node.
     private(set) var backend: ACPRuntimeBackend?
     private let withTurnLog: Bool
-    private let runtimeID = UUID()
+    let runtimeID = UUID()
     private let nodeID = UUID()
     private var runtime: NodeRuntime?
 
