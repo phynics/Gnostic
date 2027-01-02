@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticCore
+@testable import GnosticCore
 import GnosticHost
 import Testing
 
@@ -40,6 +40,13 @@ struct BackendCompositionTests {
                 #expect(error.errorDescription?.contains("Configure an ACP v2 Runtime") == true)
             }
         }
+    }
+
+    @Test("each production backend kind promises a dispatch record before each prompt")
+    func productionKindsRecordDispatch() {
+        let registry = BackendComposition.default.makeAdapters().runtimeInstances
+        #expect(!registry.registeredKinds.isEmpty)
+        #expect(registry.registeredKinds.allSatisfy { registry.recordsDispatch(for: $0) })
     }
 
     @Test("a Node does not start with a Workspace in a cordoned path")

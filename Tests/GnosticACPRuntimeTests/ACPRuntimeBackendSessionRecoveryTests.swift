@@ -330,8 +330,9 @@ extension ACPRuntimeBackendTests {
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
         #expect(try await store.timelineProjection(for: timelineID)?.latestSession?.runtimeInstanceID == runtimeID)
         let transitions = try await store.journal(for: timelineID).replay().compactMap { record -> TimelineJournalSessionState? in
-            guard case let .sessionTransition(sessionID, _, state, _, _, _, _) = record.payload,
-                  sessionID == previous.sessionID else { return nil }
+            // A dispatch record repeats the state of the Session before each prompt.
+            guard case let .sessionTransition(sessionID, _, state, _, _, _, _, dispatched) = record.payload,
+                  dispatched == nil, sessionID == previous.sessionID else { return nil }
             return state
         }
         #expect(transitions.suffix(2) == [.ambiguous, .live])

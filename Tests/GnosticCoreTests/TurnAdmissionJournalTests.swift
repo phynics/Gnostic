@@ -20,7 +20,7 @@ struct TurnAdmissionJournalTests {
     private func admissions(_ journals: TimelineJournalStore, _ timelineID: UUID) async throws
         -> [(clientTurnID: String, digest: String, sequence: Int, tag: String)] {
         try await journals.journal(for: timelineID).replay().compactMap { record in
-            if case let .turnAdmitted(id, digest, sequence, tag, _) = record.payload {
+            if case let .turnAdmitted(id, digest, sequence, tag, _, _) = record.payload {
                 return (id, digest, sequence, tag)
             }
             return nil
