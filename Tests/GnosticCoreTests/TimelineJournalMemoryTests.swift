@@ -181,8 +181,9 @@ struct TimelineJournalMemoryTests {
             let store = TimelineJournalStore(directoryURL: directory)
             let journal = try await store.journal(for: timelineID)
             try await Self.turn(1, bytes: 10, on: timelineID, in: journal)
-            // A second Node opens the same journal, which writes a new epoch.
-            _ = try await TimelineJournalStore(directoryURL: directory).journal(for: timelineID)
+            // A second Node appends to the same journal.
+            try await TimelineJournalStore(directoryURL: directory).journal(for: timelineID)
+                .append(.timelineRenamed(title: "other writer"))
             let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
             let mixed = try Data(contentsOf: url)
 
