@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
+import GnosticProtocol
+import Synchronization
 import Testing
 
 @testable import GnosticCore
@@ -222,13 +225,208 @@ struct FilesystemWorkspaceTests {
     }
 
     @Test("reports a healthy Workspace until the root disappears")
-    func health() throws {
+    func health() async throws {
         let fixture = try Fixture(); defer { fixture.tearDown() }
         let files = try workspace(at: fixture.root.path)
         let health = try #require(files as? any LocalWorkspaceHealth)
-        #expect(health.isHealthy)
+        #expect(await health.isHealthy)
         try FileManager.default.removeItem(at: fixture.root)
-        #expect(!health.isHealthy)
+        #expect(await !health.isHealthy)
+    }
+
+    // MARK: - Blocking file work
+
+    /// Holds each file access of one Workspace until the test releases it, as a
+    /// volume that does not answer would. An access gives up after 10 seconds.
+    private final class FileAccessGate: Sendable {
+        private struct State {
+            var entered = 0
+            var open = false
+            var timedOut = false
+        }
+
+        private let semaphore = DispatchSemaphore(value: 0)
+        private let state = Mutex(State())
+
+        var entered: Int { state.withLock { $0.entered } }
+        var timedOut: Bool { state.withLock { $0.timedOut } }
+
+        func pass() {
+            let open = state.withLock { state in
+                state.entered += 1
+                return state.open
+            }
+            guard !open, semaphore.wait(timeout: .now() + 10) == .timedOut else { return }
+            state.withLock { $0.timedOut = true }
+        }
+
+        func release() {
+            let waiting = state.withLock { state in
+                state.open = true
+                return state.entered
+            }
+            for _ in 0..<waiting { semaphore.signal() }
+        }
+    }
+
+    private func gatedWorkspace(at root: URL, gate: FileAccessGate, id: UUID = UUID()) throws -> FilesystemWorkspace {
+        try FilesystemWorkspace(
+            configuration: .init(id: id, name: "Files", uri: root.path, kind: "filesystem"),
+            beforeFileAccess: { gate.pass() }
+        )
+    }
+
+    /// Suspends until `condition` holds, for at most 10 seconds.
+    private func wait(
+        until condition: () async -> Bool,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await !condition() {
+            try #require(ContinuousClock.now < deadline, "the condition did not hold in time", sourceLocation: sourceLocation)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test("a blocked read does not stop the main actor")
+    func blockedReadDoesNotStopTheMainActor() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        let gate = FileAccessGate()
+        let files = try gatedWorkspace(at: fixture.root, gate: gate)
+        let read = Task { try await call(files, "read_file", ["path": .string("hello.txt")]) }
+
+        // This main actor task can only finish while the read is blocked if
+        // the read does not occupy the main actor.
+        let finishedWhileBlocked = try await Task { @MainActor in
+            try await wait(until: { gate.entered == 1 })
+            return !gate.timedOut
+        }.value
+
+        #expect(finishedWhileBlocked)
+        gate.release()
+        #expect(try await read.value.output == "hello workspace")
+    }
+
+    /// Four reads that are inside their file access.
+    private func blockedReads(
+        _ files: FilesystemWorkspace,
+        gate: FileAccessGate
+    ) async throws -> [Task<BackendWorkspaceResult, any Error>] {
+        let reads = (0..<4).map { _ in Task { try await call(files, "read_file", ["path": .string("hello.txt")]) } }
+        try await wait(until: { gate.entered == 4 })
+        return reads
+    }
+
+    @Test("a fifth outstanding file call is refused at once")
+    func fifthOutstandingReadIsRefused() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        let gate = FileAccessGate()
+        defer { gate.release() }
+        let files = try gatedWorkspace(at: fixture.root, gate: gate)
+        let reads = try await blockedReads(files, gate: gate)
+
+        await #expect(throws: WorkspaceServiceError.busy) {
+            _ = try await call(files, "list_directory", [:])
+        }
+        #expect(gate.entered == 4)
+
+        // A caller on another Node gets the retryable reason code.
+        let response = try await provider(for: files, registry: try registry(for: files))
+            .handle(parameters: try payload(for: files, toolID: "read_file"))
+        let failure = try failure(response)
+        #expect(failure.statusCode == 503)
+        #expect(failure.reasonCode == "workspaceBusy")
+        #expect(failure.retryable)
+        #expect(!gate.timedOut)
+
+        gate.release()
+        for read in reads { #expect(try await read.value.output == "hello workspace") }
+        #expect(try await call(files, "read_file", ["path": .string("hello.txt")]).isSuccess)
+    }
+
+    @Test("a cancelled read keeps its slot until its file call returns")
+    func cancelledReadKeepsItsSlot() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        let gate = FileAccessGate()
+        defer { gate.release() }
+        let files = try gatedWorkspace(at: fixture.root, gate: gate)
+        let reads = try await blockedReads(files, gate: gate)
+
+        for read in reads { read.cancel() }
+        for read in reads {
+            await #expect(throws: CancellationError.self) { _ = try await read.value }
+        }
+        // The callers gave up while their file calls were still blocked.
+        #expect(!gate.timedOut)
+        await #expect(throws: WorkspaceServiceError.busy) {
+            _ = try await call(files, "read_file", ["path": .string("hello.txt")])
+        }
+
+        gate.release()
+        try await wait(until: {
+            (try? await call(files, "read_file", ["path": .string("hello.txt")]))?.isSuccess == true
+        })
+    }
+
+    @Test("a slow health probe gives the last known health, not an unhealthy one")
+    func slowHealthProbeIsNotUnhealthy() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        let gate = FileAccessGate()
+        defer { gate.release() }
+        let files = try gatedWorkspace(at: fixture.root, gate: gate)
+        let registry = try registry(for: files)
+        let provider = provider(for: files, registry: registry)
+
+        #expect(await files.isHealthy)
+        // The tool is not advertised, so the call checks health and reads no file.
+        let response = try await provider.handle(parameters: try payload(for: files, toolID: "none"))
+
+        #expect(try failure(response).reasonCode == "workspaceToolNotAdvertised")
+        #expect(await registry.effectiveWorkspaceStatus(id: files.reference.id) == .available)
+        // One probe is outstanding, however often health is asked.
+        #expect(gate.entered == 1)
+        #expect(!gate.timedOut)
+
+        // The probe still reports what it finds when the volume answers.
+        try FileManager.default.removeItem(at: fixture.root)
+        gate.release()
+        try await wait(until: { await !files.isHealthy })
+    }
+
+    private func registry(for files: FilesystemWorkspace) throws -> NodeRegistry {
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "fixture"), node: .init(id: UUID()),
+            workspaces: [.init(id: files.reference.id, name: "Files", uri: files.reference.uri)]
+        )
+        return try NodeRegistry(plan: manifest.compileLaunchPlan(), operatedTimelines: [])
+    }
+
+    private func provider(for files: FilesystemWorkspace, registry: NodeRegistry) -> MultiplexedWorkspaceProvider {
+        MultiplexedWorkspaceProvider(
+            workspaces: [files.reference.id: files],
+            workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
+            setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
+            callerBoundAuthorization: { _, _, _ in true },
+            admitInvocation: { _, _, _ in true },
+            isAvailable: { true }
+        )
+    }
+
+    private func payload(for files: FilesystemWorkspace, toolID: String) throws -> String {
+        String(decoding: try JSONEncoder().encode(WorkspaceInvocation(
+            permissionApproved: true,
+            workspaceID: files.reference.id,
+            toolID: toolID,
+            arguments: toolID == "read_file" ? ["path": .string("hello.txt")] : [:]
+        )), as: UTF8.self)
+    }
+
+    private func failure(_ response: CallHandlerResult) throws -> GnosticProtocolFailure {
+        guard case let .failure(_, encoded, _) = response else {
+            Issue.record("expected a structured invocation failure, got \(response)")
+            return GnosticProtocolFailure(reasonCode: "missing", message: "missing")
+        }
+        return try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(encoded.utf8))
     }
 
     // MARK: - Containment
