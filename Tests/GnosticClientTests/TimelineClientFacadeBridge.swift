@@ -30,6 +30,7 @@ enum TimelineClientFacadeBridge {
         var waitingTimelineID: UUID?
         /// Whether the Node repeats the first page of its list for ever.
         var listStandsStill = false
+        var transport = GnosticTransport.mqtt
     }
 
     struct Fixture {
@@ -56,7 +57,9 @@ enum TimelineClientFacadeBridge {
         port: Int,
         options: Options = Options()
     ) async throws -> Fixture {
-        let manager = try makeManager(name: "gnostic-timeline-client-provider", namespace: namespace, host: host, port: port)
+        let manager = try makeManager(
+            name: "gnostic-timeline-client-provider", namespace: namespace, host: host, port: port, transport: options.transport
+        )
         let runtimeInstanceID = UUID()
         let timelineID = UUID()
         let createdTimelineID = UUID()
@@ -326,9 +329,17 @@ enum TimelineClientFacadeBridge {
         name: String,
         namespace: String,
         host: String,
-        port: Int
+        port: Int,
+        transport: GnosticTransport = .mqtt
     ) throws -> CommunicationManager {
-        try CommunicationManager(
+        if transport == .zenoh {
+            return try CommunicationManager(
+                identity: Identity(name: name),
+                namespace: namespace,
+                zenohEndpoint: GnosticTransport.zenohEndpoint(host: host, port: port)
+            )
+        }
+        return try CommunicationManager(
             identity: Identity(name: name),
             communicationOptions: CommunicationOptions(
                 namespace: namespace,

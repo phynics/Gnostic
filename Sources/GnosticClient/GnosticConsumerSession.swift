@@ -57,6 +57,21 @@ public struct GnosticBrokerSettings: Sendable, Equatable {
     }
 }
 
+/// Whether a ``GnosticConsumerSession`` is connected.
+///
+/// The enum is frozen: no 0.7.x release adds or removes a case.
+public enum GnosticConnectionState: Sendable, Equatable {
+    /// The transport is connected.
+    case online
+
+    /// The session is not connected, and it was not stopped: ``GnosticConsumerSession/start()``
+    /// has not brought it online yet, or it lost the connection and connects again.
+    case reconnecting
+
+    /// The session was stopped, or its start failed. It stays so.
+    case stopped
+}
+
 /// A public consumer facade over the connect, discover, and catalog seams.
 ///
 /// The facade owns a ``GnosticSubscription`` and a ``NetworkCatalog``. It
@@ -83,6 +98,29 @@ public struct GnosticBrokerSettings: Sendable, Equatable {
 /// ``NetworkCatalogChange/deadvertised(objectID:providerID:)`` and
 /// ``NetworkCatalogChange/providerEvicted(_:)``, and are reflected by
 /// ``networkObjects(includeIncompatible:)`` and ``object(id:providerID:)``.
+///
+/// ## Lost connection
+///
+/// The session and its clients stay valid when the connection is lost, so an app
+/// makes no new ones. The transport connects again by itself, and
+/// ``connectionStates()`` reports ``GnosticConnectionState/reconnecting`` and then
+/// ``GnosticConnectionState/online``.
+///
+/// On Zenoh, not each loss is reported: one that heals within about 1 second is
+/// not, and one right after ``start()``, before a first call, can be missed. The
+/// state then stays ``GnosticConnectionState/online``, running calls go on, and
+/// messages from that moment can be missing. The rules below apply to a reported
+/// loss.
+///
+/// - A running Turn call ends with `providerOffline`, unless its own timeout
+///   comes first. An open ``GnosticTurnClient/updates(for:timelineID:providerID:)``
+///   stream ends with `providerOffline` or `observationEnded`.
+/// - Another running call can still complete when its answer arrives. Without an
+///   answer it ends at its timeout.
+/// - A call that was sent is never sent again. A call that starts while the
+///   session is reconnecting can wait for the connection, within its timeout.
+/// - The catalogue is cleared, and discovered again when the session is online.
+///   It can be empty for a moment.
 ///
 /// ## Lifecycle
 ///
@@ -117,8 +155,15 @@ public final class GnosticConsumerSession {
 
     /// Whether the transport has gone offline since ``start()`` brought it
     /// online. The transport reconnects on its own, but messages from the time
-    /// in between can be missing, so once set this stays `true`.
+    /// in between can be missing, so once set this stays `true`. To follow the
+    /// connection as it is now, use ``connectionStates()``.
     public private(set) var hasLostConnection = false
+
+    /// The state of the connection now.
+    public private(set) var connectionState = GnosticConnectionState.reconnecting
+    private var connectionStateObservers: [UUID: AsyncStream<GnosticConnectionState>.Continuation] = [:]
+    /// What the transport reported last. A loss can arrive before the start ends.
+    private var transportIsOnline = true
 
     /// Creates a session bound to a broker namespace.
     ///
@@ -200,6 +245,8 @@ public final class GnosticConsumerSession {
 
         do {
             let stateStream = await transportStates()
+            // Subscribed before the start, so that no loss falls between the two.
+            let laterStates = await transportStates()
             try requireReady()
             try manager.start()
             switch await firstState(in: stateStream, timeout: connectTimeout) {
@@ -208,9 +255,13 @@ public final class GnosticConsumerSession {
             case nil: throw unreachable("did not come online within \(connectTimeout)")
             }
             try requireReady()
+            // The subscription follows what comes after this first state.
+            for await _ in laterStates { break }
+            subscription.transportFollower = (laterStates, { [weak self] in self?.follow($0) })
             try await subscription.start()
             try requireReady()
             state = .running
+            publish(transportIsOnline ? .online : .reconnecting)
             monitorConnection()
         } catch {
             let wasStopped = state == .stopped
@@ -219,6 +270,46 @@ public final class GnosticConsumerSession {
             if wasStopped { throw GnosticClientError.alreadyStopped }
             throw error as? GnosticClientError ?? .connectionFailed(String(describing: error))
         }
+    }
+
+    /// Observes the state of the connection.
+    ///
+    /// The stream yields the current state first, then each change, and ends after
+    /// ``GnosticConnectionState/stopped``. It keeps only the newest state: a reader
+    /// that falls behind can miss a short change, but never the last state.
+    ///
+    /// - Returns: A new stream for this reader.
+    public func connectionStates() -> AsyncStream<GnosticConnectionState> {
+        let pair = AsyncStream<GnosticConnectionState>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        pair.continuation.yield(connectionState)
+        guard connectionState != .stopped else {
+            pair.continuation.finish()
+            return pair.stream
+        }
+        let id = UUID()
+        connectionStateObservers[id] = pair.continuation
+        pair.continuation.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.connectionStateObservers[id] = nil }
+        }
+        return pair.stream
+    }
+
+    private func publish(_ newState: GnosticConnectionState) {
+        guard connectionState != .stopped, connectionState != newState else { return }
+        connectionState = newState
+        for observer in connectionStateObservers.values {
+            observer.yield(newState)
+            if newState == .stopped { observer.finish() }
+        }
+        if newState == .stopped { connectionStateObservers.removeAll() }
+    }
+
+    /// Hears of each transport state after the subscription handled it, so that
+    /// the catalog is cleared before a reader learns of a loss or a recovery.
+    private func follow(_ transportState: CommunicationState) {
+        transportIsOnline = transportState == .online
+        if !transportIsOnline { hasLostConnection = true }
+        if state == .running { publish(transportIsOnline ? .online : .reconnecting) }
     }
 
     func transportStates() async -> AsyncStream<CommunicationState> {
@@ -498,6 +589,7 @@ public final class GnosticConsumerSession {
     private func teardown() async {
         connectionMonitor?.cancel()
         connectionMonitor = nil
+        publish(.stopped)
         await subscription.stopAndWait()
         await subscription.disposeScope()
         manager.stop()

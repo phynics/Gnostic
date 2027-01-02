@@ -601,7 +601,7 @@ struct ZenohCompatibilityTests {
                     return provider == providerID
                 case let .deadvertised(id, provider):
                     return id == timelineID && provider == providerID
-                case .advertised:
+                case .advertised, .changesLost:
                     return false
                 }
             }

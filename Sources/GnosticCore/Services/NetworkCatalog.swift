@@ -143,7 +143,14 @@ public actor NetworkCatalog {
     }
 
     private var providerEvictionContinuations: [UUID: EvictionObserver] = [:]
-    private var changeContinuations: [UUID: AsyncStream<NetworkCatalogChange>.Continuation] = [:]
+    private struct ChangeObserver {
+        let continuation: AsyncStream<NetworkCatalogChange>.Continuation
+        /// The changes sent since the last ``NetworkCatalogChange/changesLost``.
+        /// At the start, as if that one had left the buffer long ago.
+        var changesSinceLostMark = NetworkCatalog.changeBufferLimit
+    }
+    private static let changeBufferLimit = 64
+    private var changeObservers: [UUID: ChangeObserver] = [:]
 
     /// Creates an empty catalog.
     public init() {}
@@ -153,14 +160,16 @@ public actor NetworkCatalog {
     ///
     /// The stream is latest-biased and bounded at 64 pending changes; slow
     /// observers drop the oldest pending change instead of stalling ingest.
+    /// The stream then also sends ``NetworkCatalogChange/changesLost``, and the
+    /// observer reads the whole catalog.
     /// It does not end with the catalog, so callers cancel their iteration at
     /// shutdown.
     ///
     /// - Returns: A stream of catalog changes in ingest order.
     public func changes() -> AsyncStream<NetworkCatalogChange> {
-        let pair = AsyncStream<NetworkCatalogChange>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let pair = AsyncStream<NetworkCatalogChange>.makeStream(bufferingPolicy: .bufferingNewest(Self.changeBufferLimit))
         let id = UUID()
-        changeContinuations[id] = pair.continuation
+        changeObservers[id] = ChangeObserver(continuation: pair.continuation)
         pair.continuation.onTermination = { [weak self] _ in
             Task { await self?.removeChangeContinuation(id) }
         }
@@ -168,12 +177,20 @@ public actor NetworkCatalog {
     }
 
     private func removeChangeContinuation(_ id: UUID) {
-        changeContinuations[id] = nil
+        changeObservers[id] = nil
     }
 
     private func emitChange(_ change: NetworkCatalogChange) {
-        for continuation in changeContinuations.values {
-            continuation.yield(change)
+        for (id, var observer) in changeObservers {
+            observer.changesSinceLostMark += 1
+            // A full buffer holds the newest changes, so a mark that is that many
+            // changes old has left it. One mark waits at a time.
+            if case .dropped = observer.continuation.yield(change),
+               observer.changesSinceLostMark >= Self.changeBufferLimit {
+                observer.continuation.yield(.changesLost)
+                observer.changesSinceLostMark = 0
+            }
+            changeObservers[id] = observer
         }
     }
 
@@ -590,6 +607,11 @@ public actor NetworkCatalog {
             let providers = Set(records.values.flatMap { $0.keys })
                 .union(workspaceToolOwners.keys.map(\.providerID))
             for provider in providers { evictProvider(provider) }
+            // The loss also ends the watch of a provider that was never listed.
+            let listed = Set(providers.map { $0.lowercased() })
+            for observer in providerEvictionContinuations.values {
+                if let watched = observer.providerID, !listed.contains(watched) { observer.continuation.yield(watched) }
+            }
         }
     }
 

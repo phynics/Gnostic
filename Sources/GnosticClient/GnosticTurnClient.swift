@@ -307,9 +307,9 @@ public final class GnosticTurnClient {
             var nodes = TimelineOwnerLookup(communication: manager, catalog: catalog)
             if case let .owner(owner, _) = await nodes.ask(about: timelineID) { watchedProvider = owner } else { watchedProvider = nil }
         }
-        let evictions: AsyncStream<String>? = if let watchedProvider {
-            await catalog.providerEvictionStream(for: watchedProvider)
-        } else { nil }
+        // An empty identity names no provider: with an unknown owner, only the
+        // loss of the connection ends the stream.
+        let evictions = await catalog.providerEvictionStream(for: watchedProvider ?? "")
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let eventTask = Task { @MainActor in
                 for await event in events {
@@ -339,7 +339,6 @@ public final class GnosticTurnClient {
                 ))
             }
             let evictionTask = Task { @MainActor in
-                guard let evictions else { return }
                 for await _ in evictions {
                     // No update is fabricated: a synthetic sequence could equal
                     // a real one that the owner still holds for replay.
