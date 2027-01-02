@@ -25,6 +25,10 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
     /// The protocol major the advertisement carries.
     public let protocolMajor: Int
 
+    /// The contract revision of the hosting Node, see
+    /// ``GnosticProtocol/contractRevision``. Nil when the Node is 0.6.0 or older.
+    public let contractRevision: Int?
+
     /// The identity of the Node that hosts the instance, when the Node sent it.
     public let nodeID: UUID?
 
@@ -43,7 +47,7 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
     /// The capabilities from the Runtime's ACP `initialize` answer, unparsed.
     public let rawCapabilities: [String: GnosticJSONValue]
 
-    /// Creates a Runtime instance snapshot.
+    /// Creates a Runtime instance snapshot with no contract revision.
     public init(
         id: UUID,
         name: String,
@@ -55,6 +59,26 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
         health: GnosticRuntimeInstanceHealth = .unknown,
         rawCapabilities: [String: GnosticJSONValue] = [:]
     ) {
+        self.init(
+            id: id, name: name, protocolMajor: protocolMajor, nodeID: nodeID, runtimeKind: runtimeKind,
+            runtimeVersion: runtimeVersion, launchFingerprint: launchFingerprint, health: health,
+            rawCapabilities: rawCapabilities, contractRevision: nil
+        )
+    }
+
+    /// Creates a Runtime instance snapshot with the contract revision of its Node.
+    public init(
+        id: UUID,
+        name: String,
+        protocolMajor: Int = GnosticProtocol.currentMajor,
+        nodeID: UUID? = nil,
+        runtimeKind: String,
+        runtimeVersion: String? = nil,
+        launchFingerprint: String? = nil,
+        health: GnosticRuntimeInstanceHealth = .unknown,
+        rawCapabilities: [String: GnosticJSONValue] = [:],
+        contractRevision: Int?
+    ) {
         self.id = id
         self.name = name
         self.protocolMajor = protocolMajor
@@ -64,5 +88,6 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
         self.launchFingerprint = launchFingerprint
         self.health = health
         self.rawCapabilities = rawCapabilities
+        self.contractRevision = contractRevision
     }
 }

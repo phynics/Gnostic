@@ -111,6 +111,12 @@ override the contracts below.
 - **§7, capabilities:** Gnostic-defined capability names are retired. A Runtime
   instance advertises its ACP v2 `initialize` capabilities as discovery data.
 
+  Amended 2027-01-02 (owner decision D31, [#1042](https://github.com/phynics/Gnostic/issues/1042)):
+
+  > Gnostic defines no capability names and no capability list. A Node advertises one contract
+  > revision, a number that only grows. It is information for clients. The answer of a Node to an
+  > operation is decisive: `unsupportedOperation` means that the Node does not serve it.
+
 ### ADR 0019
 
 - **§1, ACP v2 model:** retained. v0.5 supports no ACP v1 path. ACP v2 remains

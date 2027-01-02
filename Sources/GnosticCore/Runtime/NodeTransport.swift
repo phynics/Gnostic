@@ -261,6 +261,8 @@ public final class NodeTransport {
                 acquire: { try await diagnostics.register(on: communication, context: context) },
                 cleanup: { registrations in registrations.forEach { $0.cancel() } }
             )
+            // Only now is an operation without a handler one that this Node does not serve.
+            await communication.setAnswersUnsupportedOperations(true)
         } catch {
             await cancel()
             throw error
@@ -362,11 +364,14 @@ public final class NodeTransport {
             launchFingerprint: instance.launchFingerprint,
             health: instance.health,
             rawCapabilities: instance.rawCapabilities,
-            protocolMajor: instance.protocolMajor
+            protocolMajor: instance.protocolMajor,
+            contractRevision: GnosticProtocol.contractRevision
         )
     }
 
     func cancel() async {
+        // First, so that a removed handler is not reported as an unsupported operation.
+        await communication?.setAnswersUnsupportedOperations(false)
         advertisementTeardownInstalled = false
         _ = await scope.dispose()
     }

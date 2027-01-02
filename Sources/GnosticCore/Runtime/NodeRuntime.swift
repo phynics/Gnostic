@@ -238,7 +238,8 @@ public final class NodeRuntime {
             launchFingerprint: instance.launchFingerprint,
             health: instance.health,
             rawCapabilities: instance.rawCapabilities,
-            protocolMajor: instance.protocolMajor
+            protocolMajor: instance.protocolMajor,
+            contractRevision: GnosticProtocol.contractRevision
         )
     }
 

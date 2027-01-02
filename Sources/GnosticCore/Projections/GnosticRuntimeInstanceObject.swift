@@ -16,6 +16,9 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
     public var launchFingerprint: String?
     public var health: GnosticRuntimeInstanceHealth
     public var rawCapabilities: [String: GnosticJSONValue]
+    /// The revision of the Node that advertises the object. A backend sets none,
+    /// and a Node of 0.6.0 or older sends none.
+    public var contractRevision: Int?
 
     public override class var objectType: String {
         register(objectType: GnosticObjectType.runtimeInstance, with: self)
@@ -30,7 +33,8 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
         launchFingerprint: String? = nil,
         health: GnosticRuntimeInstanceHealth = .unknown,
         rawCapabilities: [String: GnosticJSONValue] = [:],
-        protocolMajor: Int = GnosticProtocol.currentMajor
+        protocolMajor: Int = GnosticProtocol.currentMajor,
+        contractRevision: Int? = nil
     ) {
         self.protocolMajor = protocolMajor
         self.runtimeInstanceID = id
@@ -40,6 +44,7 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
         self.launchFingerprint = launchFingerprint
         self.health = health
         self.rawCapabilities = rawCapabilities
+        self.contractRevision = contractRevision
         super.init(
             coreType: .coatyObject,
             objectType: Self.objectType,
@@ -57,6 +62,7 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
         case launchFingerprint
         case health
         case rawCapabilities
+        case contractRevision
     }
 
     public required init(from decoder: Decoder) throws {
@@ -70,6 +76,7 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
         health = try container.decodeIfPresent(String.self, forKey: .health)
             .flatMap(GnosticRuntimeInstanceHealth.init(rawValue:)) ?? .unknown
         rawCapabilities = try container.decodeIfPresent([String: GnosticJSONValue].self, forKey: .rawCapabilities) ?? [:]
+        contractRevision = try container.decodeIfPresent(Int.self, forKey: .contractRevision)
         try super.init(from: decoder)
     }
 
@@ -84,5 +91,6 @@ public final class GnosticRuntimeInstanceObject: CoatyObject, @unchecked Sendabl
         try container.encodeIfPresent(launchFingerprint, forKey: .launchFingerprint)
         try container.encode(health, forKey: .health)
         try container.encode(rawCapabilities, forKey: .rawCapabilities)
+        try container.encodeIfPresent(contractRevision, forKey: .contractRevision)
     }
 }

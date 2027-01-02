@@ -340,6 +340,12 @@ appears. The removal changes the wire contract, so it lands with the
   Gnostic adds no names to that data and never re-derives it.
 - ADR 0018 Q6's per-Node payload threshold is an advertisement field.
 
+**Amendment, 2027-01-02** (owner decision D31, [#1042](https://github.com/phynics/Gnostic/issues/1042)):
+
+> Gnostic defines no capability names and no capability list. A Node advertises one contract
+> revision, a number that only grows. It is information for clients. The answer of a Node to an
+> operation is decisive: `unsupportedOperation` means that the Node does not serve it.
+
 ### 9. Axoloty direction
 
 Axoloty stays the discovery and routing fabric (ADR 0018 §5). A move of

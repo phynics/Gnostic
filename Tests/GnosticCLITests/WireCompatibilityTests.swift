@@ -841,7 +841,8 @@ private enum WireValues {
     static func runtimeInstanceObject() -> GnosticRuntimeInstanceObject {
         GnosticRuntimeInstanceObject(
             id: runtimeID, name: "Reference Runtime", kind: "acp", nodeID: nodeID, version: "1.2.3",
-            launchFingerprint: "fingerprint-1", health: .healthy, rawCapabilities: ["loadSession": true]
+            launchFingerprint: "fingerprint-1", health: .healthy, rawCapabilities: ["loadSession": true],
+            contractRevision: GnosticProtocol.contractRevision
         )
     }
 

@@ -43,6 +43,12 @@ public struct GnosticProtocolFailure: Codable, Sendable, Equatable {
 /// or an omitted field.
 public enum GnosticProtocol {
     public static let currentMajor = 3
+    /// The contract revision of this build, which a Node advertises (#1042).
+    ///
+    /// A release that adds an operation or a field that a peer must know about
+    /// raises it by one. 0.6.0 and older send no revision. It is information:
+    /// the answer of a Node to an operation is decisive.
+    public static let contractRevision = 1
 
     package static func failureMessage(
         reasonCode: String,
