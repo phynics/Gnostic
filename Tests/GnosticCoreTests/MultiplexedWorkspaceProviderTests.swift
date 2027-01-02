@@ -197,7 +197,12 @@ struct MultiplexedWorkspaceProviderTests {
                 callerSourceID: callerID.uuidString
             )
         }
-        await statusGate.waitUntilPaused()
+        do {
+            try await withTestTimeout { await statusGate.waitUntilPaused() }
+        } catch {
+            await statusGate.release()
+            throw error
+        }
         await owner.detachAll()
         await statusGate.release()
 
@@ -412,6 +417,7 @@ private actor TimelineOwnerAttachments {
 private actor WorkspaceAdmissionStatusGate {
     private var reads = 0
     private var paused = false
+    private var released = false
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -419,18 +425,26 @@ private actor WorkspaceAdmissionStatusGate {
         reads += 1
         guard reads == 2 else { return }
         paused = true
-        for waiter in pauseWaiters { waiter.resume() }
-        pauseWaiters.removeAll()
+        resumePauseWaiters()
+        guard !released else { return }
         await withCheckedContinuation { releaseContinuation = $0 }
     }
 
     func waitUntilPaused() async {
-        guard !paused else { return }
+        guard !paused, !released else { return }
         await withCheckedContinuation { pauseWaiters.append($0) }
     }
 
+    /// Opens the gate, also for a wait or a read that comes later.
     func release() {
+        released = true
+        resumePauseWaiters()
         releaseContinuation?.resume()
         releaseContinuation = nil
+    }
+
+    private func resumePauseWaiters() {
+        for waiter in pauseWaiters { waiter.resume() }
+        pauseWaiters.removeAll()
     }
 }

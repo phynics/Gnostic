@@ -804,6 +804,7 @@ extension TwoNodeMQTTIntegrationTests {
 
             try await owner.invoke(invocation)
             #expect(try owner.workspaceNode.invocationCount() == 1)
+            #expect(await owner.answers.questions.count == 1)
 
             // The Timeline no longer has the Workspace. The advertisement still says that it does.
             await owner.answers.set(Self.statusAnswer(timelineID: timelineID, attached: []))
@@ -813,6 +814,29 @@ extension TwoNodeMQTTIntegrationTests {
             #expect(refused?.statusCode == 403)
             #expect(refused?.retryable == false)
             #expect(try owner.workspaceNode.invocationCount() == 1)
+            // The Node asked again, so the early check did not refuse.
+            #expect(await owner.answers.questions.count == 2)
+        }
+    }
+
+    @Test("an answer of the Timeline owner that does not decode refuses the call")
+    @MainActor
+    func undecodableOwnerAnswerRefusesTheCall() async throws {
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        try await withTimelineOwnerPeer(workspaceID: workspaceID, timelineID: timelineID) { owner in
+            await owner.answers.set(#"{"protocolMajor":3}"#)
+            try await owner.start()
+
+            let refused = try await owner.refusal(of: WorkspaceInvocation(
+                timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID,
+                providerID: owner.workspaceProviderID, toolID: "search", arguments: ["query": .string("garbled")]
+            ))
+
+            #expect(refused?.reasonCode == "workspaceNotAttached")
+            #expect(refused?.statusCode == 403)
+            #expect(try owner.workspaceNode.invocationCount() == 0)
+            #expect(await owner.answers.questions.count == 1)
         }
     }
 
@@ -945,8 +969,10 @@ extension TwoNodeMQTTIntegrationTests {
                         id: timelineID, title: "Peer", attachedWorkspaceIDs: [workspaceID],
                         createdAt: Date(), updatedAt: Date(), nodeID: UUID()
                     ))
-                    // The Workspace Node gets the advertisement before the first call.
-                    try await Task.sleep(for: .milliseconds(500))
+                    try await waitForAdvertisement(
+                        namespace: namespace, timelineID: timelineID, workspaceID: workspaceID,
+                        providerID: workspaceProviderID
+                    )
                 }
             ))
         } catch {
@@ -955,6 +981,37 @@ extension TwoNodeMQTTIntegrationTests {
         }
         await stop()
     }
+}
+
+/// Waits until the Workspace Node has the advertisement of the Timeline. Only
+/// then does it refuse another peer at once. Before, it asks that peer, which
+/// has no `timeline.status` handler.
+@MainActor
+private func waitForAdvertisement(
+    namespace: String, timelineID: UUID, workspaceID: UUID, providerID: String
+) async throws {
+    let other = try TestBroker.makeManager(name: "other-peer", namespace: namespace)
+    defer { other.stop() }
+    try await other.startAndWaitUntilReady()
+    let parameters = String(decoding: try JSONEncoder().encode(WorkspaceInvocation(
+        timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID,
+        providerID: providerID, toolID: "search", arguments: [:]
+    )), as: UTF8.self)
+    let deadline = ContinuousClock.now + .seconds(15)
+    var reasonCode: String?
+    while reasonCode != "workspaceNotAttached", ContinuousClock.now < deadline {
+        do {
+            _ = try await other.call(
+                operation: GnosticWorkspaceProtocol.invocationOperation, parameters: parameters,
+                context: .provider(providerID), answeredBy: providerID, timeout: .seconds(5)
+            )
+            Issue.record("A peer that does not own the Timeline ran a Workspace call.")
+            return
+        } catch let failure as RemoteCallFailure {
+            reasonCode = try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8)).reasonCode
+        }
+    }
+    try #require(reasonCode == "workspaceNotAttached", "The Workspace Node did not get the advertisement.")
 }
 
 /// What a raw peer answers to `timeline.status`, and what it was asked.

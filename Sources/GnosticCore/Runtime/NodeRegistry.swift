@@ -332,6 +332,16 @@ public actor NodeRegistry {
     }
 
     public func timeline(id: UUID) -> TimelineRecord? { timelines[id] }
+
+    /// A Timeline and the Workspaces that its status may name. A backend's
+    /// projection can name a Workspace whose attach is not committed, so only a
+    /// committed attachment intent counts.
+    func timelineForStatus(id: UUID) -> (timeline: RuntimeInstanceTimeline, attachedWorkspaceIDs: [UUID])? {
+        guard let timeline = timelines[id]?.timeline else { return nil }
+        let committed = Set(attachmentIntents[id, default: []].map(\.workspaceID))
+        return (timeline, timeline.attachedWorkspaceIDs.filter { committed.contains($0) })
+    }
+
     public func discoverableTimelineIDs() -> [UUID] { sortedTimelineRecords().map(\.id) }
     public func operatorID(forTimeline id: UUID) -> UUID? { timelines[id]?.operatorID }
 

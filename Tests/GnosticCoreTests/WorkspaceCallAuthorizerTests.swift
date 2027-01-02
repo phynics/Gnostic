@@ -52,6 +52,13 @@ struct WorkspaceCallAuthorizerTests {
         #expect(await admission(authorizer) == refusal)
     }
 
+    @Test("a Timeline with another Workspace only admits no call")
+    func anotherWorkspaceIsRefused() async throws {
+        let authorizer = try authorizer(owner: FakeTimelineOwner(.status(status(attached: [UUID()]))))
+
+        #expect(await admission(authorizer) == .notAttached)
+    }
+
     @Test("an archived Timeline admits no call")
     func archivedTimelineIsRefused() async throws {
         let archived = status(attached: [workspaceID], isArchived: true)
