@@ -467,7 +467,7 @@ extension ACPRuntimeBackendTests {
         }
     }
 
-    @Test("a change that times out is sent once, and the next read resumes the Session once")
+    @Test("a change that times out is sent once, and the next expectation or read resumes the Session once")
     @MainActor
     func timedOutChange() async throws {
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("gnostic-slow-set-\(UUID().uuidString)")
@@ -480,14 +480,68 @@ extension ACPRuntimeBackendTests {
         ], protocolTimeoutSeconds: 4) { fixture in
             try await fixture.turn()
             await #expect(throws: SessionConfigError.self) { try await fixture.chooseDeepModel() }
-            try await fixture.turn(expecting: ["model-choice": .string("compact")])
-            #expect(try fixture.resumeCount() == 0)
+            try await fixture.turn()
+            #expect(try fixture.resumeCount() == 0, "A prompt without expectations reads nothing.")
+            // The Runtime applied the change, so the read before this prompt finds it.
+            try await fixture.turn(expecting: ["model-choice": .string("deep")])
+            #expect(try fixture.resumeCount() == 1)
             for _ in 0..<2 {
                 let snapshot = try await fixture.backend.sessionConfig(timelineID: fixture.timelineID, change: nil)
                 #expect(snapshot.values["model-choice"] == .string("deep"))
             }
             #expect(try fixture.resumeCount() == 1)
             #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count == 1)
+        }
+    }
+
+    @Test("of two prompts that depend on unknown options, one reads them and starts", .timeLimit(.minutes(1)))
+    @MainActor
+    func concurrentPromptsAfterAnUnconfirmedChange() async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "1",
+        ]) { fixture in
+            try await fixture.turn()
+            await #expect(throws: SessionConfigError.self) { try await fixture.chooseDeepModel() }
+            // Holds the Turn that starts until the other one was refused.
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            fixture.backend.testBeforePrompt = { for await _ in gate {} }
+            @MainActor func refusal() async -> String? {
+                do {
+                    try await fixture.turn(expecting: ["model-choice": .string("deep")])
+                    return nil
+                } catch {
+                    release.finish()
+                    return (error as? RuntimeBackendError)?.reasonCode ?? "\(error)"
+                }
+            }
+            async let first = refusal()
+            async let second = refusal()
+            let refusals = await [first, second]
+            #expect(refusals.compactMap { $0 } == ["acpTurnAlreadyActive"])
+            #expect(try fixture.resumeCount() == 1)
+        }
+    }
+
+    @Test("a tool refresh is the one read of unknown options before a prompt", arguments: [false, true])
+    @MainActor
+    func toolRefreshReadsTheOptions(readFails: Bool) async throws {
+        try await withToolRefresh(.replace, environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1", "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "1",
+        ]) { fixture in
+            try await fixture.turn()
+            await #expect(throws: SessionConfigError.self) { try await fixture.chooseDeepModel() }
+            try await fixture.backend.attachWorkspace(fixture.reference, to: fixture.timelineID)
+            if readFails {
+                try Data("refuse".utf8).write(to: fixture.directory.appendingPathComponent("resume-fault"))
+                let refusal = await #expect(throws: RuntimeBackendError.self) {
+                    try await fixture.turn(expecting: ["model-choice": .string("deep")])
+                }
+                #expect(refusal?.reasonCode == "sessionOptionsUnknown")
+            } else {
+                try await fixture.turn(expecting: ["model-choice": .string("deep")])
+            }
+            #expect(try fixture.resumeCount() == 1)
+            #expect(try fixture.offers().count == (readFails ? 1 : 2))
         }
     }
 

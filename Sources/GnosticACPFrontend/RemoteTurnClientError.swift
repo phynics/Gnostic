@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticCore
 
 /// Failures produced by the remote Turn client.
 public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
@@ -35,6 +36,9 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
     case timelineQuarantined
     /// The Session lost an option that the user chose, so the Node sent no prompt.
     case sessionOptionsChanged
+    /// The Node could not read the Session options that the prompt depends on,
+    /// so it sent no prompt.
+    case sessionOptionsUnknown
 
     public var errorDescription: String? {
         switch self {
@@ -65,6 +69,8 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
             "The Timeline journal is quarantined and read-only. Gnostic admits no new Turn on this Timeline."
         case .sessionOptionsChanged:
             "The Runtime no longer has an option that you chose, so the prompt was not sent. Check the options and send it again."
+        case .sessionOptionsUnknown:
+            TurnError.sessionOptionsUnknownMessage
         }
     }
 
@@ -92,6 +98,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case .insertionUnknown: "insertionUnknown"
         case .timelineQuarantined: "timelineQuarantined"
         case .sessionOptionsChanged: "sessionOptionsChanged"
+        case .sessionOptionsUnknown: "sessionOptionsUnknown"
         }
     }
 }

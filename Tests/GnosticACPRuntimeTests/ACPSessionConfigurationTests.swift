@@ -37,6 +37,13 @@ struct ACPSessionConfigurationTests {
         }
     }
 
+    @Test("Unknown options satisfy no expectation, and an empty expectation always passes")
+    func unknownOptionsDoNotSatisfyAnExpectation() {
+        let unknown = ACPSessionConfiguration(unknownAt: 1)
+        #expect(!unknown.satisfies(["model-choice": .string("deep")]))
+        #expect(unknown.satisfies([:]))
+    }
+
     @Test("The Session limit covers the encoded array including JSON escaping")
     func encodedOptionsLimit() throws {
         func options(_ text: String) -> [GnosticJSONValue]? {
