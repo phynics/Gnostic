@@ -334,6 +334,54 @@ struct TurnClientFacadeTests {
         }
     }
 
+    @Test("the loss of an unadvertised Timeline's owner ends a stream that named no provider")
+    func lossOfAnUnadvertisedOwnerEndsTheStream() async throws {
+        let namespace = namespaced("hidden-owner-loss")
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            // The Node advertises its Runtime instance, and only answers for the Timeline.
+            let owner = try await startProvider(namespace: namespace, advertisesTimeline: false)
+            defer { owner.manager.stop() }
+            let timelineID = owner.timelineID, runtimeInstanceID = owner.runtimeInstanceID
+            let status = try await owner.manager.registerCallHandler(
+                operation: TimelineStatusProvider.statusOperation, context: owner.manager.identity
+            ) { _ in
+                let status = TimelineStatus(
+                    timelineID: timelineID, title: "Hidden", attachedWorkspaceIDs: [], isArchived: false,
+                    runtimeInstanceID: runtimeInstanceID
+                )
+                return .success(result: String(decoding: try JSONEncoder().encode(status), as: UTF8.self))
+            }
+            defer { status.cancel() }
+            try await session.discover()
+            #expect(await session.networkObjects().contains { $0.objectID == timelineID } == false)
+
+            let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+            let updates = try await client.updates(for: "hidden-loss", timelineID: timelineID)
+            let observed = ObservedUpdates()
+            let collector = Task { @MainActor in
+                do {
+                    for try await update in updates { observed.received.append(update) }
+                } catch {
+                    observed.observationError = error
+                }
+                observed.streamEnded = true
+            }
+            defer { collector.cancel() }
+
+            owner.manager.stop()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !observed.streamEnded, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(observed.streamEnded)
+            #expect(observed.received.isEmpty)
+            #expect(
+                observed.observationError as? GnosticClientError
+                    == .callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true)
+            )
+        }
+    }
+
     @Test("resolves the provider from discovery when none is supplied")
     func resolvesProviderFromDiscovery() async throws {
         let namespace = namespaced("discovery")
@@ -716,7 +764,8 @@ struct TurnClientFacadeTests {
         name: String = "gnostic-turn-provider",
         runtimeInstanceID: UUID = UUID(),
         timelineID: UUID = UUID(),
-        advertisesRuntimeInstance: Bool = true
+        advertisesRuntimeInstance: Bool = true,
+        advertisesTimeline: Bool = true
     ) async throws -> AdvertisedProvider {
         let manager = try makeProvider(namespace: namespace, name: name)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -729,16 +778,18 @@ struct TurnClientFacadeTests {
                 rawCapabilities: ["session": .dictionary([:])]
             ))
         }
-        manager.publishAdvertise(GnosticTimelineObject(timeline: RuntimeInstanceTimeline(
-            id: timelineID,
-            title: "Turn Timeline",
-            attachedWorkspaceIDs: [],
-            runtimeInstanceID: runtimeInstanceID,
-            isArchived: false,
-            isPrivate: false,
-            createdAt: now,
-            updatedAt: now
-        )))
+        if advertisesTimeline {
+            manager.publishAdvertise(GnosticTimelineObject(timeline: RuntimeInstanceTimeline(
+                id: timelineID,
+                title: "Turn Timeline",
+                attachedWorkspaceIDs: [],
+                runtimeInstanceID: runtimeInstanceID,
+                isArchived: false,
+                isPrivate: false,
+                createdAt: now,
+                updatedAt: now
+            )))
+        }
         try await manager.startAndWaitUntilReady()
         return AdvertisedProvider(
             manager: manager,

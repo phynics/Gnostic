@@ -490,18 +490,43 @@ struct EventBurstTests {
         let started = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let gate = Task { for await _ in release.stream {} }
-        let turns = try await owner.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
+        let timelineID = UUID.makeVersion4()
+        let turns = try await owner.registerCallHandler(operation: TurnProvider.turnOperation) { call in
+            // Each Turn that runs publishes a live update under its identity.
+            let request = try JSONDecoder().decode(TurnRequest.self, from: Data((call.parameters ?? "").utf8))
+            let event = TurnUpdateStore.Event(
+                timelineID: timelineID, clientTurnID: request.clientTurnID ?? "",
+                update: TurnUpdate(sequence: 1, kind: "status")
+            )
+            await owner.publishChannel(try TurnProvider.updateEvent(event))
             started.continuation.yield()
             await gate.value
             return .success(result: "{}")
+        }
+        var published: Set<String> = []
+        let events = try await client.observeChannelStream(channelId: TurnProvider.updateChannel)
+        let reading = Task { @MainActor in
+            for await event in events {
+                let data = Data((event.privateData ?? "").utf8)
+                published.insert(try JSONDecoder().decode(TurnUpdateStore.Event.self, from: data).clientTurnID)
+            }
+        }
+        defer { reading.cancel() }
+        func parameters(_ clientTurnID: String) throws -> String {
+            let request = TurnRequest(message: "hi", timelineID: timelineID, clientTurnID: clientTurnID)
+            return String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
         }
         let cancels = try await owner.registerCallHandler(operation: TurnProvider.cancelOperation) { _ in
             .success(result: "{}")
         }
         defer { turns.cancel(); cancels.cancel() }
 
-        let waiting = (0..<CommunicationManager.turnRequestCapacity).map { _ in
-            Task { try await client.call(operation: TurnProvider.turnOperation, timeout: .seconds(40)) }
+        let admitted = (0..<CommunicationManager.turnRequestCapacity).map { "waiting-\($0)" }
+        let waiting = try admitted.map { clientTurnID in
+            let payload = try parameters(clientTurnID)
+            return Task {
+                try await client.call(operation: TurnProvider.turnOperation, parameters: payload, timeout: .seconds(40))
+            }
         }
         var running = 0
         for await _ in started.stream {
@@ -511,12 +536,21 @@ struct EventBurstTests {
 
         _ = try await client.call(operation: TurnProvider.cancelOperation, timeout: .seconds(5))
         do {
-            _ = try await client.call(operation: TurnProvider.turnOperation, timeout: .seconds(5))
+            _ = try await client.call(
+                operation: TurnProvider.turnOperation, parameters: try parameters("refused"), timeout: .seconds(5)
+            )
             Issue.record("A Turn beyond the limit was accepted.")
         } catch let failure as RemoteCallFailure {
             #expect(failure.code == 429)
             #expect(failure.message.contains("turnCapacityExceeded"))
         }
+        // The updates of the admitted Turns show that the observation works.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while published.count < admitted.count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(published == Set(admitted), "A refused Turn published a live update.")
         release.continuation.finish()
         for call in waiting { _ = try await call.value }
         await client.stopAndWait()
@@ -813,6 +847,30 @@ struct EventBurstTests {
         #expect(receivedPermission == updates[2].permissionState)
         #expect(rawPermission?.payload.utf8.count == GnosticRawWireEvent.maximumPayloadBytes)
         #expect(rawPermission?.targetObjectId != nil)
+
+        // A client that reconnects reads the same pages through `turn.replay`.
+        let provider = TurnProvider(execute: { _ in throw CancellationError() }, replayStore: store)
+        let registrations = try await provider.register(on: node, context: node.identity)
+        defer { registrations.forEach { $0.cancel() } }
+        func replay(after sequence: Int) async throws -> TurnReplay {
+            let request = TurnReplayRequest(timelineID: timelineID, clientTurnID: clientTurnID, afterSequence: sequence)
+            let response = try await client.call(
+                operation: TurnProvider.replayOperation,
+                parameters: String(decoding: try JSONEncoder().encode(request), as: UTF8.self),
+                context: .provider(nodeID), answeredBy: nodeID, timeout: .seconds(10)
+            )
+            return try JSONDecoder().decode(TurnReplay.self, from: Data(response.result.utf8))
+        }
+        let first = try await replay(after: 0)
+        #expect(first.nextSequence == 2)
+        #expect(first.updates == Array(updates[0..<2]))
+        let large = try await replay(after: 2)
+        #expect(large.nextSequence == 3)
+        #expect(large.updates == [updates[2]])
+        #expect(large.updates.first?.permissionState?.detail?.text.utf8.count == 65_536)
+        let rest = try await replay(after: 3)
+        #expect(rest.nextSequence == nil)
+        #expect(rest.updates == Array(updates[3...]))
         for manager in [client, node] { await manager.stopAndWait() }
     }
 
@@ -826,7 +884,9 @@ struct EventBurstTests {
         let node = try Self.manager("asking", namespace: namespace)
         for manager in [owner, node] { try await manager.startAndWaitUntilReady() }
         let started = AsyncStream<Void>.makeStream()
+        let reached = Mutex(false)
         let status: @Sendable (CallEventSnapshot) async throws -> CallHandlerResult = { _ in
+            reached.withLock { $0 = true }
             if state == .silentNodeLeaves { started.continuation.finish() }
             if state == .silentNode || state == .silentNodeLeaves { try await Task.sleep(for: .seconds(20)) }
             guard state != .unknown else { return .failure(code: 404, message: "missing") }
@@ -880,9 +940,21 @@ struct EventBurstTests {
                 Issue.record("A silent Node counted as an answer.")
                 break
             }
+            #expect(reached.withLock { $0 }, "The status request never reached the owner.")
         case .silentNodeLeaves:
-            let leaving = Task { for await _ in started.stream {}; await owner.stopAndWait() }
+            // The owner leaves once the status request reached it.
+            let leaving = Task {
+                for await _ in started.stream {}
+                if !Task.isCancelled { await owner.stopAndWait() }
+            }
+            defer { leaving.cancel() }
+            // The lookup has its own time limit. A request that has not arrived
+            // by then would leave `leaving` waiting without end.
             let first = await lookup.ask(about: timelineID)
+            guard reached.withLock({ $0 }) else {
+                Issue.record("The status request never reached the owner.")
+                break
+            }
             await leaving.value
             // The Node is still unanswered after it left.
             let second = await lookup.ask(about: timelineID)
