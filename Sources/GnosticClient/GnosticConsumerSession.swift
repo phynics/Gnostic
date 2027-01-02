@@ -217,6 +217,36 @@ public final class GnosticConsumerSession {
         subscription = GnosticSubscription(catalog: catalog, communicationManager: manager)
     }
 
+    // `@_disfavoredOverload` ranks this initializer below `init(broker:)`, so the
+    // untyped reference `GnosticConsumerSession.init` of a 0.6.0 caller is not
+    // ambiguous. Both have four parameters, and only this attribute ranks them.
+    /// Creates a session from connection settings.
+    ///
+    /// The session is not connected until ``start()`` is called. Its ``broker``
+    /// holds the same values.
+    ///
+    /// - Parameters:
+    ///   - connection: The namespace, endpoint and credentials.
+    ///   - identityName: The Axoloty identity this session publishes.
+    ///   - connectTimeout: The bounded online wait used by ``start()``.
+    ///   - discoverTimeout: The default discovery collection window.
+    /// - Throws: An error when the underlying Axoloty host cannot be built, or when
+    ///   the settings name credentials for Zenoh.
+    @_disfavoredOverload
+    public convenience init(
+        connection: GnosticConnectionSettings,
+        identityName: String = "gnostic-consumer",
+        connectTimeout: Duration = .seconds(5),
+        discoverTimeout: Duration = .seconds(5)
+    ) throws {
+        try self.init(
+            broker: GnosticBrokerSettings(connection),
+            identityName: identityName,
+            connectTimeout: connectTimeout,
+            discoverTimeout: discoverTimeout
+        )
+    }
+
     /// Starts the transport, waits for online, then subscribes to Gnostic
     /// advertisements.
     ///
