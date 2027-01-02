@@ -28,16 +28,16 @@ package struct TimelineOwnerLookup {
     }
 
     /// How long a lookup waits for the Nodes. A visible Node can be gone.
-    private static let answerTimeout: Duration = .seconds(3)
-
+    private let answerTimeout: Duration
     private let communication: CommunicationManager
     private let catalog: NetworkCatalog
     private var asked: Set<String> = []
     private var silent: Set<String> = []
 
-    package init(communication: CommunicationManager, catalog: NetworkCatalog) {
+    package init(communication: CommunicationManager, catalog: NetworkCatalog, answerTimeout: Duration = .seconds(3)) {
         self.communication = communication
         self.catalog = catalog
+        self.answerTimeout = answerTimeout
     }
 
     /// Asks the visible Nodes that have not answered this lookup yet.
@@ -47,13 +47,22 @@ package struct TimelineOwnerLookup {
     /// and nobody would know. A second owner that does not answer in time stays
     /// unknown.
     ///
-    /// - Parameter expected: The only provider to ask, or `nil` for each Node
-    ///   that advertises a Runtime instance.
-    package mutating func ask(about timelineID: UUID, expected: String? = nil) async -> Answer {
+    /// - Parameters:
+    ///   - expected: The only provider to ask, or `nil` for each of them.
+    ///   - candidates: The providers to ask, or `nil` for each Node that
+    ///     advertises a Runtime instance.
+    package mutating func ask(
+        about timelineID: UUID, expected: String? = nil, among candidates: [String]? = nil
+    ) async -> Answer {
+        var visible = candidates ?? []
+        if candidates == nil {
+            visible = await catalog.networkObjects()
+                .filter { $0.objectType == GnosticObjectType.runtimeInstance }.map(\.providerID)
+        }
         var providers: [String] = []
-        for entry in await catalog.networkObjects() where entry.objectType == GnosticObjectType.runtimeInstance {
-            if let expected, expected.caseInsensitiveCompare(entry.providerID) != .orderedSame { continue }
-            if asked.insert(entry.providerID.lowercased()).inserted { providers.append(entry.providerID) }
+        for providerID in visible {
+            if let expected, expected.caseInsensitiveCompare(providerID) != .orderedSame { continue }
+            if asked.insert(providerID.lowercased()).inserted { providers.append(providerID) }
         }
         guard !providers.isEmpty,
               let payload = try? GnosticWirePayload.encode(
@@ -61,13 +70,14 @@ package struct TimelineOwnerLookup {
               ) else { return silent.isEmpty ? .unknown : .noAnswer }
         let parameters = String(decoding: payload, as: UTF8.self)
         let communication = communication
+        let answerTimeout = answerTimeout
         let replies = await withTaskGroup(of: Reply.self, returning: [Reply].self) { group in
             for providerID in providers {
                 group.addTask {
                     do {
                         let answer = try await communication.call(
                             operation: TimelineStatusProvider.statusOperation, parameters: parameters,
-                            context: .provider(providerID), answeredBy: providerID, timeout: Self.answerTimeout
+                            context: .provider(providerID), answeredBy: providerID, timeout: answerTimeout
                         )
                         guard answer.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
                               let status = try? JSONDecoder().decode(TimelineStatus.self, from: Data(answer.result.utf8)),

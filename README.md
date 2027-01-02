@@ -422,6 +422,12 @@ own the target is `providerMismatch` for every client. For a Timeline that is no
 advertised, only the pinned Node is asked, so the error is `timelineUnavailable`.
 The error is the same if the Node of such a Timeline is visible but does not answer.
 
+A call can name a Node by its `nodeID` instead, and then also fail with
+`nodeUnavailable` or `nodeAmbiguous`. When two providers of one Node advertise a
+target, the client first asks each one. "Two providers" in this table then means
+that not exactly one of them answers, or that they are of different Nodes. See
+[Address a Node by its ID](Documentation/Compatibility/0.7.0.md#address-a-node-by-its-id).
+
 | Client | Failure | Public error |
 | --- | --- | --- |
 | Turn | Timeline absent, or no single operating Runtime instance | `timelineUnavailable` |

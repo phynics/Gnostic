@@ -10,16 +10,25 @@ import GnosticProtocol
 ///
 /// The client shares the Axoloty transport owned by the
 /// ``GnosticConsumerSession`` that created it. It opens no second connection,
-/// hosts no Node, and advertises nothing. A caller either addresses the
-/// Timeline's provider explicitly after discovery through the session facade,
-/// or lets the client resolve it from the session catalog.
+/// hosts no Node, and advertises nothing. A caller names the Node of the
+/// Timeline by its `nodeID`, which stays the same across restarts, or names no
+/// Node and lets the client resolve the Timeline from the session catalog. The
+/// forms with `providerID` address one process of a Node.
 ///
 /// ## Target validation
 ///
 /// Every call resolves the addressed Timeline from the catalog and requires its
 /// operating Runtime instance to be advertised by the resolving provider; ACP
 /// v2 requires every Runtime to answer `session/prompt`. An explicit provider
-/// must be the one the catalog attributes to the Timeline. The catalog is
+/// must be the one the catalog attributes to the Timeline.
+///
+/// A Node ID stands for the provider that serves the Node now. When two
+/// providers advertise it, for example an old and a new process, the client asks
+/// each one for the Timeline and waits for at most 2 seconds. A call without
+/// `nodeID` and `providerID` does the same when two providers of one Node
+/// advertise the Timeline. A Node that sends no `nodeID` cannot be found by one:
+/// the error is ``GnosticClientError/nodeUnavailable``, and the form with
+/// `providerID` still reaches it. The catalog is
 /// consulted first; the client issues an active discover request only when the
 /// Timeline is absent.
 ///
@@ -37,7 +46,7 @@ import GnosticProtocol
 ///
 /// ## Cancellation
 ///
-/// `cancel(timelineID:clientTurnID:providerID:)` sends an explicit, identified
+/// `cancel(timelineID:clientTurnID:nodeID:)` sends an explicit, identified
 /// cancellation request. Cancelling the surrounding Swift `Task` alone stops
 /// only the local wait; the serve continues to own the admitted Turn.
 @MainActor
@@ -75,30 +84,56 @@ public final class GnosticTurnClient {
     /// - Parameters:
     ///   - message: The text prompt.
     ///   - timelineID: The addressed Timeline.
-    ///   - clientTurnID: The identifier of this Turn, a new one by default. The
-    ///     result names it. Supply your own to cancel the Turn, to
-    ///     subscribe to its updates first, or to retry or replay it after an
-    ///     error. A second call without one is a new Turn, also when the first
-    ///     Turn ran and only its answer was lost.
-    ///   - providerID: The expected provider, or `nil` to resolve the
-    ///     Timeline's provider from the session catalog.
+    ///   - clientTurnID: The identifier of this Turn. Use a new one for each new
+    ///     Turn. Keep it to cancel the Turn, to subscribe to its updates first,
+    ///     or to retry or replay it after an error. A call with another one is a
+    ///     new Turn, also when the first Turn ran and only its answer was lost.
+    ///   - nodeID: The Node that has the Timeline, or `nil` to resolve the
+    ///     Timeline from the session catalog.
     /// - Returns: The Turn result.
-    /// - Throws: ``GnosticClientError`` when the target cannot be resolved,
-    ///   the addressed provider does not own the Timeline, or the serve
-    ///   rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
+    /// - Throws: ``GnosticClientError`` when the target cannot be resolved or
+    ///   the serve rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
     ///   when the prompt exceeds ``GnosticWirePayload/maximumTurnMessageBytes``;
     ///   the prompt is rejected before the call, never truncated.
+    @_disfavoredOverload
     public func run(
         message: String,
         timelineID: UUID,
-        clientTurnID: String = UUID().uuidString,
-        providerID: String? = nil
+        clientTurnID: String,
+        nodeID: UUID? = nil
     ) async throws -> TurnResult {
-        try await run(TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID), providerID: providerID)
+        try await run(
+            TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID),
+            at: NodeAddress(nodeID: nodeID)
+        )
+    }
+
+    /// Runs an identified Turn on one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    ///
+    /// - Parameter providerID: The expected provider, or `nil` to resolve the
+    ///   Timeline's provider from the session catalog. The other parameters are
+    ///   those of ``run(message:timelineID:clientTurnID:nodeID:)``.
+    public func run(
+        message: String,
+        timelineID: UUID,
+        clientTurnID: String,
+        providerID: String?
+    ) async throws -> TurnResult {
+        try await run(
+            TurnRequest(message: message, timelineID: timelineID, clientTurnID: clientTurnID),
+            at: NodeAddress(providerID: providerID)
+        )
     }
 
     package func run(_ request: TurnRequest, providerID: String?) async throws -> TurnResult {
-        let target = try await resolvedTurnTarget(providerID, forTimeline: request.timelineID)
+        try await run(request, at: NodeAddress(providerID: providerID))
+    }
+
+    private func run(_ request: TurnRequest, at address: NodeAddress) async throws -> TurnResult {
+        let target = try await resolvedTurnTarget(address, forTimeline: request.timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
                 TurnProvider.turnOperation,
@@ -117,12 +152,32 @@ public final class GnosticTurnClient {
     /// `true` result means the serving coordinator accepted cancellation for
     /// the matching in-flight Turn; it does not guarantee that the backend or
     /// external agent will stop if it ignores cancellation.
+    ///
+    /// - Parameter nodeID: The Node that has the Timeline, or `nil` to resolve
+    ///   the Timeline from the session catalog.
+    @_disfavoredOverload
     public func cancel(
         timelineID: UUID,
         clientTurnID: String,
-        providerID: String? = nil
+        nodeID: UUID? = nil
     ) async throws -> Bool {
-        let target = try await resolvedTurnTarget(providerID, forTimeline: timelineID)
+        try await cancel(timelineID: timelineID, clientTurnID: clientTurnID, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Requests cancellation of a Turn on one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func cancel(
+        timelineID: UUID,
+        clientTurnID: String,
+        providerID: String?
+    ) async throws -> Bool {
+        try await cancel(timelineID: timelineID, clientTurnID: clientTurnID, at: NodeAddress(providerID: providerID))
+    }
+
+    private func cancel(timelineID: UUID, clientTurnID: String, at address: NodeAddress) async throws -> Bool {
+        let target = try await resolvedTurnTarget(address, forTimeline: timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
                 TurnProvider.cancelOperation,
@@ -138,7 +193,7 @@ public final class GnosticTurnClient {
     /// Reads the retained updates for an identified Turn.
     ///
     /// This call applies the same target resolution and operating Runtime
-    /// instance check as ``run(message:timelineID:clientTurnID:providerID:)``.
+    /// instance check as ``run(message:timelineID:clientTurnID:nodeID:)``.
     ///
     /// - Parameters:
     ///   - timelineID: The Timeline the Turn ran on.
@@ -146,27 +201,53 @@ public final class GnosticTurnClient {
     ///   - message: The original prompt, when the caller wants a content
     ///     conflict to be reported instead of replayed.
     ///   - afterSequence: The last sequence the caller already observed.
-    ///   - providerID: The expected provider, or `nil` to resolve the
-    ///     Timeline's provider from the session catalog.
+    ///   - nodeID: The Node that has the Timeline, or `nil` to resolve the
+    ///     Timeline from the session catalog.
     /// - Returns: The bounded replay, including the updates the serve retained.
     ///   Its ``TurnReplay/replayState`` says whether the Node holds the Turn.
     ///   For a Turn that only the Timeline journal has, the answer is one
     ///   ``TurnUpdateKind/assistantTextSnapshot``, which replaces the text you
     ///   have, and the last update.
-    /// - Throws: ``GnosticClientError`` when the target cannot be resolved,
-    ///   the addressed provider does not own the Timeline, or the serve
-    ///   rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
+    /// - Throws: ``GnosticClientError`` when the target cannot be resolved or
+    ///   the serve rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
     ///   when a supplied `message` exceeds
     ///   ``GnosticWirePayload/maximumTurnMessageBytes``; the message is
     ///   rejected before the call, never truncated.
+    @_disfavoredOverload
     public func replay(
         timelineID: UUID,
         clientTurnID: String,
         message: String? = nil,
         afterSequence: Int = 0,
-        providerID: String? = nil
+        nodeID: UUID? = nil
     ) async throws -> TurnReplay {
-        let target = try await resolvedTurnTarget(providerID, forTimeline: timelineID)
+        try await replay(
+            timelineID: timelineID, clientTurnID: clientTurnID, message: message,
+            afterSequence: afterSequence, at: NodeAddress(nodeID: nodeID)
+        )
+    }
+
+    /// Reads the retained updates of a Turn from one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func replay(
+        timelineID: UUID,
+        clientTurnID: String,
+        message: String? = nil,
+        afterSequence: Int = 0,
+        providerID: String?
+    ) async throws -> TurnReplay {
+        try await replay(
+            timelineID: timelineID, clientTurnID: clientTurnID, message: message,
+            afterSequence: afterSequence, at: NodeAddress(providerID: providerID)
+        )
+    }
+
+    private func replay(
+        timelineID: UUID, clientTurnID: String, message: String?, afterSequence: Int, at address: NodeAddress
+    ) async throws -> TurnReplay {
+        let target = try await resolvedTurnTarget(address, forTimeline: timelineID)
         return try await callWithProviderEviction(providerID: target) {
             try await self.channel.call(
                 TurnProvider.replayOperation,
@@ -194,7 +275,7 @@ public final class GnosticTurnClient {
     /// - It **throws** a ``GnosticClientError`` when observation is lost.
     ///   The Timeline owner left the network and the catalog evicted it:
     ///   `callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true)`,
-    ///   the error ``run(message:timelineID:clientTurnID:providerID:)`` throws
+    ///   the error ``run(message:timelineID:clientTurnID:nodeID:)`` throws
     ///   for the same eviction. The observed transport ended before a terminal
     ///   update: `callFailed(reasonCode: "observationEnded", statusCode: 503, retryable: true)`.
     ///
@@ -202,7 +283,7 @@ public final class GnosticTurnClient {
     /// moves a replay cursor, and it does not prove the Turn ended: the owner
     /// can still run the Turn. To resume, keep the cursor (the highest sequence
     /// you processed), replace the session, and replay with
-    /// ``replay(timelineID:clientTurnID:message:afterSequence:providerID:)``.
+    /// ``replay(timelineID:clientTurnID:message:afterSequence:nodeID:)``.
     ///
     /// The bounded buffer is latest-biased: under backpressure it drops the
     /// oldest pending update. A caller that must observe every update reliably
@@ -213,16 +294,41 @@ public final class GnosticTurnClient {
     /// - Parameters:
     ///   - clientTurnID: The identifier used to run the Turn.
     ///   - timelineID: The Timeline the Turn runs on.
-    ///   - providerID: The provider to filter on, or `nil` for every provider.
+    ///   - nodeID: The Node that has the Timeline, or `nil` to take updates from
+    ///     every provider. The client resolves the Node to one provider once, so
+    ///     the stream does not follow the Node to a new process.
     /// - Returns: A bounded stream of Turn updates that finishes on the
     ///   terminal update and throws ``GnosticClientError`` when observation
     ///   is lost.
     /// - Throws: ``GnosticWirePayload`` validation errors for an invalid
-    ///   `clientTurnID`.
+    ///   `clientTurnID`, and ``GnosticClientError`` when `nodeID` cannot be
+    ///   resolved.
+    @_disfavoredOverload
     public func updates(
         for clientTurnID: String,
         timelineID: UUID,
-        providerID: String? = nil
+        nodeID: UUID? = nil
+    ) async throws -> AsyncThrowingStream<TurnUpdate, any Error> {
+        var providerID: String?
+        if let nodeID {
+            switch await resolver.provider(ofNode: nodeID, asking: .timeline(timelineID)) {
+            case let .success(resolved): providerID = resolved
+            case let .failure(failure): throw Self.error(for: failure, timeline: timelineID)
+            }
+        }
+        return try await updates(for: clientTurnID, timelineID: timelineID, providerID: providerID)
+    }
+
+    /// Streams the live updates of a Turn from one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    ///
+    /// - Parameter providerID: The provider to filter on, or `nil` for every
+    ///   provider.
+    public func updates(
+        for clientTurnID: String,
+        timelineID: UUID,
+        providerID: String?
     ) async throws -> AsyncThrowingStream<TurnUpdate, any Error> {
         let expected = try GnosticWirePayload.canonicalClientTurnID(clientTurnID)
         let events = try await updateEvents(providerID: providerID)
@@ -325,7 +431,7 @@ public final class GnosticTurnClient {
     /// answer.
     ///
     /// Build `response` from an ``TurnUpdate/permissionState`` yielded by
-    /// ``updates(for:timelineID:providerID:)``. The client sends it once and
+    /// ``updates(for:timelineID:nodeID:)``. The client sends it once and
     /// never again by itself.
     ///
     /// ``TurnPermissionAnswerResult/accepted`` means that the Node recorded this
@@ -339,8 +445,8 @@ public final class GnosticTurnClient {
     ///
     /// - Parameters:
     ///   - response: The correlated permission decision.
-    ///   - providerID: The expected provider, or `nil` to resolve the
-    ///     Timeline's provider from the session catalog.
+    ///   - nodeID: The Node that has the Timeline, or `nil` to resolve the
+    ///     Timeline from the session catalog.
     /// - Returns: What the Node did with the answer.
     /// - Throws: ``GnosticClientError`` when the target cannot be resolved, when
     ///   the call was not sent, or when the Node did not record the decision:
@@ -351,11 +457,29 @@ public final class GnosticTurnClient {
     ///   `CancellationError` or returns
     ///   ``TurnPermissionAnswerResult/unknown``; the answer can already be
     ///   recorded in both cases.
+    @_disfavoredOverload
     public func answer(
         _ response: TurnPermissionResponse,
-        providerID: String? = nil
+        nodeID: UUID? = nil
     ) async throws -> TurnPermissionAnswerResult {
-        let target = try await resolvedTurnTarget(providerID, forTimeline: response.timelineID)
+        try await answer(response, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Answers a pending permission request on one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func answer(
+        _ response: TurnPermissionResponse,
+        providerID: String?
+    ) async throws -> TurnPermissionAnswerResult {
+        try await answer(response, at: NodeAddress(providerID: providerID))
+    }
+
+    private func answer(
+        _ response: TurnPermissionResponse, at address: NodeAddress
+    ) async throws -> TurnPermissionAnswerResult {
+        let target = try await resolvedTurnTarget(address, forTimeline: response.timelineID)
         do {
             let reply = try await callWithProviderEviction(providerID: target) {
                 try await self.channel.call(
@@ -396,10 +520,10 @@ public final class GnosticTurnClient {
 
     /// Answers a pending permission request, without a result.
     ///
-    /// Use ``answer(_:providerID:)`` to learn what happened to the answer.
+    /// Use ``answer(_:nodeID:)`` to learn what happened to the answer.
     ///
     /// Read `correlationID`, `timelineID`, and `clientTurnID` from an
-    /// ``TurnUpdate/permissionState`` yielded by ``updates(for:timelineID:providerID:)``.
+    /// ``TurnUpdate/permissionState`` yielded by ``updates(for:timelineID:nodeID:)``.
     /// The decision travels one way over the permission response channel, so
     /// this call reports only that the event was published, not that the serve
     /// accepted it. The result of the decision arrives on the update stream:
@@ -433,11 +557,11 @@ public final class GnosticTurnClient {
         }
     }
 
-    private func resolvedTurnTarget(_ explicitProviderID: String?, forTimeline timelineID: UUID) async throws -> String {
+    private func resolvedTurnTarget(_ address: NodeAddress, forTimeline timelineID: UUID) async throws -> String {
         switch await resolver.resolve(
             .timeline,
             id: timelineID,
-            expectedProviderID: explicitProviderID,
+            at: address,
             requiringRuntimeInstance: true
         ) {
         case let .success(target): return target.providerID
@@ -452,6 +576,8 @@ public final class GnosticTurnClient {
         case .ambiguous: .timelineAmbiguous(timelineID)
         case .providerMismatch: .providerMismatch
         case let .runtimeInstanceUnavailable(id): .runtimeInstanceUnavailable(id)
+        case .nodeUnavailable: .nodeUnavailable
+        case .nodeAmbiguous: .nodeAmbiguous
         }
     }
 }

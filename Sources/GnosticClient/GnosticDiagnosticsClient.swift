@@ -19,13 +19,23 @@ import GnosticProtocol
 /// capability list: the Node that hosts a Runtime instance serves diagnostics
 /// for it. A Timeline is diagnosable when it names its operating Runtime
 /// instance and that instance is advertised by the Timeline's provider. When no
-/// discovered provider advertises a Runtime instance, ``node(providerID:)``
+/// discovered provider advertises a Runtime instance, ``node(nodeID:)``
 /// fails with ``GnosticClientError/nodeUnavailable`` before any wire
 /// call. A Timeline whose operating instance its provider does not advertise
 /// fails with ``GnosticClientError/runtimeInstanceUnavailable(_:)``.
 /// A session that talks to a Node with no Runtime instance, or to a peer at
 /// another protocol major, therefore degrades clearly instead of receiving an
 /// unknown-operation error.
+///
+/// ## Node and provider
+///
+/// A caller names a Node by its `nodeID`, which stays the same across restarts,
+/// or names none. The forms with `providerID` address one process of a Node.
+/// When two providers of one Node advertise the target, for example an old and a
+/// new process, the client asks each one and waits for at most 2 seconds. A Node
+/// that sends no `nodeID` cannot be found by one: the error is
+/// ``GnosticClientError/nodeUnavailable``, and the form with `providerID` still
+/// reaches it.
 ///
 /// ## Payload safety
 ///
@@ -65,16 +75,27 @@ public final class GnosticDiagnosticsClient {
 
     /// Reads payload-free live diagnostics for the whole Node.
     ///
-    /// - Parameter providerID: The expected provider that serves diagnostics,
-    ///   or `nil` to resolve the single advertising provider from the session
-    ///   catalog.
+    /// - Parameter nodeID: The Node to read, or `nil` for the only one that
+    ///   advertises a Runtime instance.
     /// - Returns: The payload-free Node snapshot. Display its optional label
     ///   or fall back to the Node UUID. A failed read leaves the label unknown.
     /// - Throws: ``GnosticClientError`` when no provider advertises a
     ///   Runtime instance (`nodeUnavailable`), more than one does, or the serve
     ///   rejected the call.
-    public func node(providerID: String? = nil) async throws -> NodeDiagnostics {
-        let target = try await resolvedDiagnosticsProvider(providerID)
+    @_disfavoredOverload
+    public func node(nodeID: UUID? = nil) async throws -> NodeDiagnostics {
+        try await node(at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Reads the live diagnostics of one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    public func node(providerID: String?) async throws -> NodeDiagnostics {
+        try await node(at: NodeAddress(providerID: providerID))
+    }
+
+    private func node(at address: NodeAddress) async throws -> NodeDiagnostics {
+        let target = try await resolvedDiagnosticsProvider(address)
         return try await readPages(
             DiagnosticsProvider.nodeOperation, id: nil, providerID: target, returning: NodeDiagnostics.self
         )
@@ -84,17 +105,30 @@ public final class GnosticDiagnosticsClient {
     ///
     /// - Parameters:
     ///   - runtimeInstanceID: The discovered Runtime instance identifier.
-    ///   - providerID: The expected provider that owns the Runtime instance, or
-    ///     `nil` to resolve it from the session catalog.
+    ///   - nodeID: The Node of the Runtime instance, or `nil` to resolve it from
+    ///     the session catalog.
     /// - Returns: The payload-free Runtime instance diagnostics snapshot.
     /// - Throws: ``GnosticClientError`` when the Runtime instance
     ///   cannot be resolved, or the serve rejected the call.
-    public func runtimeInstance(_ runtimeInstanceID: UUID, providerID: String? = nil) async throws -> RuntimeInstanceDiagnostics {
+    @_disfavoredOverload
+    public func runtimeInstance(_ runtimeInstanceID: UUID, nodeID: UUID? = nil) async throws -> RuntimeInstanceDiagnostics {
+        try await runtimeInstance(runtimeInstanceID, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Reads the diagnostics of a Runtime instance from one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func runtimeInstance(_ runtimeInstanceID: UUID, providerID: String?) async throws -> RuntimeInstanceDiagnostics {
+        try await runtimeInstance(runtimeInstanceID, at: NodeAddress(providerID: providerID))
+    }
+
+    private func runtimeInstance(_ runtimeInstanceID: UUID, at address: NodeAddress) async throws -> RuntimeInstanceDiagnostics {
         let target: CatalogTarget
         switch await resolver.resolve(
             .runtimeInstance,
             id: runtimeInstanceID,
-            expectedProviderID: providerID,
+            at: address,
             requiringRuntimeInstance: true
         ) {
         case let .success(resolved): target = resolved
@@ -110,20 +144,33 @@ public final class GnosticDiagnosticsClient {
     ///
     /// - Parameters:
     ///   - timelineID: The discovered Timeline identifier.
-    ///   - providerID: The expected provider that owns the Timeline, or `nil`
-    ///     to resolve it from the session catalog.
+    ///   - nodeID: The Node that has the Timeline, or `nil` to resolve the
+    ///     Timeline from the session catalog.
     /// - Returns: The payload-free Timeline diagnostics snapshot.
     /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved or names no operating Runtime instance
     ///   (`timelineUnavailable`), its operating Runtime instance is not
     ///   advertised by the Timeline's provider (`runtimeInstanceUnavailable`), or the
     ///   serve rejected the call.
-    public func timeline(_ timelineID: UUID, providerID: String? = nil) async throws -> TimelineDiagnostics {
+    @_disfavoredOverload
+    public func timeline(_ timelineID: UUID, nodeID: UUID? = nil) async throws -> TimelineDiagnostics {
+        try await timeline(timelineID, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Reads the diagnostics of a Timeline from one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func timeline(_ timelineID: UUID, providerID: String?) async throws -> TimelineDiagnostics {
+        try await timeline(timelineID, at: NodeAddress(providerID: providerID))
+    }
+
+    private func timeline(_ timelineID: UUID, at address: NodeAddress) async throws -> TimelineDiagnostics {
         let target: CatalogTarget
         switch await resolver.resolve(
             .timeline,
             id: timelineID,
-            expectedProviderID: providerID,
+            at: address,
             requiringRuntimeInstance: true
         ) {
         case let .success(resolved): target = resolved
@@ -201,14 +248,12 @@ public final class GnosticDiagnosticsClient {
         .callFailed(reasonCode: "invalidDiagnosticsPage", statusCode: 502, retryable: false)
     }
 
-    /// Resolves the node-wide diagnostics provider. An explicit provider that
+    /// Resolves the node-wide diagnostics provider. A named provider that
     /// does not serve diagnostics is ``GnosticClientError/nodeUnavailable``
     /// rather than ``GnosticClientError/providerMismatch``: no
     /// object is addressed, so there is no ownership to mismatch.
-    private func resolvedDiagnosticsProvider(_ explicitProviderID: String?) async throws -> String {
-        switch await resolver.resolveProviderAdvertisingRuntimeInstance(
-            expectedProviderID: explicitProviderID
-        ) {
+    private func resolvedDiagnosticsProvider(_ address: NodeAddress) async throws -> String {
+        switch await resolver.resolveProviderAdvertisingRuntimeInstance(at: address) {
         case let .success(target): return target.providerID
         case let .failure(failure): throw Self.nodeError(for: failure)
         }
@@ -221,6 +266,8 @@ public final class GnosticDiagnosticsClient {
         case .unavailable, .runtimeInstanceUnavailable: .runtimeInstanceUnavailable(runtimeInstanceID)
         case .ambiguous: .runtimeInstanceAmbiguous(runtimeInstanceID)
         case .providerMismatch: .providerMismatch
+        case .nodeUnavailable: .nodeUnavailable
+        case .nodeAmbiguous: .nodeAmbiguous
         }
     }
 
@@ -232,6 +279,8 @@ public final class GnosticDiagnosticsClient {
         case .ambiguous: .timelineAmbiguous(timelineID)
         case .providerMismatch: .providerMismatch
         case let .runtimeInstanceUnavailable(id): .runtimeInstanceUnavailable(id)
+        case .nodeUnavailable: .nodeUnavailable
+        case .nodeAmbiguous: .nodeAmbiguous
         }
     }
 
@@ -239,8 +288,8 @@ public final class GnosticDiagnosticsClient {
     /// client errors.
     static func nodeError(for failure: CatalogTargetFailure) -> GnosticClientError {
         switch failure {
-        case .unavailable, .runtimeInstanceUnavailable: .nodeUnavailable
-        case .ambiguous: .nodeAmbiguous
+        case .unavailable, .runtimeInstanceUnavailable, .nodeUnavailable: .nodeUnavailable
+        case .ambiguous, .nodeAmbiguous: .nodeAmbiguous
         case .providerMismatch: .providerMismatch
         }
     }
