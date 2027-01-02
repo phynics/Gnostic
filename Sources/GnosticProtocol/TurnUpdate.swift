@@ -41,6 +41,8 @@ public enum TurnToolStatus: String, Codable, Sendable, Equatable, CaseIterable {
     case completed
     /// The tool call failed.
     case failed
+    /// The tool call was cancelled before it finished.
+    case cancelled
 }
 
 /// The declared vocabulary of ``TurnPermissionState/status`` values.
@@ -107,17 +109,46 @@ public struct TurnPlan: Codable, Sendable, Equatable {
     }
 }
 
+/// A file that a tool call touches.
+public struct TurnToolLocation: Codable, Sendable, Equatable {
+    /// The path as the Runtime sent it. A Node drops a long path and never shortens it.
+    public let path: String
+    public let line: Int?
+
+    public init(path: String, line: Int? = nil) {
+        self.path = path
+        self.line = line
+    }
+}
+
+/// The whole state of one tool call, bounded to fit one ``TurnUpdate``.
 public struct TurnToolState: Codable, Sendable, Equatable {
     public let toolCallID: String
     public let title: String?
     public let status: String
     public let content: String?
+    /// The ACP tool kind, for example `edit`.
+    public let kind: String?
+    /// The files of the call. `nil` from an older Node. Empty when there is none to show.
+    public let locations: [TurnToolLocation]?
+    /// Whether a part of the state, such as the title, the output or a location, was cut.
+    public let truncated: Bool?
 
     public init(toolCallID: String, title: String? = nil, status: String, content: String? = nil) {
+        self.init(toolCallID: toolCallID, title: title, status: status, content: content, kind: nil, locations: nil)
+    }
+
+    public init(
+        toolCallID: String, title: String? = nil, status: String, content: String? = nil,
+        kind: String?, locations: [TurnToolLocation]?, truncated: Bool? = nil
+    ) {
         self.toolCallID = toolCallID
         self.title = title
         self.status = status
         self.content = content
+        self.kind = kind
+        self.locations = locations
+        self.truncated = truncated
     }
 
     /// Creates a tool state from a declared status.

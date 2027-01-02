@@ -988,27 +988,32 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         },
       });
     }
-    await client.notify(acp.methods.client.session.update, {
-      sessionId: params.sessionId,
-      update: {
-        sessionUpdate: "tool_call_update",
-        toolCallId: "fixture-tool-1",
-        title: "Inspect fixture input",
-        name: "fixture.inspect",
-        kind: "read",
-        status: "pending",
-      },
-    });
-    await client.notify(acp.methods.client.session.update, {
-      sessionId: params.sessionId,
-      update: {
-        sessionUpdate: "tool_call_update",
-        toolCallId: "fixture-tool-1",
-        status: "completed",
-        title: "Inspect fixture input",
-        rawOutput: { inspected: true },
-      },
-    });
+    const toolPatches = prompt.includes("[fixture:tool-patch]")
+      // The last patch names only a title. A patch keeps every field that it omits.
+      ? [
+        { toolCallId: "fixture-patch-tool", title: "Edit fixture file", status: "pending" },
+        {
+          toolCallId: "fixture-patch-tool", status: "completed", kind: "edit",
+          locations: [{ path: "/fixture/notes.txt", line: 3 }],
+        },
+        { toolCallId: "fixture-patch-tool", title: "Edited fixture file" },
+      ]
+      : [
+        {
+          toolCallId: "fixture-tool-1", title: "Inspect fixture input", name: "fixture.inspect",
+          kind: "read", status: "pending",
+        },
+        {
+          toolCallId: "fixture-tool-1", status: "completed", title: "Inspect fixture input",
+          rawOutput: { inspected: true },
+        },
+      ];
+    for (const patch of toolPatches) {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId,
+        update: { sessionUpdate: "tool_call_update", ...patch },
+      });
+    }
 
     const stopReason = prompt.includes("[fixture:max-tokens]") ? "max_tokens"
       : prompt.includes("[fixture:refusal]") ? "refusal"
