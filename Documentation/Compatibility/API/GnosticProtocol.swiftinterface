@@ -511,13 +511,14 @@ public struct TimelineHistoryEntry : Swift::Codable, Swift::Sendable, Swift::Equ
   public let outcomeCode: Swift::String?
   public let timestamp: FoundationEssentials::Date
   public let turnIsRunning: Swift::Bool
+  public let reasonCode: Swift::String?
   public var entryKind: GnosticProtocol::TimelineHistoryEntryKind? {
     get
   }
   public var outcome: GnosticProtocol::TurnTerminalOutcome? {
     get
   }
-  public init(clientTurnID: Swift::String, turnSequence: Swift::Int, part: Swift::Int, kind: GnosticProtocol::TimelineHistoryEntryKind, text: Swift::String? = nil, outcome: GnosticProtocol::TurnTerminalOutcome? = nil, timestamp: FoundationEssentials::Date, turnIsRunning: Swift::Bool = false)
+  public init(clientTurnID: Swift::String, turnSequence: Swift::Int, part: Swift::Int, kind: GnosticProtocol::TimelineHistoryEntryKind, text: Swift::String? = nil, outcome: GnosticProtocol::TurnTerminalOutcome? = nil, timestamp: FoundationEssentials::Date, turnIsRunning: Swift::Bool = false, reasonCode: Swift::String? = nil)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TimelineHistoryEntry, _ b: GnosticProtocol::TimelineHistoryEntry) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
   public init(from decoder: any Swift::Decoder) throws

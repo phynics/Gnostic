@@ -216,7 +216,8 @@ struct TimelineHistoryReader: Sendable {
         let content = try cachedContent(of: turn)
         let text = content.entries.filter { $0.entryKind == .assistantText }.compactMap(\.text).joined()
         return RecordedTurn(
-            admissionDigest: admission.digest, end: end, assistantText: content.hasACPUpdate ? text : nil
+            admissionDigest: admission.digest, end: end, reasonCode: turn.end.flatMap(index.reasonCode(of:)),
+            assistantText: content.hasACPUpdate ? text : nil
         )
     }
 
@@ -300,10 +301,14 @@ struct TimelineHistoryReader: Sendable {
     private func content(of turn: TimelineJournalIndex.Turn) throws -> TimelineHistoryTurnContent {
         let folded = try fold(turn)
         var entries: [TimelineHistoryEntry] = []
-        func append(_ kind: TimelineHistoryEntryKind, text: String? = nil, outcome: TurnTerminalOutcome? = nil, at timestamp: Date) {
+        func append(
+            _ kind: TimelineHistoryEntryKind, text: String? = nil, outcome: TurnTerminalOutcome? = nil,
+            reasonCode: String? = nil, at timestamp: Date
+        ) {
             entries.append(TimelineHistoryEntry(
                 clientTurnID: folded.clientTurnID, turnSequence: folded.turnSequence, part: entries.count,
-                kind: kind, text: text, outcome: outcome, timestamp: timestamp, turnIsRunning: turn.end == nil
+                kind: kind, text: text, outcome: outcome, timestamp: timestamp, turnIsRunning: turn.end == nil,
+                reasonCode: reasonCode
             ))
         }
         let textBytes = Self.entryContentBytes - Self.encodedBytes(of: folded.clientTurnID)
@@ -318,7 +323,7 @@ struct TimelineHistoryReader: Sendable {
                 append(.assistantText, text: $0, at: timestamp)
             }
         }
-        append(.outcome, outcome: end.outcome, at: end.timestamp)
+        append(.outcome, outcome: end.outcome, reasonCode: index.reasonCode(of: end), at: end.timestamp)
         return TimelineHistoryTurnContent(entries: entries, hasACPUpdate: folded.hasACPUpdate)
     }
 

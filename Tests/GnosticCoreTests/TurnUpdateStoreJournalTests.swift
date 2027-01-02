@@ -75,7 +75,7 @@ struct TurnUpdateStoreJournalTests {
             outcome: .succeeded(text: "answer")
         )
         #expect(try await journal.replay().contains { record in
-            if case let .turnCompleted(id, outcome, _) = record.payload {
+            if case let .turnCompleted(id, outcome, _, _) = record.payload {
                 return id == "turn-admission" && outcome == .completed
             }
             return false

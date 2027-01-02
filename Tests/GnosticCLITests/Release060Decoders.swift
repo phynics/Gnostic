@@ -67,6 +67,14 @@ enum Release060 {
         let path: String?
     }
 
+    // MARK: Timeline journal
+
+    /// The one journal case that 0.7.0 adds a field to, copied from the tag
+    /// `0.6.0`. Its decoder is the one that Swift makes, as in 0.6.0.
+    enum TimelineJournalPayload: Decodable {
+        case turnCompleted(clientTurnID: String, outcome: TurnTerminalOutcome, messageID: String?)
+    }
+
     // MARK: History
 
     struct TimelineHistoryEntry: Decodable {

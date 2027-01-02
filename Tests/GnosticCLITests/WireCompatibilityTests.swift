@@ -34,6 +34,8 @@ struct WireCompatibilityTests {
             "update.permissionStates.selectedOptionID",
         ] + toolStateKeys(at: "update"),
         "timeline.list.response.synthetic.json": ["timelines.activeClientTurnID"],
+        // The reason of a Turn's end (#1040).
+        "timeline.history.response.json": ["entries.reasonCode"],
         "turn.replay.response.synthetic.json": [
             "state", "updates.permissionState.options", "updates.permissionState.optionsTruncated",
             "updates.permissionStates.selectedOptionID",
@@ -270,6 +272,34 @@ struct WireCompatibilityTests {
         ))
 
         #expect(try JSONDecoder().decode(Release060.TurnUpdate.self, from: data).toolState?.status == status)
+    }
+
+    /// The reason code of an update is an old key, and a 0.7.0 Node puts words
+    /// under it that 0.6.0 did not send (#1040).
+    @Test(
+        "A 0.6.0 decoder reads a reason code that 0.6.0 did not send",
+        arguments: ["maxTokens", "maxTurnRequests", "refusal", "runtimeError"]
+    )
+    func release060DecoderReadsANewReasonCode(_ reasonCode: String) throws {
+        let data = try JSONEncoder().encode(TurnUpdate(
+            sequence: 1, kind: .completion, terminal: true, reasonCode: reasonCode
+        ))
+
+        #expect(try JSONDecoder().decode(Release060.TurnUpdate.self, from: data).reasonCode == reasonCode)
+    }
+
+    @Test("A 0.6.0 decoder reads a Turn completion of the journal that names a reason")
+    func release060DecoderReadsAReasonedCompletion() throws {
+        let data = try JSONEncoder().encode(TimelineJournalPayload.turnCompleted(
+            clientTurnID: "turn-1", outcome: .completed, messageID: "message-1", reasonCode: "maxTokens"
+        ))
+
+        switch try JSONDecoder().decode(Release060.TimelineJournalPayload.self, from: data) {
+        case let .turnCompleted(clientTurnID, outcome, messageID):
+            #expect(clientTurnID == "turn-1")
+            #expect(outcome == .completed)
+            #expect(messageID == "message-1")
+        }
     }
 
     @Test("A value from a newer Node does not fail a decoder", arguments: UnknownValue.all)
@@ -657,7 +687,8 @@ private enum WireValues {
                 timestamp: date
             ),
             TimelineHistoryEntry(
-                clientTurnID: "turn-1", turnSequence: 3, part: 2, kind: .outcome, outcome: .cancelled, timestamp: date
+                clientTurnID: "turn-1", turnSequence: 3, part: 2, kind: .outcome, outcome: .cancelled, timestamp: date,
+                reasonCode: "cancelled"
             ),
             TimelineHistoryEntry(
                 clientTurnID: "turn-2", turnSequence: 4, part: 0, kind: .prompt, text: "Read the first one.",

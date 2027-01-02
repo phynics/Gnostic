@@ -42,10 +42,13 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
     )
     case acpUpdate(sessionID: String, update: TurnSessionUpdate)
     case rawACPUpdate(sessionID: String, clientTurnID: String?, update: ReceivedACPUpdate)
+    /// `reasonCode` says why the Turn ended. A record without it, as in an
+    /// older journal, names no reason.
     case turnCompleted(
         clientTurnID: String,
         outcome: TurnTerminalOutcome,
-        messageID: String?
+        messageID: String?,
+        reasonCode: String? = nil
     )
     case permissionDecision(
         correlationID: String,
@@ -594,7 +597,7 @@ public actor TimelineJournal {
         }
         var outcome = index.turns[turn].end.flatMap { $0.mark.kind == .completed ? $0.outcome : nil }
         for location in index.lateCompletions(matching: clientTurnID, after: turn) {
-            guard case .turnCompleted(clientTurnID, let late, _) = try log.committedRecord(at: location).payload else { continue }
+            guard case .turnCompleted(clientTurnID, let late, _, _) = try log.committedRecord(at: location).payload else { continue }
             outcome = late
             break
         }
@@ -733,14 +736,26 @@ public actor TimelineJournal {
                   (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) == clientTurnID else {
                 return "Permission decision has an invalid correlation or Turn ID"
             }
-        case let .turnCompleted(clientTurnID, _, _):
+        case let .turnCompleted(clientTurnID, _, _, reasonCode):
             if (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) != clientTurnID {
                 return "Turn completion has an invalid clientTurnID"
             }
+            if let reasonCode, !isReasonCode(reasonCode) { return "Turn completion has an invalid reason code" }
         case .workspaceDetached, .replayEpochStarted:
             break
         }
         return nil
+    }
+
+    /// Whether a completion can hold `code`: at most 64 bytes of ASCII letters,
+    /// digits, `.`, `_` and `-`.
+    static func isReasonCode(_ code: String) -> Bool {
+        (1...64).contains(code.utf8.count) && code.utf8.allSatisfy { byte in
+            switch UnicodeScalar(byte) {
+            case "a"..."z", "A"..."Z", "0"..."9", ".", "_", "-": true
+            default: false
+            }
+        }
     }
 
     private static func isValid(_ attachment: TimelineJournalWorkspaceAttachment) -> Bool {

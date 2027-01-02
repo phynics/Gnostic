@@ -35,6 +35,9 @@ struct TimelineJournalIndex: Sendable {
     /// How a Turn stopped growing.
     struct End: Sendable {
         let outcome: TurnTerminalOutcome
+        /// See ``TimelineJournalIndex/reasonCode(of:)``. It takes the place of
+        /// padding, so an entry keeps its size.
+        fileprivate var reason: UInt16 = 0
         let timestamp: Date
         let mark: Mark
         /// Where the records of the Turn end in the file.
@@ -90,6 +93,8 @@ struct TimelineJournalIndex: Sendable {
     /// The next Turn's place in the admission order.
     var nextTurnSequence: Int { max(highestTurnSequence, turns.count) + 1 }
 
+    /// Each reason code that a completion named, once. There are few.
+    private var reasonCodes: [String] = []
     private var lastTimestamp = Date.distantPast
     private var highestTurnSequence = 0
     /// The client Turn ID of the last Turn while it has no end.
@@ -119,10 +124,10 @@ struct TimelineJournalIndex: Sendable {
             if case let .stateUpdate(state)? = update.update, state.isIdle {
                 lastTurnReportedIdle = true
             }
-        case let .turnCompleted(clientTurnID, outcome, _):
+        case let .turnCompleted(clientTurnID, outcome, _, reasonCode):
             if let turn = turns.indices.last, runningTurnID == clientTurnID {
                 turns[turn].end = End(
-                    outcome: outcome, timestamp: record.timestamp,
+                    outcome: outcome, reason: number(of: reasonCode), timestamp: record.timestamp,
                     mark: Mark(.completed, record.sequence), offset: frame.lowerBound
                 )
                 runningTurnID = nil
@@ -159,6 +164,20 @@ struct TimelineJournalIndex: Sendable {
             mark: Mark(.interrupted, last.sequence), offset: byteCount
         )
         runningTurnID = nil
+    }
+
+    /// The place of `code` in ``reasonCodes``, counted from 1. 0 is no code.
+    private mutating func number(of code: String?) -> UInt16 {
+        guard let code else { return 0 }
+        if let known = reasonCodes.firstIndex(of: code) { return UInt16(known + 1) }
+        guard reasonCodes.count < Int(UInt16.max) else { return 0 }
+        reasonCodes.append(code)
+        return UInt16(reasonCodes.count)
+    }
+
+    /// Why the Turn ended, as its completion record says.
+    func reasonCode(of end: End) -> String? {
+        end.reason == 0 ? nil : reasonCodes[Int(end.reason) - 1]
     }
 
     // MARK: - Finding records
