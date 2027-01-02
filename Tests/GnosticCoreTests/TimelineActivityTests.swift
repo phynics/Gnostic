@@ -52,6 +52,59 @@ struct TimelineActivityTests {
         #expect(await turns.activity(for: completed, permissions: permissions, journals: nil) == nil)
     }
 
+    private struct Unconfirmed: Error {}
+
+    @Test("a Session with an unconfirmed resume is listed as blocked until a resume succeeds")
+    func ambiguousSessionIsBlocked() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let recorder = TimelineJournalRecorder(journals: journals)
+        let id = UUID(), runtime = UUID()
+        try await journals.ensureTimelineCreated(timelineID: id, title: "Test", runtimeInstanceID: runtime, attachments: [])
+        let turns = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: journals))
+        let permissions = PermissionCoordinator(updates: TurnUpdateStore())
+        @Sendable func listed() async -> TimelineActivity? {
+            await turns.activity(for: id, permissions: permissions, journals: journals)?.activity
+        }
+        // As the ACP backend does: uncertainty first, `live` once the Runtime confirms.
+        @Sendable func record(_ state: TimelineJournalSessionState) async throws {
+            try await recorder.appendSessionTransition(
+                timelineID: id, sessionID: "runtime", runtimeInstanceID: runtime, state: state,
+                projectKind: .scratch, cwd: "/session"
+            )
+        }
+
+        await #expect(throws: (any Error).self) {
+            _ = try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), runtimeInstanceID: runtime) {
+                try await record(.ambiguous)
+                // The resume is not answered yet. The running Turn goes first.
+                #expect(await listed() == .running)
+                throw Unconfirmed()
+            }
+        }
+        #expect(await listed() == .blocked)
+
+        // A restart keeps the block, and the read stores nothing. It runs on a
+        // copy, because opening a journal appends a record.
+        let copy = directory.appendingPathExtension("restart")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try FileManager.default.copyItem(at: directory, to: copy)
+        let recovered = TimelineJournalStore(directoryURL: copy)
+        _ = try await recovered.timelineProjections()
+        let file = TimelineJournalStore.fileURL(for: id, in: copy)
+        let stored = try Data(contentsOf: file)
+        let restarted = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: recovered))
+        #expect(await restarted.activity(for: id, permissions: permissions, journals: recovered)?.activity == .blocked)
+        #expect(try Data(contentsOf: file) == stored)
+
+        _ = try await turns.execute(.init(message: "again", timelineID: id, clientTurnID: "second"), runtimeInstanceID: runtime) {
+            try await record(.live)
+            return "done"
+        }
+        #expect(await listed() == .idle)
+    }
+
     @Test("a failed Turn needs its own confirmed idle, live and after restart", arguments: [false, true])
     func failedTurnActivity(interrupted: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

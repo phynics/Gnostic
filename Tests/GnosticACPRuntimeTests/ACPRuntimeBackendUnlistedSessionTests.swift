@@ -168,6 +168,33 @@ extension ACPRuntimeBackendTests {
         }
     }
 
+    @Test("the list shows a blocked Timeline until a resume succeeds, and reading it resumes nothing")
+    @MainActor
+    func listShowsBlockedTimeline() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let fault = stateHome.url.appendingPathComponent("resume-fault")
+        let resumes = stateHome.url.appendingPathComponent("resume-requests.jsonl")
+        let fixture = try unlistedSessionNode(in: stateHome.url, codex: false, extra: [
+            "env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE": .string(fault.path),
+            "env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE": .string(resumes.path),
+        ])
+        try await fixture.run { (node: NodeRuntime) async throws in _ = try await fixture.turn("one", on: fixture.first, node) }
+        try Data("refuse".utf8).write(to: fault)
+        try await fixture.run { (node: NodeRuntime) async throws in
+            func activity() async throws -> TimelineActivity? {
+                try await node.listTimelines().first { $0.timelineID == fixture.first }?.activity
+            }
+            await #expect(throws: TurnError.self) { _ = try await fixture.turn("two", on: fixture.first, node) }
+            #expect(try await activity() == .blocked)
+            #expect(try String(contentsOf: resumes, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+
+            try FileManager.default.removeItem(at: fault)
+            #expect(try await fixture.turn("three", on: fixture.first, node) == "fixture reply: three")
+            #expect(try await activity() == .idle)
+        }
+    }
+
     @Test("a Codex Session that was never prompted works after a rebuild")
     @MainActor
     func unusedSessionSurvivesRebuild() async throws {

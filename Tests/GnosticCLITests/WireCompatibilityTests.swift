@@ -131,6 +131,16 @@ struct WireCompatibilityTests {
         }
     }
 
+    @Test("A 0.6.0 reader keeps a blocked row and reads no activity")
+    func release060ReaderReadsBlockedRow() throws {
+        var row = WireValues.status()
+        row.activity = .blocked
+        let data = try JSONEncoder().encode(TimelineListResult(timelines: [row]))
+        let page = try JSONDecoder().decode(Release060.TimelineListResult.self, from: data)
+        #expect(page.timelines.map(\.timelineID) == [row.timelineID])
+        #expect(page.timelines.first?.activity == nil)
+    }
+
     /// A 0.6.0 client drops a live event over its budget, and the request then
     /// stays unanswered. The options of a Runtime must not cause that (#1044).
     /// A Node shortens names, or leaves the options to the replay.

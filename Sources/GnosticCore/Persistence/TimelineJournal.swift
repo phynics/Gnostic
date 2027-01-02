@@ -465,6 +465,14 @@ public actor TimelineJournal {
         index.fields.creation
     }
 
+    /// What a list row reports for the Timeline while no Turn is active. An
+    /// ambiguous Session goes before quiescence, which a failed Turn can lack.
+    var restingActivity: TimelineActivity? {
+        guard case .writable = availability, !hasFailedRead else { return nil }
+        if index.fields.projection(of: timelineID)?.latestSession?.state == .ambiguous { return .blocked }
+        return confirmsIdle ? .idle : nil
+    }
+
     /// Appends one event after the current committed position.
     ///
     /// The record is synced before it is added to the index or returned to the
@@ -887,6 +895,11 @@ public actor TimelineJournalStore {
     public func timelineProjection(for timelineID: UUID) async throws -> TimelineJournalTimelineProjection? {
         let journal = try journal(for: timelineID)
         return await journal.timelineProjection()
+    }
+
+    /// Listing must never create a journal or start a replay epoch.
+    func restingActivity(for timelineID: UUID) async -> TimelineActivity? {
+        await journals[timelineID]?.restingActivity
     }
 
     /// Folds one history page from the authoritative journal.
