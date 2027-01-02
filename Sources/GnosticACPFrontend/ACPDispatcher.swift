@@ -536,19 +536,23 @@ final class ACPDispatcher: Sendable {
     }
 
     /// Adds the updates of a replay page to those of the pages before it, before
-    /// any of them is published. A snapshot on a later page holds the whole text
-    /// again, because the Node dropped the Turn from memory between the pages.
+    /// any of them is published. A snapshot on a later page holds the text from the
+    /// start again, because the Node compacted the Turn or dropped it from memory
+    /// between the pages.
     private static func collect(_ page: [TurnUpdate], into updates: inout [TurnUpdate]) {
-        if page.contains(where: { $0.updateKind == .assistantTextSnapshot }) {
-            updates = updates.compactMap { update in
-                guard update.carriesAssistantText else { return update }
-                guard !update.toolStates.isEmpty || !update.permissionStates.isEmpty || !update.plans.isEmpty else {
-                    return nil
+        var page = page
+        if let snapshot = page.first(where: { $0.updateKind == .assistantTextSnapshot && $0.text != nil }) {
+            let collected = updates.filter(\.carriesAssistantText).compactMap(\.text).joined()
+            if ACPReplayCatchUp.isShorterCut(snapshot.text ?? "", of: collected) {
+                // The collected text holds more than the cut snapshot, so it stays.
+                page = page.compactMap { $0.updateKind == .assistantTextSnapshot ? $0.withoutAssistantText : $0 }
+                if !collected.hasSuffix(TurnUpdate.truncationMarker) {
+                    updates.append(TurnUpdate(
+                        sequence: snapshot.sequence, kind: .assistantText, text: TurnUpdate.truncationMarker
+                    ))
                 }
-                return TurnUpdate(
-                    sequence: update.sequence, kind: update.kind, toolStates: update.toolStates,
-                    permissionStates: update.permissionStates, plans: update.plans
-                )
+            } else {
+                updates = updates.compactMap(\.withoutAssistantText)
             }
         }
         updates += page
@@ -625,7 +629,7 @@ final class ACPDispatcher: Sendable {
         var lastSequence = 0
         var deliveredEnd: TurnUpdate?
 
-        var deliveredTextBytes = 0
+        var deliveredText = ""
         // The Node decides how long a permission request stays open.
         let isWithdrawn: @Sendable (String) async -> Bool = { correlationID in
             if await inbox.hasResolved(correlationID) { return true }
@@ -640,7 +644,7 @@ final class ACPDispatcher: Sendable {
                 update: update,
                 replayed: false
             )
-            if update.carriesAssistantText { deliveredTextBytes += update.text?.utf8.count ?? 0 }
+            if update.carriesAssistantText { deliveredText += update.text ?? "" }
             try await handlePermissionUpdate(
                 update,
                 sessionID: record.id,
@@ -691,10 +695,21 @@ final class ACPDispatcher: Sendable {
             if replayFailed && !turnEnded { return false }
             let skipped = ACPReplayCatchUp.permissionsToSkip(in: missed, turnEnded: turnEnded)
             for update in missed where update.sequence > lastSequence {
-                let adjusted = ACPReplayCatchUp.removingDeliveredText(
-                    from: update,
-                    deliveredTextBytes: deliveredTextBytes
-                )
+                let adjusted: TurnUpdate?
+                if let whole = ACPReplayCatchUp.replacementText(for: update, deliveredText: deliveredText) {
+                    announce()
+                    let replacement = ACPUpdateRenderer.replacement(
+                        sessionID: record.id, turnID: turnID, text: whole, update: update
+                    )
+                    publish(replacement.method, replacement.params)
+                    deliveredText = whole
+                    adjusted = update.withoutAssistantText
+                } else {
+                    adjusted = ACPReplayCatchUp.removingDeliveredText(
+                        from: update,
+                        deliveredTextBytes: deliveredText.utf8.count
+                    )
+                }
                 if let adjusted {
                     try await deliver(adjusted, skippingPermissions: skipped)
                 } else {
@@ -737,7 +752,7 @@ final class ACPDispatcher: Sendable {
                 // A client that got no update receives the result text from `prompt`.
                 // One that got only thoughts or tool states receives it here.
                 if !replayed, lastSequence > 0 {
-                    let text = deliveredTextBytes > 0 || result.text.isEmpty ? "" : result.text
+                    let text = !deliveredText.isEmpty || result.text.isEmpty ? "" : result.text
                     let isWhole = !text.isEmpty && !Self.mayBeCut(result)
                     try await deliver(TurnUpdate(
                         sequence: lastSequence,

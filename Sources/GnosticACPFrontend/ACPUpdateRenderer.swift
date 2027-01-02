@@ -26,7 +26,7 @@ enum ACPUpdateRenderer {
         if update.carriesAssistantText, let text = update.text {
             payloads.append(.dictionary([
                 "sessionUpdate": .string("agent_message_chunk"),
-                "messageId": .string("acp:agent:\(turnID)"),
+                "messageId": .string(agentMessageID(turnID)),
                 "content": .dictionary(["type": .string("text"), "text": .string(text)]),
                 "_meta": .dictionary(metadata),
             ]))
@@ -66,6 +66,34 @@ enum ACPUpdateRenderer {
                 ])
             )
         }
+    }
+
+    private static func agentMessageID(_ turnID: String) -> String { "acp:agent:\(turnID)" }
+
+    /// An ACP v2 `agent_message`, which replaces the assistant message of a Turn.
+    static func replacement(
+        sessionID: String,
+        turnID: String,
+        text: String,
+        update: TurnUpdate
+    ) -> ACPRenderedNotification {
+        ACPRenderedNotification(
+            method: "session/update",
+            params: .dictionary([
+                "sessionId": .string(sessionID),
+                "update": .dictionary([
+                    "sessionUpdate": .string("agent_message"),
+                    "messageId": .string(agentMessageID(turnID)),
+                    "content": .array([.dictionary(["type": .string("text"), "text": .string(text)])]),
+                    "_meta": .dictionary([
+                        "clientTurnID": .string(turnID),
+                        "sequence": .integer(Int64(update.sequence)),
+                        "kind": .string(update.kind),
+                        "replayed": .boolean(false),
+                    ]),
+                ]),
+            ])
+        )
     }
 
     /// An ACP v2 `plan_update`. A plan that lost entries ends in a marker entry and
