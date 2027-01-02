@@ -97,6 +97,16 @@ extension GnosticProtocol {
                 )
             )
         }
+        if case .outcomeUnknown? = error as? WorkspaceServiceError {
+            return GnosticPublicFailure(
+                code: 504,
+                message: failureMessage(
+                    reasonCode: WorkspaceInvocation.outcomeUnknownReasonCode,
+                    message: WorkspaceServiceError.outcomeUnknown.localizedDescription,
+                    statusCode: 504
+                )
+            )
+        }
         if let error = error as? DiscoveredWorkspaceAttachmentError {
             switch error {
             case .approvalRequired:

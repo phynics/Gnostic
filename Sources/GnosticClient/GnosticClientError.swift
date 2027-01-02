@@ -23,11 +23,14 @@ public enum GnosticClientError: Error, Sendable, Equatable, LocalizedError {
     /// The session was already stopped; a session is single-use.
     case alreadyStopped
 
-    /// No live provider offers a Runtime instance, or the named provider does
-    /// not. Such a Node serves no Timeline list and no diagnostics.
+    /// No live provider advertises the named Node ID, no live provider offers a
+    /// Runtime instance, or the named Node or provider does not. A Node without
+    /// a Runtime instance serves no Timeline list and no diagnostics. A Node
+    /// that sends no Node ID cannot be found by one: name its `providerID`.
     case nodeUnavailable
 
-    /// More than one live provider offers a Runtime instance, and none was named.
+    /// More than one live provider offers a Runtime instance and none was named,
+    /// or no single provider of the named Node answered.
     case nodeAmbiguous
 
     /// No live provider advertised the Runtime instance, or the Runtime instance
@@ -42,7 +45,8 @@ public enum GnosticClientError: Error, Sendable, Equatable, LocalizedError {
     /// Runtime instance.
     case timelineUnavailable(UUID)
 
-    /// More than one provider has the Timeline, and none was named.
+    /// More than one provider has the Timeline and no provider was named, or no
+    /// single one of them answered.
     case timelineAmbiguous(UUID)
 
     /// No live provider advertises the Workspace as available.
@@ -101,9 +105,9 @@ public enum GnosticClientError: Error, Sendable, Equatable, LocalizedError {
         case .alreadyStopped:
             "The consumer session was already stopped."
         case .nodeUnavailable:
-            "No discovered Node advertises a Runtime instance, or the named Node does not."
+            "No discovered Node has that Node ID, or advertises a Runtime instance."
         case .nodeAmbiguous:
-            "More than one discovered Node advertises a Runtime instance. Name one."
+            "More than one discovered provider matches, and no single one could be chosen. Name a Node or a provider."
         case let .runtimeInstanceUnavailable(id):
             "Runtime instance \(id.uuidString.lowercased()) was not discovered, or is not advertised by the Timeline's provider."
         case let .runtimeInstanceAmbiguous(id):

@@ -425,6 +425,62 @@ struct BackendLifecycleTests {
         #expect(await service.reference(id: workspaceID) == nil)
     }
 
+    @Test("only a client's attach replaces the recorded URI of a Workspace")
+    @MainActor
+    func onlyAClientAttachReplacesTheRecordedURI() async throws {
+        let fixture = try await AttachAgainFixture(advertisedURI: "workspace://new")
+
+        await #expect(throws: DiscoveredWorkspaceAttachmentError.unavailable(.malformed)) {
+            try await fixture.service.attachFromBackend(
+                workspaceID: fixture.workspaceID, timelineID: fixture.timelineID,
+                runtimeInstanceID: fixture.runtimeInstanceID, backendLease: fixture.session.lease
+            )
+        }
+        #expect(await fixture.registry.workspace(id: fixture.workspaceID)?.uri == "workspace://old")
+
+        #expect(try await fixture.service.attach(fixture.request))
+        #expect(await fixture.registry.workspace(id: fixture.workspaceID)?.uri == "workspace://new")
+        #expect(await fixture.registry.attachmentIntent(for: fixture.timelineID) == [.network(fixture.workspaceID, uri: "workspace://new")])
+        #expect(await fixture.registry.recoveredAttachmentConflicts().map(\.timelineID) == [fixture.otherTimelineID])
+        #expect(await fixture.service.reference(id: fixture.workspaceID)?.uri == "workspace://new")
+    }
+
+    /// Swift calls the two strings equal. On Linux they name two folders.
+    @Test("another spelling of a configured folder does not pass as that folder")
+    @MainActor
+    func aConfiguredFolderIsComparedByItsBytes() async throws {
+        let configured = "/work/caf\u{00E9}"
+        let fixture = try await AttachAgainFixture(configuredURI: configured, advertisedURI: "/work/cafe\u{0301}")
+
+        await #expect(throws: DiscoveredWorkspaceAttachmentError.unavailable(.malformed)) {
+            _ = try await fixture.service.attach(fixture.request)
+        }
+        let recorded = try #require(await fixture.registry.workspace(id: fixture.workspaceID))
+        #expect(Array(recorded.uri.utf8) == Array(configured.utf8))
+        #expect(await fixture.registry.attachmentIntent(for: fixture.timelineID).isEmpty)
+    }
+
+    @Test("a Node that stops during an attach keeps the earlier URI and marks no conflict")
+    @MainActor
+    func aStopDuringAnAttachPublishesNothing() async throws {
+        let fixture = try await AttachAgainFixture(advertisedURI: "workspace://new", blockedOperation: "attach")
+        let probe = fixture.probe
+        let attach = Task { @MainActor in try await fixture.service.attach(fixture.request) }
+        defer { Task { await probe.releaseBlockedOperation() } }
+        try await withTestTimeout { await probe.waitUntilBlockedOperationStarted("attach") }
+
+        fixture.provider.isRunning = false
+        await fixture.registry.fenceBackendLeases(at: 2)
+        await probe.releaseBlockedOperation()
+        try await withTestTimeout { _ = await attach.result }
+
+        await #expect(throws: NodeRuntimeError.notRunning) { _ = try await attach.value }
+        #expect(await fixture.registry.workspace(id: fixture.workspaceID)?.uri == "workspace://old")
+        #expect(await fixture.registry.attachmentIntent(for: fixture.timelineID).isEmpty)
+        #expect(await fixture.registry.attachmentIntent(for: fixture.otherTimelineID) == [.network(fixture.workspaceID, uri: "workspace://old")])
+        #expect(await fixture.registry.recoveredAttachmentConflicts().isEmpty)
+    }
+
     @Test(
         "an attach stops when the final Workspace descriptor is not available",
         arguments: [GnosticWorkspaceEffectiveStatus.unavailable, .unsupported]
@@ -1072,5 +1128,78 @@ private struct StatusChangeFixture {
         #expect(await registry.unresolvedWorkspaceIDs() == [workspaceID])
         #expect(await probe.workspaceAttachCount == 0)
         #expect(await service.reference(id: workspaceID)?.status != .available)
+    }
+}
+
+/// A Node with a recorded Workspace, and discovery that advertises another URI
+/// for it. A second Timeline holds the recorded URI.
+@MainActor
+private struct AttachAgainFixture {
+    let runtimeInstanceID = UUID()
+    let timelineID = UUID()
+    let otherTimelineID = UUID()
+    let workspaceID = UUID()
+    let registry: NodeRegistry
+    let service: WorkspaceService
+    let provider = StubBackendSessionProvider(lifecycleGeneration: 1)
+    let session: RuntimeBackendSession
+    let probe: LifecycleBackendProbe
+
+    var request: WorkspaceOpsRequest { .init(workspaceID: workspaceID, timelineID: timelineID) }
+
+    /// - Parameter configuredURI: The URI that the manifest gives the second
+    ///   Timeline. Without one, that Timeline attached `workspace://old`.
+    init(configuredURI: String? = nil, advertisedURI: String, blockedOperation: String? = nil) async throws {
+        probe = LifecycleBackendProbe(blockedOperation: blockedOperation)
+        // The closures below cannot capture `self` before every property has a value.
+        let (timelineID, workspaceID) = (timelineID, workspaceID)
+        let manifest = BackendLifecycleTests().makeManifest(
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [
+                .init(id: timelineID, title: "Owner Timeline", runtimeInstanceID: runtimeInstanceID),
+                .init(id: otherTimelineID, title: "Other", attachments: configuredURI.map { [.network(workspaceID, uri: $0)] } ?? []),
+            ]
+        )
+        let plan = try manifest.compileLaunchPlan()
+        let backend = LifecycleFixtureBackend(
+            runtimeInstance: manifest.runtimeInstances[0],
+            timelines: manifest.timelines.filter { $0.id == timelineID },
+            probe: probe,
+            outcome: .success
+        )
+        session = provider.install(backend, for: runtimeInstanceID, generation: 1)
+        let registry = try NodeRegistry(
+            plan: plan,
+            operatedTimelines: [RuntimeInstanceTimeline(
+                id: timelineID,
+                title: "Owner Timeline",
+                attachedWorkspaceIDs: [],
+                runtimeInstanceID: runtimeInstanceID,
+                isArchived: false,
+                isPrivate: false,
+                createdAt: Date(),
+                updatedAt: Date()
+            )]
+        )
+        self.registry = registry
+        await registry.setLifecycleGeneration(1)
+        await registry.activateBackendLease(session.lease, for: runtimeInstanceID)
+        if configuredURI == nil {
+            try await registry.resolveLazyWorkspace(id: workspaceID, uri: "workspace://old", toolIDs: [])
+            try await registry.upsertAttachmentIntent(.network(workspaceID, uri: "workspace://old"), for: otherTimelineID)
+        }
+        let gate = WorkspaceResolutionGate()
+        await gate.releaseQuery()
+        service = WorkspaceService(
+            plan: plan,
+            registry: registry,
+            discovery: SuspendedWorkspaceResolutionDiscovery(
+                workspaceID: workspaceID, providerID: "peer", uri: advertisedURI, gate: gate
+            ),
+            localWorkspaces: [:],
+            references: [:],
+            backendProvider: provider,
+            readvertiseTimeline: { _ in }
+        )
     }
 }

@@ -122,6 +122,38 @@ struct GnosticCatalogLookup {
         await subscription.discover(using: manager, timeout: timeout)
     }
 
+    /// The providers that answer the diagnostics call of a Node in time.
+    func providersAnsweringDiagnostics(_ providers: [String], timeout: Duration) async -> [String] {
+        guard let payload = try? GnosticWirePayload.encode(
+            DiagnosticsPageRequest(id: nil, cursor: nil), context: "diagnostics page request"
+        ) else { return [] }
+        let parameters = String(decoding: payload, as: UTF8.self)
+        let communication = manager
+        let nodeID = await catalog.networkObjects()
+            .filter { providers.contains($0.providerID) }.compactMap(\.nodeID).first
+        return await withTaskGroup(of: String?.self) { group in
+            for providerID in providers {
+                group.addTask {
+                    let reply = try? await communication.call(
+                        operation: DiagnosticsProvider.nodeOperation, parameters: parameters,
+                        context: .provider(providerID), answeredBy: providerID, timeout: timeout
+                    )
+                    guard let reply, reply.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
+                          let page = try? JSONDecoder().decode(
+                              DiagnosticsPage<NodeDiagnostics>.self, from: Data(reply.result.utf8)
+                          ), let snapshot = page.snapshot else { return nil }
+                    if let nodeID, let named = snapshot.nodeID, named != nodeID { return nil }
+                    return providerID
+                }
+            }
+            var answered: [String] = []
+            for await providerID in group {
+                if let providerID { answered.append(providerID) }
+            }
+            return answered
+        }
+    }
+
     /// Whether the catalog snapshot holds an object of this type and identifier.
     func contains(_ objectType: String, id: UUID, in entries: [NetworkCatalogEntry]) -> Bool {
         entries.contains { $0.objectType == objectType && $0.objectID == id }
@@ -198,6 +230,12 @@ struct GnosticCatalogLookup {
 }
 
 extension NetworkCatalogEntry {
+    /// The Node that a Timeline or Runtime instance advertisement names.
+    var nodeID: UUID? {
+        guard case let .string(raw) = knownProperties["nodeID"] else { return nil }
+        return UUID(uuidString: raw)
+    }
+
     /// The Runtime instance a Timeline advertisement names as its operator.
     var runtimeInstanceID: UUID? {
         guard case let .string(raw) = knownProperties["runtimeInstanceID"] else { return nil }

@@ -218,6 +218,18 @@ public actor NetworkCatalog {
         return pair.stream
     }
 
+    /// The loss of a provider that lists a matching object now, or `nil` when it
+    /// lists none. The check and the observation are one step, so no loss can
+    /// fall between them.
+    package func providerEvictionStream(
+        for providerID: String, whileAdvertising matches: @Sendable (NetworkCatalogEntry) -> Bool
+    ) -> AsyncStream<String>? {
+        guard records.values.contains(where: { providers in
+            providers[providerID].map { matches($0.entry) } == true
+        }) else { return nil }
+        return providerEvictionStream(for: providerID)
+    }
+
     private func removeProviderEvictionContinuation(_ id: UUID) {
         providerEvictionContinuations[id] = nil
     }
