@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Foundation
 @testable import GnosticACPFrontend
 import GnosticProtocol
 import Testing
@@ -42,6 +43,27 @@ struct ACPPermissionBridgeTests {
         #expect(oversized.truncated)
         #expect(oversized.text.utf8.count == 65_535)
         #expect(try fields(oversized)["title"] == .string("Action [title truncated] [action truncated]"))
+    }
+
+    @Test("An action of a kind that this build does not know is shown as text")
+    func unknownDetailKindIsShownAsText() throws {
+        let raw = #"{"kind":"future_value","text":"{\"path\":\"a\"}","cwd":"/here","truncated":false}"#
+        let detail = try JSONDecoder().decode(TurnPermissionDetail.self, from: Data(raw.utf8))
+        let state = TurnPermissionState(
+            correlationID: "c", toolCallID: "t", title: "Action", status: "pending", detail: detail
+        )
+        guard case let .dictionary(fields) = ACPPermissionBridge.parameters(sessionID: "s", state: state) else {
+            throw CancellationError()
+        }
+
+        #expect(fields["description"] == .string(#"{"path":"a"}"#))
+        // Neither a command nor raw tool input: this build cannot tell which it is.
+        guard case let .dictionary(subject)? = fields["subject"],
+              case let .dictionary(call)? = subject["toolCall"] else {
+            Issue.record("Expected a tool call")
+            return
+        }
+        #expect(call["rawInput"] == nil)
     }
 
     @Test("a cancelled client answer is undecided, not a denial")

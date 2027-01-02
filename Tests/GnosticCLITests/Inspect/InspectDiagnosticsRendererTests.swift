@@ -107,6 +107,25 @@ struct InspectDiagnosticsRendererTests {
         #expect(InspectRenderer.timelineText(writable).contains("journal  writable"))
     }
 
+    @Test("states that this build does not know render as the Node sent them, and the journal as read-only")
+    func unknownTimelineStatesRender() throws {
+        let raw = """
+            {"protocolMajor":3,"workspaces":[],
+             "timeline":{"id":"\(timelineID.uuidString)","title":"Timeline"},
+             "journal":{"state":"future_journal"},
+             "sessionRecovery":{"state":"future_session","contextWasLost":false}}
+            """
+        let timeline = try JSONDecoder().decode(TimelineDiagnostics.self, from: Data(raw.utf8))
+
+        let text = InspectRenderer.timelineText(timeline)
+        #expect(text.contains("session  state=future_session  contextLost=false\n"))
+        #expect(text.contains("journal  future_journal  read-only\n"))
+
+        let json = try InspectRenderer.diagnosticsJSON(timeline)
+        #expect(json.contains("\"future_journal\""))
+        #expect(json.contains("\"future_session\""))
+    }
+
     private func timelineText(_ recovery: DiagnosticsTimelineSessionRecovery?) -> String {
         InspectRenderer.timelineText(TimelineDiagnostics(
             timeline: DiagnosticsTimelineSummary(id: timelineID, title: "Timeline", runtimeInstanceID: runtimeInstanceID),
