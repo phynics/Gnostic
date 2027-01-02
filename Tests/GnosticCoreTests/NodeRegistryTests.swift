@@ -481,6 +481,86 @@ struct NodeRegistryTests {
         #expect(projection.latestSession?.sessionID == "session-1")
     }
 
+    @Test("a new URI leaves each other Timeline that holds the old one in conflict")
+    func reboundWorkspaceConflictsWithTheOldAttachments() async throws {
+        let journal = try await RecoveredJournal(fixture: Fixture())
+        defer { try? FileManager.default.removeItem(at: journal.directory) }
+        let registry = journal.registry
+        let workspaceID = UUID()
+        let first = try await journal.createTimeline(title: "First")
+        let second = try await journal.createTimeline(title: "Second")
+        try await journal.attach(.network(workspaceID, uri: "workspace://old"), to: first)
+        try await journal.attach(.network(workspaceID, uri: "workspace://old"), to: second)
+        try await registry.resolveLazyWorkspace(id: workspaceID, uri: "workspace://old", toolIDs: [])
+
+        #expect(await registry.rebindWorkspace(id: workspaceID, uri: "workspace://new", toolIDs: ["search"], generation: 0) == .rebound)
+        #expect(await registry.workspace(id: workspaceID) == .init(id: workspaceID, uri: "workspace://new", status: .available, toolIDs: ["search"]))
+        try await journal.attach(.network(workspaceID, uri: "workspace://new"), to: first)
+
+        #expect(await registry.attachmentConflict(timelineID: first, workspaceID: workspaceID) == nil)
+        #expect(await registry.attachmentConflict(timelineID: second, workspaceID: workspaceID)?.attachedURI == "workspace://old")
+        #expect(await registry.attachmentTargets(for: workspaceID).map(\.timelineID) == [first])
+        try await journal.detach(workspaceID, from: second)
+        #expect(await registry.recoveredAttachmentConflicts().isEmpty)
+    }
+
+    @Test("a new attach does not replace a URI that the configuration gives")
+    func configuredURIIsNotReplaced() async throws {
+        let fixture = try Fixture()
+        let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
+        let recorded = await registry.workspace(id: fixture.networkWorkspaceID)
+
+        #expect(await registry.rebindWorkspace(id: fixture.networkWorkspaceID, uri: "workspace://new", toolIDs: [], generation: 0) == .configuredURIWins)
+        #expect(await registry.workspace(id: fixture.networkWorkspaceID) == recorded)
+        #expect(await registry.recoveredAttachmentConflicts().isEmpty)
+    }
+
+    /// Swift calls the two strings equal. On Linux they name two folders.
+    @Test("two spellings of a folder conflict, after a rebind and after a restart")
+    func spellingsOfAFolderConflict() async throws {
+        let journal = try await RecoveredJournal(fixture: Fixture())
+        defer { try? FileManager.default.removeItem(at: journal.directory) }
+        let workspaceID = UUID()
+        let low = UUID(uuidString: "C21D0000-0000-4000-8000-000000000001")!
+        let high = UUID(uuidString: "C21D0000-0000-4000-8000-000000000002")!
+        _ = try await journal.createTimeline(id: low, title: "Low")
+        _ = try await journal.createTimeline(id: high, title: "High")
+        try await journal.attach(.network(workspaceID, uri: "/work/caf\u{00E9}"), to: low)
+        try await journal.attach(.network(workspaceID, uri: "/work/cafe\u{0301}"), to: high)
+
+        let restarted = try await journal.restart()
+
+        #expect(await restarted.recoveredAttachmentConflicts().map(\.timelineID) == [high])
+        #expect(await restarted.rebindWorkspace(id: workspaceID, uri: "/work/cafe\u{0301}", toolIDs: [], generation: 0) == .rebound)
+        #expect(await restarted.recoveredAttachmentConflicts().map(\.timelineID) == [low])
+    }
+
+    /// The restart does not read that an attachment is newer. The lower Timeline
+    /// UUID still decides, and one more attach of the new folder repairs it.
+    @Test("after a restart the lower Timeline UUID decides between an old and a new attachment", arguments: [true, false])
+    func recoveredAttachmentsMeetTheNewRecord(oldSortsFirst: Bool) async throws {
+        let journal = try await RecoveredJournal(fixture: Fixture())
+        defer { try? FileManager.default.removeItem(at: journal.directory) }
+        let workspaceID = UUID()
+        let low = UUID(uuidString: "C21D0000-0000-4000-8000-000000000001")!
+        let high = UUID(uuidString: "C21D0000-0000-4000-8000-000000000002")!
+        let (old, new) = oldSortsFirst ? (low, high) : (high, low)
+        _ = try await journal.createTimeline(id: old, title: "Old")
+        _ = try await journal.createTimeline(id: new, title: "New")
+        try await journal.attach(.network(workspaceID, uri: "workspace://old"), to: old)
+        try await journal.attach(.network(workspaceID, uri: "workspace://new"), to: new)
+
+        let restarted = try await journal.restart()
+
+        #expect(await restarted.workspace(id: workspaceID)?.uri == (oldSortsFirst ? "workspace://old" : "workspace://new"))
+        #expect(await restarted.recoveredAttachmentConflicts().map(\.timelineID) == [oldSortsFirst ? new : old])
+        #expect(await restarted.attachmentIntent(for: old) == [.network(workspaceID, uri: "workspace://old")])
+        #expect(await restarted.attachmentIntent(for: new) == [.network(workspaceID, uri: "workspace://new")])
+        guard oldSortsFirst else { return }
+        #expect(await restarted.rebindWorkspace(id: workspaceID, uri: "workspace://new", toolIDs: [], generation: 0) == .rebound)
+        #expect(await restarted.recoveredAttachmentConflicts().map(\.timelineID) == [old])
+    }
+
     /// A Node journal on disk that the test restarts a registry from, the way
     /// `gnostic serve` rebuilds its registry from the journal.
     private struct RecoveredJournal {

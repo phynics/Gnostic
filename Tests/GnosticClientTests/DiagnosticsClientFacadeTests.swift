@@ -59,6 +59,10 @@ struct DiagnosticsClientFacadeTests {
 
             let readTimeline = try await client.timeline(timelineID)
             #expect(readTimeline == timeline)
+
+            #expect(try await client.node(nodeID: provider.nodeID) == node)
+            #expect(try await client.runtimeInstance(runtimeInstanceID, nodeID: provider.nodeID) == runtimeInstance)
+            #expect(try await client.timeline(timelineID, nodeID: provider.nodeID) == timeline)
         }
     }
 

@@ -126,6 +126,76 @@ enum TimelineClientFacadeBridge {
         )
     }
 
+    /// The old and the new process of one Node, which share its Node ID. Both
+    /// are listed, and only the new one answers.
+    static func makeRestartedNodeFixture(
+        namespace: String,
+        host: String,
+        port: Int,
+        nodeID: UUID
+    ) async throws -> Fixture {
+        let old = try makeManager(name: "timeline-old-process", namespace: namespace, host: host, port: port)
+        let new = try makeManager(name: "timeline-new-process", namespace: namespace, host: host, port: port)
+        let runtimeInstanceID = UUID()
+        let timelineID = UUID()
+        let createdTimelineID = UUID()
+        let recorder = TimelineFixtureRecorder()
+        for manager in [old, new] {
+            advertiseTimeline(timelineID: timelineID, runtimeInstanceID: runtimeInstanceID, nodeID: nodeID, on: manager)
+        }
+
+        let provider = TimelineManagementProvider(
+            create: { request in
+                await recorder.recordCreate(title: request.title)
+                return TimelineStatus(timelineID: createdTimelineID, title: request.title, attachedWorkspaceIDs: [])
+            },
+            list: { [TimelineStatus(timelineID: timelineID, title: "Listed", attachedWorkspaceIDs: [])] },
+            update: { request in
+                await recorder.recordUpdate(request)
+                return TimelineStatus(timelineID: request.timelineID, title: request.title, attachedWorkspaceIDs: [])
+            }
+        )
+        var registrations = [
+            try await registerCreate(on: new, provider: provider, outcome: .accept),
+            try await registerUpdate(on: new, provider: provider, outcome: .accept),
+        ]
+        registrations.append(try await new.registerCallHandler(operation: TimelineManagementProvider.listOperation) {
+            try await provider.handle(operation: TimelineManagementProvider.listOperation, parameters: $0.parameters)
+        })
+        let status = TimelineStatusProvider { _ in
+            TimelineStatus(
+                timelineID: timelineID, title: "Status", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeInstanceID
+            )
+        }
+        registrations.append(try await status.register(on: new, context: new.identity))
+        let snapshot = NodeDiagnostics(
+            nodeID: nodeID, runtimeInstances: [], timelines: [], workspaces: [],
+            turns: DiagnosticsTurnCounters(inFlight: 0, completed: 0, observationPending: 0, observationClosed: true),
+            observer: DiagnosticsObserverDrain(
+                liveObservations: 0, cleanupFailures: 0, retainedInFlight: 0, retainedCompleted: 0,
+                retainedTombstones: 0
+            )
+        )
+        let page = String(decoding: try GnosticWirePayload.encode(
+            DiagnosticsPage(snapshot: snapshot, totalItems: 0, nextCursor: nil), context: "test page"
+        ), as: UTF8.self)
+        registrations.append(try await new.registerCallHandler(
+            operation: DiagnosticsProvider.nodeOperation, context: new.identity
+        ) { _ in .success(result: page) })
+
+        try await start(old)
+        try await start(new)
+        return Fixture(
+            managers: [old, new],
+            runtimeInstanceID: runtimeInstanceID,
+            timelineID: timelineID,
+            createdTimelineID: createdTimelineID,
+            providerID: new.identity.objectId.string,
+            recorder: recorder,
+            registrations: registrations
+        )
+    }
+
     /// Two providers advertise the same Runtime instance identifier, so resolution
     /// reports the Runtime instance as ambiguous.
     static func makeAmbiguousRuntimeInstanceFixture(
@@ -295,6 +365,7 @@ enum TimelineClientFacadeBridge {
         timelineID: UUID,
         runtimeInstanceID: UUID,
         advertisesRuntimeInstance: Bool = true,
+        nodeID: UUID? = nil,
         on manager: CommunicationManager
     ) {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -303,7 +374,7 @@ enum TimelineClientFacadeBridge {
                 id: runtimeInstanceID,
                 name: "Timeline Runtime",
                 kind: "acp",
-                nodeID: UUID(),
+                nodeID: nodeID ?? UUID(),
                 rawCapabilities: ["session": .dictionary([:])]
             ))
         }
@@ -316,7 +387,7 @@ enum TimelineClientFacadeBridge {
             isPrivate: false,
             createdAt: now,
             updatedAt: now
-        )))
+        ), nodeID: nodeID))
     }
 
     private nonisolated static func encodeStatus(timelineID: UUID, title: String) throws -> String {

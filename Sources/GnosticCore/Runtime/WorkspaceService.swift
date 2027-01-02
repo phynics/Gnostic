@@ -99,6 +99,7 @@ public final class WorkspaceService {
         try backendProvider.requireCurrentSession(session)
         let runtime = try Self.requireWorkspaceRuntime(session.backend, timelineID: request.timelineID)
         let reference: BackendWorkspaceReference
+        var replacesRecordedURI = false
         if localWorkspaces[request.workspaceID] != nil, let local = references[request.workspaceID] {
             let status = await registry.effectiveWorkspaceStatus(id: request.workspaceID)
             guard status == .available else {
@@ -108,8 +109,12 @@ public final class WorkspaceService {
         } else {
             reference = try await resolveNetworkWorkspace(
                 workspaceID: request.workspaceID,
-                timeout: Self.attachmentResolutionBudget
+                timeout: Self.attachmentResolutionBudget,
+                replacingRecordedURI: true
             )
+            if let recorded = await registry.workspace(id: request.workspaceID) {
+                replacesRecordedURI = !NodeRegistry.isSameURI(recorded.uri, reference.uri)
+            }
         }
         try await attach(
             reference: reference,
@@ -117,7 +122,8 @@ public final class WorkspaceService {
             timelineID: request.timelineID,
             runtimeInstanceID: runtimeInstanceID,
             session: session,
-            runtime: runtime
+            runtime: runtime,
+            replacesRecordedURI: replacesRecordedURI
         )
         return true
     }
@@ -170,7 +176,8 @@ public final class WorkspaceService {
         timelineID: UUID,
         runtimeInstanceID: UUID,
         session: RuntimeBackendSession,
-        runtime: any RuntimeBackendWorkspaceCapability
+        runtime: any RuntimeBackendWorkspaceCapability,
+        replacesRecordedURI: Bool = false
     ) async throws {
         try await runBackendOperation(session) {
             try await runtime.attachWorkspace(reference, to: timelineID)
@@ -190,6 +197,9 @@ public final class WorkspaceService {
                 generation: session.generation,
                 upserting: Self.intent(for: reference, local: localWorkspaces[workspaceID] != nil)
             )
+            if replacesRecordedURI {
+                await publishReplacement(reference, attachedTo: timelineID, generation: session.generation)
+            }
             try backendProvider.requireCurrentSession(session)
             readvertiseTimeline(record.timeline)
         }
@@ -199,6 +209,21 @@ public final class WorkspaceService {
             }
             throw error
         }
+    }
+
+    /// Makes the URI of a committed attachment the Node's record of the Workspace.
+    private func publishReplacement(
+        _ reference: BackendWorkspaceReference,
+        attachedTo timelineID: UUID,
+        generation: UInt64
+    ) async {
+        guard await registry.rebindWorkspace(
+            id: reference.id, uri: reference.uri, toolIDs: reference.tools.map(\.id), generation: generation
+        ) == .rebound else { return }
+        references[reference.id] = reference
+        backendWorkspaceService?.update(reference: reference)
+        // Another Timeline with this URI was in conflict until now. A failure there does not undo this attach.
+        try? await installResolved(reference, workspaceID: reference.id, generation: generation, excluding: timelineID)
     }
 
     func detach(_ request: WorkspaceOpsRequest) async throws -> Bool {
@@ -239,7 +264,14 @@ public final class WorkspaceService {
         return true
     }
 
-    func resolveNetworkWorkspace(workspaceID: UUID, timeout: Duration = .seconds(5)) async throws -> BackendWorkspaceReference {
+    /// - Parameter replacingRecordedURI: Whether a URI other than the recorded
+    ///   one may replace it. Only a client's explicit attach asks for that. The
+    ///   record keeps the earlier URI until the attachment commits.
+    func resolveNetworkWorkspace(
+        workspaceID: UUID,
+        timeout: Duration = .seconds(5),
+        replacingRecordedURI: Bool = false
+    ) async throws -> BackendWorkspaceReference {
         guard backendProvider.isRunning else { throw NodeRuntimeError.notRunning }
         let generation = backendProvider.lifecycleGeneration
         let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -314,8 +346,12 @@ public final class WorkspaceService {
             throw DiscoveredWorkspaceAttachmentError.unavailable(.unavailable)
         }
         let reference = WorkspaceReferenceProjection.backendReference(from: descriptor)
-        if let configured = await registry.workspace(id: workspaceID), configured.uri != uri {
+        if let recorded = await registry.workspace(id: workspaceID), !NodeRegistry.isSameURI(recorded.uri, uri) {
             try requireCurrentGeneration(generation)
+            if replacingRecordedURI, !(await registry.hasConfiguredURI(workspaceID: workspaceID)) {
+                try requireCurrentGeneration(generation)
+                return reference
+            }
             guard await registry.setWorkspaceStatus(id: workspaceID, status: .unsupported, generation: generation) else {
                 throw NodeRuntimeError.notRunning
             }
@@ -387,7 +423,7 @@ public final class WorkspaceService {
         guard let expectedURI = await registry.workspace(id: workspaceID)?.uri else { return nil }
         let status = await discovery.attachmentStatus(id: workspaceID)
         try requireCurrentGeneration(generation)
-        guard case let .available(providerID, uri) = status, uri == expectedURI else {
+        guard case let .available(providerID, uri) = status, NodeRegistry.isSameURI(uri, expectedURI) else {
             // A Workspace at another URI is not the recorded one.
             let found = Self.effectiveStatus(status)
             guard await registry.setWorkspaceStatus(
@@ -464,14 +500,19 @@ public final class WorkspaceService {
         }
     }
 
-    private func installResolved(_ reference: BackendWorkspaceReference, workspaceID: UUID, generation: UInt64) async throws {
+    private func installResolved(
+        _ reference: BackendWorkspaceReference,
+        workspaceID: UUID,
+        generation: UInt64,
+        excluding excludedTimelineID: UUID? = nil
+    ) async throws {
         try requireCurrentGeneration(generation)
         var operationContext: RuntimeBackendSession?
         var attachedTargets: [(session: RuntimeBackendSession, runtime: any RuntimeBackendWorkspaceCapability, timelineID: UUID)] = []
         do {
             let targets = await registry.attachmentTargets(for: workspaceID)
             try requireCurrentGeneration(generation)
-            for target in targets {
+            for target in targets where target.timelineID != excludedTimelineID {
                 guard let session = backendProvider.session(for: target.runtimeInstanceID),
                       session.generation == generation,
                       let runtime = session.backend.optionalCapability(.workspace, as: (any RuntimeBackendWorkspaceCapability).self) else { continue }

@@ -18,9 +18,11 @@ import GnosticProtocol
 ///
 /// To attach a Workspace is to consent to its use: the Runtime of the Timeline can
 /// then read all of it (ADR 0023). Ask the user before you call
-/// ``attach(workspaceID:to:providerID:)``. It requires the Workspace to be uniquely
+/// ``attach(workspaceID:to:nodeID:)``. It requires the Workspace to be uniquely
 /// advertised as available. The attach and detach calls run on the provider that
 /// advertised the addressed Timeline, which is the Node that owns attachment intent.
+/// The `nodeID` of a call names that Node of the Timeline, not the Node of the
+/// Workspace.
 ///
 /// ## Lifetime
 ///
@@ -73,19 +75,35 @@ public final class GnosticWorkspaceClient {
     /// - Parameters:
     ///   - workspaceID: The discovered Workspace identifier.
     ///   - timelineID: The Timeline that will own the attachment.
-    ///   - providerID: The expected provider that owns the Timeline, or `nil` to
-    ///     resolve it from the session catalog.
+    ///   - nodeID: The Node that owns the Timeline, or `nil` to resolve the
+    ///     Timeline from the session catalog.
     /// - Throws: ``GnosticClientError`` when the Workspace
-    ///   or Timeline cannot be resolved, the addressed provider does
-    ///   not own the Timeline, or the Node rejected the attach.
+    ///   or Timeline cannot be resolved, or the Node rejected the attach.
+    @_disfavoredOverload
     public func attach(
         workspaceID: UUID,
         to timelineID: UUID,
-        providerID: String? = nil
+        nodeID: UUID? = nil
     ) async throws {
+        try await attach(workspaceID: workspaceID, to: timelineID, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Attaches a Workspace to a Timeline of one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func attach(
+        workspaceID: UUID,
+        to timelineID: UUID,
+        providerID: String?
+    ) async throws {
+        try await attach(workspaceID: workspaceID, to: timelineID, at: NodeAddress(providerID: providerID))
+    }
+
+    private func attach(workspaceID: UUID, to timelineID: UUID, at address: NodeAddress) async throws {
         try await requireAvailable(workspaceID)
         let target = try await resolvedTimelineProvider(
-            providerID,
+            address,
             for: timelineID
         )
         let result = try await channel.call(
@@ -110,18 +128,34 @@ public final class GnosticWorkspaceClient {
     /// - Parameters:
     ///   - workspaceID: The attached Workspace identifier.
     ///   - timelineID: The Timeline that owns the attachment.
-    ///   - providerID: The expected provider that owns the Timeline, or `nil` to
-    ///     resolve it from the session catalog.
+    ///   - nodeID: The Node that owns the Timeline, or `nil` to resolve the
+    ///     Timeline from the session catalog.
     /// - Throws: ``GnosticClientError`` when the Timeline cannot be
-    ///   resolved, the addressed provider does not own it, or the Node
-    ///   rejected the detach.
+    ///   resolved or the Node rejected the detach.
+    @_disfavoredOverload
     public func detach(
         workspaceID: UUID,
         from timelineID: UUID,
-        providerID: String? = nil
+        nodeID: UUID? = nil
     ) async throws {
+        try await detach(workspaceID: workspaceID, from: timelineID, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Detaches a Workspace from a Timeline of one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func detach(
+        workspaceID: UUID,
+        from timelineID: UUID,
+        providerID: String?
+    ) async throws {
+        try await detach(workspaceID: workspaceID, from: timelineID, at: NodeAddress(providerID: providerID))
+    }
+
+    private func detach(workspaceID: UUID, from timelineID: UUID, at address: NodeAddress) async throws {
         let target = try await resolvedTimelineProvider(
-            providerID,
+            address,
             for: timelineID
         )
         let result = try await channel.call(
@@ -162,13 +196,13 @@ public final class GnosticWorkspaceClient {
 
     /// Resolves the Timeline's provider.
     private func resolvedTimelineProvider(
-        _ explicitProviderID: String?,
+        _ address: NodeAddress,
         for timelineID: UUID
     ) async throws -> String {
         switch await resolver.resolve(
             .timeline,
             id: timelineID,
-            expectedProviderID: explicitProviderID
+            at: address
         ) {
         case let .success(target): return target.providerID
         case let .failure(failure): throw Self.error(for: failure, timeline: timelineID)
@@ -184,6 +218,8 @@ public final class GnosticWorkspaceClient {
         case .unavailable, .runtimeInstanceUnavailable: .timelineUnavailable(timelineID)
         case .ambiguous: .timelineAmbiguous(timelineID)
         case .providerMismatch: .providerMismatch
+        case .nodeUnavailable: .nodeUnavailable
+        case .nodeAmbiguous: .nodeAmbiguous
         }
     }
 
