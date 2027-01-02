@@ -63,6 +63,10 @@ public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
     /// only `prompt` entries. Observe the rest live with this ``clientTurnID``,
     /// or read again after this entry once the Turn has ended.
     public let turnIsRunning: Bool
+    /// Why the Turn ended, on an `outcome` entry, for example `maxTokens` or
+    /// `refusal`. It is `nil` on other entries, when the Turn ended with nothing
+    /// to add to ``outcome``, and on a Turn that a Node up to 0.6.0 recorded.
+    public let reasonCode: String?
 
     /// The declared kind, or `nil` when the Node sent a kind this build does not know.
     public var entryKind: TimelineHistoryEntryKind? { .init(rawValue: kind) }
@@ -81,7 +85,8 @@ public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
         text: String? = nil,
         outcome: TurnTerminalOutcome? = nil,
         timestamp: Date,
-        turnIsRunning: Bool = false
+        turnIsRunning: Bool = false,
+        reasonCode: String? = nil
     ) {
         self.clientTurnID = clientTurnID
         self.turnSequence = turnSequence
@@ -91,10 +96,11 @@ public struct TimelineHistoryEntry: Codable, Sendable, Equatable {
         self.outcomeCode = outcome?.rawValue
         self.timestamp = timestamp
         self.turnIsRunning = turnIsRunning
+        self.reasonCode = reasonCode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case clientTurnID, turnSequence, part, kind, text, outcomeCode = "outcome", timestamp, turnIsRunning
+        case clientTurnID, turnSequence, part, kind, text, outcomeCode = "outcome", timestamp, turnIsRunning, reasonCode
     }
 }
 
