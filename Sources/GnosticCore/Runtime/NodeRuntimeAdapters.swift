@@ -13,6 +13,7 @@ public struct RuntimeAdapterRegistry: Sendable {
 
     private var factories: [String: BackendFactory]
     private var schemas: [String: RuntimeBackendSettingsSchema]
+    private var dispatchRecordingKinds: Set<String> = []
 
     /// Creates an empty registry.
     public init() {
@@ -34,6 +35,9 @@ public struct RuntimeAdapterRegistry: Sendable {
         return schemas[kind] ?? .unspecified
     }
 
+    /// Whether a kind stores a dispatch record before each prompt.
+    func recordsDispatch(for kind: String) -> Bool { dispatchRecordingKinds.contains(kind) }
+
     /// Registers a backend factory for one manifest `kind` through host SPI.
     ///
     /// This seam is reserved for host composition and test fixtures. It is not
@@ -45,15 +49,21 @@ public struct RuntimeAdapterRegistry: Sendable {
     ///   - kind: The manifest `backend.kind` this factory serves.
     ///   - settings: The configuration keys this kind understands, so a
     ///     composition root can list and check them without knowing the kind.
+    ///   - recordsDispatch: Whether this kind stores a dispatch record in the
+    ///     Timeline journal before it sends a prompt, and sends none when it
+    ///     cannot. A Turn that stopped without one then reads as not sent, and
+    ///     a user runs it again. Set it only for a kind that keeps both.
     ///   - factory: Builds the backend for one Runtime instance.
     @_spi(RuntimeHost)
     public mutating func registerBackend(
         kind: String,
         settings: RuntimeBackendSettingsSchema = .unspecified,
+        recordsDispatch: Bool = false,
         factory: @escaping BackendFactory
     ) {
         factories[kind] = factory
         schemas[kind] = settings
+        if recordsDispatch { dispatchRecordingKinds.insert(kind) } else { dispatchRecordingKinds.remove(kind) }
     }
 
     @MainActor

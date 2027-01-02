@@ -23,6 +23,9 @@ protocol BackendSessionProviding: AnyObject, Sendable {
     var lifecycleGeneration: UInt64 { get }
     func session(for runtimeInstanceID: UUID) -> RuntimeBackendSession?
     func sessionForTurn(_ runtimeInstanceID: UUID) async throws -> RuntimeBackendSession
+    /// Whether the backend kind of a Runtime instance stores a dispatch record
+    /// before each prompt. It does not start the Runtime.
+    func recordsDispatch(_ runtimeInstanceID: UUID) -> Bool
     func isCurrentBackend(_ runtimeInstanceID: UUID, backend: any RuntimeBackend, generation: UInt64) -> Bool
     func isCurrentSession(_ session: RuntimeBackendSession) -> Bool
     func lease(for runtimeInstanceID: UUID, backend: any RuntimeBackend) -> UUID?
@@ -31,6 +34,9 @@ protocol BackendSessionProviding: AnyObject, Sendable {
 }
 
 extension BackendSessionProviding {
+    /// No promise, so a Turn that stopped stays `insertionUnknown`.
+    func recordsDispatch(_: UUID) -> Bool { false }
+
     /// Fails with ``NodeRuntimeError/notRunning`` unless the session still
     /// matches the Runtime instance's live lease and backend identity. Services use
     /// this at every suspension point instead of repeating the guard.
@@ -271,6 +277,11 @@ final class RuntimeBackendSupervisor: BackendSessionProviding {
 
     func session(for runtimeInstanceID: UUID) -> RuntimeBackendSession? {
         session(for: runtimeInstanceID, generation: nil)
+    }
+
+    func recordsDispatch(_ runtimeInstanceID: UUID) -> Bool {
+        guard let spec = backendSpecs[runtimeInstanceID] else { return false }
+        return adapters.runtimeInstances.recordsDispatch(for: spec.configuration.kind)
     }
 
     func sessionForTurn(_ runtimeInstanceID: UUID) async throws -> RuntimeBackendSession {
