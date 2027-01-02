@@ -835,6 +835,145 @@ struct TurnClientFacadeTests {
         }
     }
 
+    @Test(
+        "an observation is refused when the chosen provider leaves during the choice",
+        .timeLimit(.minutes(1)), arguments: [true, false]
+    )
+    func observationOfAProviderThatLeftIsRefused(byNode: Bool) async throws {
+        let namespace = namespaced("left-during-choice")
+        let nodeID = UUID(), timelineID = UUID(), runtimeInstanceID = UUID()
+        let silent = try await startProvider(
+            namespace: namespace, name: "gnostic-turn-silent-process",
+            runtimeInstanceID: runtimeInstanceID, timelineID: timelineID, nodeID: nodeID
+        )
+        defer { silent.manager.stop() }
+        let leaving = try await startProvider(
+            namespace: namespace, name: "gnostic-turn-leaving-process",
+            runtimeInstanceID: runtimeInstanceID, timelineID: timelineID, nodeID: nodeID
+        )
+        defer { leaving.manager.stop() }
+        // It answers, and stops while the client still waits for the silent one.
+        let departing = leaving.manager
+        let status = try await answerStatus(on: leaving) {
+            _ = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                departing.stop()
+            }
+        }
+        defer { status.cancel() }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+            do {
+                let updates = try await client.updates(
+                    for: "gone", timelineID: timelineID, nodeID: byNode ? nodeID : nil
+                )
+                let waiting = Task { for try await _ in updates {} }
+                let ended = await firstResult(waiting, timeout: .seconds(3)) != nil
+                Issue.record("a provider that left was observed; the stream ended within 3 s: \(ended)")
+            } catch let error as GnosticClientError {
+                #expect(error == .callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true))
+            }
+        }
+    }
+
+    @Test(
+        "an unnamed observation is refused when two providers have the Timeline",
+        .timeLimit(.minutes(1)), arguments: [true, false]
+    )
+    func unnamedObservationOfTwoOwnersIsRefused(advertised: Bool) async throws {
+        let namespace = namespaced("observe-both")
+        let nodeID = UUID(), timelineID = UUID(), runtimeInstanceID = UUID()
+        let first = try await startProvider(
+            namespace: namespace, name: "gnostic-turn-provider-a",
+            runtimeInstanceID: runtimeInstanceID, timelineID: timelineID,
+            advertisesTimeline: advertised, nodeID: nodeID
+        )
+        defer { first.manager.stop() }
+        let second = try await startProvider(
+            namespace: namespace, name: "gnostic-turn-provider-b",
+            runtimeInstanceID: runtimeInstanceID, timelineID: timelineID,
+            advertisesTimeline: advertised, nodeID: nodeID
+        )
+        defer { second.manager.stop() }
+        let statuses = [try await answerStatus(on: first), try await answerStatus(on: second)]
+        defer { statuses.forEach { $0.cancel() } }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+            do {
+                let updates = try await client.updates(for: "shared", timelineID: timelineID)
+                try publish("from a", of: "shared", by: first, terminal: false)
+                try await Task.sleep(for: .milliseconds(100))
+                try publish("from b", of: "shared", by: second, terminal: true)
+                let received = await firstResult(texts(of: updates), timeout: .seconds(3))
+                Issue.record("a Timeline with two owners was observed, and gave \(received ?? [])")
+            } catch let error as GnosticClientError {
+                #expect(error == .timelineAmbiguous(timelineID))
+            }
+        }
+    }
+
+    @Test("an unnamed observation takes the updates of the one provider that answers", .timeLimit(.minutes(1)))
+    func unnamedObservationFiltersToTheAnsweringProvider() async throws {
+        let namespace = namespaced("observe-one")
+        let nodeID = UUID(), timelineID = UUID(), runtimeInstanceID = UUID()
+        let old = try await startProvider(
+            namespace: namespace, name: "gnostic-turn-old-process",
+            runtimeInstanceID: runtimeInstanceID, timelineID: timelineID, nodeID: nodeID
+        )
+        defer { old.manager.stop() }
+        let new = try await startProvider(
+            namespace: namespace, name: "gnostic-turn-new-process",
+            runtimeInstanceID: runtimeInstanceID, timelineID: timelineID, nodeID: nodeID
+        )
+        defer { new.manager.stop() }
+        let status = try await answerStatus(on: new)
+        defer { status.cancel() }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+            let updates = try await client.updates(for: "shared", timelineID: timelineID)
+            try publish("from the old one", of: "shared", by: old, terminal: false)
+            try await Task.sleep(for: .milliseconds(100))
+            try publish("from the new one", of: "shared", by: new, terminal: true)
+            #expect(await firstResult(texts(of: updates), timeout: .seconds(5)) == ["from the new one"])
+        }
+    }
+
+    @Test("a bounded wait for an update that never comes ends", .timeLimit(.minutes(1)))
+    func boundedWaitEndsWithoutTheUpdate() async {
+        let (stream, continuation) = AsyncStream<Int>.makeStream()
+        defer { continuation.finish() }
+        let waiting = Task { () throws -> Int in
+            var count = 0
+            for await _ in stream { count += 1 }
+            return count
+        }
+        #expect(await firstResult(waiting, timeout: .milliseconds(100)) == nil)
+    }
+
+    private func publish(
+        _ text: String, of clientTurnID: String, by provider: AdvertisedProvider, terminal: Bool
+    ) throws {
+        let event = TurnUpdateStore.Event(
+            timelineID: provider.timelineID, clientTurnID: clientTurnID,
+            update: TurnUpdate(sequence: 1, kind: .assistantText, text: text, terminal: terminal)
+        )
+        provider.manager.publishChannel(try TurnProvider.updateEvent(event))
+    }
+
+    private func texts(of updates: AsyncThrowingStream<TurnUpdate, any Error>) -> Task<[String], any Error> {
+        Task {
+            var texts: [String] = []
+            for try await update in updates { texts.append(update.text ?? "") }
+            return texts
+        }
+    }
+
     @Test("two providers of one Node that both answer are ambiguous")
     func twoProvidersThatBothAnswerAreAmbiguous() async throws {
         let namespace = namespaced("both-answer")
@@ -1090,7 +1229,9 @@ struct TurnClientFacadeTests {
 
     /// Answers `timeline.status`, so that a client that asks can tell that this
     /// provider has the Timeline.
-    private func answerStatus(on provider: AdvertisedProvider) async throws -> CallHandlerRegistration {
+    private func answerStatus(
+        on provider: AdvertisedProvider, afterAnswer: @escaping @Sendable () -> Void = {}
+    ) async throws -> CallHandlerRegistration {
         let timelineID = provider.timelineID, runtimeInstanceID = provider.runtimeInstanceID
         return try await provider.manager.registerCallHandler(
             operation: TimelineStatusProvider.statusOperation, context: provider.manager.identity
@@ -1099,6 +1240,7 @@ struct TurnClientFacadeTests {
                 timelineID: timelineID, title: "Answered", attachedWorkspaceIDs: [],
                 runtimeInstanceID: runtimeInstanceID
             )
+            afterAnswer()
             return .success(result: String(decoding: try JSONEncoder().encode(status), as: UTF8.self))
         }
     }
@@ -1128,18 +1270,16 @@ struct TurnClientFacadeTests {
         _ task: Task<T, Error>,
         timeout: Duration
     ) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask {
-                return try? await task.value
-            }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let result = await group.next() ?? nil
-            group.cancelAll()
-            return result
+        // Cancelling a task that only awaits `task` does not end `task`.
+        let watchdog = Task {
+            try await Task.sleep(for: timeout)
+            task.cancel()
         }
+        let value = try? await task.value
+        watchdog.cancel()
+        // The watchdog succeeds only when it cancelled the task.
+        if case .success = await watchdog.result { return nil }
+        return value
     }
 
     private func namespaced(_ label: String) -> String {

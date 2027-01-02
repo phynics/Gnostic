@@ -179,13 +179,10 @@ struct CatalogTargetResolver {
             case let .failure(failure): return .failure(failure)
             }
         case .unnamed:
-            let entries = await lookup.catalog.networkObjects()
-            let holders = Self.providers(in: entries) { $0.objectType == kind.objectType && $0.objectID == id }
-            if holders.count > 1, Self.canBeOneNode(holders, in: entries) {
-                switch await answering(holders, to: question) {
-                case let .success(providerID): chosen = providerID
-                case let .failure(failure): return .failure(failure)
-                }
+            switch await selection(of: kind, id: id) {
+            case let .success(providerID): chosen = providerID
+            case let .failure(failure): return .failure(failure)
+            case nil: break
             }
         }
         let expectedProviderID = address.providerID
@@ -198,7 +195,17 @@ struct CatalogTargetResolver {
             switch answer {
             case .owner, .ambiguous: break
             case .unknown, .noAnswer:
-                if !refreshed { await lookup.refresh() }
+                if !refreshed {
+                    await lookup.refresh()
+                    // The refreshed catalog can list several providers of the target.
+                    if case .unnamed = address {
+                        switch await selection(of: kind, id: id) {
+                        case let .success(providerID): chosen = providerID
+                        case let .failure(failure): return .failure(failure)
+                        case nil: break
+                        }
+                    }
+                }
                 entries = await objects(of: chosen)
                 if kind == .timeline, !lookup.contains(kind.objectType, id: id, in: entries) {
                     answer = await nodes.ask(about: id, expected: chosen ?? expectedProviderID)
@@ -275,6 +282,16 @@ struct CatalogTargetResolver {
             return .failure(.ambiguous)
         }
         return .success(CatalogTarget(providerID: providerID, runtimeInstanceID: nil))
+    }
+
+    /// Chooses among the providers that advertise a target, or `nil` when at
+    /// most one does. Providers of different Nodes are never chosen between.
+    func selection(of kind: CatalogTargetKind, id: UUID) async -> Result<String, CatalogTargetFailure>? {
+        let entries = await lookup.catalog.networkObjects()
+        let holders = Self.providers(in: entries) { $0.objectType == kind.objectType && $0.objectID == id }
+        guard holders.count > 1 else { return nil }
+        guard Self.canBeOneNode(holders, in: entries) else { return .failure(.ambiguous) }
+        return await answering(holders, to: kind == .timeline ? .timeline(id) : .node)
     }
 
     /// Resolves a Node ID to the one provider that serves the Node now.

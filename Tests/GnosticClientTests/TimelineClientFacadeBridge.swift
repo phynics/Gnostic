@@ -168,9 +168,20 @@ enum TimelineClientFacadeBridge {
             )
         }
         registrations.append(try await status.register(on: new, context: new.identity))
+        let snapshot = NodeDiagnostics(
+            nodeID: nodeID, runtimeInstances: [], timelines: [], workspaces: [],
+            turns: DiagnosticsTurnCounters(inFlight: 0, completed: 0, observationPending: 0, observationClosed: true),
+            observer: DiagnosticsObserverDrain(
+                liveObservations: 0, cleanupFailures: 0, retainedInFlight: 0, retainedCompleted: 0,
+                retainedTombstones: 0
+            )
+        )
+        let page = String(decoding: try GnosticWirePayload.encode(
+            DiagnosticsPage(snapshot: snapshot, totalItems: 0, nextCursor: nil), context: "test page"
+        ), as: UTF8.self)
         registrations.append(try await new.registerCallHandler(
             operation: DiagnosticsProvider.nodeOperation, context: new.identity
-        ) { _ in .success(result: "{}") })
+        ) { _ in .success(result: page) })
 
         try await start(old)
         try await start(new)

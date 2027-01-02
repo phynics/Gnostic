@@ -294,57 +294,92 @@ public final class GnosticTurnClient {
     /// - Parameters:
     ///   - clientTurnID: The identifier used to run the Turn.
     ///   - timelineID: The Timeline the Turn runs on.
-    ///   - nodeID: The Node that has the Timeline, or `nil` to take updates from
-    ///     every provider. The client resolves the Node to one provider once, so
-    ///     the stream does not follow the Node to a new process.
+    ///   - nodeID: The Node that has the Timeline, or `nil` to find the provider
+    ///     in the session catalog. When several providers advertise the Timeline,
+    ///     the client chooses as for a Turn, and takes the updates of that one
+    ///     only. Otherwise it takes updates from every provider. The client
+    ///     chooses a provider once, so the stream does not follow the Node to a
+    ///     new process.
     /// - Returns: A bounded stream of Turn updates that finishes on the
     ///   terminal update and throws ``GnosticClientError`` when observation
     ///   is lost.
     /// - Throws: ``GnosticWirePayload`` validation errors for an invalid
-    ///   `clientTurnID`, and ``GnosticClientError`` when `nodeID` cannot be
-    ///   resolved.
+    ///   `clientTurnID`, and ``GnosticClientError`` when no one provider can be
+    ///   chosen, or when the chosen one left during the choice.
     @_disfavoredOverload
     public func updates(
         for clientTurnID: String,
         timelineID: UUID,
         nodeID: UUID? = nil
     ) async throws -> AsyncThrowingStream<TurnUpdate, any Error> {
-        var providerID: String?
-        if let nodeID {
-            switch await resolver.provider(ofNode: nodeID, asking: .timeline(timelineID)) {
-            case let .success(resolved): providerID = resolved
-            case let .failure(failure): throw Self.error(for: failure, timeline: timelineID)
-            }
+        guard let nodeID else {
+            return try await updates(for: clientTurnID, timelineID: timelineID, providerID: nil)
         }
-        return try await updates(for: clientTurnID, timelineID: timelineID, providerID: providerID)
+        let expected = try GnosticWirePayload.canonicalClientTurnID(clientTurnID)
+        switch await resolver.provider(ofNode: nodeID, asking: .timeline(timelineID)) {
+        case let .success(providerID):
+            return try await turnUpdates(of: expected, timelineID: timelineID, chosen: providerID) { $0.nodeID == nodeID }
+        case let .failure(failure):
+            throw Self.error(for: failure, timeline: timelineID)
+        }
     }
 
     /// Streams the live updates of a Turn from one provider.
     ///
     /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
     ///
-    /// - Parameter providerID: The provider to filter on, or `nil` for every
-    ///   provider.
+    /// - Parameter providerID: The provider to filter on, or `nil` for the
+    ///   choice that ``updates(for:timelineID:nodeID:)`` makes without a Node.
     public func updates(
         for clientTurnID: String,
         timelineID: UUID,
         providerID: String?
     ) async throws -> AsyncThrowingStream<TurnUpdate, any Error> {
         let expected = try GnosticWirePayload.canonicalClientTurnID(clientTurnID)
+        if providerID == nil {
+            switch await resolver.selection(of: .timeline, id: timelineID) {
+            case let .success(chosen):
+                return try await turnUpdates(of: expected, timelineID: timelineID, chosen: chosen) { $0.objectID == timelineID }
+            case let .failure(failure): throw Self.error(for: failure, timeline: timelineID)
+            case nil: break
+            }
+        }
         let events = try await updateEvents(providerID: providerID)
-        let watchedProvider: String?
-        if let providerID {
-            watchedProvider = providerID
-        } else if let owner = await catalog.timelineOwnerID(id: timelineID) {
-            watchedProvider = owner
-        } else {
+        var watchedProvider = providerID
+        if watchedProvider == nil { watchedProvider = await catalog.timelineOwnerID(id: timelineID) }
+        if watchedProvider == nil {
             var nodes = TimelineOwnerLookup(communication: manager, catalog: catalog)
-            if case let .owner(owner, _) = await nodes.ask(about: timelineID) { watchedProvider = owner } else { watchedProvider = nil }
+            switch await nodes.ask(about: timelineID) {
+            case let .owner(owner, _): watchedProvider = owner
+            case .ambiguous: throw GnosticClientError.timelineAmbiguous(timelineID)
+            case .unknown, .noAnswer: break
+            }
         }
         // An empty identity names no provider: with an unknown owner, only the
         // loss of the connection ends the stream.
         let evictions = await catalog.providerEvictionStream(for: watchedProvider ?? "")
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
+        return Self.turnUpdates(of: expected, timelineID: timelineID, events: events, evictions: evictions)
+    }
+
+    /// The updates of a Turn from a provider that the client chose. The provider
+    /// can have left while the client waited for another one.
+    private func turnUpdates(
+        of expected: String, timelineID: UUID, chosen providerID: String,
+        stillListed: @Sendable (NetworkCatalogEntry) -> Bool
+    ) async throws -> AsyncThrowingStream<TurnUpdate, any Error> {
+        guard let evictions = await catalog.providerEvictionStream(for: providerID, whileAdvertising: stillListed) else {
+            throw GnosticClientError.callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true)
+        }
+        let events = try await updateEvents(providerID: providerID)
+        return Self.turnUpdates(of: expected, timelineID: timelineID, events: events, evictions: evictions)
+    }
+
+    /// The updates of one Turn, until its last one or the loss of observation.
+    private static func turnUpdates(
+        of expected: String, timelineID: UUID,
+        events: AsyncStream<TurnUpdateStore.Event>, evictions: AsyncStream<String>
+    ) -> AsyncThrowingStream<TurnUpdate, any Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
             let eventTask = Task { @MainActor in
                 for await event in events {
                     guard event.timelineID == timelineID,

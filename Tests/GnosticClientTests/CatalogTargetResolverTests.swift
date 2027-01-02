@@ -4,6 +4,7 @@ import Axoloty
 import Foundation
 @testable import GnosticClient
 @testable import GnosticCore
+import GnosticProtocol
 import Testing
 
 /// Broker-free checks of the one catalog target policy every consumer client
@@ -193,9 +194,10 @@ struct CatalogTargetResolverTests {
             TimelineStatus(timelineID: timelineID, title: "Restarted", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeID)
         }.register(on: node, context: node.identity)
         defer { status.cancel() }
+        let page = try diagnosticsPage(nodeID: nodeID)
         let diagnostics = try await node.registerCallHandler(
             operation: DiagnosticsProvider.nodeOperation, context: node.identity
-        ) { _ in .success(result: "{}") }
+        ) { _ in .success(result: page) }
         defer { diagnostics.cancel() }
         let consumer = try manager(namespace: namespace, name: "resolver-consumer")
         defer { consumer.stop() }
@@ -230,27 +232,103 @@ struct CatalogTargetResolverTests {
         }
     }
 
+    @Test(
+        "an unnamed call with an empty catalog chooses the provider that answers",
+        .timeLimit(.minutes(1)), arguments: [CatalogTargetKind.timeline, .runtimeInstance]
+    )
+    func choosesAfterARefresh(kind: CatalogTargetKind) async throws {
+        let namespace = "resolver-refresh-\(UUID().uuidString.prefix(8))"
+        let nodeID = UUID(), timelineID = UUID(), runtimeID = UUID()
+        let old = try manager(namespace: namespace, name: "resolver-old-process")
+        defer { old.stop() }
+        let new = try manager(namespace: namespace, name: "resolver-new-process")
+        defer { new.stop() }
+        for process in [old, new] {
+            process.publishAdvertise(GnosticRuntimeInstanceObject(
+                id: runtimeID, name: "Refresh Runtime", kind: "acp", nodeID: nodeID,
+                rawCapabilities: ["session": .dictionary([:])]
+            ))
+            process.publishAdvertise(GnosticTimelineObject(timeline: RuntimeInstanceTimeline(
+                id: timelineID, title: "Refresh", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeID,
+                isArchived: false, isPrivate: false, createdAt: .distantPast, updatedAt: .distantPast
+            ), nodeID: nodeID))
+        }
+        let status = try await TimelineStatusProvider { _ in
+            TimelineStatus(timelineID: timelineID, title: "Refresh", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeID)
+        }.register(on: new, context: new.identity)
+        defer { status.cancel() }
+        let page = try diagnosticsPage(nodeID: nodeID)
+        let diagnostics = try await new.registerCallHandler(
+            operation: DiagnosticsProvider.nodeOperation, context: new.identity
+        ) { _ in .success(result: page) }
+        defer { diagnostics.cancel() }
+        // The old process answers the diagnostics call for another Node.
+        let otherPage = try diagnosticsPage(nodeID: UUID())
+        let other = try await old.registerCallHandler(
+            operation: DiagnosticsProvider.nodeOperation, context: old.identity
+        ) { _ in .success(result: otherPage) }
+        defer { other.cancel() }
+        let consumer = try manager(namespace: namespace, name: "resolver-consumer")
+        defer { consumer.stop() }
+        try await old.startAndWaitUntilReady()
+        try await new.startAndWaitUntilReady()
+        try await consumer.startAndWaitUntilReady()
+
+        let id = kind == .timeline ? timelineID : runtimeID
+        #expect(await resolver(consumer, NetworkCatalog()).resolve(kind, id: id, requiringRuntimeInstance: true)
+            == .success(CatalogTarget(providerID: new.identity.objectId.string, runtimeInstanceID: runtimeID)))
+    }
+
     @Test("two Nodes with the same Timeline stay ambiguous, and neither is asked", .timeLimit(.minutes(1)))
     func twoNodesAreNeverChosenBetween() async throws {
-        let timelineID = UUID(), runtimeID = UUID()
+        let namespace = "resolver-two-nodes-\(UUID().uuidString.prefix(8))"
+        let timelineID = UUID(), runtimeID = UUID(), answeringNodeID = UUID()
+        // Only one of the two Nodes answers, so a question would choose it.
+        let node = try manager(namespace: namespace, name: "resolver-answering-node")
+        defer { node.stop() }
+        let probes = Probes()
+        let status = try await TimelineStatusProvider { _ in
+            await probes.count()
+            return TimelineStatus(timelineID: timelineID, title: "Two", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeID)
+        }.register(on: node, context: node.identity)
+        defer { status.cancel() }
+        let page = try diagnosticsPage(nodeID: answeringNodeID)
+        let diagnostics = try await node.registerCallHandler(
+            operation: DiagnosticsProvider.nodeOperation, context: node.identity
+        ) { _ in
+            await probes.count()
+            return .success(result: page)
+        }
+        defer { diagnostics.cancel() }
+        let consumer = try manager(namespace: namespace, name: "resolver-consumer")
+        defer { consumer.stop() }
+        try await node.startAndWaitUntilReady()
+        try await consumer.startAndWaitUntilReady()
+
         let catalog = NetworkCatalog()
-        for provider in ["node-a", "node-b"] {
-            let nodeID = UUID().uuidString
+        for (provider, nodeID) in [(node.identity.objectId.string, answeringNodeID), ("node-b", UUID())] {
             await catalog.ingest(advertisement(
                 GnosticObjectType.runtimeInstance, id: runtimeID, provider: provider,
-                payload: ["runtimeID": runtimeID.uuidString, "nodeID": nodeID, "protocolMajor": GnosticProtocol.currentMajor]
+                payload: ["runtimeID": runtimeID.uuidString, "nodeID": nodeID.uuidString,
+                          "protocolMajor": GnosticProtocol.currentMajor]
             ))
             await catalog.ingest(advertisement(
                 GnosticObjectType.timeline, id: timelineID, provider: provider,
-                payload: ["runtimeInstanceID": runtimeID.uuidString, "nodeID": nodeID,
+                payload: ["runtimeInstanceID": runtimeID.uuidString, "nodeID": nodeID.uuidString,
                           "protocolMajor": GnosticProtocol.currentMajor]
             ))
         }
-        // The manager is not started, so a question would fail.
-        let resolver = try resolver(manager(namespace: "resolver", name: "resolver"), catalog)
+        let resolver = resolver(consumer, catalog)
 
         #expect(await resolver.resolve(.timeline, id: timelineID) == .failure(.ambiguous))
         #expect(await resolver.resolveProviderAdvertisingRuntimeInstance() == .failure(.ambiguous))
+        #expect(await probes.value == 0)
+    }
+
+    private actor Probes {
+        private(set) var value = 0
+
+        func count() { value += 1 }
     }
 
     @Test("a 0.6.0 Node is found by the Node ID that it advertises")
@@ -281,6 +359,20 @@ struct CatalogTargetResolverTests {
             == .success(CatalogTarget(providerID: "node-a", runtimeInstanceID: runtimeID)))
         #expect(await resolver.resolveProviderAdvertisingRuntimeInstance(at: .node(nodeID))
             == .success(CatalogTarget(providerID: "node-a", runtimeInstanceID: nil)))
+    }
+
+    /// The first diagnostics page of a Node with nothing in it.
+    private func diagnosticsPage(nodeID: UUID) throws -> String {
+        let snapshot = NodeDiagnostics(
+            nodeID: nodeID, runtimeInstances: [], timelines: [], workspaces: [],
+            turns: DiagnosticsTurnCounters(inFlight: 0, completed: 0, observationPending: 0, observationClosed: true),
+            observer: DiagnosticsObserverDrain(
+                liveObservations: 0, cleanupFailures: 0, retainedInFlight: 0, retainedCompleted: 0,
+                retainedTombstones: 0
+            )
+        )
+        let page = DiagnosticsPage(snapshot: snapshot, totalItems: 0, nextCursor: nil)
+        return String(decoding: try GnosticWirePayload.encode(page, context: "test page"), as: UTF8.self)
     }
 
     private func manager(namespace: String, name: String) throws -> CommunicationManager {

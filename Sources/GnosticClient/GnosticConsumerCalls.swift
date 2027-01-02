@@ -129,6 +129,8 @@ struct GnosticCatalogLookup {
         ) else { return [] }
         let parameters = String(decoding: payload, as: UTF8.self)
         let communication = manager
+        let nodeID = await catalog.networkObjects()
+            .filter { providers.contains($0.providerID) }.compactMap(\.nodeID).first
         return await withTaskGroup(of: String?.self) { group in
             for providerID in providers {
                 group.addTask {
@@ -136,7 +138,12 @@ struct GnosticCatalogLookup {
                         operation: DiagnosticsProvider.nodeOperation, parameters: parameters,
                         context: .provider(providerID), answeredBy: providerID, timeout: timeout
                     )
-                    return reply?.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame ? providerID : nil
+                    guard let reply, reply.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame,
+                          let page = try? JSONDecoder().decode(
+                              DiagnosticsPage<NodeDiagnostics>.self, from: Data(reply.result.utf8)
+                          ), let snapshot = page.snapshot else { return nil }
+                    if let nodeID, let named = snapshot.nodeID, named != nodeID { return nil }
+                    return providerID
                 }
             }
             var answered: [String] = []
