@@ -17,7 +17,7 @@ public actor MultiplexedWorkspaceProvider {
     private let workspaceStatus: @Sendable (UUID) async -> NodeRegistry.WorkspaceEffectiveStatus?
     private let setWorkspaceStatus: @Sendable (UUID, NodeRegistry.WorkspaceEffectiveStatus) async -> Bool
     private let callerBoundAuthorization: @Sendable (String?, UUID?, UUID) async -> Bool
-    private let admitInvocation: @Sendable (String?, UUID?, UUID) async -> Bool
+    private let admitInvocation: @Sendable (String?, UUID?, UUID) async -> WorkspaceCallAdmission
     private let isAvailable: @Sendable () async -> Bool
 
     init(
@@ -25,7 +25,7 @@ public actor MultiplexedWorkspaceProvider {
         workspaceStatus: @escaping @Sendable (UUID) async -> NodeRegistry.WorkspaceEffectiveStatus?,
         setWorkspaceStatus: @escaping @Sendable (UUID, NodeRegistry.WorkspaceEffectiveStatus) async -> Bool,
         callerBoundAuthorization: @escaping @Sendable (String?, UUID?, UUID) async -> Bool,
-        admitInvocation: @escaping @Sendable (String?, UUID?, UUID) async -> Bool,
+        admitInvocation: @escaping @Sendable (String?, UUID?, UUID) async -> WorkspaceCallAdmission,
         isAvailable: @escaping @Sendable () async -> Bool
     ) {
         self.workspaces = workspaces
@@ -54,7 +54,7 @@ public actor MultiplexedWorkspaceProvider {
                 throw WorkspaceServiceError.workspaceNotFound
             }
             guard await callerBoundAuthorization(callerSourceID, invocation.timelineID, invocation.workspaceID) else {
-                return .failure(code: 403, reasonCode: "workspaceNotAttached", message: "The Workspace is not attached to the active Timeline.")
+                return Self.notAttached
             }
             try await requireAvailable(workspaceID: invocation.workspaceID)
             let tools = try await workspace.listTools()
@@ -70,12 +70,13 @@ public actor MultiplexedWorkspaceProvider {
             // linearization point. Changes after admission do not retroactively
             // cancel arbitrary asynchronous provider code.
             try await requireAvailable(workspaceID: invocation.workspaceID)
-            guard await admitInvocation(callerSourceID, invocation.timelineID, invocation.workspaceID) else {
+            let admission = await admitInvocation(callerSourceID, invocation.timelineID, invocation.workspaceID)
+            guard admission == .admitted else {
                 // Preserve the structured unavailable response when a status
                 // change invalidated the admission snapshot; attachment-only
                 // denial remains a 403 after this authoritative status read.
                 try await requireAvailable(workspaceID: invocation.workspaceID)
-                return .failure(code: 403, reasonCode: "workspaceNotAttached", message: "The Workspace is not attached to the active Timeline.")
+                return admission == .ownerDidNotAnswer ? Self.ownerDidNotAnswer : Self.notAttached
             }
             try Task.checkCancellation()
             let result = try await workspace.executeTool(id: invocation.toolID, parameters: invocation.arguments)
@@ -86,6 +87,15 @@ public actor MultiplexedWorkspaceProvider {
             return Self.invocationFailure(error)
         }
     }
+
+    private static let notAttached = CallHandlerResult.failure(
+        code: 403, reasonCode: "workspaceNotAttached", message: "The Workspace is not attached to the active Timeline."
+    )
+
+    private static let ownerDidNotAnswer = CallHandlerResult.failure(
+        code: 503, reasonCode: "timelineOwnerNotAnswering",
+        message: "The Node of the Timeline did not answer, so the Workspace call did not run.", retryable: true
+    )
 
     private func requireAvailable(workspaceID: UUID) async throws {
         guard await isAvailable() else { throw NodeRuntimeError.notRunning }

@@ -321,7 +321,82 @@ public final class GnosticTurnClient {
         }
     }
 
-    /// Answers a pending permission request.
+    /// Answers a pending permission request and reports what happened to the
+    /// answer.
+    ///
+    /// Build `response` from an ``TurnUpdate/permissionState`` yielded by
+    /// ``updates(for:timelineID:providerID:)``. The client sends it once and
+    /// never again by itself.
+    ///
+    /// ``TurnPermissionAnswerResult/accepted`` means that the Node recorded this
+    /// decision. It does not prove that the Runtime acted on it, or which client
+    /// answered first. A Node up to 0.6.0 gives one reason for every refusal, so
+    /// its refusal reads as ``TurnPermissionAnswerResult/unknown``, and so does a
+    /// lost reply. Such a Node also accepts an answer with
+    /// ``TurnPermissionResponse/unavailableReason`` that it did not record, so its
+    /// yes to such an answer reads as unknown too. Read the updates of the Turn
+    /// then.
+    ///
+    /// - Parameters:
+    ///   - response: The correlated permission decision.
+    ///   - providerID: The expected provider, or `nil` to resolve the
+    ///     Timeline's provider from the session catalog.
+    /// - Returns: What the Node did with the answer.
+    /// - Throws: ``GnosticClientError`` when the target cannot be resolved, when
+    ///   the call was not sent, or when the Node did not record the decision:
+    ///   `permissionOptionUnknown` (the request stays open),
+    ///   `permissionOptionRequired` (the request ended, because a yes or no
+    ///   answer matched no one-time option), `journalUnavailable`, or
+    ///   `permissionMediationStopped`. A cancelled task throws
+    ///   `CancellationError` or returns
+    ///   ``TurnPermissionAnswerResult/unknown``; the answer can already be
+    ///   recorded in both cases.
+    public func answer(
+        _ response: TurnPermissionResponse,
+        providerID: String? = nil
+    ) async throws -> TurnPermissionAnswerResult {
+        let target = try await resolvedTurnTarget(providerID, forTimeline: response.timelineID)
+        do {
+            let reply = try await callWithProviderEviction(providerID: target) {
+                try await self.channel.call(
+                    PermissionProvider.responseOperation,
+                    request: response.targeted(to: target),
+                    context: "permission.respond request",
+                    providerID: target,
+                    timeout: self.timeout,
+                    returning: PermissionAnswerReply.self
+                )
+            }
+            // A Node up to 0.6.0 does not confirm the record, and accepts an
+            // answer without a decision also when it could not record it.
+            let confirmed = response.unavailableReason == nil || reply.recorded == true
+            return reply.accepted && confirmed ? .accepted : .unknown
+        } catch let error as GnosticClientError {
+            return try Self.answerResult(for: error)
+        }
+    }
+
+    /// Reads the failure of a sent or unsent answer. It rethrows each failure
+    /// that shows that the Node did not record the decision.
+    static func answerResult(for error: GnosticClientError) throws -> TurnPermissionAnswerResult {
+        guard case let .callFailed(reasonCode, _, _, _) = error else { throw error }
+        switch reasonCode {
+        case "permissionNotPending":
+            return .noLongerPending
+        case "permissionOutcomeUnknown",
+             // A Node up to 0.6.0 uses this for every refusal.
+             "permissionCorrelationStale",
+             // No readable reply.
+             "callTimedOut", "callCancelled", "providerOffline", "transportFailure", "invalidResponse", "callFailed":
+            return .unknown
+        default:
+            throw error
+        }
+    }
+
+    /// Answers a pending permission request, without a result.
+    ///
+    /// Use ``answer(_:providerID:)`` to learn what happened to the answer.
     ///
     /// Read `correlationID`, `timelineID`, and `clientTurnID` from an
     /// ``TurnUpdate/permissionState`` yielded by ``updates(for:timelineID:providerID:)``.
@@ -378,6 +453,21 @@ public final class GnosticTurnClient {
         case .providerMismatch: .providerMismatch
         case let .runtimeInstanceUnavailable(id): .runtimeInstanceUnavailable(id)
         }
+    }
+}
+
+private struct PermissionAnswerReply: Decodable, Sendable {
+    let accepted: Bool
+    /// A Node from 0.7.0 confirms that it recorded the answer.
+    let recorded: Bool?
+
+    private enum CodingKeys: String, CodingKey { case protocolMajor, accepted, recorded }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        _ = try GnosticProtocol.decodeMajor(from: container, key: .protocolMajor)
+        accepted = try container.decode(Bool.self, forKey: .accepted)
+        recorded = try container.decodeIfPresent(Bool.self, forKey: .recorded)
     }
 }
 
