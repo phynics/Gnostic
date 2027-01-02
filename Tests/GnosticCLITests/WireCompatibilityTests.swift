@@ -22,6 +22,8 @@ struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
     /// `entries.stateCode`. Name each new key here.
     private static let addedKeys: [String: [String]] = [
+        // The confirmation of a recorded permission answer (#1022).
+        "permission.respond.response.json": ["recorded"],
         // The permission options of #1044.
         "permission.respond.request.json": ["selectedOptionID"],
         "channel.permission-response.json": ["selectedOptionID"],
@@ -201,6 +203,20 @@ struct WireCompatibilityTests {
         let replay = try JSONDecoder().decode(TurnReplay.self, from: Data(result.utf8))
         #expect(replay.updates.first?.permissionState?.options == options)
         #expect(replay.updates.first?.permissionState?.optionsTruncated != true)
+    }
+
+    /// A 0.6.0 reply has no `recorded`, and a client reads its absence as no
+    /// confirmation (#1022).
+    @Test("The current reply to a permission answer confirms the record")
+    func currentPermissionReplyConfirmsTheRecord() async throws {
+        let sample = try #require(WireSample.all.first { $0.file == "permission.respond.response.json" })
+        let reply = try Self.json(try await sample.encode())
+
+        guard case let .dictionary(fields) = reply else {
+            Issue.record("The reply is not an object: \(reply)")
+            return
+        }
+        #expect(fields["recorded"] == .boolean(true))
     }
 
     /// The status is an old key, and a 0.7.0 Node can put a word under it that

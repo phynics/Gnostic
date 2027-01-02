@@ -29,11 +29,30 @@ public struct PermissionProvider: Sendable {
         guard !response.correlationID.isEmpty, !response.clientTurnID.isEmpty else {
             return .failure(code: 400, reasonCode: "invalidPermissionResponse", message: "Invalid permission response")
         }
-        let accepted = await coordinator.respond(response)
-        guard accepted else {
-            return .failure(code: 409, reasonCode: "permissionCorrelationStale", message: "Permission correlation is stale or mismatched")
+        return Self.reply(to: await coordinator.settle(response))
+    }
+
+    /// The reason code of each refusal tells a client whether the decision was
+    /// recorded.
+    private static func reply(to outcome: PermissionAnswerOutcome) -> CallHandlerResult {
+        switch outcome {
+        case .recorded:
+            // 0.6.0 sends `accepted` also when it could not record an answer
+            // without a decision, so `recorded` confirms the record.
+            .success(result: "{\"protocolMajor\":\(GnosticProtocol.currentMajor),\"accepted\":true,\"recorded\":true}")
+        case .notPending:
+            .failure(code: 409, reasonCode: "permissionNotPending", message: "The permission request is not pending")
+        case .unknownOption:
+            .failure(code: 400, reasonCode: "permissionOptionUnknown", message: "The permission request does not offer this option")
+        case .optionRequired:
+            .failure(code: 409, reasonCode: "permissionOptionRequired", message: "The permission request ended because the answer must name an option")
+        case .journalFailed:
+            .failure(code: 503, reasonCode: "journalUnavailable", message: "The decision could not be recorded")
+        case .stopped:
+            .failure(code: 503, reasonCode: "permissionMediationStopped", message: "The Node stopped before it took the answer")
+        case .stoppedAfterRecord:
+            .failure(code: 503, reasonCode: "permissionOutcomeUnknown", message: "The Node stopped after it recorded the decision")
         }
-        return .success(result: "{\"protocolMajor\":\(GnosticProtocol.currentMajor),\"accepted\":true}")
     }
 
     @MainActor
