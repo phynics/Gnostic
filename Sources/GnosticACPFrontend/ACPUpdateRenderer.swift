@@ -101,6 +101,10 @@ enum ACPUpdateRenderer {
         ])
     }
 
+    /// An ACP v2 `tool_call_update`. It is a patch: the editor keeps a field that is
+    /// omitted here, and replaces `locations` as a whole list, also with an empty one.
+    /// ACP v2 takes any string as a status or a kind, so a word that it does not name
+    /// is forwarded as it is.
     private static func toolPayload(
         _ state: TurnToolState,
         initial: Bool,
@@ -114,6 +118,16 @@ enum ACPUpdateRenderer {
         ]
         if let title = state.title ?? (initial ? state.toolCallID : nil) {
             payload["title"] = .string(title)
+        }
+        if let kind = state.kind {
+            payload["kind"] = .string(kind)
+        }
+        if let locations = state.locations {
+            payload["locations"] = .array(locations.map { location in
+                var entry: [String: GnosticJSONValue] = ["path": .string(location.path)]
+                if let line = location.line { entry["line"] = .integer(Int64(line)) }
+                return .dictionary(entry)
+            })
         }
         if let content = state.content {
             payload["content"] = .array([.dictionary([
