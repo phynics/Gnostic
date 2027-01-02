@@ -391,7 +391,9 @@ Runtime's own filesystem or shell tools.
 One Node owns each Timeline for its lifetime. It owns the journal, Turn
 admission, replay decisions, and Workspace authorization for that Timeline.
 Other Nodes route operations and observation requests to the owner over
-Axoloty. An owner may route Runtime work to an ACP process supervised by a
+Axoloty. From 0.7.0 a Node does not relay a Turn or its cancel: the caller sends
+them to the owner
+([#1048](https://github.com/phynics/Gnostic/issues/1048)). An owner may route Runtime work to an ACP process supervised by a
 different Node.
 
 The Gnostic gateway resolves a Workspace call at the Workspace's owning Node.

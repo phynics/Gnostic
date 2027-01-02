@@ -177,18 +177,17 @@ struct TwoNodeMQTTIntegrationTests {
             consumer = session
             try await session.start()
             try await session.discover(timeout: .seconds(2))
-            let originalRouter = try #require(await providerID(for: first.timelineID, session: session))
             let originalOwner = try #require(await providerID(for: second.timelineID, session: session))
             let client = try session.turnClient(timeout: .seconds(3), promptTimeout: .seconds(30))
             let activeID = "outage-turn"
             var active: Task<Void, Never>?
             var observation: Task<Bool, Never>?
             if longOutage {
-                let updates = try await client.updates(for: activeID, timelineID: second.timelineID, providerID: originalRouter)
+                let updates = try await client.updates(for: activeID, timelineID: second.timelineID, providerID: originalOwner)
                 observation = Task {
                     do { for try await _ in updates {} ; return false } catch { return true }
                 }
-                active = Task { _ = try? await client.runRouted(message: "[fixture:wait]", timelineID: second.timelineID, clientTurnID: activeID, routerID: originalRouter) }
+                active = Task { _ = try? await client.run(message: "[fixture:wait]", timelineID: second.timelineID, clientTurnID: activeID, providerID: originalOwner) }
                 try await waitForFile(promptStarted, timeout: .seconds(5))
             }
             _ = kill(broker.processIdentifier, SIGKILL)
@@ -250,11 +249,11 @@ struct TwoNodeMQTTIntegrationTests {
             }
             let workspaceEntry = try #require(await session.networkObjects().first { $0.objectType == GnosticObjectType.workspace && $0.objectID == workspaceID }, "Workspace did not rejoin")
             _ = try #require(await session.workspaceDescriptor(id: workspaceID, providerID: workspaceEntry.providerID))
-            let router = try #require(firstProvider, "First Node did not rejoin")
-            _ = try #require(secondProvider, "Second Node did not rejoin")
+            let firstOwner = try #require(firstProvider, "First Node did not rejoin")
+            let secondOwner = try #require(secondProvider, "Second Node did not rejoin")
             if longOutage {
                 _ = await active?.value
-                #expect(await observation?.value == true, "Lost routed observation must end with an error")
+                #expect(await observation?.value == true, "Lost observation must end with an error")
                 let terminalDeadline = ContinuousClock.now + .seconds(25)
                 var completed = false
                 while ContinuousClock.now < terminalDeadline {
@@ -271,8 +270,8 @@ struct TwoNodeMQTTIntegrationTests {
                 #expect(prompts.count == 1, "The admitted Turn was executed again")
             }
             let workspaceClient = try session.workspaceClient(timeout: .seconds(10))
-            try await workspaceClient.attach(workspaceID: workspaceID, to: first.timelineID, providerID: router)
-            let result = try await client.runRouted(message: "after restart", timelineID: second.timelineID, clientTurnID: UUID().uuidString, routerID: router)
+            try await workspaceClient.attach(workspaceID: workspaceID, to: first.timelineID, providerID: firstOwner)
+            let result = try await client.run(message: "after restart", timelineID: second.timelineID, clientTurnID: UUID().uuidString, providerID: secondOwner)
             #expect(result.text == "fixture reply: after restart")
             let log = try String(contentsOf: scratch.appendingPathComponent("first/serve.log"), encoding: .utf8)
             #expect(log.contains("broker connection lost"))
