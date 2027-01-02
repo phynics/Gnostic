@@ -811,28 +811,42 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             }
             // A requested cancellation cannot override the Runtime's stop reason.
             if let streamError = outcome.error { throw streamError }
-            if let stopReason = outcome.stopReason {
-                if stopReason == .cancelled { throw RuntimeBackendError.cancelled }
-                if stopReason != .endTurn {
-                    let message = "ACP agent stopped the Turn with reason '\(stopReason.wireValue)'."
-                    throw RuntimeBackendError.terminal(.init(code: "acpTurnStopped", message: message))
-                }
+            // A Turn that reached a limit returns its text, and its completion
+            // says which limit. Text of the Runtime never becomes a code.
+            let completionReason: String?
+            switch outcome.stopReason {
+            case .cancelled:
+                throw RuntimeBackendError.cancelled
+            case .refusal:
+                throw Self.stopped(code: "refusal", by: .refusal)
+            case let .error(error):
+                throw Self.stopped(code: "runtimeError", by: .error(error))
+            case .endTurn:
+                completionReason = nil
+            case .maxTokens:
+                completionReason = "maxTokens"
+            case .maxTurnRequests:
+                completionReason = "maxTurnRequests"
+            case nil, .other:
+                // An idle without a stop reason, or with a word that Gnostic
+                // does not know, ends the Turn `endedUnspecified`, which is
+                // neither success nor failure (ADR 0019 section 2). The
+                // completion carries that reason code so the ledger, the
+                // journal, and the client record the Turn as unspecified.
+                completionReason = TurnTerminalOutcome.endedUnspecified.rawValue
             }
-            // An idle without a stop reason ends the Turn `endedUnspecified`,
-            // which is neither success nor failure (ADR 0019 section 2). The
-            // completion carries that reason code so the ledger, the journal,
-            // and the client record the Turn as unspecified.
-            try await updates.append(.init(
-                kind: .completion,
-                terminal: true,
-                reasonCode: outcome.stopReason == nil ? TurnTerminalOutcome.endedUnspecified.rawValue : nil
-            ))
+            try await updates.append(.init(kind: .completion, terminal: true, reasonCode: completionReason))
             return outcome.text
         } catch let error as RuntimeBackendError {
             throw error
         } catch {
             throw map(error, context: "ACP Turn failed")
         }
+    }
+
+    private nonisolated static func stopped(code: String, by stopReason: ACPStopReason) -> RuntimeBackendError {
+        let message = "ACP agent stopped the Turn with reason '\(stopReason.wireValue)'."
+        return .terminal(.init(code: code, message: message))
     }
 
     private func requireNoActiveTurn(on timelineID: UUID) throws {

@@ -514,18 +514,14 @@ extension ACPRuntimeBackendTests {
         let outcome = await settle(turn)
         let terminal = await sink.terminal
         await backend.shutdown()
-        if message == "[fixture:max-tokens]" {
-            guard case let .failure(error as TurnError)? = outcome else {
-                Issue.record("Expected max_tokens to fail the Turn.")
-                return
-            }
-            #expect(error.reasonCode == "acpTurnStopped")
-            #expect(error.localizedDescription.contains("max_tokens"))
-        } else {
-            #expect(terminal?.kind == .completion)
-            #expect(terminal?.reasonCode == (message == "normal" ? nil : "endedUnspecified"))
-            #expect(try outcome?.get().text == "fixture reply: \(message)")
+        let reasonCode: String? = switch message {
+        case "normal": nil
+        case "[fixture:max-tokens]": "maxTokens"
+        default: "endedUnspecified"
         }
+        #expect(terminal?.kind == .completion)
+        #expect(terminal?.reasonCode == reasonCode)
+        #expect(try outcome?.get().text == "fixture reply: \(message)")
     }
 
     @Test("end_turn after a cancellation request still completes an inserted Turn")
@@ -582,6 +578,83 @@ extension ACPRuntimeBackendTests {
                 )
             }
         }
+    }
+
+    /// What the journal must say for each way a Runtime ends a Turn. `idle` is
+    /// `nil` when the Runtime refused the prompt and sent none.
+    struct RecordedReason: Sendable, CustomTestStringConvertible {
+        let prompt: String
+        let idle: String?
+        let outcome: String
+        let reasonCode: String?
+
+        var testDescription: String { prompt }
+    }
+
+    @Test("the idle record and the end record of a Turn agree, and the end names its reason", arguments: [
+        RecordedReason(prompt: "plain", idle: "completed", outcome: "completed", reasonCode: nil),
+        RecordedReason(prompt: "[fixture:max-tokens]", idle: "completed", outcome: "completed", reasonCode: "maxTokens"),
+        RecordedReason(
+            prompt: "[fixture:max-turn-requests]", idle: "completed", outcome: "completed", reasonCode: "maxTurnRequests"
+        ),
+        RecordedReason(prompt: "[fixture:refusal]", idle: "failed", outcome: "failed", reasonCode: "refusal"),
+        RecordedReason(prompt: "[fixture:idle-error]", idle: "failed", outcome: "failed", reasonCode: "runtimeError"),
+        RecordedReason(
+            prompt: "[fixture:unknown-stop-reason]", idle: "endedUnspecified", outcome: "endedUnspecified",
+            reasonCode: "endedUnspecified"
+        ),
+        RecordedReason(prompt: "[fixture:terminal-error]", idle: nil, outcome: "failed", reasonCode: "acpAgentFailure"),
+    ])
+    @MainActor
+    func idleAndEndRecordAgree(_ expected: RecordedReason) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let runtimeID = UUID()
+        let journals = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Reason", runtimeInstanceID: runtimeID, attachments: []
+        )
+        let store = TurnUpdateStore(timelineJournals: journals)
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url),
+            timelines: [.init(id: timelineID, title: "Reason")],
+            runtimeInstanceID: runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let turn = coordinatedTurn(
+            TurnCoordinator(ledger: store), backend: backend, timelineID: timelineID,
+            message: expected.prompt, clientTurnID: "reason",
+            updates: StoreUpdateSink(store: store, timelineID: timelineID, clientTurnID: "reason")
+        )
+        let outcome = await settle(turn)
+        let replay = try await store.replay(timelineID: timelineID, clientTurnID: "reason")
+        await backend.shutdown()
+
+        switch (expected.outcome, outcome) {
+        case ("failed", .failure(let error as TurnError)?):
+            #expect(error.reasonCode == expected.reasonCode)
+        case ("completed", .success?), ("endedUnspecified", .success?):
+            break
+        default:
+            Issue.record("Unexpected result \(String(describing: outcome)).")
+        }
+        #expect(replay.updates.last?.reasonCode == expected.reasonCode)
+
+        let records = try await journals.journal(for: timelineID).replay()
+        let idle = records.compactMap { record -> String? in
+            guard case let .acpUpdate(_, update) = record.payload, update.terminal else { return nil }
+            return update.terminalOutcome?.rawValue
+        }
+        #expect(idle == [expected.idle].compactMap { $0 })
+        let ends = try records.compactMap { record -> [String: Any]? in
+            let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(record.payload)) as? [String: Any]
+            return payload?["turnCompleted"] as? [String: Any]
+        }
+        let end = try #require(ends.first)
+        #expect(ends.count == 1)
+        #expect(end["outcome"] as? String == expected.outcome)
+        #expect(end["reasonCode"] as? String == expected.reasonCode)
     }
 
     @Test("a replay and a retry agree on the text of a Turn that completed despite a cancellation")
@@ -986,7 +1059,7 @@ extension ACPRuntimeBackendTests {
             Issue.record("Expected the sibling to fail on retirement, observed \(String(describing: outcome)).")
         }
         let completions = try log.scan().records.compactMap { record -> TurnTerminalOutcome? in
-            guard case let .turnCompleted("sibling", outcome, messageID) = record.payload.payload else { return nil }
+            guard case let .turnCompleted("sibling", outcome, messageID, _) = record.payload.payload else { return nil }
             #expect(messageID == (state == .refused ? nil : "fixture-user-1"))
             return outcome
         }
@@ -1387,7 +1460,7 @@ extension ACPRuntimeBackendTests {
         let completions = try AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
             .scan().records.map(\.payload.payload)
             .compactMap { payload -> TurnTerminalOutcome? in
-                if case let .turnCompleted("lost-response-1", outcome, _) = payload { return outcome }
+                if case let .turnCompleted("lost-response-1", outcome, _, _) = payload { return outcome }
                 return nil
             }
         #expect(completions == [.insertionUnknown])
@@ -1614,7 +1687,7 @@ extension ACPRuntimeBackendTests {
         let completions = try AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
             .scan().records.map(\.payload.payload)
             .compactMap { payload -> TurnTerminalOutcome? in
-                if case let .turnCompleted("unspecified-1", outcome, _) = payload { return outcome }
+                if case let .turnCompleted("unspecified-1", outcome, _, _) = payload { return outcome }
                 return nil
             }
         #expect(completions == [.endedUnspecified])
@@ -1662,7 +1735,7 @@ extension ACPRuntimeBackendTests {
         let completions = try AppendOnlyEventLog<TimelineJournalRecord>(fileURL: fileURL)
             .scan().records.map(\.payload.payload)
             .compactMap { payload -> String? in
-                if case let .turnCompleted("bound-1", _, messageID) = payload { return messageID }
+                if case let .turnCompleted("bound-1", _, messageID, _) = payload { return messageID }
                 return nil
             }
         #expect(completions == ["fixture-user-1"])

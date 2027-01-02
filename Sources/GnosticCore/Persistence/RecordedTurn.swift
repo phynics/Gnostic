@@ -14,6 +14,8 @@ struct RecordedTurn: Sendable, Equatable {
 
     let admissionDigest: String
     let end: End
+    /// Why the Turn ended, as its own completion record says.
+    let reasonCode: String?
     /// The folded assistant text, as history has it. `nil` while the Turn runs,
     /// and when the journal has no ACP update of this Turn.
     let assistantText: String?
