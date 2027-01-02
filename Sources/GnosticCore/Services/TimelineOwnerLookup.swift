@@ -32,14 +32,12 @@ package struct TimelineOwnerLookup {
 
     private let communication: CommunicationManager
     private let catalog: NetworkCatalog
-    private var asked: Set<String>
+    private var asked: Set<String> = []
     private var silent: Set<String> = []
 
-    /// - Parameter excluding: A provider that the lookup does not ask.
-    package init(communication: CommunicationManager, catalog: NetworkCatalog, excluding: String? = nil) {
+    package init(communication: CommunicationManager, catalog: NetworkCatalog) {
         self.communication = communication
         self.catalog = catalog
-        asked = excluding.map { [$0.lowercased()] } ?? []
     }
 
     /// Asks the visible Nodes that have not answered this lookup yet.
