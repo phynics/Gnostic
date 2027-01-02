@@ -18,9 +18,9 @@ internal enum TurnLedgerAdmission: Sendable, Equatable {
     case replay(TurnLedgerOutcome)
     /// The identity was admitted with a different message.
     case conflict
-    /// The identity was admitted but its outcome cannot be replayed. This covers
-    /// a failed recovered Turn, a truncated outcome, and an identity whose
-    /// outcome was evicted.
+    /// The identity was admitted but its outcome cannot be replayed: no source
+    /// has the whole answer of a successful Turn. Without Timeline journals this
+    /// also covers a failed recovered Turn and an evicted outcome.
     case unavailable
     /// The identity is new, but the caller reported that another Turn is active
     /// on its Timeline (or an admission for this key is already in progress).
@@ -464,6 +464,10 @@ public actor TurnUpdateStore {
     /// caller may run the backend. Every other case answers the request without
     /// running the backend, so an admitted identity never reruns.
     ///
+    /// A live entry of this process answers first, then the Timeline journal, and
+    /// then an entry recovered from the Turn log. A journal that cannot be read
+    /// is an error, and admits nothing.
+    ///
     /// - Parameter admitNew: Whether the Timeline can take a new Turn. When it
     ///   cannot, a request for an identity the ledger does not know is answered
     ///   ``TurnLedgerAdmission/busy`` without admitting or journaling it. A retry
@@ -477,32 +481,19 @@ public actor TurnUpdateStore {
     ) async throws -> TurnLedgerAdmission {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         let digest = Self.messageDigest(message)
-        if let admitted = identityDigests[key] {
-            guard admitted == digest else { return .conflict }
-            if let entry = entries[key] { return Self.admission(for: entry, key: key) }
-            // The Timeline journal knows how an evicted Turn ended.
-            guard timelineJournals != nil else { return .unavailable }
-        }
-        // An entry without an admitted identity came from a non-admitted path.
-        // Admission never adopts it, so it fails closed.
-        guard entries[key] == nil else { return .unavailable }
-        guard !reservingAdmissions.contains(key) else { return .busy }
+        if let answer = admissionFromMemory(key, digest: digest) { return answer }
         if let timelineJournals {
+            if let answer = try await recordedAdmission(key, digest: digest, in: timelineJournals) { return answer }
             let journal = try await timelineJournals.journal(for: timelineID)
             let (prior, nextTurnSequence) = try await journal.admission(of: key.clientTurnID)
-            if let prior {
-                guard prior.digest == digest else { return .conflict }
-                return Self.recoveredAdmission(for: key, outcome: prior.outcome)
+            // Committed since the lookup above.
+            if prior != nil {
+                return try await recordedAdmission(key, digest: digest, in: timelineJournals) ?? .unavailable
             }
+            // The journal calls let other work run, so look at memory again.
+            if let answer = admissionFromMemory(key, digest: digest) { return answer }
+            guard entries[key] == nil, identityDigests[key] == nil else { return .unavailable }
             guard admitNew else { return .busy }
-            // Re-check in-memory state after awaiting the journal.
-            if let admitted = identityDigests[key] {
-                guard admitted == digest else { return .conflict }
-                guard let entry = entries[key] else { return .unavailable }
-                return Self.admission(for: entry, key: key)
-            }
-            guard entries[key] == nil else { return .unavailable }
-            guard !reservingAdmissions.contains(key) else { return .busy }
             // Reserve identity and entry capacity before committing admission
             // to the authoritative Timeline journal so a definite capacity
             // rejection never records a phantom turnAdmitted or races another
@@ -536,22 +527,71 @@ public actor TurnUpdateStore {
         return .new
     }
 
-    /// Classifies an identity that the Timeline journal admitted before this
-    /// process started. The journal holds the prompt and the outcome kind but not
-    /// the assistant text, so a finished Turn cannot replay its result.
+    /// What memory alone answers for an admission. `nil` when the identity is
+    /// new, or when it has no live entry and the Timeline journal decides.
+    private func admissionFromMemory(_ key: Key, digest: String) -> TurnLedgerAdmission? {
+        let admitted = identityDigests[key]
+        if let admitted, admitted != digest { return .conflict }
+        if let entry = entries[key] {
+            // An entry without an admitted identity came from a non-admitted
+            // path. Admission never adopts it, so it fails closed.
+            guard admitted != nil else { return .unavailable }
+            guard entry.recovered, timelineJournals != nil else { return Self.admission(for: entry, key: key) }
+            return nil
+        }
+        if admitted != nil, timelineJournals == nil { return .unavailable }
+        return reservingAdmissions.contains(key) ? .busy : nil
+    }
+
+    /// The answer of the Timeline journal, or else of an entry recovered from the
+    /// Turn log, for an identity without a live entry. `nil` when the identity is
+    /// new.
+    private func recordedAdmission(
+        _ key: Key, digest: String, in journals: TimelineJournalStore
+    ) async throws -> TurnLedgerAdmission? {
+        let recorded = try await journals.recordedTurn(key.clientTurnID, of: key.timelineID)
+        // The read let other work run, so memory can have a live entry now.
+        if let answer = admissionFromMemory(key, digest: digest) { return answer }
+        if let recorded {
+            return Self.admission(for: recorded, key: key, digest: digest, logged: entries[key]?.outcome)
+        }
+        if let entry = entries[key] { return Self.admission(for: entry, key: key) }
+        return identityDigests[key] == nil ? nil : .unavailable
+    }
+
+    /// The answer to a retry of a Turn that the Timeline journal has. A Turn with
+    /// no end, or one recorded `insertionUnknown`, may or may not have been
+    /// inserted. It is never dispatched again.
     ///
-    /// A Turn with no completion record, or one recorded `insertionUnknown`, may
-    /// or may not have been inserted. It is never dispatched again.
-    private static func recoveredAdmission(
-        for key: Key,
-        outcome: TurnTerminalOutcome?
+    /// - Parameter logged: The outcome that the Turn log recovered, if any.
+    private static func admission(
+        for recorded: RecordedTurn, key: Key, digest: String, logged: RetainedOutcome?
     ) -> TurnLedgerAdmission {
-        switch outcome {
-        case nil, .insertionUnknown?:
-            return .replay(.failed(.insertionUnknown(timelineID: key.timelineID, clientTurnID: key.clientTurnID)))
-        case .cancelled?:
-            return .replay(.failed(.cancelled(timelineID: key.timelineID, clientTurnID: key.clientTurnID)))
-        case .completed?, .endedUnspecified?, .failed?, .unavailable?:
+        guard recorded.admissionDigest == digest else { return .conflict }
+        let timelineID = key.timelineID
+        let clientTurnID = key.clientTurnID
+        switch recorded.end {
+        case .running:
+            return .inFlight
+        case .interrupted, .ended(.insertionUnknown):
+            return .replay(.failed(.insertionUnknown(timelineID: timelineID, clientTurnID: clientTurnID)))
+        case .ended(.cancelled):
+            return .replay(.failed(.cancelled(timelineID: timelineID, clientTurnID: clientTurnID)))
+        case .ended(.failed):
+            return .replay(.failed(.failed(
+                timelineID: timelineID, clientTurnID: clientTurnID, detail: "The Turn failed."
+            )))
+        case .ended(.unavailable):
+            return .unavailable
+        case .ended(.completed), .ended(.endedUnspecified):
+            if let text = recorded.assistantText {
+                return .replay(retainedOutcome(.succeeded(text: text)))
+            }
+            // A backend can end a Turn without journaling an update. The Turn log
+            // then has the answer, unless it cut it.
+            if case let .recovered(outcome)? = logged, outcome.succeeded, !outcome.truncated, let text = outcome.text {
+                return .replay(.succeeded(text: text))
+            }
             return .unavailable
         }
     }

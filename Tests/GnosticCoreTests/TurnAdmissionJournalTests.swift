@@ -262,6 +262,220 @@ struct TurnAdmissionJournalTests {
         #expect(admitted == ["committed-turn", "torn-turn"])
     }
 
+    enum RecordedEnding: CaseIterable, Sendable {
+        case answer, cancelled, failed, noEndRecord, noOutcomeRecord
+    }
+
+    /// What a retry gets, so that two retries can be compared.
+    private enum RetryAnswer: Equatable {
+        case result(String, replayed: Bool)
+        case error(TurnError)
+    }
+
+    /// Removes the last `count` records of a journal or Turn log, as writes that never happened.
+    private func dropLastRecords(_ count: Int, at url: URL) throws {
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        try Data(lines.dropLast(count).map { $0 + "\n" }.joined().utf8).write(to: url)
+    }
+
+    @Test("a retry after a restart gets the recorded end", arguments: RecordedEnding.allCases)
+    func retryGetsTheRecordedEnd(_ ending: RecordedEnding) async throws {
+        let directory = makeDirectory("turn-admission-recorded-end-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journalDirectory = directory.appendingPathComponent("journals")
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let timelineID = UUID()
+        let journals = TimelineJournalStore(directoryURL: journalDirectory)
+        let writer = TurnUpdateStore(timelineJournals: journals)
+        try await writer.enableDurability(at: eventLog)
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "recorded-1")
+        // 12,000 bytes, far above the 800 that the outcome record keeps.
+        let pieces = [String(repeating: "abc ", count: 1_500), String(repeating: "xyz ", count: 1_500)]
+        let answer = pieces.joined()
+
+        _ = try? await TurnCoordinator(ledger: writer).execute(request, runtimeInstanceID: UUID()) {
+            let recorder = TimelineJournalRecorder(journals: journals)
+            for (index, piece) in pieces.enumerated() {
+                try await recorder.appendTurnUpdate(sessionID: "session", update: TurnSessionUpdate(
+                    timelineID: timelineID, clientTurnID: "recorded-1", sequence: index + 1,
+                    update: .agentMessageChunk(.init(messageId: "m1", content: .text(.init(text: piece))))
+                ))
+            }
+            if ending == .cancelled { throw CancellationError() }
+            if ending == .failed { throw BackendFailure() }
+            return answer
+        }
+
+        let journalFile = TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory)
+        if ending == .noEndRecord { try dropLastRecords(1, at: journalFile) }
+        if ending == .noEndRecord || ending == .noOutcomeRecord {
+            // The Turn log gets its outcome record after the end record.
+            let lines = try String(contentsOf: eventLog, encoding: .utf8).split(separator: "\n")
+            let outcome = try #require(lines.firstIndex { $0.contains(#""event":{"outcome""#) })
+            try dropLastRecords(lines.count - outcome, at: eventLog)
+        }
+        let journalBytes = try Data(contentsOf: journalFile)
+
+        let expected: RetryAnswer = switch ending {
+        case .answer, .noOutcomeRecord:
+            .result(answer, replayed: true)
+        case .cancelled:
+            .error(.cancelled(timelineID: timelineID, clientTurnID: "recorded-1"))
+        case .failed:
+            .error(.failed(timelineID: timelineID, clientTurnID: "recorded-1", detail: "The Turn failed."))
+        case .noEndRecord:
+            .error(.insertionUnknown(timelineID: timelineID, clientTurnID: "recorded-1"))
+        }
+
+        func retry() async throws -> RetryAnswer {
+            let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+            try await reader.enableDurability(at: eventLog)
+            do {
+                let result = try await TurnCoordinator(ledger: reader).execute(request, runtimeInstanceID: UUID()) {
+                    Issue.record("A retry dispatched an admitted Turn.")
+                    return "duplicate"
+                }
+                return .result(result.text, replayed: result.replayed)
+            } catch let error as TurnError {
+                return .error(error)
+            }
+        }
+
+        #expect(try await retry() == expected, "with the Turn log")
+        try FileManager.default.removeItem(at: eventLog)
+        #expect(try await retry() == expected, "without the Turn log")
+        // The answer came from the journal, and reading it wrote nothing.
+        #expect(try Data(contentsOf: journalFile) == journalBytes)
+    }
+
+    @Test("a retry of a Turn whose journal cannot be read fails and dispatches nothing", arguments: [false, true])
+    func unreadableJournalFailsTheRetry(keepsTurnLog: Bool) async throws {
+        let directory = makeDirectory("turn-admission-unreadable-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journalDirectory = directory.appendingPathComponent("journals")
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let timelineID = UUID()
+        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+        try await writer.enableDurability(at: eventLog)
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "unreadable-1")
+        _ = try await TurnCoordinator(ledger: writer).execute(request, runtimeInstanceID: UUID()) { "answer" }
+
+        let journals = TimelineJournalStore(directoryURL: journalDirectory)
+        let reader = TurnUpdateStore(timelineJournals: journals)
+        if keepsTurnLog { try await reader.enableDurability(at: eventLog) }
+        // The open journal still names the records that the file no longer has.
+        _ = try await journals.journal(for: timelineID)
+        try Data().write(to: TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory))
+
+        await #expect(throws: TimelineJournalError.self) {
+            _ = try await TurnCoordinator(ledger: reader).execute(request, runtimeInstanceID: UUID()) {
+                Issue.record("A retry dispatched an admitted Turn.")
+                return "duplicate"
+            }
+        }
+    }
+
+    @Test("the lookup of a recorded Turn creates no journal file and writes nothing")
+    func lookupNeverWrites() async throws {
+        let directory = makeDirectory("turn-admission-lookup-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let timelineID = UUID()
+        let file = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        func restarted() -> TimelineJournalStore { TimelineJournalStore(directoryURL: directory) }
+
+        #expect(try await restarted().recordedTurn("looked-up", of: timelineID) == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let writer = TurnUpdateStore(timelineJournals: journals)
+        let writerID = try await writer.validatedClientTurnID("looked-up")
+        #expect(try await writer.admit(timelineID: timelineID, clientTurnID: writerID, message: "hello") == .new)
+        #expect(try await journals.recordedTurn("looked-up", of: timelineID)?.end == .running)
+        let bytes = try Data(contentsOf: file)
+
+        // No process has the journal open after a restart, so nothing runs the Turn.
+        let recorded = try #require(try await restarted().recordedTurn("looked-up", of: timelineID))
+        #expect(recorded.end == .interrupted)
+        #expect(recorded.assistantText == nil)
+        #expect(try await restarted().recordedTurn("unknown", of: timelineID) == nil)
+        #expect(try Data(contentsOf: file) == bytes)
+
+        // A Turn with an update and no text has an empty answer, not a missing one.
+        try await TimelineJournalRecorder(journals: journals).appendTurnUpdate(
+            sessionID: "session", update: TurnSessionUpdate(
+                timelineID: timelineID, clientTurnID: "looked-up", sequence: 1,
+                update: .stateUpdate(.idle(stopReason: .endTurn, meta: nil)), terminal: true,
+                terminalOutcome: .completed
+            )
+        )
+        #expect(try await restarted().recordedTurn("looked-up", of: timelineID)?.assistantText == "")
+
+        // A quarantined journal interrupts its running Turn.
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("0000000000000000 1700000000000 {\"invalid\":true}\n".utf8))
+        try handle.close()
+        let quarantined = restarted()
+        #expect(try await quarantined.recordedTurn("looked-up", of: timelineID)?.end == .interrupted)
+        _ = try await quarantined.journal(for: timelineID)
+        #expect(try await quarantined.recordedTurn("looked-up", of: timelineID)?.end == .interrupted)
+
+        // Something that cannot be read is an error and not a missing Turn.
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        await #expect(throws: TimelineJournalError.self) {
+            _ = try await restarted().recordedTurn("looked-up", of: timelineID)
+        }
+    }
+
+    @Test("concurrent admissions of one identity give one new Turn")
+    func concurrentAdmissionsGiveOneNewTurn() async throws {
+        let directory = makeDirectory("turn-admission-concurrent-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let timelineID = UUID()
+        let store = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let clientTurnID = try await store.validatedClientTurnID("contended")
+
+        let answers = try await withThrowingTaskGroup(of: TurnLedgerAdmission.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    try await store.admit(timelineID: timelineID, clientTurnID: clientTurnID, message: "hello")
+                }
+            }
+            var answers: [TurnLedgerAdmission] = []
+            for try await answer in group { answers.append(answer) }
+            return answers
+        }
+
+        #expect(answers.filter { $0 == .new }.count == 1)
+        #expect(answers.allSatisfy { $0 == .new || $0 == .busy || $0 == .inFlight })
+        let admitted = try await admissions(TimelineJournalStore(directoryURL: directory), timelineID)
+        #expect(admitted.map(\.clientTurnID) == ["contended"])
+    }
+
+    @Test("the Turn log answers for a Turn that the journal does not have")
+    func turnLogAnswersWhenTheJournalHasNoTurn() async throws {
+        let directory = makeDirectory("turn-admission-log-only-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let journalDirectory = directory.appendingPathComponent("journals")
+        let timelineID = UUID()
+        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+        try await writer.enableDurability(at: eventLog)
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "logged-1")
+        _ = try await TurnCoordinator(ledger: writer).execute(request, runtimeInstanceID: UUID()) { "answer" }
+        try FileManager.default.removeItem(at: journalDirectory)
+
+        let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+        try await reader.enableDurability(at: eventLog)
+        let retried = try await TurnCoordinator(ledger: reader).execute(request, runtimeInstanceID: UUID()) {
+            Issue.record("A retry dispatched an admitted Turn.")
+            return "duplicate"
+        }
+        #expect(retried.text == "answer")
+        #expect(!FileManager.default.fileExists(atPath: journalDirectory.path))
+    }
+
     @Test("the Timeline journal rejects an admission whose digest is not the RFC 8785 SHA-256")
     func journalRejectsAForeignDigest() async throws {
         let directory = makeDirectory("turn-admission-foreign-digest-tests")
@@ -287,6 +501,8 @@ struct TurnAdmissionJournalTests {
         #expect(!GnosticProtocol.isCompatible(1))
     }
 }
+
+private struct BackendFailure: Error {}
 
 private actor Order {
     private(set) var values: [String] = []

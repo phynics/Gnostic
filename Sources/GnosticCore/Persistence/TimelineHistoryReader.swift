@@ -34,7 +34,14 @@ public enum TimelineHistoryError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// The entries of the last large Turn that a history read folded.
+/// What a read folds out of the records of one Turn.
+struct TimelineHistoryTurnContent: Sendable {
+    let entries: [TimelineHistoryEntry]
+    /// Whether the journal has an ACP update of the Turn, with or without text.
+    let hasACPUpdate: Bool
+}
+
+/// The content of the last large Turn that a read folded.
 ///
 /// A page needs all entries of a Turn, and a large Turn takes many pages. Without
 /// the cache, each page reads all records of the Turn from the file. If the first
@@ -58,14 +65,14 @@ final class TimelineHistoryCache: @unchecked Sendable { // SAFETY: every access 
 
     /// Protects `turn`.
     private let lock = NSLock()
-    private var turn: (key: Key, entries: [TimelineHistoryEntry])?
+    private var turn: (key: Key, content: TimelineHistoryTurnContent)?
 
-    func entries(for key: Key) -> [TimelineHistoryEntry]? {
-        lock.withLock { turn?.key == key ? turn?.entries : nil }
+    func content(for key: Key) -> TimelineHistoryTurnContent? {
+        lock.withLock { turn?.key == key ? turn?.content : nil }
     }
 
-    func store(_ entries: [TimelineHistoryEntry], for key: Key) {
-        lock.withLock { turn = (key, entries) }
+    func store(_ content: TimelineHistoryTurnContent, for key: Key) {
+        lock.withLock { turn = (key, content) }
     }
 }
 
@@ -95,7 +102,8 @@ struct TimelineHistoryReader: Sendable {
     private let timelineID: UUID
     private let log: AppendOnlyEventLog<TimelineJournalRecord>
     private let journalState: DiagnosticsTimelineJournalState
-    private let turns: [TimelineJournalIndex.Turn]
+    private let index: TimelineJournalIndex
+    private var turns: [TimelineJournalIndex.Turn] { index.turns }
     private let cache: TimelineHistoryCache?
 
     init(
@@ -107,7 +115,7 @@ struct TimelineHistoryReader: Sendable {
         self.timelineID = timelineID
         self.log = log
         journalState = isQuarantined ? .quarantined : .writable
-        turns = index.turns
+        self.index = index
         self.cache = cache
     }
 
@@ -116,7 +124,7 @@ struct TimelineHistoryReader: Sendable {
         var parts: [Int: [TimelineHistoryEntry]] = [:]
         func entries(of turn: Int) throws -> [TimelineHistoryEntry] {
             if let folded = parts[turn] { return folded }
-            let folded = try cachedEntries(of: turns[turn])
+            let folded = try cachedContent(of: turns[turn]).entries
             parts[turn] = folded
             return folded
         }
@@ -194,6 +202,25 @@ struct TimelineHistoryReader: Sendable {
         return try makePage(selected, hasMore: candidate != nil)
     }
 
+    /// What the journal has of the last admission of `clientTurnID`, or `nil`
+    /// when it has none.
+    func recordedTurn(_ clientTurnID: String) throws -> RecordedTurn? {
+        guard let admission = try index.lastAdmission(of: clientTurnID, in: log) else { return nil }
+        let turn = turns[admission.turn]
+        let end: RecordedTurn.End = if let outcome = admission.outcome {
+            .ended(outcome)
+        } else if turn.end != nil {
+            .interrupted
+        } else {
+            .running
+        }
+        let content = try cachedContent(of: turn)
+        let text = content.entries.filter { $0.entryKind == .assistantText }.compactMap(\.text).joined()
+        return RecordedTurn(
+            admissionDigest: admission.digest, end: end, assistantText: content.hasACPUpdate ? text : nil
+        )
+    }
+
     /// The admission fixes the prompt. Every later entry also depends on where the
     /// Turn ended, so its cursor carries that mark.
     private func cursor(of position: Position, kind: TimelineHistoryEntryKind?) -> Cursor {
@@ -206,14 +233,14 @@ struct TimelineHistoryReader: Sendable {
 
     // MARK: - Folding
 
-    private func cachedEntries(of turn: TimelineJournalIndex.Turn) throws -> [TimelineHistoryEntry] {
+    private func cachedContent(of turn: TimelineJournalIndex.Turn) throws -> TimelineHistoryTurnContent {
         guard let cache, let end = turn.end,
               end.offset - turn.admission.offset >= TimelineHistoryCache.minimumRecordBytes else {
-            return try entries(of: turn)
+            return try content(of: turn)
         }
         let key = TimelineHistoryCache.Key(timelineID: timelineID, admission: turn.admission.cursor, end: end.mark)
-        if let cached = cache.entries(for: key) { return cached }
-        let folded = try entries(of: turn)
+        if let cached = cache.content(for: key) { return cached }
+        let folded = try content(of: turn)
         cache.store(folded, for: key)
         return folded
     }
@@ -224,6 +251,7 @@ struct TimelineHistoryReader: Sendable {
         let prompt: [ACPContentBlock]
         let admittedAt: Date
         var assistant = ACPAssistantTextFold()
+        var hasACPUpdate = false
         var lastChange: Date?
 
         init(_ record: TimelineJournalRecord, at cursor: TimelineReplayCursor) throws {
@@ -239,8 +267,9 @@ struct TimelineHistoryReader: Sendable {
 
         mutating func apply(_ record: TimelineJournalRecord) {
             guard case let .acpUpdate(_, journaled) = record.payload,
-                  journaled.clientTurnID == clientTurnID,
-                  let update = journaled.update, assistant.apply(update) else { return }
+                  journaled.clientTurnID == clientTurnID else { return }
+            hasACPUpdate = true
+            guard let update = journaled.update, assistant.apply(update) else { return }
             lastChange = record.timestamp
         }
     }
@@ -264,7 +293,7 @@ struct TimelineHistoryReader: Sendable {
         return folded
     }
 
-    private func entries(of turn: TimelineJournalIndex.Turn) throws -> [TimelineHistoryEntry] {
+    private func content(of turn: TimelineJournalIndex.Turn) throws -> TimelineHistoryTurnContent {
         let folded = try fold(turn)
         var entries: [TimelineHistoryEntry] = []
         func append(_ kind: TimelineHistoryEntryKind, text: String? = nil, outcome: TurnTerminalOutcome? = nil, at timestamp: Date) {
@@ -277,14 +306,16 @@ struct TimelineHistoryReader: Sendable {
         Self.split(folded.prompt.lazy.compactMap(\.textValue), maximumBytes: textBytes, includeEmpty: true) {
             append(.prompt, text: $0, at: folded.admittedAt)
         }
-        guard let end = turn.end else { return entries }
+        guard let end = turn.end else {
+            return TimelineHistoryTurnContent(entries: entries, hasACPUpdate: folded.hasACPUpdate)
+        }
         if let timestamp = folded.lastChange {
             Self.split(folded.assistant.orderedMessages(), maximumBytes: textBytes, includeEmpty: false) {
                 append(.assistantText, text: $0, at: timestamp)
             }
         }
         append(.outcome, outcome: end.outcome, at: end.timestamp)
-        return entries
+        return TimelineHistoryTurnContent(entries: entries, hasACPUpdate: folded.hasACPUpdate)
     }
 
     // MARK: - Splitting
