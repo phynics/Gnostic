@@ -292,6 +292,12 @@ capabilities, advertised verbatim as discovery data. The ACP adapter reads them
 where the protocol requires it (ADR 0021).
 
 Gnostic defines no capability names (ADR 0020 section 8, owner decision D31).
+Amended 2027-01-02:
+
+> Gnostic defines no capability names and no capability list. A Node advertises one contract
+> revision, a number that only grows. It is information for clients. The answer of a Node to an
+> operation is decisive: `unsupportedOperation` means that the Node does not serve it.
+
 A Runtime instance advertises no Gnostic capability list. A provider offers a
 client operation when it advertises at least one Runtime instance, and a client
 reports a missing Runtime instance with its own error
@@ -411,5 +417,5 @@ files, supported commands, and their regression tests require them.
 | Agent (Gnostic-owned), Agent definition | Timeline and Runtime instance | A harness carries its own identity and instructions (ADR 0020, ADR 0021). |
 | Native Runtime, special-Node Runtime | ACP Runtime process | Every Runtime uses ACP v2 over stdio; no separate in-process Runtime kind exists (ADR 0021). |
 | Gnostic harness agent | ACP Runtime | A Runtime is a separate ACP process, not a Gnostic Agent or special Node (ADR 0021). |
-| Gnostic interoperability capability as an advertised list, `GnosticCapability`, `InteroperabilityCapability`, `missingCapability`, backend optional capability | The Runtime instance's ACP `initialize` capabilities, as discovery data | The Node advertises no capability list and Gnostic defines no capability names (ADR 0020; removed in #723). A missing Runtime instance is `runtimeInstanceUnavailable`; see Capability. |
+| Gnostic interoperability capability as an advertised list, `GnosticCapability`, `InteroperabilityCapability`, `missingCapability`, backend optional capability | The Runtime instance's ACP `initialize` capabilities, as discovery data | The Node advertises no capability list and Gnostic defines no capability names (ADR 0020; removed in #723). Amended 2027-01-02: Gnostic defines no capability names and no capability list. A Node advertises one contract revision, a number that only grows. It is information for clients. The answer of a Node to an operation is decisive: `unsupportedOperation` means that the Node does not serve it. A missing Runtime instance is `runtimeInstanceUnavailable`; see Capability. |
 | `ACPProfile`, `gnostic acp profiles` | Runtime instances and their Timelines | ADR 0020, O7. Removed in 0.7.0 (#1048). |

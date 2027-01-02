@@ -231,6 +231,7 @@ public struct GnosticProtocolFailure : Swift::Codable, Swift::Sendable, Swift::E
 }
 public enum GnosticProtocol {
   @_hasInitialValue public static let currentMajor: Swift::Int
+  @_hasInitialValue public static let contractRevision: Swift::Int
   public static func isCompatible(_ protocolMajor: Swift::Int?) -> Swift::Bool
   public static func validate(_ protocolMajor: Swift::Int?) throws
 }
@@ -472,6 +473,7 @@ public struct RuntimeInstanceSnapshot : Swift::Sendable, Swift::Equatable {
   public let id: FoundationEssentials::UUID
   public let name: Swift::String
   public let protocolMajor: Swift::Int
+  public let contractRevision: Swift::Int?
   public let nodeID: FoundationEssentials::UUID?
   public let runtimeKind: Swift::String
   public let runtimeVersion: Swift::String?
@@ -479,6 +481,7 @@ public struct RuntimeInstanceSnapshot : Swift::Sendable, Swift::Equatable {
   public let health: GnosticProtocol::GnosticRuntimeInstanceHealth
   public let rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue]
   public init(id: FoundationEssentials::UUID, name: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, nodeID: FoundationEssentials::UUID? = nil, runtimeKind: Swift::String, runtimeVersion: Swift::String? = nil, launchFingerprint: Swift::String? = nil, health: GnosticProtocol::GnosticRuntimeInstanceHealth = .unknown, rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:])
+  public init(id: FoundationEssentials::UUID, name: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, nodeID: FoundationEssentials::UUID? = nil, runtimeKind: Swift::String, runtimeVersion: Swift::String? = nil, launchFingerprint: Swift::String? = nil, health: GnosticProtocol::GnosticRuntimeInstanceHealth = .unknown, rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:], contractRevision: Swift::Int?)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::RuntimeInstanceSnapshot, _ b: GnosticProtocol::RuntimeInstanceSnapshot) -> Swift::Bool
 }
 public enum TimelineHistoryAnchor : Swift::Sendable, Swift::Equatable {

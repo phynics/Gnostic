@@ -19,7 +19,8 @@ extension GnosticRuntimeInstanceObject {
             runtimeVersion: runtimeVersion,
             launchFingerprint: launchFingerprint,
             health: health,
-            rawCapabilities: rawCapabilities
+            rawCapabilities: rawCapabilities,
+            contractRevision: contractRevision
         )
     }
 }

@@ -319,7 +319,8 @@ public final class RemoteTurnClient: Sendable {
                     // still authorizes the path at creation.
                     do {
                         _ = try await timelines.projectRoots(runtimeInstanceID: runtimeID, providerID: providerID)
-                    } catch GnosticClientError.callFailed("callTimedOut", _, _, _) {
+                    } catch GnosticClientError.callFailed("callTimedOut", _, _, _),
+                        GnosticClientError.callFailed("unsupportedOperation", _, _, _) {
                         throw JSONRPCMethodError.invalidState(
                             "Could not confirm Project selection support. No Timeline create request was sent."
                         )
