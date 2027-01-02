@@ -170,6 +170,29 @@ enum Release060 {
         }
     }
 
+    struct TurnPermissionResponse: Decodable {
+        let protocolMajor: Int
+        let correlationID: String
+        let timelineID: UUID
+        let clientTurnID: String
+        let approved: Bool
+        let targetProviderID: String?
+        let unavailableReason: String?
+
+        private enum CodingKeys: String, CodingKey { case protocolMajor, correlationID, timelineID, clientTurnID, approved, targetProviderID, unavailableReason }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            protocolMajor = try major(container, .protocolMajor)
+            correlationID = try container.decode(String.self, forKey: .correlationID)
+            timelineID = try container.decode(UUID.self, forKey: .timelineID)
+            clientTurnID = try container.decode(String.self, forKey: .clientTurnID)
+            approved = try container.decode(Bool.self, forKey: .approved)
+            targetProviderID = try container.decodeIfPresent(String.self, forKey: .targetProviderID)
+            unavailableReason = try container.decodeIfPresent(String.self, forKey: .unavailableReason)
+        }
+    }
+
     struct TurnPermissionDetail: Decodable {
         enum Kind: String, Decodable {
             case command

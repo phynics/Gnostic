@@ -133,7 +133,7 @@ struct TimelineJournalIndex: Sendable {
             }
         case .replayEpochStarted:
             interruptRunningTurn()
-        case let .permissionDecision(correlationID, clientTurnID, _, _):
+        case let .permissionDecision(correlationID, clientTurnID, _, _, _, _, _):
             permissionDecisions.append(Entry(
                 identity: Self.identity(correlationID, clientTurnID), location: location, turnCount: turns.count
             ))

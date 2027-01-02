@@ -29,13 +29,7 @@ public struct PermissionProvider: Sendable {
         guard !response.correlationID.isEmpty, !response.clientTurnID.isEmpty else {
             return .failure(code: 400, reasonCode: "invalidPermissionResponse", message: "Invalid permission response")
         }
-        let accepted = await coordinator.respond(
-            correlationID: response.correlationID,
-            timelineID: response.timelineID,
-            clientTurnID: response.clientTurnID,
-            approved: response.approved,
-            unavailableReason: response.unavailableReason
-        )
+        let accepted = await coordinator.respond(response)
         guard accepted else {
             return .failure(code: 409, reasonCode: "permissionCorrelationStale", message: "Permission correlation is stale or mismatched")
         }
@@ -66,13 +60,7 @@ public struct PermissionProvider: Sendable {
                    let providerID,
                    target.lowercased() != providerID.lowercased() { continue }
                 guard !Task.isCancelled else { break }
-                _ = await coordinator.respond(
-                    correlationID: response.correlationID,
-                    timelineID: response.timelineID,
-                    clientTurnID: response.clientTurnID,
-                    approved: response.approved,
-                    unavailableReason: response.unavailableReason
-                )
+                _ = await coordinator.respond(response)
             }
         }
     }

@@ -199,10 +199,13 @@ extension TurnUpdate {
     var forTurnLog: TurnUpdate {
         guard permissionState != nil || !permissionStates.isEmpty else { return self }
         func scrub(_ state: TurnPermissionState) -> TurnPermissionState {
-            // Runtime titles can repeat the command or its arguments, even on resolution.
+            // Runtime titles and option names can repeat the command or its arguments,
+            // even on resolution.
             return TurnPermissionState(
                 correlationID: state.correlationID, toolCallID: state.toolCallID, title: "Permission request",
-                status: state.status, detail: nil, detailUnavailable: true
+                status: state.status, detailUnavailable: true, options: nil,
+                optionsTruncated: state.options == nil ? state.optionsTruncated : true,
+                selectedOptionID: state.selectedOptionID
             )
         }
         return TurnUpdate(

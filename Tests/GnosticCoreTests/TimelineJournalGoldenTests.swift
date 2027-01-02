@@ -32,6 +32,11 @@ struct TimelineJournalGoldenTests {
 
     private func golden() throws -> Data { try Data(contentsOf: Self.goldenURL) }
 
+    /// The permission decisions with the fields of 0.7.0 (#1044).
+    private static var permissionGoldenURL: URL {
+        goldenURL.deletingLastPathComponent().appendingPathComponent("timeline-permission-v1.golden.jsonl")
+    }
+
     /// A scratch journal path with the golden bytes, or other bytes, in place.
     private func install(_ bytes: Data) throws -> URL {
         let directory = FileManager.default.temporaryDirectory
@@ -199,6 +204,37 @@ struct TimelineJournalGoldenTests {
         #expect(projection.latestSession?.sessionID == "session-golden")
         #expect(projection.latestSession?.state == .live)
         #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+    }
+
+    @Test("a permission decision keeps its tool call and chosen option in the committed bytes")
+    func permissionDecisionFields() async throws {
+        let bytes = try Data(contentsOf: Self.permissionGoldenURL)
+        #expect(try verifyFrames(bytes) == 4)
+        let journal = try TimelineJournal(fileURL: try install(bytes), timelineID: Self.timelineID)
+        try #require(await journal.status() == .writable)
+
+        let payloads = try await journal.replay().map(\.payload)
+
+        #expect(payloads[1] == .permissionDecision(
+            correlationID: "perm-1", clientTurnID: "golden-turn", decision: "approved", approved: true,
+            toolCallID: "call-7", optionID: "allow-always", optionKind: "allow_always"
+        ))
+        #expect(payloads[2] == .permissionDecision(
+            correlationID: "perm-2", clientTurnID: "golden-turn", decision: "selected", approved: false,
+            toolCallID: "call-8", optionID: "ask-owner", optionKind: "_vendor_ask"
+        ))
+        #expect(payloads[3] == .permissionDecision(
+            correlationID: "perm-3", clientTurnID: "golden-turn", decision: "unavailable", approved: false,
+            toolCallID: "call-9"
+        ))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for line in frames(bytes) {
+            let afterChecksum = line[line.index(after: try #require(line.firstIndex(of: 0x20)))...]
+            let json = Data(afterChecksum[afterChecksum.index(after: try #require(afterChecksum.firstIndex(of: 0x20)))...])
+            let record = try JSONDecoder().decode(TimelineJournalRecord.self, from: json)
+            #expect(try encoder.encode(record) == json, "record \(record.sequence) changed shape")
+        }
     }
 
     @Test("a journal with another protocol major opens with its whole history", arguments: [2, 4, nil] as [Int?])

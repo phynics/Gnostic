@@ -678,6 +678,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
                 }
                 if !expected.isEmpty { try requireOptions(expected, on: request.timelineID) }
                 let activeTurn = ACPActiveTurn(clientTurnID: request.clientTurnID ?? "", sessionID: sessionID)
+                activeTurn.updateSink = updates
                 activeTurns[request.timelineID] = activeTurn
                 return activeTurn
             }
@@ -1985,7 +1986,19 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
 
-        guard let selection = Self.permissionSelection(for: permissionRequest.options) else {
+        // The default correlation ID is a new UUID. A JSON-RPC request ID is
+        // unique only within one Runtime's connection.
+        var described = BackendPermissionRequest(
+            timelineID: timelineID,
+            clientTurnID: activeTurn.clientTurnID,
+            toolCallID: toolCallID,
+            title: title,
+            detail: detail,
+            options: permissionRequest.options.map { .init(optionID: $0.optionId, name: $0.name, kind: $0.kind) }
+        )
+        described.runtimeToolCallID = subjectID
+        let backendPermissionRequest = described
+        guard backendPermissionRequest.hasUsableOptions else {
             Self.recordPermissionFailure(
                 "unsupported permission options",
                 requestID: String(describing: request.id),
@@ -1995,49 +2008,41 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
                 toolCallID: toolCallID,
                 options: permissionRequest.options.map { "\($0.optionId):\($0.kind)" }
             )
+            // No client can be asked, so the Turn shows why nothing was.
+            try? await activeTurn.updateSink?.append(.init(
+                kind: .permissionState,
+                permissionState: TurnPermissionState(
+                    correlationID: backendPermissionRequest.correlationID, toolCallID: toolCallID,
+                    title: title, status: .unavailable
+                )
+            ))
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
 
         let permissionService = self.permissionService
-        // The default correlation ID is a new UUID. A JSON-RPC request ID is
-        // unique only within one Runtime's connection.
-        let backendPermissionRequest = BackendPermissionRequest(
-            timelineID: timelineID,
-            clientTurnID: activeTurn.clientTurnID,
-            toolCallID: toolCallID,
-            title: title,
-            detail: detail
-        )
-        let decision = await activeTurn.requestPermission {
+        var decision = await activeTurn.requestPermission {
             await permissionService.requestApproval(for: backendPermissionRequest)
         }
         guard lifecycleFailure == nil, activeTurn.acceptsPermissions else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-        let recordedDecision: String
-        switch decision {
-        case .approved: recordedDecision = "approved"
-        case .denied: recordedDecision = "denied"
-        case .unavailable: recordedDecision = "unavailable"
+        if backendPermissionRequest.resolution(of: decision) == nil {
+            // A yes or no without a one-time option, or an option that was not offered.
+            if case .selected = decision {
+                decision = .unavailable(reason: "permissionOptionUnknown")
+            } else {
+                decision = .unavailable(reason: "permissionOptionRequired")
+            }
         }
         do {
-            try await timelineJournalRecorder?.appendPermissionDecision(
-                timelineID: timelineID, clientTurnID: activeTurn.clientTurnID,
-                correlationID: backendPermissionRequest.correlationID,
-                decision: recordedDecision, approved: decision.isApproved
-            )
+            try await timelineJournalRecorder?.appendPermissionDecision(decision, for: backendPermissionRequest)
         } catch {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
         guard lifecycleFailure == nil, activeTurn.acceptsPermissions else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-        switch decision {
-        case .approved:
-            return try Self.permissionResponse(for: .selected(selection.allow), requestId: request.id)
-        case .denied:
-            return try Self.permissionResponse(for: .selected(selection.reject), requestId: request.id)
-        case let .unavailable(reason):
+        if case let .unavailable(reason) = decision {
             Self.recordPermissionFailure(
                 "permission mediation unavailable: \(reason)",
                 requestID: String(describing: request.id),
@@ -2046,29 +2051,11 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
                 clientTurnID: activeTurn.clientTurnID,
                 toolCallID: toolCallID
             )
+        }
+        guard let option = backendPermissionRequest.resolution(of: decision)?.option else {
             return try Self.permissionResponse(for: .cancelled, requestId: request.id)
         }
-    }
-
-    /// Picks the options that answer an approval and a denial.
-    ///
-    /// An approval is for one use, so it selects the first `allow_once` option,
-    /// else the first `allow` option, and a denial selects the first
-    /// `reject_once` option, else the first `reject` option. A Runtime may offer
-    /// more: Gnostic never selects a persistent option (`allow_always`,
-    /// `reject_always`) or a kind it does not know. The request fails closed when
-    /// it offers no option for one of the two answers, or when two options have
-    /// the same ID.
-    private nonisolated static func permissionSelection(
-        for options: [ACPPermissionOption]
-    ) -> (allow: String, reject: String)? {
-        guard Set(options.map(\.optionId)).count == options.count else { return nil }
-        func first(_ kinds: String...) -> String? {
-            kinds.lazy.compactMap { kind in options.first { $0.kind == kind }?.optionId }.first
-        }
-        guard let allow = first("allow_once", "allow"),
-              let reject = first("reject_once", "reject") else { return nil }
-        return (allow: allow, reject: reject)
+        return try Self.permissionResponse(for: .selected(option.optionID), requestId: request.id)
     }
 
     private nonisolated static func permissionResponse(
@@ -2631,6 +2618,8 @@ private final class ACPActiveTurn {
     private var timelineUpdateSequence = 0
     // Pending frames can include another idle after the one that ended live forwarding.
     var journaledIdle = false
+    /// Where the host reads the Turn's updates.
+    var updateSink: (any RuntimeBackendUpdateSink)?
     private(set) var acceptsPermissions = true
     var isTurnCancelled = false
     /// Where the Turn's `session/prompt` stands. It decides how a cancel is sent.
