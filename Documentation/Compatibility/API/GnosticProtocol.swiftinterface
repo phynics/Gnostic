@@ -825,6 +825,20 @@ public struct TurnUpdate : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnUpdate, _ b: GnosticProtocol::TurnUpdate) -> Swift::Bool
 }
+public enum TurnReplayState : Swift::String, Swift::Sendable, Swift::Equatable, Swift::CaseIterable {
+  case running
+  case ended
+  case notHeld
+  @inlinable public init?(rawValue: Swift::String)
+  public typealias AllCases = [GnosticProtocol::TurnReplayState]
+  public typealias RawValue = Swift::String
+  nonisolated public static var allCases: [GnosticProtocol::TurnReplayState] {
+    get
+  }
+  public var rawValue: Swift::String {
+    @inlinable get
+  }
+}
 public struct TurnReplay : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let protocolMajor: Swift::Int
   public let updates: [GnosticProtocol::TurnUpdate]
@@ -832,7 +846,11 @@ public struct TurnReplay : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let terminal: Swift::Bool
   public let conflict: Swift::Bool
   public let nextSequence: Swift::Int?
-  public init(updates: [GnosticProtocol::TurnUpdate], compacted: Swift::Bool, terminal: Swift::Bool, conflict: Swift::Bool = false, nextSequence: Swift::Int? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
+  public let state: Swift::String?
+  public var replayState: GnosticProtocol::TurnReplayState? {
+    get
+  }
+  public init(updates: [GnosticProtocol::TurnUpdate], compacted: Swift::Bool, terminal: Swift::Bool, conflict: Swift::Bool = false, nextSequence: Swift::Int? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, state: Swift::String? = nil)
   public init(from decoder: any Swift::Decoder) throws
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnReplay, _ b: GnosticProtocol::TurnReplay) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
@@ -893,3 +911,5 @@ extension GnosticProtocol::TurnToolStatus : Swift::Hashable {}
 extension GnosticProtocol::TurnToolStatus : Swift::RawRepresentable {}
 extension GnosticProtocol::TurnPermissionStatus : Swift::Hashable {}
 extension GnosticProtocol::TurnPermissionStatus : Swift::RawRepresentable {}
+extension GnosticProtocol::TurnReplayState : Swift::Hashable {}
+extension GnosticProtocol::TurnReplayState : Swift::RawRepresentable {}

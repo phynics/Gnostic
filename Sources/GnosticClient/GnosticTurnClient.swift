@@ -149,6 +149,10 @@ public final class GnosticTurnClient {
     ///   - providerID: The expected provider, or `nil` to resolve the
     ///     Timeline's provider from the session catalog.
     /// - Returns: The bounded replay, including the updates the serve retained.
+    ///   Its ``TurnReplay/replayState`` says whether the Node holds the Turn.
+    ///   For a Turn that only the Timeline journal has, the answer is one
+    ///   ``TurnUpdateKind/assistantTextSnapshot``, which replaces the text you
+    ///   have, and the last update.
     /// - Throws: ``GnosticClientError`` when the target cannot be resolved,
     ///   the addressed provider does not own the Timeline, or the serve
     ///   rejected the call. ``GnosticWirePayload/Error/tooLarge(context:actualBytes:maximumBytes:)``
