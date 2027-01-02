@@ -84,6 +84,12 @@ public enum TurnError: Error, Sendable, Equatable, LocalizedError {
         }
     }
 
+    /// What a client shows for a prompt that was refused with
+    /// `sessionOptionsUnknown`. A 0.6.0 `gnostic acp` does not know the code and
+    /// shows this text, so it says how to go on.
+    package static let sessionOptionsUnknownMessage = "The Session options are unknown, so the prompt was not sent. "
+        + "Send a new prompt to read them again. If that fails too, restart gnostic acp, or close and resume the Session."
+
     /// A stable message for public protocol failures. Detail associated values
     /// remain available to local diagnostics but never cross the wire.
     public var publicMessage: String {
@@ -92,6 +98,8 @@ public enum TurnError: Error, Sendable, Equatable, LocalizedError {
             "the serve has reached its identified turn capacity; turn \(clientTurnID) was not admitted"
         case let .conflict(_, clientTurnID):
             "clientTurnID \(clientTurnID) was already used with different content"
+        case .terminal(_, _, "sessionOptionsUnknown", _, _, _):
+            Self.sessionOptionsUnknownMessage
         case .failed, .terminal:
             "The Turn failed."
         case .cancelled:

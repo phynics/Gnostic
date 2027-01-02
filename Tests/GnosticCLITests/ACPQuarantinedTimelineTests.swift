@@ -53,6 +53,8 @@ struct ACPQuarantinedTimelineTests {
         #expect(mapped("projectUnavailable", ofTurn: true) is GnosticClientError)
         #expect((mapped("timelineBusy", ofTurn: true) as? RemoteTurnClientError)?.gnosticCode == "timelineBusy")
         #expect(mapped("timelineBusy", ofTurn: false) is GnosticClientError)
+        let unknown = mapped("sessionOptionsUnknown", ofTurn: true) as? RemoteTurnClientError
+        #expect(unknown?.gnosticCode == "sessionOptionsUnknown")
     }
 
     @Test("a Timeline call and a Turn report a missing Runtime instance with the same codes")
