@@ -112,7 +112,7 @@ struct TurnCommitSeamTests {
         }
 
         let ends = try await journals.journal(for: timelineID).replay().compactMap { record -> TurnTerminalOutcome? in
-            if case let .turnCompleted(_, outcome, _) = record.payload { return outcome }
+            if case let .turnCompleted(_, outcome, _, _) = record.payload { return outcome }
             return nil
         }
         #expect(ends == [.endedUnspecified])

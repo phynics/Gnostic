@@ -77,7 +77,12 @@ sequence the Timeline has admitted, so it increases in admission order. A reader
 recomputes the digest from the stored prompt and tag, and it quarantines the
 Timeline when they disagree. A Turn completion stores the Turn's outcome:
 `completed`, `endedUnspecified`, `cancelled`, `failed`, `insertionUnknown`, or
-`unavailable`. An ACP update stores the received `session/update` frame as a
+`unavailable`. From 0.7.0 a completion can also hold `reasonCode`, why the Turn
+ended: the reason code of the last update of the Turn, for example `maxTokens` or
+`refusal`. The field is optional. It has at most 64 bytes of ASCII letters,
+digits, `.`, `_` and `-`. A Node writes no other value, and it quarantines a
+Timeline whose record has one. A completion of an older Node, and of a Turn that
+ended normally, has none. A 0.6.0 Node ignores the field. An ACP update stores the received `session/update` frame as a
 JSON string in its `update` field. The string is the exact text of the line the
 Runtime wrote, without its newline, as UTF-8 bytes. That includes a leading byte
 order mark and a trailing carriage return when the Runtime wrote them. Gnostic
@@ -258,7 +263,8 @@ and one chunk of 256 KB in memory at most, and not the file.
 
 The index holds the current Timeline fields and an entry of fixed size for each
 Turn (80 bytes), permission decision (48 bytes), and completion that ended no
-running Turn (48 bytes). It holds no prompt, answer, or tool output. An array
+running Turn (48 bytes). It also holds each distinct reason code of a completion
+once. It holds no prompt, answer, or tool output. An array
 can reserve twice the size of its entries, so 100,000 Turns take 8 MB to 16 MB.
 This memory grows with the number of Turns and has no limit.
 

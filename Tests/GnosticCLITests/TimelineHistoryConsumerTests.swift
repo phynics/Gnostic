@@ -77,6 +77,122 @@ struct TimelineHistoryConsumerTests {
         }
     }
 
+    /// The `reasonCode` on the wire of a Turn's outcome entry.
+    private static func reason(_ entries: [TimelineHistoryEntry], of clientTurnID: String) throws -> String? {
+        let entry = try #require(entries.first { $0.clientTurnID == clientTurnID && $0.entryKind == .outcome })
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any]
+        return object?["reasonCode"] as? String
+    }
+
+    private struct ReasonedTurn: Sendable {
+        let id: String
+        let prompt: String
+        let reasonCode: String
+        let fails: Bool
+    }
+
+    /// The reason of the last update of a Turn's replay.
+    private static func replayedReason(_ client: GnosticTurnClient, _ timelineID: UUID, _ clientTurnID: String) async throws -> String? {
+        let replay = try await client.replay(timelineID: timelineID, clientTurnID: clientTurnID)
+        #expect(replay.terminal, "\(clientTurnID)")
+        return replay.updates.last(where: \.terminal)?.reasonCode
+    }
+
+    /// The last update that a live observer gets, within 30 seconds.
+    private static func liveEnd(of updates: AsyncThrowingStream<TurnUpdate, any Error>) async throws -> TurnUpdate? {
+        let observed = Task {
+            for try await update in updates where update.terminal { return Optional(update) }
+            return nil
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(30))
+            observed.cancel()
+        }
+        defer {
+            timeout.cancel()
+            observed.cancel()
+        }
+        return try await withTaskCancellationHandler { try await observed.value } onCancel: { observed.cancel() }
+    }
+
+    /// The answer of the call that ran the Turn, or of a repeat of it.
+    private static func check(
+        _ call: () async throws -> TurnResult, of turn: ReasonedTurn, replayed: Bool
+    ) async {
+        do {
+            let result = try await call()
+            #expect(!turn.fails, "\(turn.id)")
+            #expect(result.text == "fixture reply: \(turn.prompt)", "\(turn.id)")
+            #expect(result.replayed == replayed, "\(turn.id)")
+        } catch let GnosticClientError.callFailed(reasonCode, _, _, _) {
+            #expect(turn.fails, "\(turn.id)")
+            #expect(reasonCode == turn.reasonCode, "\(turn.id)")
+        } catch {
+            Issue.record("\(turn.id): \(error)")
+        }
+    }
+
+    @Test(
+        "the reason of a Turn's end is the same live, in a replay, in history, and after a restart",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    func reasonSurvivesARestart() async throws {
+        let turnsToRun = [
+            ReasonedTurn(id: "limit", prompt: "[fixture:max-tokens]", reasonCode: "maxTokens", fails: false),
+            ReasonedTurn(id: "requests", prompt: "[fixture:max-turn-requests]", reasonCode: "maxTurnRequests", fails: false),
+            ReasonedTurn(id: "refused", prompt: "[fixture:refusal]", reasonCode: "refusal", fails: true),
+        ]
+        try await TimelineTestNode.run(TimelineTestNode()) { node in
+            let id = node.timelineID
+            let before = try await node.withSession { session in
+                let turns = try session.turnClient(timeout: .seconds(30))
+                let provider = try #require(await session.networkObjects().first { $0.objectID == id }?.providerID)
+                for turn in turnsToRun {
+                    let updates = try await turns.updates(for: turn.id, timelineID: id, providerID: provider)
+                    let running = Task { @MainActor in
+                        try await turns.run(message: turn.prompt, timelineID: id, clientTurnID: turn.id)
+                    }
+                    defer { running.cancel() }
+                    let live = try await Self.liveEnd(of: updates)
+                    #expect(live?.reasonCode == turn.reasonCode, "\(turn.id)")
+                    #expect(live?.updateKind == (turn.fails ? .error : .completion), "\(turn.id)")
+                    await Self.check({ try await running.value }, of: turn, replayed: false)
+                    #expect(try await Self.replayedReason(turns, id, turn.id) == turn.reasonCode)
+                    await Self.check(
+                        { try await turns.run(message: turn.prompt, timelineID: id, clientTurnID: turn.id) },
+                        of: turn, replayed: true
+                    )
+                }
+                let entries = try await TimelineTestNode.history(session, id)
+                #expect(entries.filter { $0.entryKind == .outcome }.map(\.outcome) == [.completed, .completed, .failed])
+                for turn in turnsToRun {
+                    #expect(try Self.reason(entries, of: turn.id) == turn.reasonCode, "\(turn.id)")
+                }
+                return entries
+            }
+
+            await node.stop()
+            try await node.start()
+            try await node.withSession { session in
+                let after = try await TimelineTestNode.history(session, id)
+                #expect(after == before, "The restart changed the history.")
+                let turns = try session.turnClient(timeout: .seconds(30))
+                for turn in turnsToRun {
+                    #expect(try Self.reason(after, of: turn.id) == turn.reasonCode, "\(turn.id)")
+                    #expect(try await Self.replayedReason(turns, id, turn.id) == turn.reasonCode)
+                    await Self.check(
+                        { try await turns.run(message: turn.prompt, timelineID: id, clientTurnID: turn.id) },
+                        of: turn, replayed: true
+                    )
+                }
+            }
+        }
+    }
+
     @Test(
         "a start of the Node writes nothing to the journal of a Timeline that is not used",
         .timeLimit(.minutes(2)),
