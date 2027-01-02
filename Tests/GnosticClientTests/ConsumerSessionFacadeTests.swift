@@ -78,6 +78,103 @@ struct ConsumerSessionFacadeTests {
         }
     }
 
+    @Test("a session connects with connection settings, with and without credentials", arguments: [false, true])
+    func connectsWithConnectionSettings(authenticated: Bool) async throws {
+        let namespace = namespaced("connection")
+        let port = authenticated ? authenticatedPort : anonymousPort
+        let provider = try makeProvider(
+            namespace: namespace,
+            port: port,
+            username: authenticated ? authUsername : nil,
+            password: authenticated ? authPassword : nil
+        )
+        try await provider.startAndWaitUntilReady()
+        defer { provider.stop() }
+        let workspaceID = UUID()
+        provider.publishAdvertise(
+            GnosticWorkspaceObject(workspace: makeWorkspace(id: workspaceID, uri: "workspace://connection"))
+        )
+
+        let session = try GnosticConsumerSession(
+            connection: .init(
+                namespace: namespace,
+                endpoint: .mqtt(host: host, port: port),
+                credentials: authenticated ? .password(username: authUsername, password: authPassword) : nil
+            ),
+            connectTimeout: .seconds(3),
+            discoverTimeout: .seconds(2)
+        )
+        defer { Task { @MainActor in await session.stop() } }
+        try await session.start()
+        try await session.discover()
+        #expect(await session.networkObjects().contains { $0.objectID == workspaceID })
+        await session.stop()
+    }
+
+    @Test("the old broker settings convert to connection settings without a loss", arguments: [
+        GnosticBrokerSettings(host: "broker.example", port: 2883, namespace: "a", transport: .mqtt),
+        GnosticBrokerSettings(host: "broker.example", port: 2883, namespace: "a", transport: .mqtt, username: "u", password: "p"),
+        GnosticBrokerSettings(host: "broker.example", port: 2883, namespace: "a", transport: .mqtt, username: "u"),
+        GnosticBrokerSettings(host: "broker.example", port: 2883, namespace: "a", transport: .mqtt, password: "p"),
+        GnosticBrokerSettings(host: "router.example", port: 8447, namespace: "a", transport: .zenoh)
+    ])
+    func convertsBrokerSettings(old: GnosticBrokerSettings) throws {
+        let connection = GnosticConnectionSettings(old)
+        #expect(connection.namespace == old.namespace)
+        #expect(connection.endpoint.transport == old.transport)
+        #expect(connection.endpoint == (old.transport == .zenoh
+            ? .zenoh(host: old.host, port: old.port)
+            : .mqtt(host: old.host, port: old.port)))
+        #expect((connection.credentials == nil) == (old.username == nil && old.password == nil))
+        #expect(try GnosticConsumerSession(connection: connection).broker == old)
+    }
+
+    @Test("an endpoint without a port uses the usual port of its transport")
+    func usesTheUsualPorts() {
+        #expect(GnosticEndpoint.mqtt(host: host) == .mqtt(host: host, port: 1883))
+        #expect(GnosticEndpoint.zenoh(host: host) == .zenoh(host: host, port: 7447))
+        #expect(GnosticEndpoint.mqtt(host: host, port: 7447) != .zenoh(host: host, port: 7447))
+    }
+
+    @Test("connection settings with credentials are refused on Zenoh")
+    func refusesCredentialsOnZenoh() {
+        #expect(throws: GnosticClientError.connectionFailed("Zenoh does not use MQTT credentials.")) {
+            _ = try GnosticConsumerSession(connection: .init(
+                namespace: "a",
+                endpoint: .zenoh(host: host),
+                credentials: .password(username: authUsername, password: authPassword)
+            ))
+        }
+    }
+
+    @Test("empty credential strings in connection settings are absent, so a password alone is refused")
+    func refusesAPasswordAloneInConnectionSettings() async throws {
+        let empty = try GnosticConsumerSession(connection: .init(
+            namespace: "a", endpoint: .mqtt(host: host), credentials: .password(username: "", password: "")
+        ))
+        #expect(empty.broker.username == nil)
+        #expect(empty.broker.password == nil)
+
+        let session = try GnosticConsumerSession(connection: .init(
+            namespace: namespaced("invalid-connection"),
+            endpoint: .mqtt(host: host, port: anonymousPort),
+            credentials: .password(username: "", password: "secret")
+        ))
+        await #expect(throws: GnosticClientError.invalidCredentials) { try await session.start() }
+        await session.stop()
+    }
+
+    @Test("printed connection settings hold no password")
+    func printsNoPassword() {
+        let credentials = GnosticCredentials.password(username: authUsername, password: authPassword)
+        let settings = GnosticConnectionSettings(namespace: "a", endpoint: .mqtt(host: host), credentials: credentials)
+        var dumped = ""
+        dump(settings, to: &dumped)
+        for text in ["\(credentials)", String(reflecting: credentials), "\(settings)", String(reflecting: settings), dumped] {
+            #expect(!text.contains(authPassword), "\(text)")
+        }
+    }
+
     /// On macOS, Network.framework waits after a refused connection (axoloty#1411).
     private nonisolated static var failuresAtOnce: [Bool] {
         #if canImport(Network)
