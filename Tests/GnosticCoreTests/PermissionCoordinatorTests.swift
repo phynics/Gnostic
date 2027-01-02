@@ -120,14 +120,13 @@ struct PermissionCoordinatorTests {
         let updates = TurnUpdateStore()
         let coordinator = PermissionCoordinator(updates: updates)
         let timelineID = UUID(), turn = "named"
-        async let decision = coordinator.requestApproval(for: Self.fourOptions(turn: turn, timelineID: timelineID))
-        while await coordinator.pendingCount == 0 { await Task.yield() }
+        let decision = try await waiting(Self.fourOptions(turn: turn, timelineID: timelineID), on: coordinator)
 
         #expect(!(await coordinator.respond(Self.answer("unknown", approved: true, turn: turn, timelineID: timelineID))))
         #expect(await coordinator.pendingCount == 1)
         #expect(await coordinator.respond(Self.answer("reject-always", approved: false, turn: turn, timelineID: timelineID)))
 
-        #expect(await decision == .selected(optionID: "reject-always"))
+        #expect(await decision.value == .selected(optionID: "reject-always"))
         let states = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates
             .compactMap(\.permissionState)
         #expect(states.map(\.permissionStatus) == [.pending, .denied])
@@ -141,12 +140,11 @@ struct PermissionCoordinatorTests {
         let updates = TurnUpdateStore()
         let coordinator = PermissionCoordinator(updates: updates)
         let timelineID = UUID(), turn = "one-time"
-        async let decision = coordinator.requestApproval(for: Self.fourOptions(turn: turn, timelineID: timelineID))
-        while await coordinator.pendingCount == 0 { await Task.yield() }
+        let decision = try await waiting(Self.fourOptions(turn: turn, timelineID: timelineID), on: coordinator)
 
         #expect(await coordinator.respond(Self.answer(nil, approved: approved, turn: turn, timelineID: timelineID)))
 
-        #expect(await decision == (approved ? .approved : .denied))
+        #expect(await decision.value == (approved ? .approved : .denied))
         let resolved = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.last
         #expect(resolved?.permissionState?.selectedOptionID == (approved ? "allow-once" : "reject-once"))
     }
@@ -156,15 +154,14 @@ struct PermissionCoordinatorTests {
         let updates = TurnUpdateStore()
         let coordinator = PermissionCoordinator(updates: updates)
         let timelineID = UUID(), turn = "lasting"
-        async let decision = coordinator.requestApproval(for: BackendPermissionRequest(
+        let decision = try await waiting(BackendPermissionRequest(
             correlationID: "options", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1", title: "Write file",
             options: [.init(optionID: "allow-always", name: "Always allow", kind: "allow_always")]
-        ))
-        while await coordinator.pendingCount == 0 { await Task.yield() }
+        ), on: coordinator)
 
         #expect(await coordinator.respond(Self.answer(nil, approved: true, turn: turn, timelineID: timelineID)))
 
-        #expect(await decision == .unavailable(reason: "permissionOptionRequired"))
+        #expect(await decision.value == .unavailable(reason: "permissionOptionRequired"))
         let resolved = try await updates.replay(timelineID: timelineID, clientTurnID: turn).updates.last
         #expect(resolved?.permissionState?.permissionStatus == .unavailable)
     }
@@ -524,6 +521,29 @@ struct PermissionCoordinatorTests {
         #expect(!(await decision.value.isApproved))
     }
 
+    /// Starts `request` and returns its decision once the request waits for an
+    /// answer. A request that ends without waiting fails with its decision.
+    private func waiting(
+        _ request: BackendPermissionRequest, on coordinator: PermissionCoordinator
+    ) async throws -> Task<PermissionDecision, Never> {
+        let observed = ObservedDecision()
+        let decision = Task {
+            let value = await coordinator.requestApproval(for: request)
+            await observed.record(value)
+            return value
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if await coordinator.pendingCount > 0 { return decision }
+            if await observed.value != nil { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let ended = await observed.value
+        decision.cancel()
+        Issue.record("The request did not wait for an answer. Decision: \(ended.map { "\($0)" } ?? "none")")
+        throw CancellationError()
+    }
+
     private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async throws {
         for _ in 0..<100 {
             if await condition() { return }
@@ -531,4 +551,10 @@ struct PermissionCoordinatorTests {
         }
         Issue.record("condition was not satisfied")
     }
+}
+
+private actor ObservedDecision {
+    private(set) var value: PermissionDecision?
+
+    func record(_ decision: PermissionDecision) { value = decision }
 }
