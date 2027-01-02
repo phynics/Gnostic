@@ -143,18 +143,45 @@ struct TurnWireContractTests {
     )
     func largePermissionEventWithANewDetailKeyIsKept(profile: WireProfile) throws {
         let codec = AxolotyPayloadCodec(profile: profile)
-        let detail: [String: Any] = [
-            "kind": "future_value", "text": String(repeating: "x", count: 4_096), "truncated": false,
-            "futureKey": "future_value",
-        ]
-        let envelope: [String: Any] = ["privateData": ["update": [
-            "kind": "permission_state",
-            "permissionState": ["status": "pending", "detail": detail],
-        ]]]
+        let text = String(repeating: "x", count: 4_096)
+        let pending = TurnUpdateStore.Event(
+            timelineID: timelineID, clientTurnID: "turn-1",
+            update: TurnUpdate(
+                sequence: 1,
+                kind: .permissionState,
+                permissionState: TurnPermissionState(
+                    correlationID: "permission-1", toolCallID: "tool-1", title: "Run a command", status: "pending",
+                    detail: TurnPermissionDetail(kind: .command, text: text)
+                )
+            )
+        )
+        // The event as a newer Node writes it: a new detail kind and a new key.
+        var event = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(pending)) as? [String: Any]
+        )
+        var update = try #require(event["update"] as? [String: Any])
+        var state = try #require(update["permissionState"] as? [String: Any])
+        var detail = try #require(state["detail"] as? [String: Any])
+        detail["kind"] = "future_value"
+        detail["futureKey"] = "future_value"
+        state["detail"] = detail
+        update["permissionState"] = state
+        event["update"] = update
 
-        let sent = try codec.encodeChannel(envelope, channelID: TurnProvider.updateChannel)
+        let sent = try codec.encodeChannel(["privateData": event], channelID: TurnProvider.updateChannel)
         #expect(sent.count > GnosticWirePayload.maximumStandardEventBytes)
-        #expect(throws: Never.self) { try codec.channelObject(sent, channelID: TurnProvider.updateChannel) }
+        let received = try codec.channelObject(sent, channelID: TurnProvider.updateChannel)
+        let decoded = try JSONDecoder().decode(
+            TurnUpdateStore.Event.self,
+            from: JSONSerialization.data(withJSONObject: try #require(received["privateData"]))
+        )
+
+        #expect(decoded.timelineID == timelineID)
+        #expect(decoded.clientTurnID == "turn-1")
+        #expect(decoded.update.sequence == 1)
+        #expect(decoded.update.permissionState?.correlationID == "permission-1")
+        #expect(decoded.update.permissionState?.detail?.kind == "future_value")
+        #expect(decoded.update.permissionState?.detail?.text == text)
     }
 
     @Test("A long prompt replay digests the same bytes as its run")
