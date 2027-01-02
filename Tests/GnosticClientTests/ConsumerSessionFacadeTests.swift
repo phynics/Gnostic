@@ -126,7 +126,15 @@ struct ConsumerSessionFacadeTests {
             ? .zenoh(host: old.host, port: old.port)
             : .mqtt(host: old.host, port: old.port)))
         #expect((connection.credentials == nil) == (old.username == nil && old.password == nil))
-        #expect(try GnosticConsumerSession(connection: connection).broker == old)
+        // A build without Zenoh cannot make a Zenoh session.
+        #if Zenoh && (os(Linux) || os(macOS))
+        let makesSession = true
+        #else
+        let makesSession = old.transport != .zenoh
+        #endif
+        if makesSession {
+            #expect(try GnosticConsumerSession(connection: connection).broker == old)
+        }
     }
 
     @Test("an endpoint without a port uses the usual port of its transport")
@@ -164,15 +172,27 @@ struct ConsumerSessionFacadeTests {
         await session.stop()
     }
 
-    @Test("printed connection settings hold no password")
-    func printsNoPassword() {
+    @Test("printed connection settings hold no username and no password")
+    func printsNoCredentials() {
         let credentials = GnosticCredentials.password(username: authUsername, password: authPassword)
         let settings = GnosticConnectionSettings(namespace: "a", endpoint: .mqtt(host: host), credentials: credentials)
         var dumped = ""
         dump(settings, to: &dumped)
         for text in ["\(credentials)", String(reflecting: credentials), "\(settings)", String(reflecting: settings), dumped] {
-            #expect(!text.contains(authPassword), "\(text)")
+            #expect(!text.contains(authUsername) && !text.contains(authPassword), "\(text)")
         }
+    }
+
+    /// A 0.6.0 caller can hold the initializer without naming its type or labels.
+    @Test("an untyped reference to the session initializer takes the broker settings")
+    func keepsTheInitializerReference() throws {
+        let makeSession = GnosticConsumerSession.init
+        let broker = GnosticBrokerSettings(host: host, port: anonymousPort, namespace: "reference", transport: .mqtt)
+        let session = try makeSession(broker, "reference", .seconds(1), .seconds(2))
+        #expect(session.broker == broker)
+        #expect(session.identityName == "reference")
+        #expect(session.connectTimeout == .seconds(1))
+        #expect(session.discoverTimeout == .seconds(2))
     }
 
     /// On macOS, Network.framework waits after a refused connection (axoloty#1411).

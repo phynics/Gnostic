@@ -89,7 +89,7 @@ public enum GnosticConnectionState : Swift::Sendable, Swift::Equatable {
     get
   }
   @_Concurrency::MainActor public init(broker: GnosticClient::GnosticBrokerSettings, identityName: Swift::String = "gnostic-consumer", connectTimeout: Swift::Duration = .seconds(5), discoverTimeout: Swift::Duration = .seconds(5)) throws
-  @_Concurrency::MainActor convenience public init(connection: GnosticClient::GnosticConnectionSettings, identityName: Swift::String = "gnostic-consumer", connectTimeout: Swift::Duration = .seconds(5), discoverTimeout: Swift::Duration = .seconds(5)) throws
+  @_disfavoredOverload @_Concurrency::MainActor convenience public init(connection: GnosticClient::GnosticConnectionSettings, identityName: Swift::String = "gnostic-consumer", connectTimeout: Swift::Duration = .seconds(5), discoverTimeout: Swift::Duration = .seconds(5)) throws
   @_Concurrency::MainActor final public func start() async throws
   @_Concurrency::MainActor final public func connectionStates() -> _Concurrency::AsyncStream<GnosticClient::GnosticConnectionState>
   @_Concurrency::MainActor final public func discover(timeout: Swift::Duration? = nil) async throws
