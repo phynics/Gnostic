@@ -102,14 +102,17 @@ enum ACPUpdateRenderer {
     }
 
     /// An ACP v2 `tool_call_update`. It is a patch: the editor keeps a field that is
-    /// omitted here, and replaces `locations` as a whole list, also with an empty one.
-    /// ACP v2 takes any string as a status or a kind, so a word that it does not name
-    /// is forwarded as it is.
+    /// omitted here, clears one that is `null`, and replaces `locations` as a whole
+    /// list, also with an empty one. ACP v2 takes any string as a status or a kind,
+    /// so a word that it does not name is forwarded as it is. A cut state carries
+    /// `_meta.truncated`.
     private static func toolPayload(
         _ state: TurnToolState,
         initial: Bool,
         metadata: [String: GnosticJSONValue]
     ) -> GnosticJSONValue {
+        var metadata = metadata
+        if state.truncated == true { metadata["truncated"] = .boolean(true) }
         var payload: [String: GnosticJSONValue] = [
             "sessionUpdate": .string("tool_call_update"),
             "toolCallId": .string(state.toolCallID),
@@ -119,15 +122,18 @@ enum ACPUpdateRenderer {
         if let title = state.title ?? (initial ? state.toolCallID : nil) {
             payload["title"] = .string(title)
         }
-        if let kind = state.kind {
-            payload["kind"] = .string(kind)
-        }
+        // A Node that sends `locations` sends the whole state, so a kind that it does
+        // not have is one to clear. An older Node sends neither.
         if let locations = state.locations {
+            payload["kind"] = state.kind.map(GnosticJSONValue.string) ?? .null
             payload["locations"] = .array(locations.map { location in
                 var entry: [String: GnosticJSONValue] = ["path": .string(location.path)]
-                if let line = location.line { entry["line"] = .integer(Int64(line)) }
+                // ACP takes a line as a `UInt32`.
+                if let line = location.line, UInt32(exactly: line) != nil { entry["line"] = .integer(Int64(line)) }
                 return .dictionary(entry)
             })
+        } else if let kind = state.kind {
+            payload["kind"] = .string(kind)
         }
         if let content = state.content {
             payload["content"] = .array([.dictionary([
