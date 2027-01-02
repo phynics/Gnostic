@@ -41,6 +41,9 @@ public actor TurnCoordinator {
     private let observationDrainTimeout: Duration
     private let observationScope: RuntimeEffectScope
     private var inFlight: [Key: InFlight] = [:]
+    /// Runs after the ledger classified a request and before the coordinator acts
+    /// on the answer. A test uses it to order other work into that interval.
+    private var classificationPause: (@Sendable () async -> Void)?
     /// Timelines whose admission is being classified. A request waits here so it
     /// always observes the active Turn that an earlier admission registered, and
     /// two distinct Turns cannot both be admitted to one Timeline.
@@ -254,6 +257,10 @@ public actor TurnCoordinator {
         waiters.forEach { $0.resume() }
     }
 
+    func pauseAfterClassification(_ pause: @escaping @Sendable () async -> Void) {
+        classificationPause = pause
+    }
+
     /// Admits one turn. Requests without a client id use the compatibility path
     /// and are intentionally not deduplicated, while identified requests share
     /// one task per `(timelineID, clientTurnID)` key. A distinct request is
@@ -334,6 +341,9 @@ public actor TurnCoordinator {
         }
 
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID)
+        // The task can end while the ledger classifies, and the ledger then still
+        // answers that the Turn runs.
+        let running = inFlight[key]
         let admission: TurnLedgerAdmission
         do {
             admission = try await ledger.admit(
@@ -345,6 +355,7 @@ public actor TurnCoordinator {
         } catch TurnUpdateStore.Error.capacityExceeded {
             throw TurnError.capacityExceeded(timelineID: timelineID, clientTurnID: clientTurnID)
         }
+        if let pause = classificationPause { await pause() }
         switch admission {
         case .new:
             return .started(start(
@@ -352,7 +363,7 @@ public actor TurnCoordinator {
                 cancel: cancel, operation: operation
             ))
         case .inFlight:
-            guard let existing = inFlight[key] else {
+            guard let existing = inFlight[key] ?? running else {
                 // Admitted but unregistered without a coordinator task: fail
                 // closed rather than rerun the identity.
                 throw TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: clientTurnID)
