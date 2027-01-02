@@ -333,6 +333,114 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(workspace.invocationCount == 0)
     }
 
+    @Test("a tool that does not end in time is an unknown outcome and runs to its end", .timeLimit(.minutes(1)))
+    func slowToolReportsAnUnknownOutcome() async throws {
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let (ends, endSignal) = AsyncStream<Bool>.makeStream()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            let released = await BoundedWait.run(timeout: .seconds(10)) {
+                for await _ in release { return true }
+                return false
+            }
+            endSignal.yield(released == true && !Task.isCancelled)
+            return .success("late")
+        })
+        let provider = provider(for: workspace, registry: try registry(for: workspace), deadline: .milliseconds(200))
+
+        let failure = try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 504,
+            reason: "workspaceOutcomeUnknown"
+        )
+
+        #expect(failure.message == "The Workspace tool did not finish in time. It can still be running.")
+        #expect(!failure.retryable)
+        // The Node stopped waiting. The tool was not cancelled, and nothing ran it again.
+        releaseSignal.yield()
+        #expect(await BoundedWait.run(timeout: .seconds(5)) {
+            for await end in ends { return end }
+            return false
+        } == true)
+        #expect(workspace.invocationCount == 1)
+    }
+
+    @Test("the Node runs a tool again only when the caller calls again", .timeLimit(.minutes(1)))
+    func retryAfterAnUnknownOutcomeIsTheCallersCall() async throws {
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            _ = await BoundedWait.run(timeout: .seconds(2)) {
+                for await _ in release { return true }
+                return false
+            }
+            return .success("late")
+        })
+        let provider = provider(for: workspace, registry: try registry(for: workspace), deadline: .milliseconds(200))
+
+        try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 504,
+            reason: "workspaceOutcomeUnknown"
+        )
+        #expect(workspace.invocationCount == 1)
+        releaseSignal.finish()
+
+        guard case .success = try await provider.handle(parameters: payload(for: workspace)) else {
+            Issue.record("the caller's retry was refused")
+            return
+        }
+        #expect(workspace.invocationCount == 2)
+    }
+
+    /// The tool takes 1 second and the admission 1.5, so a deadline of 2 seconds
+    /// that started at the tool would not pass.
+    @Test("the deadline counts the time before the tool starts", .timeLimit(.minutes(1)))
+    func deadlineCountsTheAdmission() async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            try await Task.sleep(for: .seconds(1))
+            return .success("late")
+        })
+        let registry = try registry(for: workspace)
+        let provider = MultiplexedWorkspaceProvider(
+            workspaces: [workspace.reference.id: workspace],
+            workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
+            setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
+            callerBoundAuthorization: { _, _, _ in true },
+            admitInvocation: { _, _, _ in
+                try? await Task.sleep(for: .milliseconds(1_500))
+                return .admitted
+            },
+            isAvailable: { true },
+            executionDeadline: .seconds(2)
+        )
+
+        try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 504,
+            reason: "workspaceOutcomeUnknown"
+        )
+    }
+
+    @Test("a cancelled call cancels its tool", .timeLimit(.minutes(1)))
+    func cancelledCallCancelsTheTool() async throws {
+        let (starts, startSignal) = AsyncStream<Void>.makeStream()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            startSignal.yield()
+            try await Task.sleep(for: .seconds(10))
+            return .success("not cancelled")
+        })
+        let provider = provider(for: workspace, registry: try registry(for: workspace), deadline: .seconds(20))
+        let parameters = try payload(for: workspace)
+        let call = Task { try await provider.handle(parameters: parameters) }
+        #expect(await BoundedWait.run(timeout: .seconds(5)) {
+            for await _ in starts { return true }
+            return false
+        } == true)
+
+        call.cancel()
+
+        await #expect(throws: CancellationError.self) { try await call.value }
+    }
+
     @Test("query defaults to the first sorted page and preserves the terminal answer")
     func queryPagination() async throws {
         let second = GnosticWorkspaceToolDefinition(id: "z-last", name: "Last", description: "Last tool.")
@@ -365,14 +473,17 @@ struct MultiplexedWorkspaceProviderTests {
         return try NodeRegistry(plan: manifest.compileLaunchPlan(), operatedTimelines: [])
     }
 
-    private func provider(for workspace: WorkspaceInvocationTestWorkspace, registry: NodeRegistry) -> MultiplexedWorkspaceProvider {
+    private func provider(
+        for workspace: WorkspaceInvocationTestWorkspace, registry: NodeRegistry, deadline: Duration = .seconds(4)
+    ) -> MultiplexedWorkspaceProvider {
         MultiplexedWorkspaceProvider(
             workspaces: [workspace.reference.id: workspace],
             workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
             setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
             callerBoundAuthorization: { _, _, _ in true },
             admitInvocation: { _, _, _ in .admitted },
-            isAvailable: { true }
+            isAvailable: { true },
+            executionDeadline: deadline
         )
     }
 

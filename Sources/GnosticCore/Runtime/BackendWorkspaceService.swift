@@ -18,6 +18,8 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
     case busy
     /// The Workspace's URI changed since the Timeline was attached to it.
     case bindingChanged
+    /// The Node stopped waiting for a Workspace call. The tool may have run, and can still be running.
+    case outcomeUnknown
 
     /// A client-safe description of the failure.
     public var errorDescription: String? {
@@ -28,6 +30,7 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
         case .fileAccessNotSupported: "The workspace does not support direct file access."
         case .busy: "The workspace is busy with earlier calls. Try again later."
         case .bindingChanged: "The Workspace's folder changed since it was attached. Attach the Workspace again."
+        case .outcomeUnknown: "The Workspace tool did not finish in time. It can still be running."
         }
     }
 }

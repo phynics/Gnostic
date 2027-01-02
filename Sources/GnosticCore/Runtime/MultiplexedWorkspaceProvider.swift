@@ -19,6 +19,7 @@ public actor MultiplexedWorkspaceProvider {
     private let callerBoundAuthorization: @Sendable (String?, UUID?, UUID) async -> Bool
     private let admitInvocation: @Sendable (String?, UUID?, UUID) async -> WorkspaceCallAdmission
     private let isAvailable: @Sendable () async -> Bool
+    private let executionDeadline: Duration
 
     init(
         workspaces: [UUID: any LocalWorkspace],
@@ -26,7 +27,8 @@ public actor MultiplexedWorkspaceProvider {
         setWorkspaceStatus: @escaping @Sendable (UUID, NodeRegistry.WorkspaceEffectiveStatus) async -> Bool,
         callerBoundAuthorization: @escaping @Sendable (String?, UUID?, UUID) async -> Bool,
         admitInvocation: @escaping @Sendable (String?, UUID?, UUID) async -> WorkspaceCallAdmission,
-        isAvailable: @escaping @Sendable () async -> Bool
+        isAvailable: @escaping @Sendable () async -> Bool,
+        executionDeadline: Duration = .seconds(4)
     ) {
         self.workspaces = workspaces
         self.workspaceStatus = workspaceStatus
@@ -34,6 +36,7 @@ public actor MultiplexedWorkspaceProvider {
         self.callerBoundAuthorization = callerBoundAuthorization
         self.admitInvocation = admitInvocation
         self.isAvailable = isAvailable
+        self.executionDeadline = executionDeadline
     }
 
     public func handle(parameters: String?, expectedProviderID: String? = nil) async throws -> CallHandlerResult {
@@ -41,6 +44,8 @@ public actor MultiplexedWorkspaceProvider {
     }
 
     func handle(parameters: String?, expectedProviderID: String?, callerSourceID: String?) async throws -> CallHandlerResult {
+        // The caller waits 5 seconds for the answer, and the checks before the tool use part of them.
+        let deadline = ContinuousClock.now.advanced(by: executionDeadline)
         do {
             guard await isAvailable() else { throw NodeRuntimeError.notRunning }
             try GnosticProtocol.validatePayload(parameters)
@@ -84,13 +89,28 @@ public actor MultiplexedWorkspaceProvider {
                 throw WorkspaceServiceError.bindingChanged
             }
             try Task.checkCancellation()
-            let result = try await workspace.executeTool(id: invocation.toolID, parameters: invocation.arguments)
+            let result = try await Self.execute(invocation, on: workspace, until: deadline)
             return .success(result: try Self.encodeResult(result))
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             return Self.invocationFailure(error)
         }
+    }
+
+    /// Stops waiting for the tool at the deadline and does not stop the tool, which
+    /// can already have had its effect. A cancelled call still cancels it.
+    private static func execute(
+        _ invocation: WorkspaceInvocation, on workspace: any LocalWorkspace, until deadline: ContinuousClock.Instant
+    ) async throws -> BackendWorkspaceResult {
+        let execution = Task { try await workspace.executeTool(id: invocation.toolID, parameters: invocation.arguments) }
+        let outcome = await withTaskCancellationHandler {
+            await BoundedWait.run(timeout: ContinuousClock.now.duration(to: deadline)) { await execution.result }
+        } onCancel: {
+            execution.cancel()
+        }
+        guard let outcome else { throw WorkspaceServiceError.outcomeUnknown }
+        return try outcome.get()
     }
 
     private static let notAttached = CallHandlerResult.failure(

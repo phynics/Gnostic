@@ -130,12 +130,13 @@ struct WireCompatibilityBrokerTests {
         }
     }
 
-    /// Only the Workspace's Node sees the difference when the caller still holds
-    /// the old advertisement (#1046).
-    @Test("The invoker keeps the text of a refusal for another folder, and no other", .timeLimit(.minutes(1)), arguments: [
+    /// Only the Workspace's Node sees another folder when the caller still holds
+    /// the old advertisement (#1046), and only it sees a tool that still runs.
+    @Test("The invoker maps a refusal for another folder and an unknown outcome, and no other", .timeLimit(.minutes(1)), arguments: [
         (WorkspaceServiceError.bindingChanged, true), (WorkspaceServiceError.busy, false),
+        (WorkspaceServiceError.outcomeUnknown, true),
     ])
-    func invokerReadsTheRefusalForAnotherFolder(refusal: WorkspaceServiceError, isLocal: Bool) async throws {
+    func invokerReadsTheRefusal(refusal: WorkspaceServiceError, isLocal: Bool) async throws {
         try await withInvoker(
             answer: { _ in
                 .failure(GnosticProtocol.publicFailure(
@@ -149,16 +150,80 @@ struct WireCompatibilityBrokerTests {
                 ))
             }
             if isLocal {
-                #expect(error as? WorkspaceServiceError == .bindingChanged)
+                #expect(error as? WorkspaceServiceError == refusal)
             } else {
                 #expect((error as? RemoteCallFailure)?.code == 503)
             }
         }
     }
 
+    @Test("A call that gets no answer in time is an unknown outcome", .timeLimit(.minutes(1)))
+    func callTimeoutIsAnUnknownOutcome() async throws {
+        let received = ReceivedRequests()
+        try await withInvoker(
+            timeout: .milliseconds(200),
+            answer: { parameters in
+                await received.record(parameters)
+                // The cancel of the registration ends this wait.
+                try? await Task.sleep(for: .seconds(5))
+                return .success(result: #"{"isSuccess":true,"output":"","protocolMajor":3}"#)
+            }
+        ) { invoker, workspaceID, _ in
+            await #expect(throws: WorkspaceServiceError.outcomeUnknown) {
+                try await invoker.invoke(BackendWorkspaceInvocation(workspaceID: workspaceID, toolID: "read"))
+            }
+            try await Self.wait { await !received.values.isEmpty }
+        }
+    }
+
+    /// A 0.6.0 invoker catches no failure of its call (tag 0.6.0), so the failure
+    /// of the transport is what its gateway reports.
+    @Test("A 0.6.0 caller gets an unknown outcome as a failed call", .timeLimit(.minutes(1)))
+    func release060CallerGetsAFailedCall() async throws {
+        let namespace = "wire-\(UUID().uuidString.lowercased())"
+        let owner = try TestBroker.makeManager(name: "wire-owner", namespace: namespace)
+        let caller = try TestBroker.makeManager(name: "wire-caller", namespace: namespace)
+        let registration = try await owner.registerCallHandler(
+            operation: GnosticWorkspaceProtocol.invocationOperation, context: owner.identity
+        ) { _ in
+            .failure(GnosticProtocol.publicFailure(
+                for: WorkspaceServiceError.outcomeUnknown,
+                fallbackCode: 500, fallbackReasonCode: "failed", fallbackMessage: "Failed."
+            ))
+        }
+        defer {
+            registration.cancel()
+            owner.stop()
+            caller.stop()
+        }
+        try await owner.startAndWaitUntilReady()
+        try await caller.startAndWaitUntilReady()
+        let providerID = owner.identity.objectId.string
+        let recorded = try String(
+            contentsOf: WireCompatibilityTests.directory.appendingPathComponent("workspace.invoke.request.json"),
+            encoding: .utf8
+        )
+
+        let error = await #expect(throws: RemoteCallFailure.self) {
+            try await caller.call(
+                operation: GnosticWorkspaceProtocol.invocationOperation, parameters: recorded,
+                context: .provider(providerID), answeredBy: providerID, timeout: .seconds(5)
+            )
+        }
+
+        let failure = try #require(error)
+        #expect(failure.code == 504)
+        // The envelope of a failure has not changed since 0.6.0.
+        let envelope = try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
+        #expect(envelope.reasonCode == "workspaceOutcomeUnknown")
+        #expect(envelope.statusCode == 504)
+        #expect(!envelope.retryable)
+    }
+
     /// Runs `body` with an invoker whose catalogue holds `workspace://notes` of a
     /// peer that answers each call with `answer`.
     private func withInvoker(
+        timeout: Duration = .seconds(20),
         answer: @escaping @Sendable (String?) async -> CallHandlerResult,
         body: @MainActor (AxolotyNetworkWorkspaceInvoker, UUID, String) async throws -> Void
     ) async throws {
@@ -180,7 +245,7 @@ struct WireCompatibilityBrokerTests {
         let providerID = owner.identity.objectId.string
         let catalog = NetworkCatalog()
         await catalog.ingest(try Self.advertisement(of: workspaceID, from: providerID))
-        let invoker = AxolotyNetworkWorkspaceInvoker(catalog: catalog, communication: caller, timeout: .seconds(20))
+        let invoker = AxolotyNetworkWorkspaceInvoker(catalog: catalog, communication: caller, timeout: timeout)
         try await body(invoker, workspaceID, providerID)
     }
 
