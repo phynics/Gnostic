@@ -33,6 +33,30 @@ public enum GnosticClientError : Swift::Error, Swift::Sendable, Swift::Equatable
   }
   @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticClientError, _ b: GnosticClient::GnosticClientError) -> Swift::Bool
 }
+public struct GnosticEndpoint : Swift::Sendable, Swift::Equatable {
+  public let transport: GnosticProtocol::GnosticTransport
+  public static func zenoh(host: Swift::String, port: Swift::Int = 7447) -> GnosticClient::GnosticEndpoint
+  public static func mqtt(host: Swift::String, port: Swift::Int = 1883) -> GnosticClient::GnosticEndpoint
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticEndpoint, _ b: GnosticClient::GnosticEndpoint) -> Swift::Bool
+}
+public struct GnosticCredentials : Swift::Sendable, Swift::Equatable, Swift::CustomStringConvertible, Swift::CustomReflectable {
+  public static func password(username: Swift::String, password: Swift::String) -> GnosticClient::GnosticCredentials
+  public var description: Swift::String {
+    get
+  }
+  public var customMirror: Swift::Mirror {
+    get
+  }
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticCredentials, _ b: GnosticClient::GnosticCredentials) -> Swift::Bool
+}
+public struct GnosticConnectionSettings : Swift::Sendable, Swift::Equatable {
+  public let namespace: Swift::String
+  public let endpoint: GnosticClient::GnosticEndpoint
+  public let credentials: GnosticClient::GnosticCredentials?
+  public init(namespace: Swift::String, endpoint: GnosticClient::GnosticEndpoint, credentials: GnosticClient::GnosticCredentials? = nil)
+  public init(_ broker: GnosticClient::GnosticBrokerSettings)
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticConnectionSettings, _ b: GnosticClient::GnosticConnectionSettings) -> Swift::Bool
+}
 public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   public let host: Swift::String
   public let port: Swift::Int
@@ -65,6 +89,7 @@ public enum GnosticConnectionState : Swift::Sendable, Swift::Equatable {
     get
   }
   @_Concurrency::MainActor public init(broker: GnosticClient::GnosticBrokerSettings, identityName: Swift::String = "gnostic-consumer", connectTimeout: Swift::Duration = .seconds(5), discoverTimeout: Swift::Duration = .seconds(5)) throws
+  @_disfavoredOverload @_Concurrency::MainActor convenience public init(connection: GnosticClient::GnosticConnectionSettings, identityName: Swift::String = "gnostic-consumer", connectTimeout: Swift::Duration = .seconds(5), discoverTimeout: Swift::Duration = .seconds(5)) throws
   @_Concurrency::MainActor final public func start() async throws
   @_Concurrency::MainActor final public func connectionStates() -> _Concurrency::AsyncStream<GnosticClient::GnosticConnectionState>
   @_Concurrency::MainActor final public func discover(timeout: Swift::Duration? = nil) async throws
