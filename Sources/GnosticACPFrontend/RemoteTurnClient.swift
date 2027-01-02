@@ -144,7 +144,9 @@ public final class RemoteTurnClient: Sendable {
         case let .providerEvicted(providerID): providerEvicted(providerID)
         // The provider was unreachable for a while and advertises again.
         case let .advertised(entry): offlineProviders.remove(entry.providerID.lowercased())
-        case .deadvertised: break
+        // A lost eviction leaves a call to end at its timeout. A lost
+        // advertisement is reconciled with the catalog before the next call.
+        case .deadvertised, .changesLost: break
         }
     }
 

@@ -43,6 +43,16 @@ public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   public init(host: Swift::String, port: Swift::Int, namespace: Swift::String, transport: GnosticProtocol::GnosticTransport, username: Swift::String? = nil, password: Swift::String? = nil)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticBrokerSettings, _ b: GnosticClient::GnosticBrokerSettings) -> Swift::Bool
 }
+public enum GnosticConnectionState : Swift::Sendable, Swift::Equatable {
+  case online
+  case reconnecting
+  case stopped
+  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticClient::GnosticConnectionState, _ b: GnosticClient::GnosticConnectionState) -> Swift::Bool
+  public func hash(into hasher: inout Swift::Hasher)
+  public var hashValue: Swift::Int {
+    get
+  }
+}
 @_Concurrency::MainActor final public class GnosticConsumerSession {
   @_Concurrency::MainActor final public let broker: GnosticClient::GnosticBrokerSettings
   @_Concurrency::MainActor final public let identityName: Swift::String
@@ -51,8 +61,12 @@ public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   @_hasStorage @_Concurrency::MainActor @_hasInitialValue final public var hasLostConnection: Swift::Bool {
     get
   }
+  @_hasStorage @_Concurrency::MainActor @_hasInitialValue final public var connectionState: GnosticClient::GnosticConnectionState {
+    get
+  }
   @_Concurrency::MainActor public init(broker: GnosticClient::GnosticBrokerSettings, identityName: Swift::String = "gnostic-consumer", connectTimeout: Swift::Duration = .seconds(5), discoverTimeout: Swift::Duration = .seconds(5)) throws
   @_Concurrency::MainActor final public func start() async throws
+  @_Concurrency::MainActor final public func connectionStates() -> _Concurrency::AsyncStream<GnosticClient::GnosticConnectionState>
   @_Concurrency::MainActor final public func discover(timeout: Swift::Duration? = nil) async throws
   @_Concurrency::MainActor final public func networkObjects(includeIncompatible: Swift::Bool = false) async -> [GnosticProtocol::NetworkCatalogEntry]
   @_Concurrency::MainActor final public func object(id: FoundationEssentials::UUID, providerID: Swift::String) async -> GnosticProtocol::NetworkCatalogEntry?
@@ -95,6 +109,7 @@ public struct GnosticBrokerSettings : Swift::Sendable, Swift::Equatable {
   @_Concurrency::MainActor final public func detach(workspaceID: FoundationEssentials::UUID, from timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws
   deinit
 }
+extension GnosticClient::GnosticConnectionState : Swift::Hashable {}
 extension GnosticClient::GnosticConsumerSession : Swift::Sendable {}
 extension GnosticClient::GnosticDiagnosticsClient : Swift::Sendable {}
 extension GnosticClient::GnosticTimelineClient : Swift::Sendable {}
