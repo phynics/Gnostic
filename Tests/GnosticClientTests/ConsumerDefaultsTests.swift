@@ -17,10 +17,4 @@ struct ConsumerDefaultsTests {
         #expect(try session.turnClient(promptTimeout: .seconds(1)).promptTimeout == .seconds(1))
         await session.stop()
     }
-
-    @Test("a relayed Turn outlasts its owner, and the caller outlasts the relay")
-    func relayTimeoutIsBetweenOwnerAndCaller() {
-        #expect(RemoteTurnRouter.defaultTurnTimeout > GnosticWirePayload.maximumTurnDuration)
-        #expect(RemoteTurnRouter.defaultTurnTimeout < GnosticWirePayload.defaultTurnCallTimeout)
-    }
 }

@@ -11,7 +11,6 @@ public final class TurnService {
     private let coordinator: TurnCoordinator
     private let updates: TurnUpdateStore
     private let backendProvider: any BackendSessionProviding
-    private let remoteRouter: RemoteTurnRouter
     /// Report the start and the end of a Turn on a local Timeline.
     private let turnStarts: @MainActor (_ timelineID: UUID) async -> Void
     private let turnEnds: @MainActor (_ timelineID: UUID) -> Void
@@ -21,7 +20,6 @@ public final class TurnService {
         coordinator: TurnCoordinator,
         updates: TurnUpdateStore,
         backendProvider: any BackendSessionProviding,
-        remoteRouter: RemoteTurnRouter,
         turnStarts: @escaping @MainActor (_ timelineID: UUID) async -> Void,
         turnEnds: @escaping @MainActor (_ timelineID: UUID) -> Void
     ) {
@@ -29,7 +27,6 @@ public final class TurnService {
         self.coordinator = coordinator
         self.updates = updates
         self.backendProvider = backendProvider
-        self.remoteRouter = remoteRouter
         self.turnStarts = turnStarts
         self.turnEnds = turnEnds
     }
@@ -51,7 +48,8 @@ public final class TurnService {
             turnRequest = request
         }
         guard let record = await registry.timeline(id: turnRequest.timelineID) else {
-            return try await remoteRouter.turn(turnRequest)
+            // Only the owner of a Timeline runs its Turns.
+            throw NodeRuntimeError.missingTimeline(turnRequest.timelineID)
         }
         guard let runtimeInstanceID = record.operatorID else {
             throw NodeRuntimeError.noOperatingRuntimeInstance(turnRequest.timelineID)
@@ -147,10 +145,7 @@ public final class TurnService {
     }
 
     func cancelTurn(timelineID: UUID, clientTurnID: String) async -> Bool {
-        if await registry.timeline(id: timelineID) != nil {
-            return await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID)
-        }
-        return await remoteRouter.cancel(timelineID: timelineID, clientTurnID: clientTurnID)
+        await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: clientTurnID)
     }
 }
 
