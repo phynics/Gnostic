@@ -56,10 +56,10 @@ struct TurnUpdateStoreJournalTests {
         let journal = try await journals.journal(for: timelineID)
         let records = try await journal.replay()
         let admission = try #require(records.first { record in
-            if case let .turnAdmitted(id, _, _, _, _) = record.payload { return id == "turn-admission" }
+            if case let .turnAdmitted(id, _, _, _, _, _) = record.payload { return id == "turn-admission" }
             return false
         })
-        guard case let .turnAdmitted(_, digest, _, acpVersionTag, prompt) = admission.payload else {
+        guard case let .turnAdmitted(_, digest, _, acpVersionTag, prompt, _) = admission.payload else {
             Issue.record("Expected the Timeline admission event")
             return
         }
@@ -105,7 +105,7 @@ struct TurnUpdateStoreJournalTests {
 
         let records = try await journals.journal(for: timelineID).replay()
         let admission = try #require(records.compactMap { record -> (String, String)? in
-            if case let .turnAdmitted(_, digest, _, tag, _) = record.payload { return (digest, tag) }
+            if case let .turnAdmitted(_, digest, _, tag, _, _) = record.payload { return (digest, tag) }
             return nil
         }.first)
         #expect(admission.1 == ACPv2Protocol.versionTag)
@@ -129,7 +129,7 @@ struct TurnUpdateStoreJournalTests {
             try await store.recordOutcome(timelineID: timelineID, clientTurnID: id, outcome: .succeeded(text: name))
         }
         let sequences = try await journals.journal(for: timelineID).replay().compactMap { record -> Int? in
-            if case let .turnAdmitted(_, _, sequence, _, _) = record.payload { return sequence }
+            if case let .turnAdmitted(_, _, sequence, _, _, _) = record.payload { return sequence }
             return nil
         }
         #expect(sequences == [1, 2, 3])

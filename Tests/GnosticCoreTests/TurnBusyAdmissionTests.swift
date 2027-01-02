@@ -312,7 +312,7 @@ struct TurnBusyAdmissionTests {
         }
         let records = try await journals.journal(for: timelineID).replay()
         let admitted = records.compactMap { record -> String? in
-            if case let .turnAdmitted(clientTurnID, _, _, _, _) = record.payload { return clientTurnID }
+            if case let .turnAdmitted(clientTurnID, _, _, _, _, _) = record.payload { return clientTurnID }
             return nil
         }
         #expect(admitted == ["journal-first"])

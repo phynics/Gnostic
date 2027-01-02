@@ -69,6 +69,16 @@ state, Project kind, and exact `cwd`. A Turn admission stores its canonical
 prompt digest, ACP version tag, content blocks, Turn sequence, and
 `clientTurnID`.
 
+From 0.7.0 two optional fields say whether the prompt of a Turn left the Node. A
+Turn admission can hold `recordsDispatch: true`: the backend of the Turn stores a
+dispatch record before it sends the prompt, and sends none when it cannot. A
+Session transition can hold `dispatchedTurnID`, the Turn whose prompt follows.
+The ACP backend writes it before each `session/prompt`. For a Session without a
+prompt it is the transition that clears `unused`, and for a used Session it is
+one more transition with the same values. A Node writes only a canonical
+`clientTurnID` there, and it quarantines a Timeline whose record has another
+value. A 0.6.0 Node ignores both fields.
+
 The admission digest is the lowercase hexadecimal SHA-256 of the RFC 8785
 canonical form of the document
 `{"acpVersionTag": <tag>, "prompt": <content blocks>}`. The version tag is
@@ -204,14 +214,19 @@ Session updates received while a new Session binding is being committed are
 queued, then synced and forwarded in receipt order after the Session transition.
 An idle update alone does not confirm prompt insertion. Without a committed
 completion, recovery retains `insertionUnknown` and never dispatches that
-admission again. A completion with the outcome `insertionUnknown` is the same
+admission again. The exception is a Turn with `recordsDispatch` and no dispatch
+record: its prompt was not sent, so recovery ends it as `failed` with the reason
+`promptNotSent`. It is not dispatched again either. An ACP update of the Turn
+counts as a dispatch record, and a quarantined journal ends each such Turn as
+`insertionUnknown`, because records can be missing. A completion with the outcome `insertionUnknown` is the same
 state, recorded when the Runtime's response to the prompt was lost.
 
 A Turn that was admitted but could not start, because the Turn event log rejected
 its first record, has a completion with the outcome `failed`. Its prompt was not
 sent. If the Timeline journal rejects that completion too, the Timeline is
 quarantined, as after each failed append. The Turn then reads as
-`insertionUnknown`, although its prompt was not sent.
+`insertionUnknown`, although its prompt was not sent. A later open of a whole
+file reads it as `promptNotSent` when the admission has `recordsDispatch`.
 
 The Turn event log remains a separate ledger and does not replace the Timeline
 journal. It stores each prompt only as a digest, but it does contain conversation
@@ -232,7 +247,10 @@ next update gets a new sequence number.
 ## Recovery and replay
 
 Opening a journal checks its records and builds the index. A Turn without an
-outcome ends as `insertionUnknown` in memory, as the next epoch start ends it.
+outcome ends in memory as the next epoch start ends it: as `failed` with
+`promptNotSent` when it has `recordsDispatch` and no dispatch record, and
+otherwise as `insertionUnknown`. In a quarantined journal it is always
+`insertionUnknown`.
 
 The newline commits a record. If the final frame has no newline, it is not
 committed. A reader leaves it out, and the file keeps it until the first append
@@ -291,7 +309,9 @@ restarts and validates all records.
 `me.atkn.gnostic.timeline.history` folds pages from the committed records. It
 stores nothing and appends nothing. A Turn owns the records from its admission up
 to its completion, the next admission, or the next epoch start, whichever comes
-first. A Turn that ends without a completion has the outcome `insertionUnknown`.
+first. A Turn that ends without a completion has the outcome `insertionUnknown`,
+or `failed` with `promptNotSent` under the rule of
+[recovery](#recovery-and-replay).
 The last Turn of a writable journal is running while it has no completion, and
 only its prompt is returned. A Turn that the file had without a completion when
 the journal opened is not running.

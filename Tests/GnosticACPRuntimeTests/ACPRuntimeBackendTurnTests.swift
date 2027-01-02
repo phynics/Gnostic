@@ -657,6 +657,265 @@ extension ACPRuntimeBackendTests {
         #expect(end["reasonCode"] as? String == expected.reasonCode)
     }
 
+    // MARK: - A Turn whose prompt was never sent (#1040)
+
+    /// What a replay, the history and a retry say about a Turn that a restart
+    /// left without an end.
+    private static let recoveredAsNotSent = ["promptNotSent", "failed", "promptNotSent", "promptNotSent"]
+    private static let recoveredAsUnknown = ["insertionUnknown", "insertionUnknown", "none", "insertionUnknown"]
+
+    /// Reads the journals of `directory` as a restarted Node does. The retry
+    /// must not run.
+    private func recovered(
+        _ directory: URL, timelineID: UUID, clientTurnID: String
+    ) async throws -> [String] {
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let store = TurnUpdateStore(timelineJournals: journals)
+        let replay = try await store.replay(timelineID: timelineID, clientTurnID: clientTurnID, message: clientTurnID)
+        let history = try await journals.history(.init(timelineID: timelineID, anchor: .newest, limit: 1))
+        let end = try #require(history.entries.last)
+        let retry = await #expect(throws: TurnError.self) {
+            _ = try await TurnCoordinator(ledger: store).execute(
+                TurnRequest(message: clientTurnID, timelineID: timelineID, clientTurnID: clientTurnID),
+                runtimeInstanceID: UUID()
+            ) {
+                Issue.record("A retry dispatched an admitted Turn.")
+                return "duplicate"
+            }
+        }
+        return [
+            replay.updates.last?.reasonCode ?? "none", end.outcome?.rawValue ?? "none",
+            end.reasonCode ?? "none", retry?.reasonCode ?? "none",
+        ]
+    }
+
+    /// Runs one Turn of a Node whose backend promises dispatch records. The
+    /// client Turn ID is also the prompt. `afterAdmission` runs before the
+    /// backend has the Turn.
+    @MainActor
+    private func promisingTurn(
+        _ coordinator: TurnCoordinator, backend: ACPRuntimeBackend, store: TurnUpdateStore,
+        timelineID: UUID, clientTurnID: String,
+        afterAdmission: @escaping @Sendable () throws -> Void = {}
+    ) -> Task<TurnResult, any Error> {
+        Task {
+            try await coordinator.execute(
+                TurnRequest(message: clientTurnID, timelineID: timelineID, clientTurnID: clientTurnID),
+                runtimeInstanceID: UUID(), recordsDispatch: true
+            ) {
+                try afterAdmission()
+                return try await backend.runTurn(
+                    .init(timelineID: timelineID, message: clientTurnID, clientTurnID: clientTurnID),
+                    updates: StoreUpdateSink(store: store, timelineID: timelineID, clientTurnID: clientTurnID)
+                )
+            }
+        }
+    }
+
+    @Test("a Turn that stopped before its prompt was sent recovers as promptNotSent", arguments: [false, true])
+    @MainActor
+    func stoppedTurnSaysWhetherItsPromptCanHaveLeft(sessionWasUsed: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let runtimeID = UUID()
+        let journalDirectory = stateHome.url.appendingPathComponent("journals")
+        let beforeBackend = stateHome.url.appendingPathComponent("before-backend")
+        let beforePrompt = stateHome.url.appendingPathComponent("before-prompt")
+        let journals = TimelineJournalStore(directoryURL: journalDirectory)
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Dispatch", runtimeInstanceID: runtimeID, attachments: []
+        )
+        let store = TurnUpdateStore(timelineJournals: journals)
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url),
+            timelines: [.init(id: timelineID, title: "Dispatch")],
+            runtimeInstanceID: runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let coordinator = TurnCoordinator(ledger: store)
+        let journalFile = TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory)
+        // The file as a Node that stops here leaves it.
+        @Sendable func copyJournal(to directory: URL) throws {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(
+                at: journalFile, to: TimelineJournalStore.fileURL(for: timelineID, in: directory)
+            )
+        }
+        if sessionWasUsed {
+            let first = await settle(promisingTurn(
+                coordinator, backend: backend, store: store, timelineID: timelineID, clientTurnID: "earlier"
+            ))
+            _ = try first?.get()
+        }
+        backend.testBeforePrompt = { try copyJournal(to: beforePrompt) }
+        let outcome = await settle(promisingTurn(
+            coordinator, backend: backend, store: store, timelineID: timelineID, clientTurnID: "stopped",
+            afterAdmission: { try copyJournal(to: beforeBackend) }
+        ))
+        await backend.shutdown()
+        _ = try outcome?.get()
+
+        #expect(
+            try await recovered(beforeBackend, timelineID: timelineID, clientTurnID: "stopped")
+                == Self.recoveredAsNotSent
+        )
+        #expect(
+            try await recovered(beforePrompt, timelineID: timelineID, clientTurnID: "stopped")
+                == Self.recoveredAsUnknown
+        )
+    }
+
+    @Test("a stopped Turn stays insertionUnknown without the promise, or when records can be missing")
+    @MainActor
+    func stoppedTurnIsUnknownByDefault() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let cases: [(name: String, promised: Bool, damaged: Bool)] = [
+            ("no promise", false, false), ("promise", true, false), ("damaged", true, true),
+        ]
+        for entry in cases {
+            let timelineID = UUID()
+            let directory = stateHome.url.appendingPathComponent(UUID().uuidString)
+            let journals = TimelineJournalStore(directoryURL: directory)
+            try await journals.ensureTimelineCreated(
+                timelineID: timelineID, title: "Default", runtimeInstanceID: UUID(), attachments: []
+            )
+            let store = TurnUpdateStore(timelineJournals: journals)
+            _ = try await store.admit(
+                timelineID: timelineID, clientTurnID: store.validatedClientTurnID("turn"), message: "turn",
+                recordsDispatch: entry.promised
+            )
+            if entry.damaged {
+                let file = try FileHandle(forWritingTo: TimelineJournalStore.fileURL(for: timelineID, in: directory))
+                try file.seekToEnd()
+                try file.write(contentsOf: Data("damaged\n".utf8))
+                try file.close()
+            }
+            let expected = entry.promised && !entry.damaged ? Self.recoveredAsNotSent : Self.recoveredAsUnknown
+            #expect(
+                try await recovered(directory, timelineID: timelineID, clientTurnID: "turn") == expected,
+                "\(entry.name)"
+            )
+        }
+    }
+
+    @Test("a prompt leaves only after its dispatch record is on disk")
+    @MainActor
+    func promptFollowsItsDispatchRecord() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let runtimeID = UUID()
+        let wire = stateHome.url.appendingPathComponent("wire.log")
+        let journalDirectory = stateHome.url.appendingPathComponent("journals")
+        let journalFile = TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory)
+        let aside = stateHome.url.appendingPathComponent("journal-aside")
+        let journals = TimelineJournalStore(directoryURL: journalDirectory)
+        try await journals.ensureTimelineCreated(
+            timelineID: timelineID, title: "Order", runtimeInstanceID: runtimeID, attachments: []
+        )
+        let store = TurnUpdateStore(timelineJournals: journals)
+        var settings = try fixtureSettings(stateHome: stateHome.url, wireLogFile: wire)
+        settings["env.GNOSTIC_ACP_FIXTURE_DISPATCH_JOURNAL_FILE"] = .string(journalFile.path)
+        let backend = try backend(
+            settings: settings,
+            timelines: [.init(id: timelineID, title: "Order")],
+            runtimeInstanceID: runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let coordinator = TurnCoordinator(ledger: store)
+        // The first Turn opens the Session, and the second finds it used.
+        for clientTurnID in ["first", "second"] {
+            let outcome = await settle(promisingTurn(
+                coordinator, backend: backend, store: store, timelineID: timelineID, clientTurnID: clientTurnID
+            ))
+            #expect(try outcome?.get().text == "fixture reply: \(clientTurnID)")
+        }
+        // A folder in the place of the file makes the next write fail.
+        let refused = await settle(promisingTurn(
+            coordinator, backend: backend, store: store, timelineID: timelineID, clientTurnID: "third",
+            afterAdmission: {
+                try FileManager.default.moveItem(at: journalFile, to: aside)
+                try FileManager.default.createDirectory(at: journalFile, withIntermediateDirectories: false)
+            }
+        ))
+        await backend.shutdown()
+        if case .success? = refused { Issue.record("A Turn without a dispatch record completed.") }
+        #expect(refused != nil)
+        #expect(
+            wireEvents(wire).map { $0.hasPrefix("prompt ") ? "prompt" : $0 }
+                == ["dispatch_record first", "prompt", "dispatch_record second", "prompt"]
+        )
+        try FileManager.default.removeItem(at: journalFile)
+        try FileManager.default.moveItem(at: aside, to: journalFile)
+        // The journal that failed a write cannot tell. A restart reads a whole file.
+        let live = try await journals.history(.init(timelineID: timelineID, anchor: .newest, limit: 1))
+        #expect(live.entries.last?.outcome == .insertionUnknown)
+        #expect(
+            try await recovered(journalDirectory, timelineID: timelineID, clientTurnID: "third")
+                == Self.recoveredAsNotSent
+        )
+    }
+
+    @Test("a Node records the promise only for a backend kind that makes it", arguments: [false, true])
+    @MainActor
+    func admissionCarriesThePromiseOfItsBackendKind(promises: Bool) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let runtimeInstanceID = UUID()
+        let timelineID = UUID()
+        let configuration = RuntimeBackendConfiguration(
+            kind: ACPRuntimeBackend.kind, settings: try fixtureSettings(stateHome: stateHome.url)
+        )
+        let manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "acp-promise-\(UUID().uuidString.lowercased())"),
+            node: .init(id: UUID()),
+            runtimeInstances: [.init(
+                id: runtimeInstanceID, name: "Promise", defaultTimelineID: timelineID, backend: configuration
+            )],
+            timelines: [.init(
+                id: timelineID, title: "Promise", runtimeInstanceID: runtimeInstanceID,
+                project: .local(stateHome.url.path)
+            )]
+        )
+        var adapters = NodeRuntimeAdapters.default
+        adapters.runtimeInstances.registerBackend(
+            kind: ACPRuntimeBackend.kind, settings: ACPRuntimeBackend.settingsSchema, recordsDispatch: promises
+        ) { runtimeInstance, backendConfiguration, services, timelines in
+            try ACPRuntimeBackend(
+                runtimeInstance: runtimeInstance, configuration: backendConfiguration,
+                services: services, timelines: timelines
+            )
+        }
+        let journalDirectory = stateHome.url.appendingPathComponent("timeline-journals")
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(), adapters: adapters, timelineJournalDirectory: journalDirectory
+        )
+        try await runtime.start()
+        let turn = Task {
+            try await runtime.turn(.init(message: "plain", timelineID: timelineID, clientTurnID: "plain"))
+        }
+        let outcome = await settle(turn, seconds: 30)
+        await runtime.shutdown()
+        _ = try outcome?.get()
+
+        let nodeDirectory = journalDirectory.appendingPathComponent(manifest.node.id.uuidString.lowercased())
+        let records = try AppendOnlyEventLog<TimelineJournalRecord>(
+            fileURL: TimelineJournalStore.fileURL(for: timelineID, in: nodeDirectory)
+        ).scan().records.map(\.payload.payload)
+        let promised = records.compactMap { payload -> Bool? in
+            if case let .turnAdmitted(_, _, _, _, _, recordsDispatch) = payload { return recordsDispatch ?? false }
+            return nil
+        }
+        let dispatched = records.compactMap { payload -> String? in
+            if case let .sessionTransition(_, _, _, _, _, _, _, dispatchedTurnID) = payload { return dispatchedTurnID }
+            return nil
+        }
+        #expect(promised == [promises])
+        #expect(dispatched == ["plain"])
+    }
+
     @Test("a replay and a retry agree on the text of a Turn that completed despite a cancellation")
     @MainActor
     func restartedReplayKeepsTheTextOfACancelRace() async throws {
@@ -1020,7 +1279,7 @@ extension ACPRuntimeBackendTests {
             // Hold the sink until the sibling has retired the Runtime.
             func restoredUnusedMarker() throws -> Bool {
                 let uses = try log.scan().records.compactMap { record -> Bool? in
-                    guard case let .sessionTransition(_, _, .live, _, _, unused, _) = record.payload.payload else { return nil }
+                    guard case let .sessionTransition(_, _, .live, _, _, unused, _, _) = record.payload.payload else { return nil }
                     return unused == true
                 }
                 return uses.suffix(2).elementsEqual([false, true])

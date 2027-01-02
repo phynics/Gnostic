@@ -84,6 +84,9 @@ struct TimelineJournalIndex: Sendable {
         let turnCount: Int
     }
 
+    /// The reason of a Turn that a stopped Node left before it sent the prompt.
+    private static let promptNotSentReason = "promptNotSent"
+
     /// The last committed position.
     private(set) var last: TimelineReplayCursor?
     /// The length of the committed records in the file.
@@ -102,6 +105,9 @@ struct TimelineJournalIndex: Sendable {
     /// Retirement can fail a Turn without a Runtime stop. Keep the evidence
     /// for the latest admission only, folding the same records on recovery.
     private(set) var lastTurnReportedIdle = false
+    /// Whether the last Turn sent no prompt: its admission promises a dispatch
+    /// record before the prompt, and no record shows that the prompt left.
+    private var lastTurnSentNothing = false
     /// Completions that ended no running Turn, such as one written after a restart.
     private var lateCompletions: [Entry] = []
     private var permissionDecisions: [Entry] = []
@@ -113,15 +119,21 @@ struct TimelineJournalIndex: Sendable {
             offset: frame.lowerBound
         )
         switch record.payload {
-        case let .turnAdmitted(clientTurnID, _, turnSequence, _, _):
-            interruptRunningTurn()
+        case let .turnAdmitted(clientTurnID, _, turnSequence, _, _, recordsDispatch):
+            interruptRunningTurn(recordsMayBeMissing: false)
             turns.append(Turn(admission: location, identity: Self.identity(clientTurnID), end: nil))
             runningTurnID = clientTurnID
             lastTurnReportedIdle = false
+            lastTurnSentNothing = recordsDispatch == true
             highestTurnSequence = max(highestTurnSequence, turnSequence)
-        case let .acpUpdate(_, update) where update.terminal && update.timelineID == record.timelineID
-            && update.clientTurnID == runningTurnID:
-            if case let .stateUpdate(state)? = update.update, state.isIdle {
+        // One foreground Turn runs at a time, so a dispatch record is of that Turn.
+        case .sessionTransition(_, _, _, _, _, _, _, .some):
+            lastTurnSentNothing = false
+        case let .acpUpdate(_, update) where update.clientTurnID == runningTurnID:
+            // An update of the Turn also shows that its prompt left.
+            lastTurnSentNothing = false
+            if update.terminal, update.timelineID == record.timelineID,
+               case let .stateUpdate(state)? = update.update, state.isIdle {
                 lastTurnReportedIdle = true
             }
         case let .turnCompleted(clientTurnID, outcome, _, reasonCode):
@@ -137,7 +149,7 @@ struct TimelineJournalIndex: Sendable {
                 ))
             }
         case .replayEpochStarted:
-            interruptRunningTurn()
+            interruptRunningTurn(recordsMayBeMissing: false)
         case let .permissionDecision(correlationID, clientTurnID, _, _, _, _, _):
             permissionDecisions.append(Entry(
                 identity: Self.identity(correlationID, clientTurnID), location: location, turnCount: turns.count
@@ -157,10 +169,18 @@ struct TimelineJournalIndex: Sendable {
     /// the next admission. A Turn that a later admission or epoch follows without
     /// an outcome can therefore never get one, and neither can the last Turn of a
     /// journal that accepts no more records.
-    mutating func interruptRunningTurn() {
+    ///
+    /// The Turn ends `insertionUnknown`, or `failed` with `promptNotSent` when
+    /// its records show that no prompt left.
+    ///
+    /// - Parameter recordsMayBeMissing: Whether the journal is quarantined. Its
+    ///   file can have lost the dispatch record, so the prompt may have left.
+    mutating func interruptRunningTurn(recordsMayBeMissing: Bool) {
         guard runningTurnID != nil, let turn = turns.indices.last, let last else { return }
+        let notSent = lastTurnSentNothing && !recordsMayBeMissing
         turns[turn].end = End(
-            outcome: .insertionUnknown, timestamp: lastTimestamp,
+            outcome: notSent ? .failed : .insertionUnknown,
+            reason: number(of: notSent ? Self.promptNotSentReason : nil), timestamp: lastTimestamp,
             mark: Mark(.interrupted, last.sequence), offset: byteCount
         )
         runningTurnID = nil
@@ -264,7 +284,7 @@ struct TimelineJournalFields: Sendable {
             attachments.removeValue(forKey: workspaceID)
             attachmentOrder.removeAll { $0 == workspaceID }
             updatedAt = record.timestamp
-        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, operatorAbandoned):
+        case let .sessionTransition(sessionID, runtimeID, state, projectKind, cwd, unused, operatorAbandoned, _):
             if state == .lost {
                 if operatorAbandoned == true { hasAbandonedSession = true }
                 else { hasLostSession = true }

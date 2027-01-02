@@ -17,7 +17,7 @@ struct JournalAdmissionFitnessTests {
     private static func admittedIDs(in journals: TimelineJournalStore, timelineID: UUID) async throws -> [String] {
         let journal = try await journals.journal(for: timelineID)
         return try await journal.replay().compactMap { record -> String? in
-            if case let .turnAdmitted(id, _, _, _, _) = record.payload { return id }
+            if case let .turnAdmitted(id, _, _, _, _, _) = record.payload { return id }
             return nil
         }
     }
