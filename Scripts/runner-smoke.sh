@@ -130,7 +130,7 @@ cat > "$scratch/acp.json" <<'JSON'
   "schemaVersion": 2,
   "broker": { "host": "127.0.0.1", "port": 1883, "namespace": "gnostic-smoke-acp" },
   "node": { "id": "e51d0000-0000-4000-8000-000000000001", "kind": "node", "logLevel": "info" },
-  "ascendants": [
+  "runtimeInstances": [
     {
       "id": "e51d0000-0000-4000-8000-000000000002",
       "kind": "acp-client",
@@ -151,7 +151,7 @@ cat > "$scratch/acp.json" <<'JSON'
     }
   ],
   "timelines": [
-    { "id": "e51d0000-0000-4000-8000-000000000003", "kind": "timeline", "title": "ACP fixture", "operatingAscendantID": "e51d0000-0000-4000-8000-000000000002", "flags": [], "attachments": [] }
+    { "id": "e51d0000-0000-4000-8000-000000000003", "kind": "timeline", "title": "ACP fixture", "runtimeInstanceID": "e51d0000-0000-4000-8000-000000000002", "flags": [], "attachments": [] }
   ],
   "workspaces": []
 }
@@ -161,7 +161,7 @@ node - "$scratch/acp.json" "$scratch" <<'NODE'
 const fs = require("node:fs");
 const [manifestPath, scratch] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-manifest.ascendants[0].backend.settings.env = JSON.stringify({
+manifest.runtimeInstances[0].backend.settings.env = JSON.stringify({
   GNOSTIC_ACP_FIXTURE_STATE: `${scratch}/fixture-sessions.json`,
   GNOSTIC_ACP_FIXTURE_INITIALIZE_FILE: `${scratch}/fixture-initialize`,
   GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE: `${scratch}/fixture-new-session`,
@@ -172,7 +172,7 @@ manifest.ascendants[0].backend.settings.env = JSON.stringify({
   GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE: `${scratch}/fixture-permission`,
   GNOSTIC_ACP_FIXTURE_STDERR_SECRET: "1",
 });
-manifest.ascendants[0].backend.secrets = {
+manifest.runtimeInstances[0].backend.secrets = {
   "env-secret.API_TOKEN": "fixture-stderr-token",
   "env-secret.SHORT_SECRET": "~",
   "env-secret.EMPTY_SECRET": "",

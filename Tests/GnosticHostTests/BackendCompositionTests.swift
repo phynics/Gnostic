@@ -51,7 +51,7 @@ struct BackendCompositionTests {
         let workspace = UUID.makeVersion4()
         func start(cordon: String) async throws {
             let json = """
-                {"schemaVersion": \(NodeManifest.currentSchemaVersion), "ascendants": [], "timelines": [],
+                {"schemaVersion": \(NodeManifest.currentSchemaVersion), "runtimeInstances": [], "timelines": [],
                  "broker": {"host": "127.0.0.1", "port": 1883, "namespace": "cordon"},
                  "node": {"id": "\(UUID.makeVersion4())", "kind": "node", "approvalMode": "auto", "logLevel": "info",
                           "cordonedPaths": ["\(cordon)"]},

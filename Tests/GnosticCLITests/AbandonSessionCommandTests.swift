@@ -61,7 +61,7 @@ struct AbandonSessionCommandTests {
         let committed = try Data(contentsOf: url)
         #expect(committed.starts(with: before))
         #expect(String(decoding: committed, as: UTF8.self).contains("operatorAbandoned"))
-        // Opening a writer starts a new replay epoch, so check the retry first.
+        // A retry names the position from before the append, and changes nothing.
         await #expect(throws: (any Error).self) { try await run(arguments) }
         #expect(try Data(contentsOf: url) == committed)
         let restored = TimelineJournalStore(directoryURL: directory)
@@ -139,7 +139,54 @@ struct AbandonSessionCommandTests {
         #expect(try await fresh.timelineProjection(for: timeline)?.hasAbandonedSession == true)
     }
 
-    @Test("An incomplete journal is preserved for the Node to recover")
+    @Test("An abandonment that stopped inside a record can be run again", arguments: [0, 1])
+    func interruptedAbandonment(completeRecords: Int) async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let node = UUID(), timeline = UUID(), runtime = UUID()
+        let directory = TimelineJournalStore.nodeDirectory(for: node, in: home.appendingPathComponent("timeline-journals"))
+        let store = TimelineJournalStore(directoryURL: directory)
+        try await store.ensureTimelineCreated(timelineID: timeline, title: "Interrupted", runtimeInstanceID: runtime, attachments: [])
+        try await TimelineJournalRecorder(journals: store).appendSessionTransition(
+            timelineID: timeline, sessionID: "old", runtimeInstanceID: runtime, state: .ambiguous,
+            projectKind: .local, cwd: "/work"
+        )
+        let url = TimelineJournalStore.fileURL(for: timeline, in: directory)
+        let ambiguous = try Data(contentsOf: url)
+        let abandoned = TimelineJournalPayload.sessionTransition(
+            sessionID: "old", runtimeInstanceID: runtime, state: .lost, projectKind: .local, cwd: "/work",
+            operatorAbandoned: true
+        )
+        // A real epoch record and abandon record, as the command writes them.
+        try await TimelineJournal(fileURL: url, timelineID: timeline).append(abandoned)
+        let written = try Data(contentsOf: url).dropFirst(ambiguous.count).split(separator: 0x0A)
+        try #require(written.count == 2)
+        // The process stopped halfway through the epoch record, or through the abandon record.
+        var prefix = ambiguous
+        for line in written.prefix(completeRecords) { prefix += line + [0x0A] }
+        let damaged = prefix + written[completeRecords].prefix(40)
+        try damaged.write(to: url)
+
+        let cursor = try #require(await TimelineJournal(fileURL: url, timelineID: timeline).currentCursor())
+        let selection = ["--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,
+                         "--node", node.uuidString, "--timeline", timeline.uuidString]
+        let confirmation = selection + ["--at-epoch", cursor.replayEpoch.uuidString,
+                                        "--at-sequence", String(cursor.sequence), "--expected-session", #""old""#]
+        try await run(selection)
+        await #expect(throws: (any Error).self) { try await run(confirmation) }
+        #expect(try Data(contentsOf: url) == damaged)
+        try await run(confirmation + ["--acknowledge-context-loss"])
+
+        #expect(try Data(contentsOf: url).starts(with: prefix))
+        let journal = try TimelineJournal(fileURL: url, timelineID: timeline)
+        #expect(await journal.status() == .writable)
+        #expect(try await journal.replay(after: cursor).map(\.payload) == [
+            .replayEpochStarted(previousEpoch: cursor.replayEpoch, afterSequence: cursor.sequence),
+            abandoned,
+        ])
+    }
+
+    @Test("A journal with a damaged complete record is preserved and refused")
     func damagedJournalRefusesAbandonment() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -157,7 +204,7 @@ struct AbandonSessionCommandTests {
         let cursor = try #require(await journal.currentCursor())
         let url = TimelineJournalStore.fileURL(for: timeline, in: directory)
         var damaged = try Data(contentsOf: url)
-        damaged.append(Data("torn".utf8))
+        damaged.append(Data("0000000000000000 1700000000000 {}\n".utf8))
         try damaged.write(to: url)
         let arguments = [
             "--turn-log", home.appendingPathComponent("turn-events-v1.jsonl").path,

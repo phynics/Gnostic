@@ -15,6 +15,9 @@ ADR 0021 §5 defines the journal's role and recovery guarantees.
 The Node ID and Timeline ID use lowercase UUID strings. The journal directory
 uses mode `0700`. Each journal file uses mode `0600`.
 
+A Node creates the file of a Timeline with the first event that it appends.
+Opening or reading a journal creates no file and changes no byte.
+
 Only one Node can use a state home. `gnostic serve` holds a lock on
 `<state-home>/.gnostic-node.lock` while it runs. A second Node stops at start
 with a message that names the folder, and the process ID and host name of the
@@ -51,10 +54,11 @@ form that Foundation encodes. The committed fixture
 checksum, and the JSON shape of every payload kind. Its tests check the frame
 against a checksum that is computed without the implementation.
 
-The first event starts the initial replay epoch. Every later open appends an
-epoch-start event that names the previous epoch and sequence. Normal events
-follow that epoch marker. The journal store serializes all writers for one
-Timeline in a Node.
+The first append of a process to a journal first appends an epoch-start event
+that names the previous epoch and sequence. In a new file, it names no epoch and
+the sequence `0`. Normal events follow that epoch marker. A process that only
+reads a journal starts no epoch. The journal store serializes all writers for
+one Timeline in a Node.
 
 ## Event payloads
 
@@ -222,11 +226,21 @@ next update gets a new sequence number.
 
 ## Recovery and replay
 
-The newline commits a record. If the final frame has no newline, recovery
-truncates that uncommitted tail to the previous valid frame. A newline-terminated
-frame with an invalid checksum or record quarantines the Timeline. Gnostic keeps
-the file unchanged, reports the valid sequence and reason, and rejects later
-writes. A reader rejects an unknown `formatVersion`. Committed records are
+Opening a journal checks its records and builds the index. A Turn without an
+outcome ends as `insertionUnknown` in memory, as the next epoch start ends it.
+
+The newline commits a record. If the final frame has no newline, it is not
+committed. A reader leaves it out, and the file keeps it until the first append
+of a process. That append first truncates the tail to the previous valid frame.
+Before it truncates, the Node compares the size of the file with the size at the
+open. When they differ, it truncates nothing and quarantines the Timeline. The
+comparison does not detect every change. It relies on the lock of the state
+folder, which allows one writer.
+
+A newline-terminated frame with an invalid checksum or record quarantines the
+Timeline. Gnostic keeps the file unchanged, reports the valid sequence and
+reason, and rejects later writes. A reader rejects an unknown `formatVersion`.
+Committed records are
 validated before any torn suffix is truncated, so an unsupported or quarantined
 journal remains byte-for-byte unchanged.
 
@@ -273,7 +287,8 @@ stores nothing and appends nothing. A Turn owns the records from its admission u
 to its completion, the next admission, or the next epoch start, whichever comes
 first. A Turn that ends without a completion has the outcome `insertionUnknown`.
 The last Turn of a writable journal is running while it has no completion, and
-only its prompt is returned.
+only its prompt is returned. A Turn that the file had without a completion when
+the journal opened is not running.
 
 A history cursor holds the epoch and sequence of the Turn's admission record and
 the number of the entry in the Turn. A cursor after the prompt also holds how the

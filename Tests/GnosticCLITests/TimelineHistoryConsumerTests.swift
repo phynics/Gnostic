@@ -2,6 +2,7 @@
 
 import Foundation
 import GnosticClient
+import GnosticCore
 import GnosticProtocol
 import Testing
 
@@ -73,6 +74,54 @@ struct TimelineHistoryConsumerTests {
             try await node.start()
             let after = try await node.withSession { try await TimelineTestNode.history($0, node.timelineID) }
             #expect(after == before, "The restart changed the history.")
+        }
+    }
+
+    @Test(
+        "a start of the Node writes nothing to the journal of a Timeline that is not used",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        )
+    )
+    func restartLeavesAnUnusedJournalAlone() async throws {
+        try await TimelineTestNode.run(TimelineTestNode(extraTimelines: 1)) { node in
+            let journals = node.scratch.appendingPathComponent("timeline-journals")
+            func journal(of timelineID: UUID) throws -> Data {
+                let name = TimelineJournalStore.fileURL(for: timelineID, in: journals).lastPathComponent
+                let files = try #require(FileManager.default.enumerator(atPath: journals.path)).compactMap { $0 as? String }
+                return try Data(contentsOf: journals.appendingPathComponent(try #require(files.first { $0.hasSuffix(name) })))
+            }
+            let unused = node.timelineIDs[0]
+            // The first start opens a Session for each Timeline, so the second has none to open.
+            try #require(String(decoding: try journal(of: unused), as: UTF8.self).contains("sessionTransition"))
+            // Only the journal has this title. The manifest has another.
+            try await node.withSession { session in
+                _ = try await session.timelineClient(timeout: .seconds(5)).update(timelineID: unused, title: "Renamed")
+            }
+            await node.stop()
+            let unusedBefore = try journal(of: unused)
+            let usedBefore = try journal(of: node.timelineID)
+
+            try await node.start()
+            try await node.withSession { session in
+                let rows = try await session.timelineClient(timeout: .seconds(5)).list()
+                #expect(rows.first { $0.timelineID == unused }?.title == "Renamed")
+                _ = try await TimelineTestNode.history(session, unused)
+            }
+            #expect(try journal(of: unused) == unusedBefore, "The start wrote to an unused Timeline.")
+            #expect(try journal(of: node.timelineID) == usedBefore, "The start wrote to a Timeline before its use.")
+            try await node.withSession { session in
+                _ = try await session.turnClient(timeout: .seconds(30))
+                    .run(message: "hello", timelineID: node.timelineID, clientTurnID: "used")
+            }
+            await node.stop()
+
+            #expect(try journal(of: unused) == unusedBefore)
+            let used = try journal(of: node.timelineID)
+            #expect(used.starts(with: usedBefore))
+            #expect(String(decoding: used.dropFirst(usedBefore.count), as: UTF8.self).contains("replayEpochStarted"))
         }
     }
 

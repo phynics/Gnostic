@@ -136,8 +136,7 @@ struct TimelineJournalTests {
         let timelineID = UUID()
         let url = makeURL()
         let journal = try TimelineJournal(fileURL: url, timelineID: timelineID)
-        let initial = try #require(await journal.currentCursor())
-        #expect(initial.sequence == 1)
+        #expect(await journal.currentCursor() == nil)
 
         let turnID = "turn-\(UUID().uuidString)"
         let prompt: [ACPContentBlock] = [.text(ACPTextContent(text: "prompt"))]
@@ -174,20 +173,24 @@ struct TimelineJournalTests {
 
         let firstEpoch = admission.replayEpoch
         let reopened = try TimelineJournal(fileURL: url, timelineID: timelineID)
+        let renamed = try await reopened.append(.timelineRenamed(title: "after reopen"))
         let reopenedRecords = try await reopened.replay()
-        #expect(reopenedRecords.map(\.sequence) == [1, 2, 3, 4])
+        #expect(reopenedRecords.map(\.sequence) == [1, 2, 3, 4, 5])
         #expect(reopenedRecords[3].replayEpoch != firstEpoch)
+        #expect(reopenedRecords[4] == renamed)
+        #expect(renamed.replayEpoch == reopenedRecords[3].replayEpoch)
         #expect(reopenedRecords[3].payload == .replayEpochStarted(previousEpoch: firstEpoch, afterSequence: 3))
         #expect(reopenedRecords[2].payload == .acpUpdate(sessionID: "session-1", update: update))
         #expect(try await reopened.replay(after: TimelineReplayCursor(
             replayEpoch: acp.replayEpoch,
             sequence: acp.sequence
-        )).map(\.sequence) == [4])
+        )).map(\.sequence) == [4, 5])
     }
 
     @Test("a replay cursor with the wrong epoch is rejected")
     func rejectsDivergentReplayCursor() async throws {
         let journal = try TimelineJournal(fileURL: makeURL(), timelineID: UUID())
+        try await journal.append(.timelineRenamed(title: "work"))
         let cursor = try #require(await journal.currentCursor())
         var divergence: TimelineJournalError?
         do {
@@ -209,7 +212,7 @@ struct TimelineJournalTests {
         }
     }
 
-    @Test("opening truncates an incomplete final frame and starts a new epoch")
+    @Test("the first append truncates an incomplete final frame and starts a new epoch")
     func truncatesOnlyTornTail() async throws {
         let timelineID = UUID()
         let url = makeURL()
@@ -225,13 +228,133 @@ struct TimelineJournalTests {
         try handle.close()
 
         let recovered = try TimelineJournal(fileURL: url, timelineID: timelineID)
+        try await recovered.append(.timelineRenamed(title: "next"))
         let records = try await recovered.replay()
-        #expect(records.map(\.sequence) == [1, 2, 3])
+        #expect(records.map(\.sequence) == [1, 2, 3, 4])
         #expect(records[1] == created)
         #expect(records[2].payload == .replayEpochStarted(
             previousEpoch: created.replayEpoch,
             afterSequence: created.sequence
         ))
+    }
+
+    /// A journal with a Turn that has a prompt and no end, as a Node that stopped during it leaves it.
+    private func writeUnfinishedTurn(in directory: URL, timelineID: UUID) async throws {
+        let store = TimelineJournalStore(directoryURL: directory)
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: "work", runtimeInstanceID: nil, attachments: [])
+        let prompt: [ACPContentBlock] = [.text(ACPTextContent(text: "prompt"))]
+        try await store.journal(for: timelineID).append(.turnAdmitted(
+            clientTurnID: "unfinished",
+            admissionDigest: try TurnAdmissionDigest.hex(prompt: prompt, acpVersionTag: "v2"),
+            turnSequence: 1, acpVersionTag: "v2", prompt: prompt
+        ))
+    }
+
+    private func appendBytes(_ text: String, to url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(text.utf8))
+        try handle.close()
+    }
+
+    @Test("opening and reading a journal changes no byte, and the first append starts the epoch", arguments: [false, true])
+    func openingAndReadingWritesNothing(incompleteRecord: Bool) async throws {
+        let directory = makeURL().deletingPathExtension()
+        let timelineID = UUID()
+        try await writeUnfinishedTurn(in: directory, timelineID: timelineID)
+        let url = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        let committed = try Data(contentsOf: url)
+        if incompleteRecord { try appendBytes("partial-record", to: url) }
+        let written = try Data(contentsOf: url)
+
+        let store = TimelineJournalStore(directoryURL: directory)
+        #expect(try await store.timelineProjection(for: timelineID)?.title == "work")
+        let history = try await store.history(.init(timelineID: timelineID, anchor: .newest, limit: 10))
+        #expect(history.entries.last?.outcome == .insertionUnknown)
+        let journal = try await store.journal(for: timelineID)
+        #expect(await journal.status() == .writable)
+        #expect(try Data(contentsOf: url) == written, "Opening or reading changed the file.")
+
+        let last = try #require(await journal.currentCursor())
+        let appended = try await journal.append(.timelineRenamed(title: "next"))
+        let added = try await journal.replay(after: last)
+        #expect(added.map(\.payload) == [
+            .replayEpochStarted(previousEpoch: last.replayEpoch, afterSequence: last.sequence),
+            .timelineRenamed(title: "next"),
+        ])
+        #expect(added.last == appended)
+        let after = try Data(contentsOf: url)
+        #expect(after.starts(with: committed))
+        #expect(!String(decoding: after, as: UTF8.self).contains("partial-record"))
+
+        let third = try TimelineJournal(fileURL: url, timelineID: timelineID)
+        #expect(await third.status() == .writable)
+        #expect(try await third.replay().count == 5)
+    }
+
+    @Test("a history cursor from before the first append is valid after it")
+    func historyCursorSurvivesTheFirstAppend() async throws {
+        let directory = makeURL().deletingPathExtension()
+        let timelineID = UUID()
+        try await writeUnfinishedTurn(in: directory, timelineID: timelineID)
+        let store = TimelineJournalStore(directoryURL: directory)
+        // The outcome's cursor names how the Turn ended and where.
+        let page = try await store.history(.init(timelineID: timelineID, anchor: .newest, limit: 1))
+        let cursor = try #require(page.startCursor)
+
+        try await store.journal(for: timelineID).append(.timelineRenamed(title: "next"))
+
+        // The journal that appended, and one that reads the file again.
+        for reader in [store, TimelineJournalStore(directoryURL: directory)] {
+            let earlier = try await reader.history(.init(timelineID: timelineID, anchor: .before(cursor: cursor), limit: 10))
+            #expect(earlier.entries.map(\.entryKind) == [.prompt])
+        }
+    }
+
+    @Test("two first appends at once start one epoch")
+    func concurrentFirstAppendsStartOneEpoch() async throws {
+        let journal = try TimelineJournal(fileURL: makeURL(), timelineID: UUID())
+        async let first = journal.append(.timelineRenamed(title: "one"))
+        async let second = journal.append(.timelineRenamed(title: "two"))
+        _ = try await (first, second)
+        let payloads = try await journal.replay().map(\.payload)
+        #expect(payloads.count == 3)
+        #expect(payloads.first == .replayEpochStarted(previousEpoch: nil, afterSequence: 0))
+    }
+
+    @Test("reading a Timeline without a journal creates no file")
+    func readingAnUnknownTimelineCreatesNoFile() async throws {
+        let directory = makeURL().deletingPathExtension()
+        let store = TimelineJournalStore(directoryURL: directory)
+        let timelineID = UUID()
+        #expect(try await store.timelineProjection(for: timelineID) == nil)
+        #expect(try await store.history(.init(timelineID: timelineID, anchor: .newest, limit: 10)).entries.isEmpty)
+        #expect(try await store.recordedTurn("unknown", of: timelineID) == nil)
+        #expect(try await store.journal(for: timelineID).status() == .writable)
+        #expect(try await store.timelineProjections().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    @Test("the first append does not cut a file that changed after it was opened")
+    func changedFileIsNotCut() async throws {
+        let timelineID = UUID()
+        let url = makeURL()
+        try await TimelineJournal(fileURL: url, timelineID: timelineID)
+            .append(.timelineCreated(title: "work", runtimeInstanceID: nil, attachments: []))
+        try appendBytes("partial-record", to: url)
+        let journal = try TimelineJournal(fileURL: url, timelineID: timelineID)
+        // Another writer completes the line after the open.
+        try appendBytes(" and more\n", to: url)
+        let changed = try Data(contentsOf: url)
+
+        await #expect(throws: TimelineJournalError.self) {
+            try await journal.append(.timelineRenamed(title: "refused"))
+        }
+        #expect(try Data(contentsOf: url) == changed)
+        guard case .quarantined = await journal.status() else {
+            Issue.record("The journal is writable.")
+            return
+        }
     }
 
     @Test("complete checksum corruption quarantines the Timeline without truncating")
@@ -403,9 +526,8 @@ struct TimelineJournalTests {
             Issue.record("Expected a mismatched prompt digest to be rejected")
             return
         }
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        #expect(attributes[.size] as? NSNumber != nil)
-        #expect(try await journal.replay().count == 1)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try await journal.replay().isEmpty)
     }
 
     @Test("the store shares one journal writer per Timeline")
@@ -415,6 +537,7 @@ struct TimelineJournalTests {
         let first = try await store.journal(for: timelineID)
         let second = try await store.journal(for: timelineID)
         #expect(first === second)
+        try await first.append(.timelineRenamed(title: "shared"))
         #expect(try await store.timelineIDs() == [timelineID])
     }
 

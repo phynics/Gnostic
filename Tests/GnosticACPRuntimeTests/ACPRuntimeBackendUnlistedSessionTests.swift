@@ -80,8 +80,8 @@ extension ACPRuntimeBackendTests {
             await #expect(throws: TurnError.self) { _ = try await turn(message, on: timelineID ?? first, node) }
         }
 
-        /// Reads a copy, because opening a journal appends a record, which would
-        /// interfere with the running Node.
+        /// Reads a copy, so that the test opens no journal that the running Node
+        /// writes.
         func session(of timelineID: UUID) async throws -> TimelineJournalSessionProjection {
             let copy = directory.appendingPathComponent("journal-copy-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.copyItem(

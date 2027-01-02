@@ -399,7 +399,7 @@ files, supported commands, and their regression tests require them.
 | Positronic contribution (`PositronicContribution`) | ACP Runtime process | Every Runtime uses the ACP v2 stdio boundary (ADR 0021). |
 | Backend hook, as a carrier for Modules in the host | Outer consumer or separate ACP Runtime | Research code has no mandatory host integration (ADR 0021). |
 | Narrative | None | Atlas superseded it and is archived (ADR 0004, #908). |
-| Ascendant | Timeline and Runtime instance | The Node owns a Timeline, and the client selects a Runtime instance to operate it (ADR 0020, ADR 0021). #794 retains legacy keys and command aliases. |
+| Ascendant | Timeline and Runtime instance | The Node owns a Timeline, and the client selects a Runtime instance to operate it (ADR 0020, ADR 0021). 0.7.0 removed the legacy manifest keys and command aliases (#1048). |
 | Ascendant definition | Runtime instance defaults | ADR 0020, O1. |
 | Ascendant Backend, Agent session | ACP Runtime, Session record | ADR 0018, ADR 0020, ADR 0021. |
 | Ascendant private Timeline, Ascendant default Timeline | A Timeline created by the client | Runtime instances do not own Timelines (ADR 0018, ADR 0021). |
@@ -412,4 +412,4 @@ files, supported commands, and their regression tests require them.
 | Native Runtime, special-Node Runtime | ACP Runtime process | Every Runtime uses ACP v2 over stdio; no separate in-process Runtime kind exists (ADR 0021). |
 | Gnostic harness agent | ACP Runtime | A Runtime is a separate ACP process, not a Gnostic Agent or special Node (ADR 0021). |
 | Gnostic interoperability capability as an advertised list, `GnosticCapability`, `InteroperabilityCapability`, `missingCapability`, backend optional capability | The Runtime instance's ACP `initialize` capabilities, as discovery data | The Node advertises no capability list and Gnostic defines no capability names (ADR 0020; removed in #723). A missing Runtime instance is `runtimeInstanceUnavailable`; see Capability. |
-| `ACPProfile`, `gnostic acp profiles` | Runtime instances and their Timelines (compatibility CLI helper remains until replaced) | ADR 0020, O7. |
+| `ACPProfile`, `gnostic acp profiles` | Runtime instances and their Timelines | ADR 0020, O7. Removed in 0.7.0 (#1048). |

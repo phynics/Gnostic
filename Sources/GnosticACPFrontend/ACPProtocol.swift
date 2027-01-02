@@ -63,42 +63,6 @@ struct ACPCloseParameters: Codable, Sendable {
     }
 }
 
-public struct ACPProfile: Codable, Sendable {
-    public let id: String
-    public let name: String
-    public let command: String
-    public let args: [String]
-    public let env: [String: String]
-
-    public init(id: String, name: String, command: String, args: [String], env: [String: String]) {
-        self.id = id
-        self.name = name
-        self.command = command
-        self.args = args
-        self.env = env
-    }
-}
-
-public struct ACPProfileBundle: Codable, Sendable {
-    /// The profile bundle format version.
-    ///
-    /// The bundle is a profile-file format for the Pi client, not the ACP wire
-    /// protocol. Its version therefore moves independently of
-    /// `ACPProtocol.version`, and a cached bundle stays valid when the ACP
-    /// protocol version changes.
-    public static let currentVersion = 1
-
-    public let version: Int
-    public let defaultProfile: String?
-    public let profiles: [ACPProfile]
-
-    public init(version: Int, defaultProfile: String?, profiles: [ACPProfile]) {
-        self.version = version
-        self.defaultProfile = defaultProfile
-        self.profiles = profiles
-    }
-}
-
 /// The editor's durable binding between an ACP Session and a Timeline.
 ///
 /// This registry entry identifies the namespace, the Runtime instance, and
