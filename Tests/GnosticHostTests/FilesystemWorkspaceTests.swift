@@ -430,7 +430,7 @@ struct FilesystemWorkspaceTests {
             workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
             setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
             callerBoundAuthorization: { _, _, _ in true },
-            admitInvocation: { _, _, _ in true },
+            admitInvocation: { _, _, _ in .admitted },
             isAvailable: { true }
         )
     }

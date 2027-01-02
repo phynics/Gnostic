@@ -133,7 +133,7 @@ test_wrapper_forwards_environment() {
         GNOSTIC_MQTT_USERNAME=fixture-user \
         GNOSTIC_TRANSPORT=mqtt \
         GNOSTIC_MQTT_HOST= \
-        "$wrapper" acp profiles --json
+        "$wrapper" config show --json
     assert_status 0 "$run_status" "wrapper environment invocation"
     assert_contains "--init" "$arguments" "forward termination to the CLI through an init process"
 

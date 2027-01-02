@@ -136,6 +136,38 @@ extension ACPRuntimeBackendTests {
         }
     }
 
+    @Test("a Runtime that exits during a resume costs only that Turn")
+    @MainActor
+    func exitDuringResumeCostsOneTurn() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let fault = stateHome.url.appendingPathComponent("resume-fault")
+        let resumes = stateHome.url.appendingPathComponent("resume-requests.jsonl")
+        let fixture = try unlistedSessionNode(in: stateHome.url, codex: false, extra: [
+            "env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE": .string(fault.path),
+            "env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE": .string(resumes.path),
+        ])
+        try await fixture.run { (node: NodeRuntime) async throws in _ = try await fixture.turn("one", on: fixture.first, node) }
+        // The fixture removes the file as it exits, so only the first resume ends the Runtime.
+        try Data("exit".utf8).write(to: fault)
+        try await fixture.run { (node: NodeRuntime) async throws in
+            let original = try await fixture.session(of: fixture.first)
+            do {
+                _ = try await fixture.turn("two", on: fixture.first, node)
+                Issue.record("the resume that ended the Runtime must fail its Turn")
+            } catch let error as TurnError {
+                #expect(error.reasonCode == "acpSessionRecoveryAmbiguous")
+            }
+            #expect(try await fixture.session(of: fixture.first).state == .ambiguous)
+
+            #expect(try await fixture.turn("three", on: fixture.first, node) == "fixture reply: three")
+            let resumed = try await fixture.session(of: fixture.first)
+            #expect(resumed.state == .live)
+            #expect(resumed.sessionID == original.sessionID)
+            #expect(try String(contentsOf: resumes, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
+        }
+    }
+
     @Test("a Codex Session that was never prompted works after a rebuild")
     @MainActor
     func unusedSessionSurvivesRebuild() async throws {

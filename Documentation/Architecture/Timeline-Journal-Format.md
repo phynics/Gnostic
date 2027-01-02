@@ -155,7 +155,8 @@ refuses, the backend opens a new Session and records no loss. It logs a warning,
 and the Timeline diagnostics report the replacement. If the Runtime does
 not answer in time, only that Turn fails, and the next one tries again. A Project
 change also replaces an unused Session without a `lost` record. A used Session
-whose resume fails becomes `ambiguous` and blocks its own Timeline only. A
+whose resume fails becomes `ambiguous` and blocks its own Timeline only. The
+next Turn sends the resume again, and a success records `live`. A
 Session that `session/list` omits is not a proof of loss: the next Turn tries to
 resume the Session. The backend logs a warning if the Session is used and not
 active in the current Runtime process.
