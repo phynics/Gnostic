@@ -475,8 +475,12 @@ public actor TurnUpdateStore {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard !reservingAdmissions.contains(key) else { throw Error.capacityExceeded }
         guard entries[key] == nil else { return }
-        // A retired identity never reopens with a digest: its outcome was evicted.
-        if messageDigest != nil, identityDigests[key] != nil { return }
+        // An admitted identity without an entry was evicted, with its outcome. An
+        // entry for it would answer in place of the Turn, so none is opened.
+        if identityDigests[key] != nil {
+            guard messageDigest != nil else { throw Error.capacityExceeded }
+            return
+        }
         try insert(key: key, timelineID: timelineID, messageDigest: messageDigest, recovered: false)
     }
 
@@ -1098,14 +1102,18 @@ public actor TurnUpdateStore {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard !reservingAdmissions.contains(key) else { throw Error.capacityExceeded }
         if entries[key] == nil {
+            // A late update opens no entry for an evicted Turn (#1062). A decided
+            // permission is always late here, because its request had an entry,
+            // and the identity can have left memory since.
+            let isDecision = permissionState.map { $0.status != TurnPermissionStatus.pending.rawValue } ?? false
+            guard identityDigests[key] == nil, !isDecision else { throw Error.capacityExceeded }
             let reserved = reservingAdmissions.count
             guard activeEntryCount + reserved < maxEntries else { throw Error.capacityExceeded }
             evictFinishedEntriesIfNeeded(for: key, reservedSlots: reserved)
             guard entries.count + reserved < maxEntries else { throw Error.capacityExceeded }
         }
-        // A late update for an evicted Turn must not hold an active slot.
         var entry = entries[key] ?? Entry(
-            updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: identityDigests[key] != nil,
+            updates: [], nextSequence: 1, bytes: 0, terminal: false, finished: false,
             compacted: false, messageDigest: nil
         )
         if entry.terminal, let terminalUpdate = entry.updates.last(where: \.terminal) {
@@ -1310,12 +1318,38 @@ public actor TurnUpdateStore {
         if let message, let digest = entry.messageDigest, digest != Self.messageDigest(message) {
             return Self.conflictingReplay
         }
+        var updates = entry.updates
+        var terminal = entry.terminal
+        // A recovered admission without an outcome never runs again, and a retry
+        // of it gets insertionUnknown. The replay ends the same way.
+        if entry.recovered, entry.messageDigest != nil, entry.outcome == nil,
+           let end = Self.finalUpdate(for: .interrupted, key: key) {
+            updates = Self.ending(updates, with: end)
+            terminal = true
+        }
         // A finished entry without a last update does not run, and has no end.
-        let state: TurnReplayState = entry.terminal ? .ended : entry.finished ? .notHeld : .running
+        let state: TurnReplayState = terminal ? .ended : entry.finished ? .notHeld : .running
         return Self.page(
-            entry.updates, compacted: entry.compacted, terminal: entry.terminal,
+            updates, compacted: entry.compacted, terminal: terminal,
             state: state, afterSequence: afterSequence
         )
+    }
+
+    /// `logged` with `end` as its last update. A logged one that names the same end stays.
+    private static func ending(_ logged: [TurnUpdate], with end: TurnUpdate) -> [TurnUpdate] {
+        var updates = logged
+        guard let index = updates.lastIndex(where: \.terminal) else { return updates + [end] }
+        let last = updates[index]
+        guard !reportsTheSameEnd(last, as: end) else { return updates }
+        updates.remove(at: index)
+        // A completion keeps the answer that the log has only in it.
+        updates.append(last.updateKind == end.updateKind && end.updateKind == .completion
+            ? TurnUpdate(
+                sequence: end.sequence, kind: .completion, text: last.text, terminal: true,
+                reasonCode: end.reasonCode
+            )
+            : end)
+        return updates
     }
 
     private static let conflictingReplay = TurnReplay(
@@ -1325,7 +1359,8 @@ public actor TurnUpdateStore {
     /// The page of a Turn that the Timeline journal has and that no live entry holds.
     ///
     /// The updates that the Turn log recovered stay, and the journal decides how
-    /// they end. Without them, the answer of the journal is one snapshot.
+    /// they end. When their text is not the journal's, the journal's answer
+    /// replaces it as one snapshot.
     private static func recordedReplay(
         _ recorded: RecordedTurn, key: Key, logged: Entry?, digest: String?, afterSequence: Int
     ) -> TurnReplay {
@@ -1339,24 +1374,23 @@ public actor TurnUpdateStore {
                 updates, compacted: compacted, terminal: false, state: .running, afterSequence: afterSequence
             )
         }
-        if updates.isEmpty {
-            if let text = recorded.assistantText, !text.isEmpty { updates = [snapshot(of: text, before: end)] }
-            updates.append(end)
+        if updates.isEmpty { compacted = true }
+        updates = ending(updates, with: end)
+        // The journal has the text of the Turn. The Turn log can lack it, for
+        // example when the Runtime sent it after a cancellation request.
+        if let text = recorded.assistantText, !text.isEmpty,
+           updates.filter(\.carriesAssistantText).compactMap(\.text).joined() != text,
+           let index = updates.lastIndex(where: \.terminal) {
+            let last = updates.remove(at: index)
+            updates = updates.compactMap(\.withoutAssistantText)
+            // The snapshot comes before the last update, and pages go by sequence.
+            let final = TurnUpdate(
+                sequence: rebuiltTerminalSequence, kind: last.kind, text: last.text, terminal: true,
+                reasonCode: last.reasonCode, statusCode: last.statusCode, retryable: last.retryable,
+                protocolMajor: last.protocolMajor
+            )
+            updates += [snapshot(of: text, before: final), final]
             compacted = true
-        } else if let index = updates.lastIndex(where: \.terminal) {
-            let last = updates[index]
-            if !reportsTheSameEnd(last, as: end) {
-                updates.remove(at: index)
-                // A completion keeps the answer that the log has only in it.
-                updates.append(last.updateKind == end.updateKind && end.updateKind == .completion
-                    ? TurnUpdate(
-                        sequence: end.sequence, kind: .completion, text: last.text, terminal: true,
-                        reasonCode: end.reasonCode
-                    )
-                    : end)
-            }
-        } else {
-            updates.append(end)
         }
         return page(updates, compacted: compacted, terminal: true, state: .ended, afterSequence: afterSequence)
     }

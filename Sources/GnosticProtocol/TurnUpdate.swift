@@ -319,6 +319,19 @@ public struct TurnUpdate: Codable, Sendable, Equatable {
         }
     }
 
+    /// This update without its assistant text, or `nil` when it holds nothing else.
+    package var withoutAssistantText: TurnUpdate? {
+        guard carriesAssistantText else { return self }
+        guard toolState != nil || permissionState != nil || plan != nil
+            || !toolStates.isEmpty || !permissionStates.isEmpty || !plans.isEmpty else { return nil }
+        return TurnUpdate(
+            sequence: sequence, kind: kind, toolState: toolState, toolStates: toolStates,
+            permissionState: permissionState, permissionStates: permissionStates, plan: plan, plans: plans,
+            terminal: terminal, reasonCode: reasonCode, statusCode: statusCode, retryable: retryable,
+            protocolMajor: protocolMajor
+        )
+    }
+
     /// Whether this update terminates its Turn without a result. A successful
     /// ``TurnUpdateKind/completion`` is terminal but not a failure.
     public var isTerminalFailure: Bool {

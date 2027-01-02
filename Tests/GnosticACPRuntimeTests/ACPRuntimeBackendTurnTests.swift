@@ -565,6 +565,78 @@ extension ACPRuntimeBackendTests {
         #expect(await sink.updates.allSatisfy { $0.kind == .completion })
     }
 
+    /// Passes updates to the Turn store as a Node does: the ledger publishes the
+    /// last update, after the end record.
+    private struct StoreUpdateSink: RuntimeBackendUpdateSink {
+        let store: TurnUpdateStore
+        let timelineID: UUID
+        let clientTurnID: String
+
+        func append(_ update: RuntimeBackendUpdate) async throws {
+            if update.terminal {
+                let validated = try await store.validatedClientTurnID(clientTurnID)
+                await store.holdFinalUpdate(timelineID: timelineID, clientTurnID: validated, update)
+            } else {
+                _ = try await store.append(
+                    timelineID: timelineID, clientTurnID: clientTurnID, kind: update.kind.rawValue, text: update.text
+                )
+            }
+        }
+    }
+
+    @Test("a replay and a retry agree on the text of a Turn that completed despite a cancellation")
+    @MainActor
+    func restartedReplayKeepsTheTextOfACancelRace() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let runtimeID = UUID()
+        let wire = stateHome.url.appendingPathComponent("wire.log")
+        let journalDirectory = stateHome.url.appendingPathComponent("journals")
+        let eventLog = stateHome.url.appendingPathComponent("turn-events.jsonl")
+        let journals = TimelineJournalStore(directoryURL: journalDirectory)
+        try await journals.ensureTimelineCreated(timelineID: timelineID, title: "Race", runtimeInstanceID: runtimeID, attachments: [])
+        let writer = TurnUpdateStore(timelineJournals: journals)
+        try await writer.enableDurability(at: eventLog)
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, wireLogFile: wire),
+            timelines: [.init(id: timelineID, title: "Race")],
+            runtimeInstanceID: runtimeID,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let coordinator = TurnCoordinator(ledger: writer)
+        let message = "[fixture:hold-before-insertion] [fixture:insert-despite-cancel-request]"
+        let turn = coordinatedTurn(
+            coordinator, backend: backend, timelineID: timelineID, message: message, clientTurnID: "raced",
+            updates: StoreUpdateSink(store: writer, timelineID: timelineID, clientTurnID: "raced")
+        )
+        try await waitForWireEvents(wire, count: 1)
+        #expect(await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: "raced"))
+        let outcome = await settle(turn)
+        await backend.shutdown()
+        let answer = "fixture reply: \(message)"
+        #expect(try outcome?.get().text == answer)
+
+        func check(_ label: Comment) async throws {
+            let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+            try await reader.enableDurability(at: eventLog)
+            let replay = try await reader.replay(timelineID: timelineID, clientTurnID: "raced", message: message)
+            #expect(replay.updates.filter(\.carriesAssistantText).compactMap(\.text).joined() == answer, label)
+            #expect(replay.updates.filter(\.terminal).count == 1, label)
+            #expect(replay.updates.last?.kind == "completion", label)
+            let retry = try await TurnCoordinator(ledger: reader).execute(
+                TurnRequest(message: message, timelineID: timelineID, clientTurnID: "raced"), runtimeInstanceID: UUID()
+            ) {
+                Issue.record("A retry dispatched an admitted Turn.")
+                return "duplicate"
+            }
+            #expect(retry.text == answer, label)
+        }
+        try await check("with the Turn log")
+        try FileManager.default.removeItem(at: eventLog)
+        try await check("without the Turn log")
+    }
+
     /// Control forwarding and the interval between cleanup cancellation and shutdown.
     @MainActor
     private final class DelayedForwardingBackend: RuntimeBackend, RuntimeBackendTurnCancellation {

@@ -357,6 +357,9 @@ struct TurnAdmissionJournalTests {
             #expect(replay.updates.filter(\.terminal).count == 1, label)
             #expect(replay.updates.last?.terminal == true, label)
             #expect(replay.updates.last?.reasonCode == lastReason, label)
+            // The journal has the answer for every end, and a replay gives all of it.
+            let text = replay.updates.filter(\.carriesAssistantText).compactMap(\.text).joined()
+            #expect(text == answer, "\(label): \(text.utf8.count) bytes")
         }
 
         #expect(try await retry() == expected, "with the Turn log")

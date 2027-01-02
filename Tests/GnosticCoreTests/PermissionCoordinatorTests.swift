@@ -125,7 +125,71 @@ struct PermissionCoordinatorTests {
         try FileManager.default.moveItem(at: saved, to: url)
         let reader = TurnUpdateStore()
         try await reader.enableDurability(at: url)
-        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: turn).updates.isEmpty)
+        let recovered = try await reader.replay(timelineID: timelineID, clientTurnID: turn)
+        #expect(recovered.updates.allSatisfy { $0.permissionState == nil && $0.permissionStates.isEmpty })
+    }
+
+    enum Eviction: CaseIterable, Sendable {
+        /// The store keeps the identity of the evicted Turn.
+        case keepsTheIdentity
+        /// The identity left memory too, and only the journal knows the Turn.
+        case losesTheIdentity
+        /// There are no Timeline journals.
+        case withoutJournals
+    }
+
+    @Test("a late permission cleanup leaves no entry for an evicted Turn", arguments: Eviction.allCases)
+    func lateCleanupAfterEviction(_ eviction: Eviction) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let updates = TurnUpdateStore(
+            maxEntries: 1,
+            identityCapacity: eviction == .losesTheIdentity ? 1 : TurnUpdateStore.defaultIdentityCapacity,
+            timelineJournals: eviction == .withoutJournals ? nil : TimelineJournalStore(directoryURL: directory)
+        )
+        let coordinator = PermissionCoordinator(updates: updates)
+        let turns = TurnCoordinator(ledger: updates)
+        let timelineID = UUID(), turn = "evicted"
+        let request = BackendPermissionRequest(
+            correlationID: "p1", timelineID: timelineID, clientTurnID: turn, toolCallID: "c1", title: "Write file"
+        )
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (ends, end) = AsyncStream<Void>.makeStream()
+        let running = Task {
+            try await turns.execute(
+                TurnRequest(message: "go", timelineID: timelineID, clientTurnID: turn), runtimeInstanceID: UUID()
+            ) {
+                start.finish()
+                for await _ in ends {}
+                return "done"
+            }
+        }
+        for await _ in started {}
+        let decision = Task { await coordinator.requestApproval(for: request) }
+        try await waitUntil { await coordinator.pendingCount == 1 }
+        end.finish()
+        _ = try await running.value
+        // The next Turn takes the only entry.
+        _ = try await turns.execute(
+            TurnRequest(message: "next", timelineID: UUID(), clientTurnID: "next"), runtimeInstanceID: UUID()
+        ) { "next" }
+
+        await coordinator.denyAll(reason: .unavailable)
+        #expect(!(await decision.value).isApproved)
+        if eviction != .losesTheIdentity {
+            await #expect(throws: TurnUpdateStore.Error.self) {
+                _ = try await updates.start(timelineID: timelineID, clientTurnID: turn)
+            }
+        }
+
+        let replay = try await updates.replay(timelineID: timelineID, clientTurnID: turn)
+        if eviction == .withoutJournals {
+            #expect(replay.updates.isEmpty)
+            #expect(replay.replayState == .notHeld)
+        } else {
+            #expect(replay.updates.map(\.kind) == ["completion"])
+            #expect(replay.replayState == .ended)
+        }
     }
 
     @Test("a request outside an admitted Turn leaves no entry that stays active")
