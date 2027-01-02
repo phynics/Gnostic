@@ -132,6 +132,10 @@ public final class TurnService {
             if case let .insertionUnknown(failure?) = error {
                 await backendProvider.markLifecycleFailure(session, failure: failure)
             }
+            // So can a request that failed before the prompt.
+            if case let .terminal(terminal) = error, let failure = terminal.lifecycleFailure {
+                await backendProvider.markLifecycleFailure(session, failure: failure)
+            }
             throw error
         }
     }

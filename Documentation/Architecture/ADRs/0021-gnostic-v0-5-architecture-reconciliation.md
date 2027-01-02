@@ -359,6 +359,22 @@ use of the old Session. Whether the old process stopped or performed an
 action can remain unknown. Preserve the Timeline, its Project, Workspace
 grants and prior admissions. Never resubmit the prior prompt.
 
+**Amendment, 2027-01-02
+([#1047](https://github.com/phynics/Gnostic/issues/1047)).** A later Turn may
+repeat the resume. Gnostic never prompts before a confirmed resume.
+
+The next Turn on an `ambiguous` Session sends the same `session/resume` once,
+with the same `sessionId` and `cwd`. A success records `live`, and the Turn goes
+on. An error or a timeout keeps `ambiguous` and fails only that Turn. There is
+no timer and no retry inside a Turn, and a read of the Session options sends no
+resume. Gnostic opens no other Session for the Timeline. A late answer to an
+earlier resume is ignored. The pinned ACP v2 text neither allows nor forbids a
+repeated resume in words. The method reconnects to an existing Session, and
+without `replayFrom` the Runtime replays no history.
+
+Rejected: a longer time limit, which only moves the fault to a slower machine,
+and a retry in the background, which starts Runtimes without a person.
+
 A Session that accepted no prompt has no model context. If the Runtime
 refuses to resume it, Gnostic opens a new Session. It records no loss, and the
 Timeline diagnostics report the replacement (#845).

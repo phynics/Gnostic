@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, unlink, writeFile } from "node:fs/promises";
 import { appendFileSync, existsSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk/experimental/v2";
@@ -75,6 +75,7 @@ const cancelledSessions = new Set();
 const toolsOnce = process.env.GNOSTIC_ACP_FIXTURE_TOOLS_ONCE;
 const offeredTools = new Map();
 const activeSessions = new Set();
+let releaseHeldResume;
 // Stored with the Sessions, because Codex keeps its rollouts across a restart.
 const promptedSessions = new Set([...sessions].filter(([, session]) => session.prompted).map(([sessionId]) => sessionId));
 // Keeps answering for the time Gnostic allows between SIGTERM and SIGKILL.
@@ -252,11 +253,37 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       const state = priorSessionRecord?.includes('"ambiguous"') ? "ambiguous" : "not-ambiguous";
       await writeFile(process.env.GNOSTIC_ACP_FIXTURE_ASSERT_AMBIGUOUS_JOURNAL_FILE, `${state}\n`);
     }
+    // A held answer leaves when the next resume arrives, and ahead of that one's answer.
+    if (releaseHeldResume) {
+      await releaseHeldResume();
+      releaseHeldResume = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     // While this file exists, the fixture does not answer ("hang") or refuses.
+    // "late-error" and "late-success" hold the answer until the next resume
+    // arrives. "exit" stops the Runtime once.
+    let answerHeld;
     const fault = process.env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE;
     if (fault && existsSync(fault)) {
-      if (await readFile(fault, "utf8") === "hang") await new Promise(() => {});
-      throw new Error("fixture is signed out");
+      const kind = await readFile(fault, "utf8");
+      if (kind === "hang") await new Promise(() => {});
+      if (kind === "exit") {
+        await unlink(fault);
+        process.exit(19);
+      }
+      if (kind.startsWith("late-")) {
+        let answered;
+        const done = new Promise((resolve) => { answered = resolve; });
+        await new Promise((release) => { releaseHeldResume = () => { release(); return done; }; });
+        answerHeld = () => {
+          recordWire(`held_resume ${kind}`);
+          answered();
+        };
+      }
+      if (kind !== "late-success") {
+        answerHeld?.();
+        throw new Error("fixture is signed out");
+      }
     }
     if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_ON_RESUME === "1") process.exit(19);
     if (process.env.GNOSTIC_ACP_FIXTURE_INTERNAL_RESUME_ERROR === "1") {
@@ -297,6 +324,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
+    answerHeld?.();
     return omitsOptions ? {} : sessionConfig(session);
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
