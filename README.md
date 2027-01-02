@@ -488,8 +488,9 @@ recover Timeline records. Runtime Session continuity still depends on the
 Runtime and on confirmed resume. See the
 [Timeline and Session contract](Documentation/Compatibility/0.5.0.md#timeline-and-session-behavior).
 
-If a failed resume leaves a used Session ambiguous, the owning Node blocks
-new Turns on that Timeline. An operator can
+If a resume of a used Session fails, the Session is `ambiguous`. The owning Node
+sends no prompt until a resume succeeds, and the next prompt sends it again. If
+it never succeeds, an operator can
 [abandon the Session and keep the Timeline](Documentation/Compatibility/0.6.0.md#recover-an-ambiguous-session)
 after stopping the Node and acknowledging the loss of Runtime context.
 

@@ -578,6 +578,9 @@ public struct RuntimeBackendTerminalFailure: Error, Codable, Sendable, Equatable
     public let message: String
     /// Whether an identical retry could succeed.
     public let retryable: Bool
+    /// Set when the backend can no longer serve either. The host retires it as
+    /// for ``RuntimeBackendError/lifecycleUnusable(_:)``, and the Turn keeps this failure.
+    package var lifecycleFailure: RuntimeBackendLifecycleFailure?
 
     /// Creates a terminal failure.
     public init(code: String, message: String, retryable: Bool = false) {

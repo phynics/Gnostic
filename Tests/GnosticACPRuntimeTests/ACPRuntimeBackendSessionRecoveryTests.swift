@@ -414,7 +414,7 @@ extension ACPRuntimeBackendTests {
         #expect(!FileManager.default.fileExists(atPath: prompts.path))
     }
 
-    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts across restart", arguments: [
+    @Test("a failed resume is durably ambiguous before dispatch and blocks Sessions and prompts while it keeps failing", arguments: [
         "transport", "server-error", "invalid-params", "missing-scratch", "changed-project"
     ])
     @MainActor
@@ -496,16 +496,18 @@ extension ACPRuntimeBackendTests {
             return
         }
 
-        var restartSettings = initialSettings
+        // The fault stays, so the Turn after the restart gets no confirmation either.
+        var restartSettings = exitingSettings
         if failureKind == "missing-scratch" {
             try FileManager.default.moveItem(atPath: previous.cwd, toPath: stateHome.url.appendingPathComponent("moved").path)
             restartSettings["env.GNOSTIC_ACP_FIXTURE_CLOSE_ERROR"] = .string("1")
         }
+        try FileManager.default.removeItem(at: ambiguousAtDispatch)
         let restartedBackend = try backend(settings: restartSettings, timelines: [timeline], runtimeInstanceID: runtimeID, optionalCapabilities: [recorder])
         _ = try await restartedBackend.operatedTimelines()
         do {
             _ = try await restartedBackend.runTurn(.init(timelineID: timelineID, message: "must remain blocked", clientTurnID: "blocked"), updates: RecordingUpdateSink())
-            Issue.record("an ambiguous Session must stay blocked after restart")
+            Issue.record("a resume that still fails must block the prompt")
         } catch { }
         await restartedBackend.shutdown()
 
@@ -516,7 +518,27 @@ extension ACPRuntimeBackendTests {
         #expect(restartedBackend.sessionBinding(for: timelineID)?.sessionID == previous.sessionID)
         #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
-        #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+        // The next Turn sends the resume again. Without the folder of the Session there is none to send.
+        let sent = failureKind == "missing-scratch" ? 1 : 2
+        #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == sent)
+        if sent == 2 {
+            #expect(try String(contentsOf: ambiguousAtDispatch, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "ambiguous")
+        }
+
+        if ["transport", "invalid-params"].contains(failureKind) {
+            var healthy = initialSettings
+            healthy["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(resumeRequests.path)
+            let resumedBackend = try backend(settings: healthy, timelines: [timeline], runtimeInstanceID: runtimeID, optionalCapabilities: [recorder])
+            _ = try await resumedBackend.operatedTimelines()
+            _ = try await resumedBackend.runTurn(.init(timelineID: timelineID, message: "resumed", clientTurnID: "resumed"), updates: RecordingUpdateSink())
+            await resumedBackend.shutdown()
+            #expect(try await recorder.sessionProjection(for: timelineID)?.state == .live)
+            #expect(resumedBackend.sessionBinding(for: timelineID)?.sessionID == previous.sessionID)
+            #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 1)
+            #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
+            #expect(try String(contentsOf: resumeRequests, encoding: .utf8).split(whereSeparator: \.isNewline).count == 3)
+            return
+        }
 
         // The explicit operator decision survives a failed replacement and a
         // restart. No old Turn is submitted to the new Session.
@@ -549,5 +571,196 @@ extension ACPRuntimeBackendTests {
         await replacement.shutdown()
         #expect(try String(contentsOf: prompts, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
         #expect(try String(contentsOf: newSessions, encoding: .utf8).split(whereSeparator: \.isNewline).count == 2)
+    }
+
+    @Test("a resume that was not answered in time is sent again by the next Turn")
+    @MainActor
+    func lateResumeIsRepeatedByTheNextTurn() async throws {
+        try await withUnconfirmedResume(fault: "hang", protocolTimeoutSeconds: 5) { node in
+            await expectUnconfirmedResume { try await node.turn("first") }
+            #expect(try await node.session()?.state == .ambiguous)
+
+            try node.repair()
+            #expect(try await node.turn("second") == "fixture reply: second")
+
+            #expect(node.resumes == 2)
+            #expect(node.prompts == 1)
+            #expect(node.newSessions == 1)
+            let session = try await node.session()
+            #expect(session?.state == .live)
+            #expect(session?.sessionID == node.sessionID)
+        }
+    }
+
+    @Test("a resume that keeps failing is sent once for each Turn, and no prompt follows")
+    @MainActor
+    func failingResumeIsSentOncePerTurn() async throws {
+        try await withUnconfirmedResume(fault: "refuse") { node in
+            for turn in 1...3 {
+                // The last prompt has chosen options. It waits for one resume, not for a second read.
+                let options: [String: GnosticJSONValue]? = turn == 3 ? ["model": .string("deep")] : nil
+                await expectUnconfirmedResume { try await node.turn("turn \(turn)", options: options) }
+                #expect(node.resumes == turn)
+            }
+            #expect(node.prompts == 0)
+            #expect(node.newSessions == 1)
+            let session = try await node.session()
+            #expect(session?.state == .ambiguous)
+            #expect(session?.sessionID == node.sessionID)
+        }
+    }
+
+    @Test("reading the Session options does not repeat an unconfirmed resume")
+    @MainActor
+    func optionsReadDoesNotRepeatResume() async throws {
+        try await withUnconfirmedResume(fault: "refuse") { node in
+            await expectUnconfirmedResume { try await node.turn("first") }
+            // The Runtime would answer now, so only a Turn may ask it.
+            try node.repair()
+            await expectUnconfirmedResume {
+                _ = try await node.backend.sessionConfig(timelineID: node.timelineID, change: nil)
+            }
+            #expect(node.resumes == 1)
+            #expect(try await node.session()?.state == .ambiguous)
+
+            #expect(try await node.turn("second") == "fixture reply: second")
+            _ = try await node.backend.sessionConfig(timelineID: node.timelineID, change: nil)
+            #expect(node.resumes == 2)
+        }
+    }
+
+    @Test("the late answer to the first resume is not taken for the answer to the second")
+    @MainActor
+    func lateAnswerToFirstResumeIsIgnored() async throws {
+        try await withUnconfirmedResume(fault: "late-error", protocolTimeoutSeconds: 5) { node in
+            await expectUnconfirmedResume { try await node.turn("first") }
+            // The fixture refuses the first resume when the second arrives, and answers the second after that.
+            try node.repair()
+            #expect(try await node.turn("second") == "fixture reply: second")
+            #expect(node.heldAnswers == ["held_resume late-error"])
+            #expect(node.resumes == 2)
+            #expect(node.prompts == 1)
+            #expect(try await node.session()?.state == .live)
+        }
+    }
+
+    @Test("a late success of the first resume does not confirm a second one that fails")
+    @MainActor
+    func lateSuccessOfFirstResumeIsIgnored() async throws {
+        try await withUnconfirmedResume(fault: "late-success", protocolTimeoutSeconds: 5) { node in
+            await expectUnconfirmedResume { try await node.turn("first") }
+            // The first resume succeeds when the second arrives, and the second is refused after that.
+            try node.fail(with: "refuse")
+            await expectUnconfirmedResume { try await node.turn("second") }
+            #expect(node.heldAnswers == ["held_resume late-success"])
+            #expect(node.resumes == 2)
+            #expect(node.prompts == 0)
+            #expect(node.newSessions == 1)
+            let session = try await node.session()
+            #expect(session?.state == .ambiguous)
+            #expect(session?.sessionID == node.sessionID)
+        }
+    }
+
+    /// A Node that restarted with a used Session, and whose Runtime does not confirm
+    /// `session/resume` until `repair()`. The counts of resumes and prompts start at the restart.
+    @MainActor
+    private struct UnconfirmedResume {
+        let backend: ACPRuntimeBackend
+        let recorder: TimelineJournalRecorder
+        let timelineID: UUID
+        let sessionID: String
+        let directory: URL
+
+        var resumes: Int { lines(in: "resume-requests.jsonl") }
+        var prompts: Int { lines(in: "prompts.txt") }
+        var newSessions: Int { lines(in: "new-sessions.txt") }
+        /// The resumes whose answer the fixture held and then sent.
+        var heldAnswers: [String] {
+            let text = try? String(contentsOf: directory.appendingPathComponent("wire.log"), encoding: .utf8)
+            return text?.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("held_resume") } ?? []
+        }
+
+        func fail(with fault: String) throws {
+            try Data(fault.utf8).write(to: directory.appendingPathComponent("resume-fault"))
+        }
+
+        func repair() throws {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent("resume-fault"))
+        }
+
+        @discardableResult
+        func turn(_ message: String, options: [String: GnosticJSONValue]? = nil) async throws -> String {
+            var request = RuntimeBackendTurnRequest(timelineID: timelineID, message: message, clientTurnID: message)
+            request.expectedOptions = options
+            return try await backend.runTurn(request, updates: RecordingUpdateSink())
+        }
+
+        func session() async throws -> TimelineJournalSessionProjection? {
+            try await recorder.sessionProjection(for: timelineID)
+        }
+
+        private func lines(in name: String) -> Int {
+            let text = try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
+            return text?.split(whereSeparator: \.isNewline).count ?? 0
+        }
+    }
+
+    @MainActor
+    private func withUnconfirmedResume(
+        fault: String,
+        protocolTimeoutSeconds: TimeInterval = 30,
+        _ body: (UnconfirmedResume) async throws -> Void
+    ) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID(), runtimeID = UUID()
+        let timeline = NodeManifest.Timeline(id: timelineID, title: "Unconfirmed resume")
+        let store = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        try await store.ensureTimelineCreated(timelineID: timelineID, title: timeline.title, runtimeInstanceID: runtimeID, attachments: [])
+        let recorder = TimelineJournalRecorder(journals: store)
+        var settings = try fixtureSettings(stateHome: stateHome.url)
+        settings["env.GNOSTIC_ACP_FIXTURE_NEW_SESSION_FILE"] = .string(stateHome.url.appendingPathComponent("new-sessions.txt").path)
+        let first = try backend(settings: settings, timelines: [timeline], runtimeInstanceID: runtimeID, optionalCapabilities: [recorder])
+        _ = try await first.runTurn(.init(timelineID: timelineID, message: "before", clientTurnID: "before"), updates: RecordingUpdateSink())
+        let previous = try #require(first.sessionBinding(for: timelineID))
+        await first.shutdown()
+
+        let faultFile = stateHome.url.appendingPathComponent("resume-fault")
+        try Data(fault.utf8).write(to: faultFile)
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE"] = .string(faultFile.path)
+        settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("resume-requests.jsonl").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("prompts.txt").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE"] = .string(stateHome.url.appendingPathComponent("wire.log").path)
+        let restarted = try backend(
+            settings: settings, timelines: [timeline], runtimeInstanceID: runtimeID, optionalCapabilities: [recorder],
+            protocolTimeoutSeconds: protocolTimeoutSeconds
+        )
+        do {
+            _ = try await restarted.operatedTimelines()
+            try await body(UnconfirmedResume(
+                backend: restarted, recorder: recorder, timelineID: timelineID,
+                sessionID: previous.sessionID, directory: stateHome.url
+            ))
+        } catch {
+            await restarted.shutdown()
+            throw error
+        }
+        await restarted.shutdown()
+    }
+
+    /// Expects the failure of a resume that a later Turn sends again.
+    @MainActor
+    private func expectUnconfirmedResume(_ operation: () async throws -> Void) async {
+        do {
+            try await operation()
+            Issue.record("an unconfirmed resume must fail")
+        } catch let RuntimeBackendError.terminal(failure) {
+            #expect(failure.code == "acpSessionRecoveryAmbiguous")
+            #expect(failure.message.contains("next prompt"))
+            #expect(failure.message.contains("gnostic abandon-session"))
+        } catch {
+            Issue.record("expected acpSessionRecoveryAmbiguous; got \(error)")
+        }
     }
 }
