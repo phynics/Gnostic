@@ -157,6 +157,33 @@ extension ACPRuntimeBackendTests {
         await backend.shutdown()
     }
 
+    @Test("a patch without a status keeps the tool completed")
+    @MainActor
+    func patchWithoutStatusKeepsTheToolCompleted() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let backend = try fixtureBackend(timelines: [.init(id: timelineID, title: "Configured")], stateHome: stateHome.url)
+        let sink = RecordingUpdateSink()
+
+        _ = try await backend.runTurn(.init(timelineID: timelineID, message: "[fixture:tool-patch]"), updates: sink)
+
+        let states = await sink.updates.compactMap(\.toolState)
+        #expect(states.map(\.status) == ["pending", "completed", "completed"])
+        #expect(states.last?.title == "Edited fixture file")
+        #expect(states.last?.kind == "edit")
+        #expect(states.last?.locations == [TurnToolLocation(path: "/fixture/notes.txt", line: 3)])
+
+        // A later Turn can use the same tool call ID. It starts from nothing.
+        let second = RecordingUpdateSink()
+        _ = try await backend.runTurn(.init(timelineID: timelineID, message: "[fixture:tool-patch]"), updates: second)
+        let first = await second.updates.first { $0.toolState != nil }
+        #expect(first?.kind == .toolCall)
+        #expect(first?.toolState?.status == "pending")
+        #expect(first?.toolState?.locations == [])
+        await backend.shutdown()
+    }
+
     @Test("a Turn ends when the agent reports an idle without a stop reason")
     @MainActor
     func idleWithoutStopReasonEndsTheTurn() async throws {

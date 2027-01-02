@@ -20,7 +20,17 @@ import Testing
 struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
     /// `entries.stateCode`. Name each new key here.
-    private static let addedKeys: [String: [String]] = [:]
+    private static let addedKeys: [String: [String]] = [
+        "channel.turn-update.synthetic.json": toolStateKeys(at: "update"),
+        "turn.replay.response.synthetic.json": toolStateKeys(at: "updates"),
+    ]
+
+    /// The keys that 0.7.0 adds to each tool state of an update (#1045).
+    private static func toolStateKeys(at update: String) -> [String] {
+        ["toolState", "toolStates"].flatMap { state in
+            ["kind", "locations", "truncated"].map { "\(update).\(state).\($0)" }
+        }
+    }
 
     static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -107,6 +117,17 @@ struct WireCompatibilityTests {
             let event = try JSONSerialization.jsonObject(with: try await update.encode())
             #expect(Release060.hasPermissionDetail(["privateData": event]), "\(file)")
         }
+    }
+
+    /// The status is an old key, and a 0.7.0 Node can put a word under it that
+    /// 0.6.0 did not send (#1045).
+    @Test("A 0.6.0 decoder reads a tool status that 0.6.0 did not send", arguments: ["cancelled", "paused"])
+    func release060DecoderReadsANewToolStatus(_ status: String) throws {
+        let data = try JSONEncoder().encode(TurnUpdate(
+            sequence: 1, kind: .toolState, toolState: TurnToolState(toolCallID: "tool-1", status: status)
+        ))
+
+        #expect(try JSONDecoder().decode(Release060.TurnUpdate.self, from: data).toolState?.status == status)
     }
 
     @Test("A value from a newer Node does not fail a decoder", arguments: UnknownValue.all)
@@ -519,7 +540,10 @@ private enum WireValues {
         entries: [TurnPlanEntry(content: "Read the files", priority: "high", status: "in_progress")],
         truncated: true
     )
-    private static let tool = TurnToolState(toolCallID: "tool-1", title: "Read", status: .inProgress, content: "reading")
+    private static let tool = TurnToolState(
+        toolCallID: "tool-1", title: "Read", status: "in_progress", content: "reading",
+        kind: "read", locations: [TurnToolLocation(path: "/srv/project/notes.txt", line: 3)], truncated: true
+    )
 
     static let fullUpdate = TurnUpdate(
         sequence: 7,
