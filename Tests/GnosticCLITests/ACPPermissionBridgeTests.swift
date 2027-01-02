@@ -66,6 +66,46 @@ struct ACPPermissionBridgeTests {
         #expect(call["rawInput"] == nil)
     }
 
+    private static let runtimeOptions = [
+        TurnPermissionOption(optionID: "allow-always", name: "Always allow", kind: "allow_always"),
+        TurnPermissionOption(optionID: "allow-once", name: "Allow once", kind: "allow_once"),
+        TurnPermissionOption(optionID: "reject-always", name: "Always reject", kind: "reject_always"),
+        TurnPermissionOption(optionID: "other", name: "Ask me later", kind: "later"),
+    ]
+
+    private func offered(_ state: TurnPermissionState) -> [GnosticJSONValue] {
+        guard case let .dictionary(fields) = ACPPermissionBridge.parameters(sessionID: "s", state: state),
+              case let .array(options)? = fields["options"] else { return [] }
+        return options
+    }
+
+    private static func option(_ id: String, _ name: String, _ kind: String) -> GnosticJSONValue {
+        .dictionary(["optionId": .string(id), "name": .string(name), "kind": .string(kind)])
+    }
+
+    @Test("the options of the Runtime are offered with their IDs, names and kinds")
+    func runtimeOptionsAreOffered() {
+        let state = TurnPermissionState(
+            correlationID: "c", toolCallID: "t", title: "Action", status: "pending", options: Self.runtimeOptions
+        )
+
+        #expect(offered(state) == Self.runtimeOptions.map { Self.option($0.optionID, $0.name, $0.kind) })
+    }
+
+    @Test("only an offered option of the Runtime is a decision")
+    func runtimeSelections() {
+        let state = TurnPermissionState(
+            correlationID: "c", toolCallID: "t", title: "Action", status: "pending", options: Self.runtimeOptions
+        )
+        func answer(_ optionID: String) -> ACPPermissionBridge.Answer? {
+            ACPPermissionBridge.answer(from: response(outcome: "selected", optionID: optionID), to: state)
+        }
+
+        #expect(answer("allow-always") == .chose(Self.runtimeOptions[0]))
+        #expect(answer("other") == .chose(Self.runtimeOptions[3]))
+        #expect(answer("allow_once") == nil)
+    }
+
     @Test("a cancelled client answer is undecided, not a denial")
     func cancelledIsUndecided() {
         #expect(ACPPermissionBridge.answer(from: response(outcome: "cancelled")) == .undecided)
