@@ -1433,9 +1433,17 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
                     message: "The ACP Runtime did not answer the request to resume the Session in time."
                 ))
             } catch where beforePrompt {
+                // A closed transport takes no further resume. Without this, the
+                // next Turn would get this backend and fail before it sends one.
+                if error as? ACPTransportError == .transportClosed, !isShuttingDown {
+                    lifecycleFailure = .init(
+                        code: "acpTransportUnusable",
+                        message: "The ACP connection closed while resuming a Session."
+                    )
+                }
                 // ACP v2 does not define a missing-session error. No failed
                 // resume response proves that the Runtime lost this Session.
-                throw Self.ambiguousSession(canResumeAgain: true)
+                throw Self.ambiguousSession(canResumeAgain: true, lifecycleFailure: lifecycleFailure)
             }
             try await recordSessionState(.live, sessionID: sessionID, timelineID: timelineID, project: desired)
             activeSessionIDs.insert(timelineID)
@@ -1457,12 +1465,18 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
 
     /// The failure of a Turn whose Session takes no prompt, because no resume was confirmed.
     ///
-    /// - Parameter canResumeAgain: Whether a later prompt sends the resume again.
-    private nonisolated static func ambiguousSession(canResumeAgain: Bool) -> RuntimeBackendError {
+    /// - Parameters:
+    ///   - canResumeAgain: Whether a later prompt sends the resume again.
+    ///   - lifecycleFailure: Why the host must retire this backend, if it must.
+    private nonisolated static func ambiguousSession(
+        canResumeAgain: Bool, lifecycleFailure: RuntimeBackendLifecycleFailure? = nil
+    ) -> RuntimeBackendError {
         let message = canResumeAgain
             ? "The ACP Runtime did not confirm that the previous Session survived, so no prompt was sent. The next prompt tries to resume it again. To give up its context instead, stop the Node and run gnostic abandon-session."
             : "The ACP Runtime could not confirm whether the previous Session survived. This Timeline is blocked to avoid losing or duplicating Runtime context. To give up its context, stop the Node and run gnostic abandon-session."
-        return .terminal(.init(code: "acpSessionRecoveryAmbiguous", message: message))
+        var failure = RuntimeBackendTerminalFailure(code: "acpSessionRecoveryAmbiguous", message: message)
+        failure.lifecycleFailure = lifecycleFailure
+        return .terminal(failure)
     }
 
     /// Resumes a Session that accepted no prompt, or opens a new one if the
@@ -2206,7 +2220,11 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
         }
         if let backendError = error as? RuntimeBackendError {
             if case let .terminal(failure) = backendError {
-                return .terminal(.init(code: failure.code, message: launchSpec.redactingSecrets(in: failure.message)))
+                var redacted = RuntimeBackendTerminalFailure(
+                    code: failure.code, message: launchSpec.redactingSecrets(in: failure.message)
+                )
+                redacted.lifecycleFailure = failure.lifecycleFailure
+                return .terminal(redacted)
             }
             return backendError
         }

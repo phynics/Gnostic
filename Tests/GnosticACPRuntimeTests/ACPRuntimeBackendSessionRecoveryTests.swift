@@ -632,14 +632,33 @@ extension ACPRuntimeBackendTests {
     @Test("the late answer to the first resume is not taken for the answer to the second")
     @MainActor
     func lateAnswerToFirstResumeIsIgnored() async throws {
-        try await withUnconfirmedResume(fault: "late", protocolTimeoutSeconds: 5) { node in
+        try await withUnconfirmedResume(fault: "late-error", protocolTimeoutSeconds: 5) { node in
             await expectUnconfirmedResume { try await node.turn("first") }
             // The fixture refuses the first resume when the second arrives, and answers the second after that.
             try node.repair()
             #expect(try await node.turn("second") == "fixture reply: second")
+            #expect(node.heldAnswers == ["held_resume late-error"])
             #expect(node.resumes == 2)
             #expect(node.prompts == 1)
             #expect(try await node.session()?.state == .live)
+        }
+    }
+
+    @Test("a late success of the first resume does not confirm a second one that fails")
+    @MainActor
+    func lateSuccessOfFirstResumeIsIgnored() async throws {
+        try await withUnconfirmedResume(fault: "late-success", protocolTimeoutSeconds: 5) { node in
+            await expectUnconfirmedResume { try await node.turn("first") }
+            // The first resume succeeds when the second arrives, and the second is refused after that.
+            try node.fail(with: "refuse")
+            await expectUnconfirmedResume { try await node.turn("second") }
+            #expect(node.heldAnswers == ["held_resume late-success"])
+            #expect(node.resumes == 2)
+            #expect(node.prompts == 0)
+            #expect(node.newSessions == 1)
+            let session = try await node.session()
+            #expect(session?.state == .ambiguous)
+            #expect(session?.sessionID == node.sessionID)
         }
     }
 
@@ -656,6 +675,15 @@ extension ACPRuntimeBackendTests {
         var resumes: Int { lines(in: "resume-requests.jsonl") }
         var prompts: Int { lines(in: "prompts.txt") }
         var newSessions: Int { lines(in: "new-sessions.txt") }
+        /// The resumes whose answer the fixture held and then sent.
+        var heldAnswers: [String] {
+            let text = try? String(contentsOf: directory.appendingPathComponent("wire.log"), encoding: .utf8)
+            return text?.split(whereSeparator: \.isNewline).map(String.init).filter { $0.hasPrefix("held_resume") } ?? []
+        }
+
+        func fail(with fault: String) throws {
+            try Data(fault.utf8).write(to: directory.appendingPathComponent("resume-fault"))
+        }
 
         func repair() throws {
             try FileManager.default.removeItem(at: directory.appendingPathComponent("resume-fault"))
@@ -703,6 +731,7 @@ extension ACPRuntimeBackendTests {
         settings["env.GNOSTIC_ACP_FIXTURE_RESUME_FAULT_FILE"] = .string(faultFile.path)
         settings["env.GNOSTIC_ACP_FIXTURE_RESUME_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("resume-requests.jsonl").path)
         settings["env.GNOSTIC_ACP_FIXTURE_PROMPT_REQUEST_FILE"] = .string(stateHome.url.appendingPathComponent("prompts.txt").path)
+        settings["env.GNOSTIC_ACP_FIXTURE_WIRE_LOG_FILE"] = .string(stateHome.url.appendingPathComponent("wire.log").path)
         let restarted = try backend(
             settings: settings, timelines: [timeline], runtimeInstanceID: runtimeID, optionalCapabilities: [recorder],
             protocolTimeoutSeconds: protocolTimeoutSeconds
