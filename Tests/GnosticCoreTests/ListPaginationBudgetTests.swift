@@ -23,23 +23,37 @@ struct ListPaginationBudgetTests {
         let project: Project?
     }
 
-    @Test("older readers ignore activity and newer readers keep rows with absent or unfamiliar activity")
+    @Test("older readers ignore activity and the Turn ID, and newer readers keep rows without them")
     func activityCompatibility() throws {
         let makeStatus: (UUID, String, [UUID], Bool, Bool, UUID?, Project?, Int) -> TimelineStatus = TimelineStatus.init
         var status = makeStatus(UUID(), "Timeline", [UUID()], false, true, UUID(), nil, 3)
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         let original = try encoder.encode(status)
         #expect(!String(decoding: original, as: UTF8.self).contains("activity"))
+        #expect(!String(decoding: original, as: UTF8.self).contains("activeClientTurnID"))
         let previous = try decoder.decode(PreviousStatus.self, from: original)
         let legacy = try encoder.encode(previous)
         #expect(try decoder.decode(TimelineStatus.self, from: legacy).activity == nil)
+        #expect(try decoder.decode(TimelineStatus.self, from: legacy).activeClientTurnID == nil)
         for activity in [TimelineActivity.running, .waiting, .idle] {
             status.activity = activity
             let current = try encoder.encode(status)
             #expect(try decoder.decode(PreviousStatus.self, from: current) == previous)
             #expect(try decoder.decode(TimelineStatus.self, from: current).activity == activity)
         }
+        status.activity = .running
+        status.activeClientTurnID = "turn-1"
+        let named = try encoder.encode(status)
+        #expect(try decoder.decode(PreviousStatus.self, from: named) == previous)
+        #expect(try decoder.decode(TimelineStatus.self, from: named).activeClientTurnID == "turn-1")
+        #expect(try !decoder.decode(TimelineStatus.self, from: named).activeTurnIDIsUnknown)
         var fields = try #require(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+        // A 0.6.0 Node reports a busy row and cannot name its Turn.
+        for (activity, unknown) in [("running", true), ("waiting", true), ("idle", false)] {
+            fields["activity"] = activity
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            #expect(try decoder.decode(TimelineStatus.self, from: data).activeTurnIDIsUnknown == unknown)
+        }
         for value in ["future", 7, NSNull()] as [Any] {
             fields["activity"] = value
             let data = try JSONSerialization.data(withJSONObject: ["protocolMajor": 3, "timelines": [fields]])
@@ -70,6 +84,57 @@ struct ListPaginationBudgetTests {
         #expect(decoded.timelines.first?.title == status.title)
         #expect(decoded.timelines.first?.attachedWorkspaceIDs == status.attachedWorkspaceIDs)
         #expect(decoded.timelines.first?.activity == .waiting)
+    }
+
+    @Test("a list drops a Turn ID that does not fit in its row, and returns every Timeline")
+    func turnIDOverBudget() async throws {
+        // The longest identifier. In JSON, each of these characters takes six bytes.
+        let longestID = String(repeating: "\u{1}", count: GnosticWirePayload.maximumIdentifierBytes)
+        #expect(try GnosticWirePayload.canonicalClientTurnID(longestID) == longestID)
+        func row(_ title: String, workspaces: Int, turnID: String) -> TimelineStatus {
+            var status = TimelineStatus(
+                timelineID: UUID(),
+                title: title,
+                attachedWorkspaceIDs: (0..<workspaces).map { _ in UUID() },
+                runtimeInstanceID: UUID()
+            )
+            status.activity = .waiting
+            status.activeClientTurnID = turnID
+            return status
+        }
+        let largest = row(
+            String(repeating: "\"", count: GnosticWirePayload.maximumLabelBytes / 2),
+            workspaces: GnosticWirePayload.maximumAttachedWorkspaceIDs,
+            turnID: longestID
+        )
+        let statuses = [row("First", workspaces: 0, turnID: "turn-1"), largest, row("Last", workspaces: 1, turnID: "turn-3")]
+        // Even alone, the largest row is over the budget while it names its Turn.
+        let namedRow = try JSONEncoder().encode(TimelineListResult(timelines: [largest], nextOffset: Int.max))
+        #expect(namedRow.count > GnosticWirePayload.maximumEmbeddedValueBytes)
+        let provider = TimelineManagementProvider(
+            create: { _ in throw CancellationError() },
+            list: { statuses },
+            update: { _ in throw CancellationError() }
+        )
+
+        var listed: [TimelineStatus] = []
+        var offset: Int? = 0
+        while let start = offset {
+            let request = String(decoding: try JSONEncoder().encode(TimelineListRequest(offset: start)), as: UTF8.self)
+            let result = try await provider.handle(operation: TimelineManagementProvider.listOperation, parameters: request)
+            guard case let .success(payload, _) = result else {
+                Issue.record("The page at \(start) failed: \(result)")
+                return
+            }
+            let page = try JSONDecoder().decode(TimelineListResult.self, from: Data(payload.utf8))
+            try #require(!page.timelines.isEmpty, "The page at \(start) is empty.")
+            listed += page.timelines
+            offset = page.nextOffset
+        }
+
+        #expect(listed.map(\.timelineID) == statuses.map(\.timelineID))
+        #expect(listed.map(\.activeClientTurnID) == ["turn-1", nil, "turn-3"])
+        #expect(listed.map(\.activeTurnIDIsUnknown) == [false, true, false])
     }
 
     @Test("timeline.list pages fit the budget with their continuation offset at every size")

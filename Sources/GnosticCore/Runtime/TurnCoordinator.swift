@@ -80,19 +80,19 @@ public actor TurnCoordinator {
     /// permission state to a successor or report idle during admission.
     func activity(
         for timelineID: UUID, permissions: PermissionCoordinator, journals: TimelineJournalStore?
-    ) async -> TimelineActivity? {
+    ) async -> (activity: TimelineActivity, activeClientTurnID: String?)? {
         if let active = activeTurns[timelineID] {
-            guard let id = active.clientTurnID else { return .running }
+            guard let id = active.clientTurnID else { return (.running, nil) }
             let waiting = await permissions.hasAnswerableRequest(timelineID: timelineID, clientTurnID: id)
             guard activeTurns[timelineID]?.operationID == active.operationID else { return nil }
             // Cancellation ends answerability before permission cleanup can
             // remove the entry. The Turn still owns its slot until settlement.
-            return waiting && !active.task.isCancelled ? .waiting : .running
+            return (waiting && !active.task.isCancelled ? .waiting : .running, id)
         }
         guard !admittingTimelines.contains(timelineID),
               await journals?.confirmsIdle(for: timelineID) == true,
               activeTurns[timelineID] == nil, !admittingTimelines.contains(timelineID) else { return nil }
-        return .idle
+        return (.idle, nil)
     }
 
     internal var observationPendingCount: Int { observationPending }
