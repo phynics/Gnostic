@@ -256,6 +256,45 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(workspace.invocationCount == 1)
     }
 
+    /// An advertisement cuts a URI to 256 bytes, so the caller knows no more of it.
+    nonisolated private static let longURI = "workspace://" + String(repeating: "a", count: 300)
+
+    @Test("a call for the Workspace's own folder runs, as does a call without a folder", arguments: [
+        ("workspace://fixture", "workspace://fixture"),
+        ("workspace://fixture", nil),
+        ("workspace://fixture", ""),
+        (longURI + "-own", longURI + "-cut-off"),
+        (longURI, String(longURI.prefix(256))),
+    ] as [(String, String?)])
+    func acceptsTheSameFolder(current: String, attached: String?) async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], uri: current)
+        let provider = provider(for: workspace, registry: try registry(for: workspace))
+
+        let response = try await provider.handle(parameters: payload(for: workspace, workspaceURI: attached))
+
+        guard case .success = response else { Issue.record("the call was refused: \(response)"); return }
+        #expect(workspace.invocationCount == 1)
+    }
+
+    @Test("a call for another folder does not run, and the refusal shows no path", arguments: [
+        ("workspace://second", "workspace://first"),
+        (longURI, "workspace://" + String(repeating: "a", count: 200)),
+    ])
+    func refusesAnotherFolder(current: String, attached: String) async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], uri: current)
+        let provider = provider(for: workspace, registry: try registry(for: workspace))
+
+        let failure = try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace, workspaceURI: attached)),
+            code: 409,
+            reason: "workspaceBindingChanged"
+        )
+
+        #expect(failure.message == "The Workspace has another folder now. Detach it and attach it again.")
+        #expect(!failure.retryable)
+        #expect(workspace.invocationCount == 0)
+    }
+
     @Test("a stopped Node cannot dispatch a Workspace tool")
     func rejectsStoppedNode() async throws {
         let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition])
@@ -362,12 +401,13 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(decoded.parametersSchema["maximum"] == .integer(bound))
     }
 
-    private func payload(for workspace: WorkspaceInvocationTestWorkspace, toolID: String = "allowed", permissionApproved: Bool = true, timelineID: UUID? = nil) throws -> String {
+    private func payload(for workspace: WorkspaceInvocationTestWorkspace, toolID: String = "allowed", permissionApproved: Bool = true, timelineID: UUID? = nil, workspaceURI: String? = nil) throws -> String {
         String(decoding: try JSONEncoder().encode(WorkspaceInvocation(
             timelineID: timelineID,
             permissionApproved: permissionApproved,
             workspaceID: workspace.reference.id,
-            toolID: toolID
+            toolID: toolID,
+            workspaceURI: workspaceURI
         )), as: UTF8.self)
     }
 

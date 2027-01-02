@@ -43,8 +43,12 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
     }
 
     func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
-        guard case let .available(providerID, _) = await catalog.workspaceAttachmentStatus(id: invocation.workspaceID) else {
+        guard case let .available(providerID, uri) = await catalog.workspaceAttachmentStatus(id: invocation.workspaceID) else {
             throw WorkspaceServiceError.workspaceNotFound
+        }
+        // A 0.6.0 owner does not check the folder, so the caller does too.
+        guard WorkspaceInvocation.isSameFolder(attached: invocation.workspaceURI, current: uri) else {
+            throw WorkspaceServiceError.bindingChanged
         }
 
         let request = WorkspaceInvocation(
@@ -53,7 +57,8 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
             workspaceID: invocation.workspaceID,
             providerID: providerID,
             toolID: invocation.toolID,
-            arguments: invocation.arguments
+            arguments: invocation.arguments,
+            workspaceURI: invocation.workspaceURI.flatMap { $0.isEmpty ? nil : GnosticWirePayload.boundedLabel($0) }
         )
         let payload = try GnosticWirePayload.encode(request, context: "workspace.invoke request")
         let response = try await communication.call(

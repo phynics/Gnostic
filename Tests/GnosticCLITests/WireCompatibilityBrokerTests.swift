@@ -41,6 +41,48 @@ struct WireCompatibilityBrokerTests {
         #expect(result == expected)
     }
 
+    /// The advertisement holds `workspace://notes`. A 0.6.0 owner checks no folder,
+    /// so the caller refuses another one before the call (#1046).
+    @Test("The current invoker sends the attached folder, and calls no other folder", .timeLimit(.minutes(1)))
+    func currentInvokerSendsTheAttachedFolder() async throws {
+        let namespace = "wire-\(UUID().uuidString.lowercased())"
+        let owner = try TestBroker.makeManager(name: "wire-owner", namespace: namespace)
+        let caller = try TestBroker.makeManager(name: "wire-caller", namespace: namespace)
+        let received = ReceivedRequests()
+        let registration = try await owner.registerCallHandler(
+            operation: GnosticWorkspaceProtocol.invocationOperation, context: owner.identity
+        ) { request in
+            await received.record(request.parameters)
+            return .success(result: #"{"isSuccess":true,"output":"","protocolMajor":3}"#)
+        }
+        defer {
+            registration.cancel()
+            owner.stop()
+            caller.stop()
+        }
+        try await owner.startAndWaitUntilReady()
+        try await caller.startAndWaitUntilReady()
+
+        let workspaceID = UUID()
+        let catalog = NetworkCatalog()
+        await catalog.ingest(try Self.advertisement(of: workspaceID, from: owner.identity.objectId.string))
+        let invoker = AxolotyNetworkWorkspaceInvoker(catalog: catalog, communication: caller, timeout: .seconds(20))
+
+        await #expect(throws: WorkspaceServiceError.bindingChanged) {
+            try await invoker.invoke(BackendWorkspaceInvocation(
+                workspaceID: workspaceID, toolID: "read", workspaceURI: "workspace://before"
+            ))
+        }
+        _ = try await invoker.invoke(BackendWorkspaceInvocation(
+            workspaceID: workspaceID, toolID: "read", workspaceURI: "workspace://notes"
+        ))
+
+        let requests = await received.values
+        #expect(requests.count == 1)
+        let sent = try JSONDecoder().decode(WorkspaceInvocation.self, from: Data(try #require(requests.first ?? nil).utf8))
+        #expect(sent.workspaceURI == "workspace://notes")
+    }
+
     @Test("A named choice selects its option, by call and by the one-way channel", .timeLimit(.minutes(1)), arguments: [
         false, true,
     ])
@@ -173,6 +215,12 @@ struct WireCompatibilityBrokerTests {
             payload: String(decoding: try JSONEncoder().encode(object), as: UTF8.self)
         ))
     }
+}
+
+private actor ReceivedRequests {
+    private(set) var values: [String?] = []
+
+    func record(_ parameters: String?) { values.append(parameters) }
 }
 
 private actor ReceivedDecision {

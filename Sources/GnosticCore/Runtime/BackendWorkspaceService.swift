@@ -16,6 +16,8 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
     case fileAccessNotSupported
     /// The Workspace has as much unfinished work as it admits. A later call can succeed.
     case busy
+    /// The Workspace has another URI than the one the Timeline was attached with.
+    case bindingChanged
 
     /// A client-safe description of the failure.
     public var errorDescription: String? {
@@ -25,6 +27,7 @@ public enum WorkspaceServiceError: Error, Sendable, Equatable, LocalizedError {
         case .toolExecutionNotSupported: "The workspace does not support tool execution."
         case .fileAccessNotSupported: "The workspace does not support direct file access."
         case .busy: "The workspace is busy with earlier calls. Try again later."
+        case .bindingChanged: "The Workspace has another folder now. Detach it and attach it again."
         }
     }
 }
@@ -115,6 +118,8 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeB
     /// Reports a recovered attachment whose URI conflicts with the Node's Workspace record.
     /// The Node sets it once its registry exists.
     var attachmentConflict: (@MainActor @Sendable (UUID, UUID) async -> NodeRegistry.WorkspaceAttachmentConflict?)?
+    /// Reads the URI that a Timeline was attached with. The Node sets it once its registry exists.
+    var attachedURI: (@MainActor @Sendable (UUID, UUID) async -> String?)?
 
     init(
         localWorkspaces: [UUID: any LocalWorkspace],
@@ -187,7 +192,11 @@ final class GnosticWorkspaceBackendService: WorkspaceReferenceUpdating, RuntimeB
         guard let networkWorkspaceInvoker else {
             throw RuntimeBackendError.invalidConfiguration("Network Workspace invocation is unavailable.")
         }
-        return try await networkWorkspaceInvoker.invoke(invocation)
+        var request = invocation
+        if let timelineID = invocation.timelineID, let attachedURI {
+            request.workspaceURI = await attachedURI(timelineID, invocation.workspaceID)
+        }
+        return try await networkWorkspaceInvoker.invoke(request)
     }
 
     func readFile(workspaceID: UUID, path: String) async throws -> String {

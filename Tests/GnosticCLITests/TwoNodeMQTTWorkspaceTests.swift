@@ -445,6 +445,139 @@ extension TwoNodeMQTTIntegrationTests {
         await workspaceNode.process.shutdown()
     }
 
+    /// Node A attached the Workspace with its first folder. Node B starts again
+    /// with another folder under the same Workspace ID (#1046).
+    @Test("an old attachment does not reach a Workspace's new folder")
+    @MainActor
+    func changedFolderRefusesAnOldAttachment() async throws {
+        let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "changed-folder-\(UUID().uuidString.lowercased())"
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-changed-folder-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let first = scratch.appendingPathComponent("first-folder", isDirectory: true)
+        let second = scratch.appendingPathComponent("second-folder", isDirectory: true)
+        for (folder, content) in [(first, "first folder words"), (second, "second folder words")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try content.write(to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        }
+
+        func launchOwner(of folder: URL, restarting: Bool) async throws -> WorkspaceNodeProcess {
+            try await launchWorkspaceNode(
+                namespace: namespace,
+                scratch: scratch,
+                workspaceID: workspaceID,
+                workspaceURI: folder.path,
+                workspaceKind: "filesystem",
+                serveBinary: serveBinary,
+                agentFixture: agentFixture,
+                restarting: restarting
+            )
+        }
+        var workspaceNode = try await launchOwner(of: first, restarting: false)
+        let owner: NodeProcess
+        do {
+            owner = try await launchNode(
+                name: "runtime-owner",
+                namespace: namespace,
+                serveBinary: serveBinary,
+                agentFixture: agentFixture,
+                scratch: scratch,
+                timelineID: timelineID,
+                fixtureEnvironment: [
+                    "GNOSTIC_ACP_FIXTURE_EXPECTED_WORKSPACE_TOOL_COUNT": "2",
+                    "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_SUFFIX": "__read_file",
+                    "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_ARGUMENTS": #"{"path":"note.txt"}"#,
+                ]
+            )
+        } catch {
+            await workspaceNode.process.shutdown()
+            throw error
+        }
+        var session: GnosticConsumerSession?
+        do {
+            let consumer = try GnosticConsumerSession(
+                broker: .test(namespace: namespace),
+                connectTimeout: .seconds(3),
+                discoverTimeout: .seconds(3)
+            )
+            session = consumer
+            try await consumer.start()
+            var providerID: String?
+            for _ in 1...12 where providerID == nil {
+                try await consumer.discover(timeout: .milliseconds(250))
+                let objects = await consumer.networkObjects()
+                if objects.contains(where: { $0.objectType == GnosticObjectType.workspace && $0.objectID == workspaceID }) {
+                    providerID = objects.first {
+                        $0.objectType == GnosticObjectType.timeline && $0.objectID == timelineID
+                    }?.providerID
+                }
+            }
+            let timelineProviderID = try #require(providerID)
+            let workspaceClient = try consumer.workspaceClient(timeout: .seconds(5))
+            try await workspaceClient.attach(workspaceID: workspaceID, to: timelineID, providerID: timelineProviderID)
+
+            let client = try consumer.turnClient(timeout: .seconds(3), promptTimeout: .seconds(8))
+            let before = try await runWorkspaceTurn(
+                client: client,
+                timelineID: timelineID,
+                clientTurnID: "first-folder-read",
+                providerID: timelineProviderID,
+                message: "[fixture:workspace-tool]",
+                trace: WorkspaceScenarioTrace(),
+                stagePrefix: "folder.first"
+            )
+            #expect(before.text.contains("first folder words"), Comment(rawValue: before.text))
+
+            await workspaceNode.process.shutdown()
+            workspaceNode = try await launchOwner(of: second, restarting: true)
+
+            // Node A learns the new advertisement some time after Node B is
+            // online. Until then the Turn makes no call or gets no answer.
+            let diagnostics = scratch.appendingPathComponent("runtime-owner/mcp-diagnostics.jsonl")
+            let callsBefore = try Self.toolCalls(in: diagnostics).count
+            var decided: [String: Any]?
+            for attempt in 1...12 where decided == nil {
+                try await consumer.discover(timeout: .milliseconds(250))
+                let turn = try? await runWorkspaceTurn(
+                    client: client,
+                    timelineID: timelineID,
+                    clientTurnID: "second-folder-read-\(attempt)",
+                    providerID: timelineProviderID,
+                    message: "[fixture:workspace-tool]",
+                    trace: WorkspaceScenarioTrace(),
+                    stagePrefix: "folder.second"
+                )
+                let text = turn?.text ?? ""
+                #expect(!text.contains("second folder words"), Comment(rawValue: text))
+                decided = try Self.toolCalls(in: diagnostics).dropFirst(callsBefore).first {
+                    $0["outcome"] as? String == "success"
+                        || $0["errorCategory"] as? String == "gateway-workspace-binding-changed"
+                }
+            }
+            #expect(decided?["errorCategory"] as? String == "gateway-workspace-binding-changed", "\(String(describing: decided))")
+        } catch {
+            await session?.stop()
+            await owner.shutdown()
+            await workspaceNode.process.shutdown()
+            throw error
+        }
+        await session?.stop()
+        await owner.shutdown()
+        await workspaceNode.process.shutdown()
+    }
+
+    /// The Workspace tool calls that the ACP fixture made, in order.
+    private static func toolCalls(in diagnostics: URL) throws -> [[String: Any]] {
+        try String(contentsOf: diagnostics, encoding: .utf8).split(separator: "\n").compactMap {
+            let record = try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+            return record?["method"] as? String == "tools/call" ? record : nil
+        }
+    }
+
     @MainActor
     private func runGatewayRevocationScenario(
         namespace: String,

@@ -78,6 +78,10 @@ public actor MultiplexedWorkspaceProvider {
                 try await requireAvailable(workspaceID: invocation.workspaceID)
                 return admission == .ownerDidNotAnswer ? Self.ownerDidNotAnswer : Self.notAttached
             }
+            // The URI of this Workspace is fixed while its Node runs.
+            guard await WorkspaceInvocation.isSameFolder(attached: invocation.workspaceURI, current: workspace.reference.uri) else {
+                throw WorkspaceServiceError.bindingChanged
+            }
             try Task.checkCancellation()
             let result = try await workspace.executeTool(id: invocation.toolID, parameters: invocation.arguments)
             return .success(result: try Self.encodeResult(result))

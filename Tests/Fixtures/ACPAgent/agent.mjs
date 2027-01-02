@@ -417,6 +417,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         ["Workspace permission could not be committed.", "gateway-permission-commit-failed"],
         ["Workspace tool permission was not approved.", "gateway-permission-not-approved"],
         ["Workspace attachment or availability changed before dispatch.", "gateway-attachment-changed"],
+        ["The Workspace has another folder now. Detach it and attach it again.", "gateway-workspace-binding-changed"],
       ]);
       const errorCategory = (error) => {
         const publicFailure = (() => {

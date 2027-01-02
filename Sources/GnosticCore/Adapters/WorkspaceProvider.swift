@@ -22,8 +22,12 @@ public struct WorkspaceInvocation: Codable, Sendable {
     /// The tool arguments supplied by the caller.
     public let arguments: [String: GnosticJSONValue]
 
+    /// The URI that the Timeline was attached with, cut as an advertisement cuts
+    /// it. Absent when the caller has none, as a 0.6.0 Node.
+    public let workspaceURI: String?
+
     /// Creates an invocation payload.
-    public init(timelineID: UUID? = nil, permissionApproved: Bool = false, workspaceID: UUID, providerID: String? = nil, toolID: String, arguments: [String: GnosticJSONValue] = [:], protocolMajor: Int = GnosticProtocol.currentMajor) {
+    public init(timelineID: UUID? = nil, permissionApproved: Bool = false, workspaceID: UUID, providerID: String? = nil, toolID: String, arguments: [String: GnosticJSONValue] = [:], workspaceURI: String? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
         self.protocolMajor = protocolMajor
         self.timelineID = timelineID
         self.permissionApproved = permissionApproved
@@ -31,9 +35,10 @@ public struct WorkspaceInvocation: Codable, Sendable {
         self.providerID = providerID
         self.toolID = toolID
         self.arguments = arguments
+        self.workspaceURI = workspaceURI
     }
 
-    private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, permissionApproved, workspaceID, providerID, toolID, arguments }
+    private enum CodingKeys: String, CodingKey { case protocolMajor, timelineID, permissionApproved, workspaceID, providerID, toolID, arguments, workspaceURI }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -44,5 +49,14 @@ public struct WorkspaceInvocation: Codable, Sendable {
         providerID = try container.decodeIfPresent(String.self, forKey: .providerID)
         toolID = try container.decode(String.self, forKey: .toolID)
         arguments = try container.decode([String: GnosticJSONValue].self, forKey: .arguments)
+        workspaceURI = try container.decodeIfPresent(String.self, forKey: .workspaceURI)
+    }
+
+    /// Whether the folder that a Timeline was attached with is still the folder
+    /// of the Workspace. An advertisement cuts a URI to 256 bytes, so both values
+    /// are cut before the comparison. No attached URI means nothing to check.
+    static func isSameFolder(attached: String?, current: String) -> Bool {
+        guard let attached, !attached.isEmpty else { return true }
+        return GnosticWirePayload.boundedLabel(attached) == GnosticWirePayload.boundedLabel(current)
     }
 }
