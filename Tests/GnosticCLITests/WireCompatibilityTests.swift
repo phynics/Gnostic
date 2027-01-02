@@ -20,7 +20,19 @@ import Testing
 struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
     /// `entries.stateCode`. Name each new key here.
-    private static let addedKeys: [String: [String]] = [:]
+    private static let addedKeys: [String: [String]] = [
+        // The permission options of #1044.
+        "permission.respond.request.json": ["selectedOptionID"],
+        "channel.permission-response.json": ["selectedOptionID"],
+        "channel.turn-update.synthetic.json": [
+            "update.permissionState.options", "update.permissionState.optionsTruncated",
+            "update.permissionStates.selectedOptionID",
+        ],
+        "turn.replay.response.synthetic.json": [
+            "updates.permissionState.options", "updates.permissionState.optionsTruncated",
+            "updates.permissionStates.selectedOptionID",
+        ],
+    ]
 
     static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -86,6 +98,7 @@ struct WireCompatibilityTests {
         try await read(Release060.TurnResult.self, "turn.response")
         try await read(Release060.TurnReplay.self, "turn.replay.response")
         try await read(Release060.TurnUpdateEvent.self, "channel.turn-update")
+        try await read(Release060.TurnPermissionResponse.self, "channel.permission-response")
         try await read(Release060.DiagnosticsPage<Release060.NodeDiagnostics>.self, "diagnostics.node.response")
         try await read(
             Release060.DiagnosticsPage<Release060.RuntimeInstanceDiagnostics>.self,
@@ -439,7 +452,7 @@ private enum WireValues {
 
     static let permissionResponse = TurnPermissionResponse(
         correlationID: "permission-1", timelineID: timelineID, clientTurnID: "turn-1", approved: false,
-        targetProviderID: providerID, unavailableReason: "permissionUnanswered"
+        targetProviderID: providerID, unavailableReason: "permissionUnanswered", selectedOptionID: "allow-once"
     )
 
     static let workspaceOps = WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID)
@@ -530,10 +543,16 @@ private enum WireValues {
         permissionState: TurnPermissionState(
             correlationID: "permission-1", toolCallID: "tool-1", title: "Run a command", status: "pending",
             detail: TurnPermissionDetail(kind: .command, text: "ls notes", cwd: "/srv/project", truncated: true),
-            titleTruncated: true, detailUnavailable: true
+            titleTruncated: true, detailUnavailable: true,
+            options: [
+                TurnPermissionOption(optionID: "allow-always", name: "Always allow", kind: "allow_always"),
+                TurnPermissionOption(optionID: "ask", name: "Ask", kind: "_vendor_ask", nameTruncated: true),
+            ],
+            optionsTruncated: true
         ),
         permissionStates: [TurnPermissionState(
-            correlationID: "permission-0", toolCallID: "tool-0", title: "Read a file", status: .selected
+            correlationID: "permission-0", toolCallID: "tool-0", title: "Read a file",
+            status: TurnPermissionStatus.selected.rawValue, options: nil, selectedOptionID: "allow-once"
         )],
         plan: plan,
         plans: [plan],

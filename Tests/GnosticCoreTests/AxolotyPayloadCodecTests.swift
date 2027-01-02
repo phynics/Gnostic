@@ -132,6 +132,32 @@ struct AxolotyPayloadCodecTests {
         #expect(throws: (any Error).self) { try codec.channelObject(invalid, channelID: channel) }
     }
 
+    @Test("A pending permission with options gets extra capacity", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
+    func permissionOptionsChannelBudget(profile: WireProfile) throws {
+        let codec = AxolotyPayloadCodec(profile: profile)
+        func envelope(status: String, name: String) throws -> [String: Any] {
+            let options = (0..<16).map { TurnPermissionOption(optionID: "option-\($0)", name: name, kind: "allow_once") }
+            let state = TurnPermissionState(
+                correlationID: "permission", toolCallID: "tool", title: "Run", status: status, options: options
+            )
+            let event = TurnUpdateStore.Event(
+                timelineID: UUID(), clientTurnID: "test",
+                update: TurnUpdate(sequence: 1, kind: .permissionState, permissionState: state)
+            )
+            return ["privateData": try JSONSerialization.jsonObject(with: JSONEncoder().encode(event))]
+        }
+        let channel = TurnProvider.updateChannel
+        let pending = try envelope(status: "pending", name: String(repeating: "n", count: 256))
+        let payload = try codec.encodeChannel(pending, channelID: channel)
+        #expect(payload.count > 2_048)
+        _ = try codec.channelObject(payload, channelID: channel)
+        // Only a pending request within the option limits gets the room.
+        let resolved = try envelope(status: "selected", name: String(repeating: "n", count: 256))
+        #expect(throws: (any Error).self) { try codec.encodeChannel(resolved, channelID: channel) }
+        let unbounded = try envelope(status: "pending", name: String(repeating: "n", count: 257))
+        #expect(throws: (any Error).self) { try codec.encodeChannel(unbounded, channelID: channel) }
+    }
+
     @Test func rejectsOversizeAndTrailingBytes() throws {
         let oversize = Data("{\"result\":\"\(String(repeating: "a", count: 2_048))\"}".utf8)
         #expect(throws: (any Error).self) { try codec.encode(oversize, family: .returnEvent) }

@@ -175,7 +175,7 @@ public struct TurnProvider: Sendable {
 
     public static func updateEvent(_ event: TurnUpdateStore.Event) throws -> ChannelEvent {
         let data: Data
-        if event.update.updateKind == .permissionState, event.update.permissionState?.detail != nil {
+        if event.update.updateKind == .permissionState, event.update.permissionState?.takesLargeBudget == true {
             data = try JSONEncoder().encode(event)
             try GnosticWirePayload.validateEvent(
                 data, context: "turn.update event", maximumBytes: GnosticWirePayload.maximumLargeValueBytes

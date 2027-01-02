@@ -147,6 +147,20 @@ public actor PermissionCoordinator {
         approved: Bool,
         unavailableReason: String? = nil
     ) async -> Bool {
+        await respond(TurnPermissionResponse(
+            correlationID: correlationID, timelineID: timelineID, clientTurnID: clientTurnID,
+            approved: approved, unavailableReason: unavailableReason
+        ))
+    }
+
+    /// Ends the pending request that `response` answers.
+    ///
+    /// - Returns: `false` when no such request is open, when the response names an
+    ///   option that the request does not offer, which leaves it open, or when
+    ///   the decision could not be committed.
+    @discardableResult
+    public func respond(_ response: TurnPermissionResponse) async -> Bool {
+        let (correlationID, timelineID, clientTurnID) = (response.correlationID, response.timelineID, response.clientTurnID)
         guard acceptingResponses else { return false }
         guard let responseClientTurnID = try? await updates.validatedClientTurnID(clientTurnID) else {
             logger.warning("permission response rejected: invalid client turn ID")
@@ -155,13 +169,26 @@ public actor PermissionCoordinator {
         guard let value = pending[correlationID], !value.lifetime.isWithdrawn,
               value.request.timelineID == timelineID,
               value.request.clientTurnID == responseClientTurnID.rawValue else { return false }
+        let decision: PermissionDecision
+        if response.unavailableReason == nil, let selected = response.selectedOptionID {
+            // A client names an option by the ID that it was shown.
+            guard let option = value.request.options.prefix(TurnPermissionOption.maximumCount)
+                .first(where: { TurnUpdateStore.displayOptionID($0.optionID) == selected }) else { return false }
+            decision = .selected(optionID: option.optionID)
+        } else {
+            decision = response.approved ? .approved : .denied
+        }
         pending[correlationID] = nil
-        if let unavailableReason {
+        if let unavailableReason = response.unavailableReason {
             await resolveUnavailable(value, reason: unavailableReason, status: .unavailable)
             return true
         }
+        guard let resolution = value.request.resolution(of: decision) else {
+            await resolveUnavailable(value, reason: "permissionOptionRequired", status: .unavailable)
+            return true
+        }
         do {
-            try await updates.recordPermissionDecision(request: value.request, decision: approved ? .approved : .denied)
+            try await updates.recordPermissionDecision(request: value.request, decision: decision)
         } catch {
             await append(value.request, clientTurnID: value.clientTurnID, status: .unavailable)
             await finishOwnedEntry(of: value)
@@ -174,9 +201,12 @@ public actor PermissionCoordinator {
             value.continuation.finish()
             return false
         }
-        await append(value.request, clientTurnID: value.clientTurnID, status: approved ? .selected : .denied)
+        await append(
+            value.request, clientTurnID: value.clientTurnID, status: resolution.status,
+            selectedOptionID: resolution.option?.optionID
+        )
         await finishOwnedEntry(of: value)
-        value.continuation.yield(approved ? .approved : .denied)
+        value.continuation.yield(decision)
         value.continuation.finish()
         return true
     }
@@ -200,8 +230,13 @@ public actor PermissionCoordinator {
     private func append(
         _ request: BackendPermissionRequest,
         clientTurnID: TurnUpdateStore.ValidatedClientTurnID,
-        status: TurnPermissionStatus
+        status: TurnPermissionStatus,
+        selectedOptionID: String? = nil
     ) async {
+        // The store bounds the options and marks what it left out.
+        let options = status == .pending && !request.options.isEmpty
+            ? request.options.map { TurnPermissionOption(optionID: $0.optionID, name: $0.name, kind: $0.kind) }
+            : nil
         do {
             _ = try await updates.append(
             timelineID: request.timelineID,
@@ -212,7 +247,9 @@ public actor PermissionCoordinator {
                 toolCallID: request.toolCallID,
                 title: request.title,
                 status: status.rawValue,
-                detail: status == .pending ? request.detail : nil
+                detail: status == .pending ? request.detail : nil,
+                options: options,
+                selectedOptionID: selectedOptionID
             )
         )
         } catch {

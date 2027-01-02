@@ -804,6 +804,18 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
               { optionId: "reject-always", name: "Always reject", kind: "reject_always" },
               { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
             ]
+          : prompt.includes("[fixture:permission-lasting]")
+          ? [
+              { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+              { optionId: "reject-always", name: "Always reject", kind: "reject_always" },
+            ]
+          : prompt.includes("[fixture:permission-duplicate]")
+          ? [
+              { optionId: "same", name: "Allow once", kind: "allow_once" },
+              { optionId: "same", name: "Reject once", kind: "reject_once" },
+            ]
+          : prompt.includes("[fixture:permission-empty]")
+          ? []
           : process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_UNSUPPORTED === "1"
           ? [
               { optionId: "authorize", name: "Authorize", kind: "authorize" },

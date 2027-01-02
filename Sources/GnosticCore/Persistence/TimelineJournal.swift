@@ -51,7 +51,10 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
         correlationID: String,
         clientTurnID: String,
         decision: String,
-        approved: Bool
+        approved: Bool,
+        toolCallID: String? = nil,
+        optionID: String? = nil,
+        optionKind: String? = nil
     )
     case replayEpochStarted(previousEpoch: UUID?, afterSequence: UInt64)
 }
@@ -542,14 +545,16 @@ public actor TimelineJournal {
     // Permission adapters and the shared coordinator may observe the same
     // decision. Commit it once within this journal's serialized writer.
     func recordPermissionDecision(
-        correlationID: String, clientTurnID: String, decision: String, approved: Bool
+        correlationID: String, clientTurnID: String, decision: String, approved: Bool,
+        toolCallID: String? = nil, optionID: String? = nil, optionKind: String? = nil
     ) throws {
         let payload = TimelineJournalPayload.permissionDecision(
-            correlationID: correlationID, clientTurnID: clientTurnID, decision: decision, approved: approved
+            correlationID: correlationID, clientTurnID: clientTurnID, decision: decision, approved: approved,
+            toolCallID: toolCallID, optionID: optionID, optionKind: optionKind
         )
         for location in index.permissionDecisions(matching: correlationID, clientTurnID: clientTurnID) {
             let prior = try reportingFailedRead { try log.committedRecord(at: location).payload }
-            guard case .permissionDecision(correlationID, clientTurnID, _, _) = prior else { continue }
+            guard case .permissionDecision(correlationID, clientTurnID, _, _, _, _, _) = prior else { continue }
             guard prior == payload else {
                 throw TimelineJournalError.invalidPayload("Permission decision conflicts with its committed value")
             }
@@ -715,7 +720,7 @@ public actor TimelineJournal {
             guard (try? GnosticWirePayload.canonicalClientTurnID(update.clientTurnID)) == update.clientTurnID else {
                 return "ACP update has an invalid clientTurnID"
             }
-        case let .permissionDecision(correlationID, clientTurnID, _, _):
+        case let .permissionDecision(correlationID, clientTurnID, _, _, _, _, _):
             guard !correlationID.isEmpty,
                   (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) == clientTurnID else {
                 return "Permission decision has an invalid correlation or Turn ID"
@@ -1081,6 +1086,21 @@ public struct TimelineJournalRecorder: RuntimeBackendOptionalCapability, Sendabl
         let journal = try await journals.journal(for: timelineID)
         try await journal.recordPermissionDecision(
             correlationID: correlationID, clientTurnID: clientTurnID, decision: decision, approved: approved
+        )
+    }
+
+    /// Commits the decision about `request`, with its tool call and the chosen
+    /// option. Both writers of one decision use this, so their records are equal.
+    package func appendPermissionDecision(
+        _ decision: PermissionDecision, for request: BackendPermissionRequest
+    ) async throws {
+        let resolution = request.resolution(of: decision)
+            ?? PermissionResolution(decision: "unavailable", approved: false, status: .unavailable, option: nil)
+        let journal = try await journals.journal(for: request.timelineID)
+        try await journal.recordPermissionDecision(
+            correlationID: request.correlationID, clientTurnID: request.clientTurnID,
+            decision: resolution.decision, approved: resolution.approved, toolCallID: request.toolCallID,
+            optionID: resolution.option?.optionID, optionKind: resolution.option?.kind
         )
     }
 
