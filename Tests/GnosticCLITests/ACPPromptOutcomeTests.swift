@@ -41,6 +41,28 @@ struct ACPPromptOutcomeTests {
     }
 
     @Test(
+        "a Turn that reached a limit reaches the client as idle with that stop reason",
+        .timeLimit(.minutes(2)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
+            "GNOSTIC_ACP_AGENT_FIXTURE is not set"
+        ),
+        arguments: [("[fixture:max-tokens]", "max_tokens"), ("[fixture:max-turn-requests]", "max_turn_requests")]
+    )
+    @MainActor
+    func reachedLimitReachesTheClient(prompt: String, stopReason: String) async throws {
+        guard let harness = try await ACPFrontendHarness.start() else { return }
+        let id = await harness.prompt(prompt)
+        let response = await harness.wire.response(id: id, timeout: .seconds(20))
+        _ = try #require(response, "No reply arrived.")
+        #expect(response?.error == nil, "The prompt failed: \(String(describing: response?.error)).")
+        let idleStates = await harness.wire.notificationsAfterBoundary().filter { $0.contains(#""state":"idle""#) }
+        #expect(idleStates.count == 1, "Expected one idle update, observed \(idleStates).")
+        #expect(idleStates.allSatisfy { $0.contains(#""stopReason":"\#(stopReason)""#) }, "\(idleStates)")
+        await harness.tearDown()
+    }
+
+    @Test(
         "a Runtime crash during the prompt answers insertionUnknown, and a retry never prompts again",
         .timeLimit(.minutes(2)),
         .enabled(
