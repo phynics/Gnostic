@@ -34,6 +34,14 @@ public struct DiagnosticsRuntimeInstanceSummary: Codable, Sendable, Equatable {
         self.health = health
         self.quarantined = quarantined
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        health = GnosticRuntimeInstanceHealth(rawValue: try container.decode(String.self, forKey: .health)) ?? .unknown
+        quarantined = try container.decode(Bool.self, forKey: .quarantined)
+    }
 }
 
 /// A payload-free summary of one Timeline's runtime routing.
@@ -60,6 +68,14 @@ public struct DiagnosticsWorkspaceSummary: Codable, Sendable, Equatable {
         self.uri = GnosticWirePayload.boundedLabel(uri)
         self.status = status
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        uri = try container.decode(String.self, forKey: .uri)
+        status = GnosticWorkspaceEffectiveStatus(rawValue: try container.decode(String.self, forKey: .status))
+            ?? .unsupported
+    }
 }
 
 /// The durable state of the Timeline's latest ACP Session record.
@@ -72,15 +88,24 @@ public enum DiagnosticsTimelineSessionState: String, Codable, Sendable, Equatabl
 
 /// Payload-free Session continuity information for Timeline diagnostics.
 public struct DiagnosticsTimelineSessionRecovery: Codable, Sendable, Equatable {
-    public let state: DiagnosticsTimelineSessionState?
+    /// The state of the latest Session record, as the Node wrote it. See ``state``.
+    public let stateCode: String?
     public let contextWasLost: Bool
     public let message: String?
 
+    /// The declared state. It is `nil` when there is no Session record, and when
+    /// the Node sent a state this build does not know.
+    public var state: DiagnosticsTimelineSessionState? {
+        stateCode.flatMap(DiagnosticsTimelineSessionState.init(rawValue:))
+    }
+
     public init(state: DiagnosticsTimelineSessionState?, contextWasLost: Bool, message: String?) {
-        self.state = state
+        self.stateCode = state?.rawValue
         self.contextWasLost = contextWasLost
         self.message = message.map(GnosticWirePayload.boundedLabel)
     }
+
+    private enum CodingKeys: String, CodingKey { case stateCode = "state", contextWasLost, message }
 }
 
 /// Whether the Timeline's authoritative journal accepts writes.
@@ -92,13 +117,20 @@ public enum DiagnosticsTimelineJournalState: String, Codable, Sendable, Equatabl
 /// Payload-free journal availability for Timeline diagnostics. A quarantined
 /// journal names neither a path nor the corrupt frame.
 public struct DiagnosticsTimelineJournal: Codable, Sendable, Equatable {
-    public let state: DiagnosticsTimelineJournalState
+    /// Whether the journal accepts writes, as the Node wrote it. See ``state``.
+    public let stateCode: String
     public let message: String?
 
+    /// The declared state, or `nil` when the Node sent a state this build does not
+    /// know. Do not treat such a journal as writable.
+    public var state: DiagnosticsTimelineJournalState? { .init(rawValue: stateCode) }
+
     public init(state: DiagnosticsTimelineJournalState, message: String? = nil) {
-        self.state = state
+        self.stateCode = state.rawValue
         self.message = message.map(GnosticWirePayload.boundedLabel)
     }
+
+    private enum CodingKeys: String, CodingKey { case stateCode = "state", message }
 }
 
 /// Live Turn counts. These are counts only; no Turn identity or body is carried.

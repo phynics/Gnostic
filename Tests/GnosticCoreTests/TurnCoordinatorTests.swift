@@ -434,6 +434,39 @@ struct TurnCoordinatorTests {
         #expect(await replayCheck.sawCommittedReplay)
     }
 
+    @Test("a retry attaches to its Turn although the Turn ends before the retry attaches")
+    func retryAttachesToATurnThatEndsBeforeItAttaches() async throws {
+        let coordinator = TurnCoordinator()
+        let request = TurnRequest(message: "hello", timelineID: UUID(), clientTurnID: "attach-late")
+        let started = TurnGate(), finish = TurnGate(), classified = TurnGate(), attach = TurnGate()
+        let first = Task {
+            try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                await started.open()
+                await finish.waitUntilOpen()
+                return "answer"
+            }
+        }
+        await started.waitUntilOpen()
+        await coordinator.pauseAfterClassification {
+            await classified.open()
+            await attach.waitUntilOpen()
+        }
+        let retry = Task {
+            try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                Issue.record("A retry dispatched an admitted Turn.")
+                return "duplicate"
+            }
+        }
+        await classified.waitUntilOpen()
+        await finish.open()
+        #expect(try await first.value.text == "answer")
+        await attach.open()
+
+        let result = try await retry.value
+        #expect(result.text == "answer")
+        #expect(result.replayed)
+    }
+
     @Test("a Turn whose end cannot be stored is observed once as insertionUnknown")
     func unstoredEndIsObserved() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -830,6 +863,17 @@ private actor TurnProbe {
 
 private actor TurnGate {
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+
+    /// Opens the gate for the waiters and for each later call of ``waitUntilOpen()``.
+    func open() {
+        isOpen = true
+        release()
+    }
+
+    func waitUntilOpen() async {
+        if !isOpen { await wait() }
+    }
 
     func wait() async {
         await withCheckedContinuation { continuation in

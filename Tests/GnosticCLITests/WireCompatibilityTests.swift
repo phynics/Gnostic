@@ -130,6 +130,35 @@ struct WireCompatibilityTests {
         #expect(try JSONDecoder().decode(Release060.TurnUpdate.self, from: data).toolState?.status == status)
     }
 
+    @Test("A value from a newer Node does not fail a decoder", arguments: UnknownValue.all)
+    func unknownValuesDoNotFailADecoder(_ value: UnknownValue) throws {
+        let recorded = try Self.json(value.source())
+        let newer = Self.replacing(value.path.split(separator: ".")[...], in: recorded, with: .string("future_value"))
+        // A path that names nothing would test nothing.
+        #expect(newer != recorded, "\(value.testDescription)")
+
+        try value.check(Data(Self.canonical(newer).utf8))
+    }
+
+    /// Sets a value at the end of a dotted path, in each element of an array on
+    /// the way. An element without the path stays as it is.
+    private static func replacing(
+        _ path: ArraySlice<Substring>, in value: GnosticJSONValue, with replacement: GnosticJSONValue
+    ) -> GnosticJSONValue {
+        guard let head = path.first.map(String.init) else { return value }
+        switch value {
+        case let .array(elements):
+            return .array(elements.map { replacing(path, in: $0, with: replacement) })
+        case var .dictionary(fields):
+            if let child = fields[head] {
+                fields[head] = path.count == 1 ? replacement : replacing(path.dropFirst(), in: child, with: replacement)
+            }
+            return .dictionary(fields)
+        default:
+            return value
+        }
+    }
+
     /// Drops the keys that `addedKeys` names for a file from a current value.
     private static func withoutAddedKeys(
         _ current: GnosticJSONValue, of file: String, recorded: GnosticJSONValue
@@ -314,6 +343,91 @@ struct WireSample: Sendable, CustomTestStringConvertible {
             reasonCode: "staleDiagnosticsCursor", message: "Diagnostics changed since the previous page. Restart the read.",
             statusCode: 409, retryable: true
         )),
+    ]
+}
+
+/// One value of a closed set that a newer Node can extend, with what a decoder
+/// makes of it.
+struct UnknownValue: Sendable, CustomTestStringConvertible {
+    let name: String
+    /// The dotted path of the value in the source.
+    let path: String
+    /// A golden file, or an advertisement as the current encoder writes it.
+    let source: @Sendable () throws -> Data
+    let check: @Sendable (Data) throws -> Void
+
+    var testDescription: String { "\(name) \(path)" }
+
+    private static func golden<Value: Codable & Sendable>(
+        _ file: String, _ path: String, as _: Value.Type, check: @escaping @Sendable (Value) throws -> Void
+    ) -> Self {
+        Self(
+            name: file, path: path,
+            source: { try Data(contentsOf: WireCompatibilityTests.directory.appendingPathComponent(file)) },
+            check: { try check(JSONDecoder().decode(Value.self, from: $0)) }
+        )
+    }
+
+    /// The advertisements have no file here: `ProjectionWireGoldenTests` records them.
+    private static func advertisement<Value: Codable & Sendable>(
+        _ path: String, of object: @escaping @Sendable () -> Value, check: @escaping @Sendable (Value) throws -> Void
+    ) -> Self {
+        Self(
+            name: "\(Value.self)", path: path,
+            source: { try JSONEncoder().encode(object()) },
+            check: { try check(JSONDecoder().decode(Value.self, from: $0)) }
+        )
+    }
+
+    static let all: [Self] = [
+        golden("timeline.history.response.json", "entries.outcome", as: TimelineHistoryPage.self) { page in
+            let entry = try #require(page.entries.first { $0.entryKind == .outcome })
+            #expect(entry.outcomeCode == "future_value")
+            #expect(entry.outcome == nil)
+        },
+        golden("timeline.history.response.json", "journalState", as: TimelineHistoryPage.self) { page in
+            #expect(page.journalStateCode == "future_value")
+            #expect(page.journalState == nil)
+        },
+        golden("channel.turn-update.json", "update.permissionState.detail.kind", as: TurnUpdateStore.Event.self) { event in
+            let detail = try #require(event.update.permissionState?.detail)
+            #expect(detail.kind == "future_value")
+            #expect(detail.detailKind == nil)
+        },
+        golden("timeline.create.response.json", "project.kind", as: TimelineStatus.self) { status in
+            #expect(status.project == nil)
+        },
+        golden(
+            "diagnostics.node.response.json", "snapshot.runtimeInstances.health",
+            as: DiagnosticsPage<NodeDiagnostics>.self
+        ) { page in
+            #expect(page.snapshot?.runtimeInstances.first?.health == .unknown)
+        },
+        golden(
+            "diagnostics.node.response.json", "snapshot.workspaces.status", as: DiagnosticsPage<NodeDiagnostics>.self
+        ) { page in
+            #expect(page.snapshot?.workspaces.first?.status == .unsupported)
+        },
+        golden("diagnostics.timeline.response.quarantined.json", "sessionRecovery.state", as: TimelineDiagnostics.self) {
+            #expect($0.sessionRecovery?.stateCode == "future_value")
+            #expect($0.sessionRecovery?.state == nil)
+        },
+        golden("diagnostics.timeline.response.quarantined.json", "journal.state", as: TimelineDiagnostics.self) {
+            #expect($0.journal?.stateCode == "future_value")
+            #expect($0.journal?.state == nil)
+        },
+        golden("workspace.list.response.json", "workspaces.status", as: WorkspaceListResult.self) { result in
+            #expect(result.workspaces.first?.status == .unsupported)
+        },
+        advertisement("health", of: { WireValues.runtimeInstanceObject() }) { object in
+            #expect(object.health == .unknown)
+        },
+        advertisement("status", of: { WireValues.workspaceObject() }) { object in
+            #expect(object.status == .unknown)
+        },
+        advertisement("effectiveStatus", of: { WireValues.workspaceObject() }) { object in
+            #expect(object.effectiveStatus == .unsupported)
+        },
     ]
 }
 

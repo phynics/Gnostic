@@ -307,6 +307,9 @@ public final class WorkspaceService {
             throw DiscoveredWorkspaceAttachmentError.unavailable(.malformed)
         }
         try requireCurrentGeneration(generation)
+        if let refusal = try await recordUnusable(descriptor, workspaceID: workspaceID, generation: generation) {
+            throw DiscoveredWorkspaceAttachmentError.unavailable(refusal)
+        }
         guard descriptor.toolsComplete else {
             throw DiscoveredWorkspaceAttachmentError.unavailable(.unavailable)
         }
@@ -339,6 +342,28 @@ public final class WorkspaceService {
         return reference
     }
 
+    /// A Workspace can change after its status was read. When the final
+    /// descriptor is not available, this records that state, so that a later
+    /// refresh looks at the Workspace again, and returns why the resolution stops.
+    private func recordUnusable(
+        _ descriptor: NetworkWorkspaceDescriptor,
+        workspaceID: UUID,
+        generation: UInt64
+    ) async throws -> WorkspaceAttachmentStatus? {
+        let refusal: WorkspaceAttachmentStatus
+        switch descriptor.effectiveStatus {
+        case .available: return nil
+        case .unavailable: refusal = .unavailable
+        case .unsupported: refusal = .unsupported
+        }
+        guard await registry.setWorkspaceStatus(
+            id: workspaceID,
+            status: Self.effectiveStatus(refusal),
+            generation: generation
+        ) else { throw NodeRuntimeError.notRunning }
+        return refusal
+    }
+
     func networkAttachmentStatus(workspaceID: UUID) async -> WorkspaceAttachmentStatus {
         await discovery.attachmentStatus(id: workspaceID)
     }
@@ -362,17 +387,14 @@ public final class WorkspaceService {
         guard let expectedURI = await registry.workspace(id: workspaceID)?.uri else { return nil }
         let status = await discovery.attachmentStatus(id: workspaceID)
         try requireCurrentGeneration(generation)
-        guard await registry.setWorkspaceStatus(id: workspaceID, status: Self.effectiveStatus(status), generation: generation) else {
-            throw NodeRuntimeError.notRunning
-        }
-        guard case let .available(_, uri) = status, uri == expectedURI,
-              let providerID = providerID(for: status) else {
-            try requireCurrentGeneration(generation)
-            if case .available = status {
-                guard await registry.setWorkspaceStatus(id: workspaceID, status: .unsupported, generation: generation) else {
-                    throw NodeRuntimeError.notRunning
-                }
-            }
+        guard case let .available(providerID, uri) = status, uri == expectedURI else {
+            // A Workspace at another URI is not the recorded one.
+            let found = Self.effectiveStatus(status)
+            guard await registry.setWorkspaceStatus(
+                id: workspaceID,
+                status: found == .available ? .unsupported : found,
+                generation: generation
+            ) else { throw NodeRuntimeError.notRunning }
             return nil
         }
         try requireCurrentGeneration(generation)
@@ -400,8 +422,13 @@ public final class WorkspaceService {
             return nil
         }
         try requireCurrentGeneration(generation)
+        if try await recordUnusable(descriptor, workspaceID: workspaceID, generation: generation) != nil { return nil }
         guard descriptor.toolsComplete else { return nil }
         let reference = WorkspaceReferenceProjection.backendReference(from: descriptor)
+        try requireCurrentGeneration(generation)
+        guard await registry.setWorkspaceStatus(id: workspaceID, status: .available, generation: generation) else {
+            throw NodeRuntimeError.notRunning
+        }
         try await installResolved(reference, workspaceID: workspaceID, generation: generation)
         return reference
     }
@@ -504,11 +531,6 @@ public final class WorkspaceService {
         case .unavailable: return .unavailable
         case .ambiguous, .malformed, .unsupported: return .unsupported
         }
-    }
-
-    private func providerID(for status: WorkspaceAttachmentStatus) -> String? {
-        guard case let .available(providerID, _) = status else { return nil }
-        return providerID
     }
 
     private static func attachmentStatus(for status: NodeRegistry.WorkspaceEffectiveStatus?) -> WorkspaceAttachmentStatus {
