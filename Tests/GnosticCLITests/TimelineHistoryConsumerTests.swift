@@ -96,13 +96,18 @@ struct TimelineHistoryConsumerTests {
             let unused = node.timelineIDs[0]
             // The first start opens a Session for each Timeline, so the second has none to open.
             try #require(String(decoding: try journal(of: unused), as: UTF8.self).contains("sessionTransition"))
+            // Only the journal has this title. The manifest has another.
+            try await node.withSession { session in
+                _ = try await session.timelineClient(timeout: .seconds(5)).update(timelineID: unused, title: "Renamed")
+            }
             await node.stop()
             let unusedBefore = try journal(of: unused)
             let usedBefore = try journal(of: node.timelineID)
 
             try await node.start()
             try await node.withSession { session in
-                #expect(try await session.timelineClient(timeout: .seconds(5)).list().count == 2)
+                let rows = try await session.timelineClient(timeout: .seconds(5)).list()
+                #expect(rows.first { $0.timelineID == unused }?.title == "Renamed")
                 _ = try await TimelineTestNode.history(session, unused)
             }
             #expect(try journal(of: unused) == unusedBefore, "The start wrote to an unused Timeline.")

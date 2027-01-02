@@ -131,7 +131,17 @@ struct TimelineJournalGoldenTests {
 
         try #require(await journal.status() == .writable, "The golden journal did not open as writable.")
         #expect(try Data(contentsOf: url) == golden, "Opening changed the file.")
-        try await journal.append(.timelineRenamed(title: "Renamed"))
+        let runtime = UUID(uuidString: "00000000-0000-4000-8000-0000000000b1")!
+        let projection = try #require(await journal.timelineProjection())
+        #expect(projection.title == "Renamed")
+        #expect(projection.runtimeInstanceID == runtime)
+        #expect(projection.attachments.map(\.scope) == [.network])
+        #expect(projection.project == .local("/srv/golden"))
+        #expect(projection.latestSession?.sessionID == "session-golden")
+        #expect(projection.latestSession?.state == .live)
+        #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+        try await journal.append(.timelineRenamed(title: "Appended"))
+        #expect(await journal.timelineProjection()?.title == "Appended")
         let records = try await journal.replay()
         try #require(
             records.map(\.sequence) == Array(1...UInt64(Self.goldenRecordCount + 2)),
@@ -141,7 +151,6 @@ struct TimelineJournalGoldenTests {
         #expect(records.prefix(12).allSatisfy { $0.replayEpoch == Self.firstEpoch })
 
         let workspace = UUID(uuidString: "00000000-0000-4000-8000-0000000000a1")!
-        let runtime = UUID(uuidString: "00000000-0000-4000-8000-0000000000b1")!
         let prompt: [ACPContentBlock] = [.text(ACPTextContent(text: "hello"))]
         let payloads = records.map(\.payload)
         #expect(payloads[0] == .replayEpochStarted(previousEpoch: nil, afterSequence: 0))
@@ -197,15 +206,6 @@ struct TimelineJournalGoldenTests {
         let onDisk = try Data(contentsOf: url)
         #expect(onDisk.prefix(golden.count) == golden, "The append rewrote committed frames.")
         #expect(try verifyFrames(onDisk) == Self.goldenRecordCount + 2)
-
-        let projection = try #require(await journal.timelineProjection())
-        #expect(projection.title == "Renamed")
-        #expect(projection.runtimeInstanceID == runtime)
-        #expect(projection.attachments.map(\.scope) == [.network])
-        #expect(projection.project == .local("/srv/golden"))
-        #expect(projection.latestSession?.sessionID == "session-golden")
-        #expect(projection.latestSession?.state == .live)
-        #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
     }
 
     @Test("a permission decision keeps its tool call and chosen option in the committed bytes")
@@ -352,7 +352,7 @@ struct TimelineJournalGoldenTests {
         let journal = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
 
         try #require(await journal.status() == .writable, "Recovery of a torn tail quarantined the journal.")
-        try await journal.append(.timelineRenamed(title: "Renamed"))
+        try await journal.append(.timelineRenamed(title: "Appended"))
         let records = try await journal.replay()
         try #require(records.map(\.sequence) == Array(1...UInt64(Self.goldenRecordCount + 1)), "Recovery lost committed records.")
         // The torn epoch marker is gone; the epoch that replaced it follows record 12.

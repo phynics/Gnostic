@@ -231,10 +231,15 @@ outcome ends as `insertionUnknown` in memory, as the next epoch start ends it.
 The newline commits a record. If the final frame has no newline, it is not
 committed. A reader leaves it out, and the file keeps it until the first append
 of a process. That append first truncates the tail to the previous valid frame.
-If the file changed since the open, the Node truncates nothing and quarantines
-the Timeline. A newline-terminated frame with an invalid checksum or record
-quarantines the Timeline. Gnostic keeps the file unchanged, reports the valid
-sequence and reason, and rejects later writes. A reader rejects an unknown `formatVersion`. Committed records are
+Before it truncates, the Node compares the size of the file with the size at the
+open. When they differ, it truncates nothing and quarantines the Timeline. The
+comparison does not detect every change. It relies on the lock of the state
+folder, which allows one writer.
+
+A newline-terminated frame with an invalid checksum or record quarantines the
+Timeline. Gnostic keeps the file unchanged, reports the valid sequence and
+reason, and rejects later writes. A reader rejects an unknown `formatVersion`.
+Committed records are
 validated before any torn suffix is truncated, so an unsupported or quarantined
 journal remains byte-for-byte unchanged.
 

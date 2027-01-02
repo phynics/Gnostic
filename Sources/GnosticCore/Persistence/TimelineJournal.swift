@@ -299,8 +299,9 @@ public actor TimelineJournal {
     /// Whether a read found a committed record damaged since the journal opened.
     private(set) var hasFailedRead = false
 
-    /// Inspect under the state-folder lock before an append, which starts an
-    /// epoch. This reads the file only and refuses an incomplete last record.
+    /// Inspect under the state-folder lock before an append, which cuts an
+    /// incomplete last record and starts an epoch. This reads the file only, and
+    /// refuses a damaged complete record.
     package static func ambiguousSession(
         fileURL: URL, timelineID: UUID
     ) throws -> (session: TimelineJournalSessionProjection, cursor: TimelineReplayCursor) {
@@ -317,7 +318,7 @@ public actor TimelineJournal {
             cursor = TimelineReplayCursor(replayEpoch: record.replayEpoch, sequence: record.sequence)
             return true
         }
-        if let tail { throw TimelineJournalError.readFailed(tail.reason) }
+        if let tail, tail.kind == .corrupt { throw TimelineJournalError.readFailed(tail.reason) }
         guard let cursor, let timeline = fields.projection(of: timelineID),
               let session = timeline.latestSession, session.state == .ambiguous, !session.isUnused,
               timeline.runtimeInstanceID == nil || timeline.runtimeInstanceID == session.runtimeInstanceID else {
@@ -504,7 +505,7 @@ public actor TimelineJournal {
     }
 
     /// Removes the uncommitted end that the open found. It cuts nothing from a
-    /// file that changed since then.
+    /// file whose size changed since then.
     private func cutIncompleteTail() throws {
         guard let tail = incompleteTail else { return }
         let size = try log.byteCount()

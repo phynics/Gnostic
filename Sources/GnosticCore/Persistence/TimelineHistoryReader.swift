@@ -364,9 +364,9 @@ struct TimelineHistoryReader: Sendable {
     /// Names one entry by its Turn's admission record, its part number, and, after
     /// the prompt, the mark that fixed the Turn's content.
     ///
-    /// Each open of a journal starts a new epoch, so a journal that was restored
-    /// from a copy and then continued never repeats the epoch and sequence of a
-    /// record it lost.
+    /// Each process that appends to a journal starts a new epoch, so a journal
+    /// that was restored from a copy and then continued never repeats the epoch
+    /// and sequence of a record it lost.
     private struct Cursor: Equatable {
         private static let version = "1"
         let replayEpoch: UUID
