@@ -195,6 +195,42 @@ struct TurnUpdateStoreTests {
         )])
     }
 
+    @Test("a Runtime's own status stays whole while the tool state fits")
+    func longStatusStaysWhole() async throws {
+        let status = String(repeating: "s", count: 129)
+        let store = TurnUpdateStore(maxEvents: 2, maxBytes: 10_000)
+        let timelineID = UUID()
+        var fold = ACPToolCallFold()
+        var live: [TurnToolState] = []
+        for patch in [
+            ACPToolCallUpdate(toolCallId: "call", status: status),
+            ACPToolCallUpdate(toolCallId: "call", title: "Run"),
+        ] {
+            let update = try await store.append(
+                timelineID: timelineID, clientTurnID: "turn", kind: "tool_state",
+                toolState: TurnUpdateStore.toolState(for: fold.apply(patch))
+            )
+            live.append(try #require(update.toolState))
+        }
+        _ = try await store.append(timelineID: timelineID, clientTurnID: "turn", kind: "assistant_text", text: "done")
+
+        #expect(live.map(\.status) == [status, status])
+        #expect(live.map(\.truncated) == [nil, nil])
+        let replay = try await store.replay(timelineID: timelineID, clientTurnID: "turn")
+        #expect(replay.compacted)
+        #expect(replay.updates.first?.toolStates.map(\.status) == [status])
+        #expect(replay.updates.first?.toolStates.map(\.truncated) == [nil])
+    }
+
+    @Test("a status that cannot fit one update is cut, and the tool state says so")
+    func oversizedStatusIsMarked() async throws {
+        let status = String(repeating: "s", count: 2_000)
+        let state = try await Self.storedToolState(ACPToolCallUpdate(toolCallId: "call", status: status))
+
+        #expect(state.status == String(status.prefix(128)))
+        #expect(state.truncated == true)
+    }
+
     @Test("a tool state loses whole locations first, and says that it was cut")
     func toolStateLosesLocationsFirst() async throws {
         let paths = (1...200).map { "/workspace/sources/file-\($0).swift" }
@@ -222,6 +258,7 @@ struct TurnUpdateStoreTests {
 
         #expect(state.locations == [])
         #expect(state.content == nil)
+        #expect(state.status.utf8.count == 128)
         #expect((state.title?.utf8.count ?? 0) < 256)
         #expect(state.truncated == true)
     }

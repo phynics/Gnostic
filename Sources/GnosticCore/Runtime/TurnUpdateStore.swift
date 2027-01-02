@@ -1527,7 +1527,8 @@ public actor TurnUpdateStore {
         return TurnToolState(
             toolCallID: displayToolID(state.toolCallID),
             title: title,
-            status: GnosticWirePayload.boundedIdentifier(state.status),
+            // A Runtime's own word stays whole. `fitted` cuts it only when it must.
+            status: state.status,
             content: content,
             kind: kind,
             locations: locations,
@@ -1536,17 +1537,19 @@ public actor TurnUpdateStore {
     }
 
     /// Cuts `state` until an update that holds it fits `maxBytes`: locations from
-    /// the end, then the output, then the title. JSON escaping counts, so a value
-    /// within its own bound can still be too large.
+    /// the end, then the output, the title, the kind and the status. The limits of
+    /// single fields in `bounded` apply before. JSON escaping counts, so a value
+    /// within its own limit can still be too large.
     private static func fitted(_ state: TurnToolState, maxBytes: Int) -> TurnToolState {
         var title = state.title
+        var status = state.status
         var content = state.content
         var kind = state.kind
         var locations = state.locations
         var truncated = state.truncated
         func candidate() -> TurnToolState {
             TurnToolState(
-                toolCallID: state.toolCallID, title: title, status: state.status, content: content,
+                toolCallID: state.toolCallID, title: title, status: status, content: content,
                 kind: kind, locations: locations, truncated: truncated
             )
         }
@@ -1568,9 +1571,13 @@ public actor TurnUpdateStore {
             title = shorter.isEmpty ? nil : shorter
             truncated = true
         }
-        // A real kind is one short word. Only one made to overflow reaches this.
+        // A real kind or status is one short word. Only one made to overflow reaches these.
         if isTooLarge(), kind != nil {
             kind = nil
+            truncated = true
+        }
+        if isTooLarge(), status.utf8.count > GnosticWirePayload.maximumIdentifierBytes {
+            status = GnosticWirePayload.boundedIdentifier(status)
             truncated = true
         }
         return candidate()
