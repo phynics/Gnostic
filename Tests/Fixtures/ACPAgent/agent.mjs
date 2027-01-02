@@ -988,7 +988,19 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         },
       });
     }
-    const toolPatches = prompt.includes("[fixture:tool-patch]")
+    const toolPatches = prompt.includes("[fixture:tool-kind-clear]")
+      // The second patch clears the kind with `null` and moves the call to another file.
+      ? [
+        {
+          toolCallId: "fixture-cleared-tool", title: "Change fixture file", kind: "delete", status: "pending",
+          locations: [{ path: "/fixture/old.txt" }],
+        },
+        {
+          toolCallId: "fixture-cleared-tool", kind: null, status: "completed",
+          locations: [{ path: "/fixture/notes.txt", line: 3 }],
+        },
+      ]
+      : prompt.includes("[fixture:tool-patch]")
       // The last patch names only a title. A patch keeps every field that it omits.
       ? [
         { toolCallId: "fixture-patch-tool", title: "Edit fixture file", status: "pending" },
