@@ -639,6 +639,7 @@ public enum TurnToolStatus : Swift::String, Swift::Codable, Swift::Sendable, Swi
   case inProgress
   case completed
   case failed
+  case cancelled
   @inlinable public init?(rawValue: Swift::String)
   public typealias AllCases = [GnosticProtocol::TurnToolStatus]
   public typealias RawValue = Swift::String
@@ -683,12 +684,24 @@ public struct TurnPlan : Swift::Codable, Swift::Sendable, Swift::Equatable {
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnPlan, _ b: GnosticProtocol::TurnPlan) -> Swift::Bool
   public func encode(to encoder: any Swift::Encoder) throws
 }
+public struct TurnToolLocation : Swift::Codable, Swift::Sendable, Swift::Equatable {
+  public let path: Swift::String
+  public let line: Swift::Int?
+  public init(path: Swift::String, line: Swift::Int? = nil)
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::TurnToolLocation, _ b: GnosticProtocol::TurnToolLocation) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+  public init(from decoder: any Swift::Decoder) throws
+}
 public struct TurnToolState : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public let toolCallID: Swift::String
   public let title: Swift::String?
   public let status: Swift::String
   public let content: Swift::String?
+  public let kind: Swift::String?
+  public let locations: [GnosticProtocol::TurnToolLocation]?
+  public let truncated: Swift::Bool?
   public init(toolCallID: Swift::String, title: Swift::String? = nil, status: Swift::String, content: Swift::String? = nil)
+  public init(toolCallID: Swift::String, title: Swift::String? = nil, status: Swift::String, content: Swift::String? = nil, kind: Swift::String?, locations: [GnosticProtocol::TurnToolLocation]?, truncated: Swift::Bool? = nil)
   public init(toolCallID: Swift::String, title: Swift::String? = nil, status: GnosticProtocol::TurnToolStatus, content: Swift::String? = nil)
   public var toolStatus: GnosticProtocol::TurnToolStatus? {
     get

@@ -2531,7 +2531,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
     ) async -> ForwardOutcome {
         var assistantText = ACPAssistantTextFold()
         var appendError: (any Error)?
-        var seenToolCalls: Set<String> = []
+        var toolCalls = ACPToolCallFold()
         for await (event, publish) in events {
             if case let .stateUpdate(state) = event, state.isIdle {
                 return ForwardOutcome(
@@ -2545,7 +2545,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             // A cancellation request ends live forwarding. The Runtime can
             // still complete normally, so fold its reply through the first idle.
             assistantText.apply(event)
-            guard publish, let update = backendUpdate(for: event, seenToolCalls: &seenToolCalls) else { continue }
+            guard publish, let update = backendUpdate(for: event, toolCalls: &toolCalls) else { continue }
             do {
                 try await sink.append(update)
             } catch {
@@ -2557,7 +2557,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
 
     private nonisolated static func backendUpdate(
         for event: ACPSessionUpdate,
-        seenToolCalls: inout Set<String>
+        toolCalls: inout ACPToolCallFold
     ) -> RuntimeBackendUpdate? {
         switch event {
         case .agentMessageChunk(let chunk):
@@ -2585,39 +2585,16 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
                 planID: planId,
                 entries: entries.map { TurnPlanEntry(content: $0.content, priority: $0.priority, status: $0.status) }
             ))
-        case .toolCallUpdate(let toolCall):
-            let isInitial = seenToolCalls.insert(toolCall.toolCallId).inserted
+        case .toolCallUpdate(let patch):
+            let isInitial = !toolCalls.order.contains(patch.toolCallId)
+            // The update carries the whole call, so a consumer replaces its state.
             return .init(
                 kind: isInitial ? .toolCall : .toolState,
-                toolState: .init(
-                    toolCallID: toolCall.toolCallId,
-                    title: toolCall.title ?? toolCall.name,
-                    status: toolStatus(toolCall.status, fallback: isInitial ? .pending : .inProgress),
-                    content: toolContent(toolCall.rawOutput)
-                )
+                toolState: TurnUpdateStore.toolState(for: toolCalls.apply(patch))
             )
         default:
             return nil
         }
-    }
-
-    private nonisolated static func toolStatus(
-        _ status: String?,
-        fallback: TurnToolStatus
-    ) -> TurnToolStatus {
-        switch status {
-        case "pending": .pending
-        case "inProgress", "in_progress": .inProgress
-        case "completed": .completed
-        case "failed": .failed
-        default: fallback
-        }
-    }
-
-    private nonisolated static func toolContent(_ value: ACPValue?) -> String? {
-        guard let value,
-              let data = try? JSONEncoder().encode(value) else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 }
 

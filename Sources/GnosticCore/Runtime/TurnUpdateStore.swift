@@ -957,7 +957,7 @@ public actor TurnUpdateStore {
         protocolMajor: Int = GnosticProtocol.currentMajor
     ) throws -> TurnUpdate {
         let hasDetail = kind == TurnUpdateKind.permissionState.rawValue && permissionState?.detail != nil
-        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumLargeValueBytes : 1_200)
+        let limit = min(maxBytes / 2, hasDetail ? GnosticWirePayload.maximumLargeValueBytes : Self.maxUpdateBytes)
         // Assistant and thought text longer than one update continues in the next
         // one, so a client assembles all of it. Other text fields are diagnostics.
         if kind == TurnUpdateKind.assistantText.rawValue || kind == TurnUpdateKind.thought.rawValue,
@@ -1307,7 +1307,7 @@ public actor TurnUpdateStore {
         var permissionStates = update.permissionStates.map { bounded($0).withoutActionDetail }
         var plan = update.plan.map(bounded)
         var plans = update.plans.map(bounded)
-        let toolState = update.toolState.map(bounded)
+        var toolState = update.toolState.map(bounded)
         var permissionState = update.permissionState.map(bounded)
         let kind = GnosticWirePayload.boundedIdentifier(update.kind)
         func candidate() -> TurnUpdate {
@@ -1352,6 +1352,9 @@ public actor TurnUpdateStore {
         }
         while encodedSize(candidate()) > maxBytes, let current = plan, let shrunk = shrunk(current) {
             plan = shrunk
+        }
+        if let current = toolState, encodedSize(candidate()) > maxBytes {
+            toolState = fitted(current, maxBytes: maxBytes)
         }
         while encodedSize(candidate()) > maxBytes, let current = text, !current.isEmpty {
             // A single byte halves to nothing, so this loop always ends.
@@ -1406,13 +1409,83 @@ public actor TurnUpdateStore {
         return "sha256:" + SHA256.hexDigest(id)
     }
 
+    /// The most bytes of an update without a permission detail.
+    private static let maxUpdateBytes = 1_200
+    /// More locations than this never fit one update.
+    private static let maxToolLocations = 100
+
+    /// The state that a folded tool call publishes, cut to fit one update.
+    package static func toolState(for call: ACPToolCallFold.Call) -> TurnToolState {
+        let output = call.rawOutput.flatMap { try? JSONEncoder().encode($0) }
+        let state = bounded(TurnToolState(
+            toolCallID: call.toolCallID,
+            title: call.title ?? call.name,
+            // Some Runtimes spell this status in camel case. Any other word stays as it is.
+            status: call.status == "inProgress" ? TurnToolStatus.inProgress.rawValue : call.status,
+            content: output.map { String(decoding: $0, as: UTF8.self) },
+            kind: call.kind,
+            locations: call.locations.map { TurnToolLocation(path: $0.path, line: $0.line) }
+        ))
+        return fitted(state, maxBytes: maxUpdateBytes)
+    }
+
     private static func bounded(_ state: TurnToolState) -> TurnToolState {
-        TurnToolState(
+        let title = state.title.map { GnosticWirePayload.boundedLabel($0) }
+        let content = state.content.map { markedPrefix($0, maximumBytes: 256) }
+        let kind = state.kind.map(GnosticWirePayload.boundedIdentifier)
+        let locations = state.locations.map { Array($0.prefix(maxToolLocations)) }
+        let cut = title != state.title || content != state.content || kind != state.kind
+            || locations?.count != state.locations?.count
+        return TurnToolState(
             toolCallID: displayToolID(state.toolCallID),
-            title: state.title.map { GnosticWirePayload.boundedLabel($0) },
+            title: title,
             status: GnosticWirePayload.boundedIdentifier(state.status),
-            content: state.content.map { markedPrefix($0, maximumBytes: 256) }
+            content: content,
+            kind: kind,
+            locations: locations,
+            truncated: cut ? true : state.truncated
         )
+    }
+
+    /// Cuts `state` until an update that holds it fits `maxBytes`: locations from
+    /// the end, then the output, then the title. JSON escaping counts, so a value
+    /// within its own bound can still be too large.
+    private static func fitted(_ state: TurnToolState, maxBytes: Int) -> TurnToolState {
+        var title = state.title
+        var content = state.content
+        var kind = state.kind
+        var locations = state.locations
+        var truncated = state.truncated
+        func candidate() -> TurnToolState {
+            TurnToolState(
+                toolCallID: state.toolCallID, title: title, status: state.status, content: content,
+                kind: kind, locations: locations, truncated: truncated
+            )
+        }
+        func isTooLarge() -> Bool {
+            // The sequence is set high so the state still fits once a real one is assigned.
+            encodedSize(TurnUpdate(sequence: Int(Int32.max), kind: .toolState, toolState: candidate())) > maxBytes
+        }
+        while isTooLarge(), locations?.isEmpty == false {
+            locations?.removeLast()
+            truncated = true
+        }
+        while isTooLarge(), let current = content {
+            let half = current.utf8.count / 2
+            content = half > TurnUpdate.truncationMarker.utf8.count ? markedPrefix(current, maximumBytes: half) : nil
+            truncated = true
+        }
+        while isTooLarge(), let current = title {
+            let shorter = GnosticWirePayload.prefix(current, maximumBytes: current.utf8.count / 2)
+            title = shorter.isEmpty ? nil : shorter
+            truncated = true
+        }
+        // A real kind is one short word. Only one made to overflow reaches this.
+        if isTooLarge(), kind != nil {
+            kind = nil
+            truncated = true
+        }
+        return candidate()
     }
 
     private static func bounded(_ state: TurnPermissionState) -> TurnPermissionState {
