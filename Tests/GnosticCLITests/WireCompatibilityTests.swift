@@ -730,7 +730,7 @@ private enum WireValues {
             workspaceStatus: { _ in .available },
             setWorkspaceStatus: { _, _ in true },
             callerBoundAuthorization: { _, _, _ in true },
-            admitInvocation: { _, _, _ in true },
+            admitInvocation: { _, _, _ in .admitted },
             isAvailable: { true }
         )
         let payload = try GnosticWirePayload.encode(invocation, context: "workspace.invoke request")

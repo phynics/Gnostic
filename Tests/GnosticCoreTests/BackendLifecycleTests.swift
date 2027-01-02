@@ -921,6 +921,74 @@ struct BackendLifecycleTests {
         )
     }
 
+    @Test("a Timeline status does not name a Workspace whose attach is not committed")
+    @MainActor
+    func statusLeavesOutAnUncommittedAttachment() async throws {
+        let runtimeInstanceID = UUID()
+        let timelineID = UUID()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [])
+        let workspaceID = workspace.reference.id
+        var manifest = makeManifest(
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "Owner Timeline", runtimeInstanceID: runtimeInstanceID)]
+        )
+        manifest.workspaces = [.init(id: workspaceID, name: "Fixture", uri: workspace.reference.uri)]
+        let plan = try manifest.compileLaunchPlan()
+        let probe = LifecycleBackendProbe(blockedOperation: "project")
+        let provider = StubBackendSessionProvider(lifecycleGeneration: 1)
+        let backend = LifecycleFixtureBackend(
+            runtimeInstance: manifest.runtimeInstances[0],
+            timelines: manifest.timelines,
+            probe: probe,
+            outcome: .success
+        )
+        let session = provider.install(backend, for: runtimeInstanceID, generation: 1)
+        let registry = try NodeRegistry(
+            plan: plan,
+            operatedTimelines: [RuntimeInstanceTimeline(
+                id: timelineID,
+                title: "Owner Timeline",
+                attachedWorkspaceIDs: [],
+                runtimeInstanceID: runtimeInstanceID,
+                isArchived: false,
+                isPrivate: false,
+                createdAt: Date(),
+                updatedAt: Date()
+            )]
+        )
+        await registry.setLifecycleGeneration(1)
+        await registry.activateBackendLease(session.lease, for: runtimeInstanceID)
+        let workspaces = WorkspaceService(
+            plan: plan,
+            registry: registry,
+            discovery: StatusChangingWorkspaceDiscovery(
+                workspaceID: workspaceID, uri: workspace.reference.uri, finalStatus: .available, registry: registry
+            ),
+            localWorkspaces: [workspaceID: workspace],
+            references: [workspaceID: workspace.reference],
+            backendProvider: provider,
+            readvertiseTimeline: { _ in }
+        )
+        let timelines = TimelineService(
+            runtimeInstanceIDs: [runtimeInstanceID], registry: registry, backendProvider: provider,
+            advertise: { _, _ in }
+        )
+
+        let attach = Task { @MainActor in
+            try await workspaces.attach(WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID))
+        }
+        defer { Task { await probe.releaseBlockedOperation() } }
+        try await withTestTimeout { await probe.waitUntilBlockedOperationStarted("project") }
+        // The rename commits the projection of the backend, which has the Workspace.
+        _ = try await timelines.rename(TimelineUpdateRequest(timelineID: timelineID, title: "Renamed"))
+
+        #expect(try await timelines.status(for: timelineID).attachedWorkspaceIDs == [])
+
+        await probe.releaseBlockedOperation()
+        #expect(try await attach.value)
+        #expect(try await timelines.status(for: timelineID).attachedWorkspaceIDs == [workspaceID])
+    }
+
     @Test("an operation does not wait longer for the start of a Runtime than its client does")
     @MainActor
     func operationsBoundTheirWaitForARuntimeStart() async throws {
