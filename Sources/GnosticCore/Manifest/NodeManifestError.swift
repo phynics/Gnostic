@@ -12,8 +12,10 @@ public enum NodeManifestError: Error, Sendable, Equatable, LocalizedError {
     case cordonedWorkspace(UUID)
     /// The manifest still has a key that 0.7.0 removed. `path` is where it is.
     case removedKey(path: String, key: String, replacement: String)
+    /// As ``removedKey(path:key:replacement:)``, but the object also has the new key.
+    case removedKeyBesideReplacement(path: String, key: String, replacement: String)
     case unsupportedSchemaVersion(Int), invalidBroker, passwordWithoutUsername, credentialsOverZenoh, invalidNodeSettings, invalidUUID(UUID), invalidKind(kind: String, objectID: UUID), invalidBackend(UUID), invalidAttachment(UUID), invalidProject(UUID), duplicateID(UUID), duplicateAttachment(UUID, UUID), missingReference(from: UUID, to: UUID), invalidDefaultTimeline(UUID, UUID), immutableIdentity(UUID)
-    public var reasonCode: String { switch self { case .unsupportedSchemaVersion: "unsupportedSchemaVersion"; case .invalidBroker: "invalidBroker"; case .passwordWithoutUsername: "passwordWithoutUsername"; case .credentialsOverZenoh: "credentialsOverZenoh"; case .invalidNodeSettings: "invalidNodeSettings"; case .invalidNodeLabel: "invalidNodeLabel"; case .invalidPermissionTimeout: "invalidPermissionTimeout"; case .invalidCordonedPath: "invalidCordonedPath"; case .cordonedWorkspace: "cordonedWorkspace"; case .removedKey: "removedKey"; case .invalidUUID: "invalidUUID"; case .invalidKind: "invalidKind"; case .invalidBackend: "invalidBackend"; case .invalidAttachment: "invalidAttachment"; case .invalidProject: "invalidProject"; case .duplicateID: "duplicateID"; case .duplicateAttachment: "duplicateAttachment"; case .missingReference: "missingReference"; case .invalidDefaultTimeline: "invalidDefaultTimeline"; case .immutableIdentity: "immutableIdentity" } }
+    public var reasonCode: String { switch self { case .unsupportedSchemaVersion: "unsupportedSchemaVersion"; case .invalidBroker: "invalidBroker"; case .passwordWithoutUsername: "passwordWithoutUsername"; case .credentialsOverZenoh: "credentialsOverZenoh"; case .invalidNodeSettings: "invalidNodeSettings"; case .invalidNodeLabel: "invalidNodeLabel"; case .invalidPermissionTimeout: "invalidPermissionTimeout"; case .invalidCordonedPath: "invalidCordonedPath"; case .cordonedWorkspace: "cordonedWorkspace"; case .removedKey, .removedKeyBesideReplacement: "removedKey"; case .invalidUUID: "invalidUUID"; case .invalidKind: "invalidKind"; case .invalidBackend: "invalidBackend"; case .invalidAttachment: "invalidAttachment"; case .invalidProject: "invalidProject"; case .duplicateID: "duplicateID"; case .duplicateAttachment: "duplicateAttachment"; case .missingReference: "missingReference"; case .invalidDefaultTimeline: "invalidDefaultTimeline"; case .immutableIdentity: "immutableIdentity" } }
     public var errorDescription: String? {
         switch self {
         case let .unsupportedSchemaVersion(version) where version < NodeManifest.currentSchemaVersion:
@@ -21,6 +23,8 @@ public enum NodeManifestError: Error, Sendable, Equatable, LocalizedError {
         case let .unsupportedSchemaVersion(version): "Unsupported manifest schema version \(version)."
         case let .removedKey(path, key, replacement):
             "The manifest key `\(key)` at \(path) was removed in Gnostic 0.7.0. Rename it to `\(replacement)`. Gnostic 0.6.0 can convert a 0.4.2 file with `gnostic config migrate`."
+        case let .removedKeyBesideReplacement(path, key, replacement):
+            "The manifest key `\(key)` at \(path) was removed in Gnostic 0.7.0, and `\(replacement)` is there too. Reconcile the two values in `\(replacement)`, then remove `\(key)`."
         case .invalidBroker: "The manifest broker configuration is invalid."
         case .passwordWithoutUsername: "A broker password requires a username. Set broker.username or remove broker.password."
         case .credentialsOverZenoh: "Zenoh does not use broker credentials. Remove broker.username and broker.password, or set broker.transport to mqtt."

@@ -56,7 +56,26 @@ struct RuntimeInstanceCommandTests {
         #expect(inspection.connection.broker.host == "broker")
         #expect(try inspection.formatOptions.resolved() == .json)
         #expect(InspectCommand.List.canonicalType(for: "runtime-instance") == GnosticObjectType.runtimeInstance)
-        #expect(InspectCommand.List.canonicalType(for: "ascendant") != GnosticObjectType.runtimeInstance)
+    }
+
+    @Test("inspect list refuses the removed type before discovery", arguments: ["ascendant", "Ascendant", "ASCENDANT"])
+    func removedTypeIsRefused(_ type: String) {
+        do {
+            _ = try GnosticCLI.parseAsRoot(["inspect", "list", "--type", type])
+            Issue.record("--type \(type) is still accepted.")
+        } catch {
+            #expect(GnosticCLI.exitCode(for: error) == .validationFailure)
+            let message = GnosticCLI.fullMessage(for: error, columns: 400)
+            #expect(message.contains("--type runtime-instance"), "\(message)")
+        }
+    }
+
+    @Test("inspect list takes every other type", arguments: [
+        "runtime-instance", "runtimeinstance", "timeline", "workspace", "me.atkn.gnostic.Other",
+    ])
+    func otherTypesAreAccepted(_ type: String) throws {
+        let parsed = try GnosticCLI.parseAsRoot(["inspect", "list", "--type", type])
+        #expect((parsed as? InspectCommand.List)?.type == type)
     }
 
     @Test("removed commands and options are unknown", arguments: [

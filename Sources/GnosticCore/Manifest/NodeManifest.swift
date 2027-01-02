@@ -404,9 +404,14 @@ private extension KeyedDecodingContainer {
     /// Fails when the object at `prefix` still has the removed `key`.
     func refuse(_ key: Key, in prefix: String = "", replacedBy replacement: Key) throws {
         guard contains(key) else { return }
-        throw NodeManifestError.removedKey(
-            path: prefix + key.stringValue, key: key.stringValue, replacement: replacement.stringValue
-        )
+        let path = prefix + key.stringValue
+        // A rename would give the object the new key twice.
+        guard !contains(replacement) else {
+            throw NodeManifestError.removedKeyBesideReplacement(
+                path: path, key: key.stringValue, replacement: replacement.stringValue
+            )
+        }
+        throw NodeManifestError.removedKey(path: path, key: key.stringValue, replacement: replacement.stringValue)
     }
 }
 

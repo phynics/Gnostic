@@ -120,6 +120,9 @@ public enum ConfigConsoleLogic {
         case let .removedKey(keyPath, _, replacement):
             path = keyPath
             hint = "Rename the key to `\(replacement)`."
+        case let .removedKeyBesideReplacement(keyPath, key, replacement):
+            path = keyPath
+            hint = "Reconcile the values in `\(replacement)`, then remove `\(key)`."
         case .invalidBroker:
             path = "broker"
             hint = "Set a non-empty host and namespace and a port between 1 and 65535."

@@ -50,6 +50,14 @@ struct InspectCommand: AsyncParsableCommand {
 
         @OptionGroup var formatOptions: OutputFormatOptions
 
+        /// Runs before discovery. Any other unknown type lists nothing, and a
+        /// script would read that here as "no Runtime instance".
+        func validate() throws {
+            if type?.lowercased() == "ascendant" {
+                throw ValidationError("The type 'ascendant' was removed. Use '--type runtime-instance'.")
+            }
+        }
+
         @MainActor
         func run() async throws {
             let format = try formatOptions.resolved()
