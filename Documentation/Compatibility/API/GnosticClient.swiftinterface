@@ -105,34 +105,50 @@ public enum GnosticConnectionState : Swift::Sendable, Swift::Equatable {
   deinit
 }
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticDiagnosticsClient {
-  @_Concurrency::MainActor final public func node(providerID: Swift::String? = nil) async throws -> GnosticProtocol::NodeDiagnostics
-  @_Concurrency::MainActor final public func runtimeInstance(_ runtimeInstanceID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws -> GnosticProtocol::RuntimeInstanceDiagnostics
-  @_Concurrency::MainActor final public func timeline(_ timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineDiagnostics
+  @_disfavoredOverload @_Concurrency::MainActor final public func node(nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::NodeDiagnostics
+  @_Concurrency::MainActor final public func node(providerID: Swift::String?) async throws -> GnosticProtocol::NodeDiagnostics
+  @_disfavoredOverload @_Concurrency::MainActor final public func runtimeInstance(_ runtimeInstanceID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::RuntimeInstanceDiagnostics
+  @_Concurrency::MainActor final public func runtimeInstance(_ runtimeInstanceID: FoundationEssentials::UUID, providerID: Swift::String?) async throws -> GnosticProtocol::RuntimeInstanceDiagnostics
+  @_disfavoredOverload @_Concurrency::MainActor final public func timeline(_ timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TimelineDiagnostics
+  @_Concurrency::MainActor final public func timeline(_ timelineID: FoundationEssentials::UUID, providerID: Swift::String?) async throws -> GnosticProtocol::TimelineDiagnostics
   deinit
 }
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticTimelineClient {
-  @_Concurrency::MainActor final public func create(title: Swift::String, runtimeInstanceID: FoundationEssentials::UUID, project: GnosticProtocol::Project? = nil, providerID expectedProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineStatus
-  @_Concurrency::MainActor final public func projectRoots(runtimeInstanceID: FoundationEssentials::UUID, providerID expectedProviderID: Swift::String? = nil) async throws -> [Swift::String]
+  @_disfavoredOverload @_Concurrency::MainActor final public func create(title: Swift::String, runtimeInstanceID: FoundationEssentials::UUID, project: GnosticProtocol::Project? = nil, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TimelineStatus
+  @_Concurrency::MainActor final public func create(title: Swift::String, runtimeInstanceID: FoundationEssentials::UUID, project: GnosticProtocol::Project? = nil, providerID expectedProviderID: Swift::String?) async throws -> GnosticProtocol::TimelineStatus
+  @_disfavoredOverload @_Concurrency::MainActor final public func projectRoots(runtimeInstanceID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> [Swift::String]
+  @_Concurrency::MainActor final public func projectRoots(runtimeInstanceID: FoundationEssentials::UUID, providerID expectedProviderID: Swift::String?) async throws -> [Swift::String]
   @_Concurrency::MainActor final public func update(timelineID: FoundationEssentials::UUID, title: Swift::String) async throws -> GnosticProtocol::TimelineStatus
-  @_Concurrency::MainActor final public func status(timelineID: FoundationEssentials::UUID, providerID explicitProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineStatus
-  @_Concurrency::MainActor final public func list(providerID expectedProviderID: Swift::String? = nil) async throws -> [GnosticProtocol::TimelineStatus]
-  @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, providerID explicitProviderID: Swift::String? = nil) async throws -> GnosticProtocol::TimelineHistoryPage
+  @_disfavoredOverload @_Concurrency::MainActor final public func update(timelineID: FoundationEssentials::UUID, title: Swift::String, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TimelineStatus
+  @_disfavoredOverload @_Concurrency::MainActor final public func status(timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TimelineStatus
+  @_Concurrency::MainActor final public func status(timelineID: FoundationEssentials::UUID, providerID explicitProviderID: Swift::String?) async throws -> GnosticProtocol::TimelineStatus
+  @_disfavoredOverload @_Concurrency::MainActor final public func list(nodeID: FoundationEssentials::UUID? = nil) async throws -> [GnosticProtocol::TimelineStatus]
+  @_Concurrency::MainActor final public func list(providerID expectedProviderID: Swift::String?) async throws -> [GnosticProtocol::TimelineStatus]
+  @_disfavoredOverload @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TimelineHistoryPage
+  @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, providerID explicitProviderID: Swift::String?) async throws -> GnosticProtocol::TimelineHistoryPage
   deinit
 }
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticTurnClient {
-  @_Concurrency::MainActor final public func run(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String = UUID().uuidString, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnResult
-  @_Concurrency::MainActor final public func cancel(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, providerID: Swift::String? = nil) async throws -> Swift::Bool
-  @_Concurrency::MainActor final public func replay(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, message: Swift::String? = nil, afterSequence: Swift::Int = 0, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnReplay
-  @_Concurrency::MainActor final public func updates(for clientTurnID: Swift::String, timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws -> _Concurrency::AsyncThrowingStream<GnosticProtocol::TurnUpdate, any Swift::Error>
-  @_Concurrency::MainActor final public func answer(_ response: GnosticProtocol::TurnPermissionResponse, providerID: Swift::String? = nil) async throws -> GnosticProtocol::TurnPermissionAnswerResult
+  @_disfavoredOverload @_Concurrency::MainActor final public func run(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TurnResult
+  @_Concurrency::MainActor final public func run(message: Swift::String, timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, providerID: Swift::String?) async throws -> GnosticProtocol::TurnResult
+  @_disfavoredOverload @_Concurrency::MainActor final public func cancel(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, nodeID: FoundationEssentials::UUID? = nil) async throws -> Swift::Bool
+  @_Concurrency::MainActor final public func cancel(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, providerID: Swift::String?) async throws -> Swift::Bool
+  @_disfavoredOverload @_Concurrency::MainActor final public func replay(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, message: Swift::String? = nil, afterSequence: Swift::Int = 0, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TurnReplay
+  @_Concurrency::MainActor final public func replay(timelineID: FoundationEssentials::UUID, clientTurnID: Swift::String, message: Swift::String? = nil, afterSequence: Swift::Int = 0, providerID: Swift::String?) async throws -> GnosticProtocol::TurnReplay
+  @_disfavoredOverload @_Concurrency::MainActor final public func updates(for clientTurnID: Swift::String, timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> _Concurrency::AsyncThrowingStream<GnosticProtocol::TurnUpdate, any Swift::Error>
+  @_Concurrency::MainActor final public func updates(for clientTurnID: Swift::String, timelineID: FoundationEssentials::UUID, providerID: Swift::String?) async throws -> _Concurrency::AsyncThrowingStream<GnosticProtocol::TurnUpdate, any Swift::Error>
+  @_disfavoredOverload @_Concurrency::MainActor final public func answer(_ response: GnosticProtocol::TurnPermissionResponse, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TurnPermissionAnswerResult
+  @_Concurrency::MainActor final public func answer(_ response: GnosticProtocol::TurnPermissionResponse, providerID: Swift::String?) async throws -> GnosticProtocol::TurnPermissionAnswerResult
   @_Concurrency::MainActor final public func respond(to permission: GnosticProtocol::TurnPermissionResponse, providerID: Swift::String) throws
   deinit
 }
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticWorkspaceClient {
   @_Concurrency::MainActor final public func attachmentStatus(workspaceID: FoundationEssentials::UUID) async -> GnosticProtocol::WorkspaceAttachmentStatus
   @_Concurrency::MainActor final public func effectiveStatus(workspaceID: FoundationEssentials::UUID) async -> GnosticProtocol::GnosticWorkspaceEffectiveStatus
-  @_Concurrency::MainActor final public func attach(workspaceID: FoundationEssentials::UUID, to timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws
-  @_Concurrency::MainActor final public func detach(workspaceID: FoundationEssentials::UUID, from timelineID: FoundationEssentials::UUID, providerID: Swift::String? = nil) async throws
+  @_disfavoredOverload @_Concurrency::MainActor final public func attach(workspaceID: FoundationEssentials::UUID, to timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws
+  @_Concurrency::MainActor final public func attach(workspaceID: FoundationEssentials::UUID, to timelineID: FoundationEssentials::UUID, providerID: Swift::String?) async throws
+  @_disfavoredOverload @_Concurrency::MainActor final public func detach(workspaceID: FoundationEssentials::UUID, from timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws
+  @_Concurrency::MainActor final public func detach(workspaceID: FoundationEssentials::UUID, from timelineID: FoundationEssentials::UUID, providerID: Swift::String?) async throws
   deinit
 }
 extension GnosticClient::GnosticConnectionState : Swift::Hashable {}

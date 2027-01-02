@@ -384,6 +384,33 @@ struct TimelineClientFacadeTests {
         }
     }
 
+    @Test("a Node ID reaches the new process of a Node while the old one is still listed")
+    func nodeIDReachesARestartedNode() async throws {
+        let namespace = namespaced("restarted-node")
+        let nodeID = UUID()
+        let fixture = try await TimelineClientFacadeBridge.makeRestartedNodeFixture(
+            namespace: namespace, host: host, port: port, nodeID: nodeID
+        )
+        defer { fixture.teardown() }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.timelineClient(timeout: .seconds(2))
+            let timelineID = fixture.timelineID
+
+            #expect(try await client.update(timelineID: timelineID, title: "By Node", nodeID: nodeID).title == "By Node")
+            // A call without any ID asks both too.
+            #expect(try await client.update(timelineID: timelineID, title: "Unnamed").title == "Unnamed")
+            #expect(await fixture.recorder.updateRequests.map(\.title) == ["By Node", "Unnamed"])
+            #expect(try await client.status(timelineID: timelineID, nodeID: nodeID).title == "Status")
+            #expect(try await client.list(nodeID: nodeID).map(\.timelineID) == [timelineID])
+            #expect(try await client.create(
+                title: "New", runtimeInstanceID: fixture.runtimeInstanceID, nodeID: nodeID
+            ).timelineID == fixture.createdTimelineID)
+            await #expect(throws: GnosticClientError.nodeUnavailable) { _ = try await client.list(nodeID: UUID()) }
+        }
+    }
+
     @Test("timeline client requires a running session")
     func requiresRunningSession() async throws {
         let session = try GnosticConsumerSession(

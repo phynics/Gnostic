@@ -332,16 +332,15 @@ let replay = try await turns.replay(
 ```
 
 Every call resolves the addressed Timeline from the catalog and requires its
-operating Runtime instance to be advertised by the same provider; pass `providerID` to pin the serve
-explicitly. A stable `clientTurnID` names the Turn so the serve deduplicates
-retries and retains its updates: `replay` re-reads them, `updates` streams
-them, and a retry of `run` with the same `clientTurnID` and message attaches to
-or replays the existing Turn instead of starting a second one (a different
-message fails with a conflict). Without a `clientTurnID`, `run` makes a new one
-and the result names it. Supply your own when you want to cancel the Turn, to
-subscribe to its updates first, or to retry or replay it after an error. A second call
-without one is a new Turn, also when only the answer of the first was lost. Cancelling the surrounding Swift `Task` stops only the
-local wait; call `turns.cancel(timelineID:clientTurnID:providerID:)` to send
+operating Runtime instance to be advertised by the same provider. Pass `nodeID`
+to name the Node, or `providerID` to pin one process of it. A stable
+`clientTurnID` names the Turn so the serve deduplicates retries and retains its
+updates: `replay` re-reads them, `updates` streams them, and a retry of `run`
+with the same `clientTurnID` and message attaches to or replays the existing Turn
+instead of starting a second one (a different message fails with a conflict).
+`run` needs a `clientTurnID`. Make one for each new Turn, and keep it to cancel,
+subscribe to, retry or replay the Turn. Cancelling the surrounding Swift `Task`
+stops only the local wait; call `turns.cancel(timelineID:clientTurnID:)` to send
 an explicit `me.atkn.gnostic.turn.cancel` request to the owning Node. See
 [Observe a Turn and reconnect](Documentation/Compatibility/0.5.0.md#observe-a-turn-and-reconnect).
 
@@ -423,6 +422,12 @@ check reads the catalog as it stands and never refreshes it. A pinned `providerI
 own the target is `providerMismatch` for every client. For a Timeline that is not
 advertised, only the pinned Node is asked, so the error is `timelineUnavailable`.
 The error is the same if the Node of such a Timeline is visible but does not answer.
+
+A call can name a Node by its `nodeID` instead, and then also fail with
+`nodeUnavailable` or `nodeAmbiguous`. When two providers of one Node advertise a
+target, the client first asks each one. "Two providers" in this table then means
+that not exactly one of them answers, or that they are of different Nodes. See
+[Address a Node by its ID](Documentation/Compatibility/0.7.0.md#address-a-node-by-its-id).
 
 | Client | Failure | Public error |
 | --- | --- | --- |
