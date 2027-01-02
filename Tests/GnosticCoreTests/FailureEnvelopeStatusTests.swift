@@ -55,7 +55,7 @@ struct FailureEnvelopeStatusTests {
             workspaceStatus: { _ in nil },
             setWorkspaceStatus: { _, _ in false },
             callerBoundAuthorization: { _, _, _ in false },
-            admitInvocation: { _, _, _ in false },
+            admitInvocation: { _, _, _ in .notAttached },
             isAvailable: { true }
         )
 

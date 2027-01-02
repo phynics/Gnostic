@@ -548,13 +548,14 @@ public actor NodeRegistry {
 
     func admitsWorkspaceInvocation(
         id: UUID,
-        authorizeOwnerAndAttachment: @MainActor @Sendable () async -> Bool
-    ) async -> Bool {
-        guard let snapshot = workspaceAdmissionSnapshot(id: id),
-              snapshot.status == .available,
-              await authorizeOwnerAndAttachment(),
-              isCurrent(snapshot) else { return false }
-        return true
+        authorizeOwnerAndAttachment: @MainActor @Sendable () async -> WorkspaceCallAdmission
+    ) async -> WorkspaceCallAdmission {
+        guard let snapshot = workspaceAdmissionSnapshot(id: id), snapshot.status == .available else {
+            return .notAttached
+        }
+        let admission = await authorizeOwnerAndAttachment()
+        guard admission == .admitted else { return admission }
+        return isCurrent(snapshot) ? .admitted : .notAttached
     }
 
     func authorizesLocalWorkspaceCall(sourceID: String?, expectedSourceID: UUID, workspaceID: UUID, timelineID: UUID) -> Bool {

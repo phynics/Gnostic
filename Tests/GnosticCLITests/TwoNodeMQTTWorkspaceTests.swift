@@ -785,3 +785,221 @@ private final class WorkspaceScenarioTrace {
         return artifact
     }
 }
+
+// The rule of #1046: Node B asks the caller, once for each call, whether its
+// Timeline has the Workspace now. A raw peer stands for the caller here.
+extension TwoNodeMQTTIntegrationTests {
+    @Test("an old advertisement does not allow a Workspace call")
+    @MainActor
+    func staleAdvertisementDoesNotAllowAWorkspaceCall() async throws {
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        try await withTimelineOwnerPeer(workspaceID: workspaceID, timelineID: timelineID) { owner in
+            await owner.answers.set(Self.statusAnswer(timelineID: timelineID, attached: [workspaceID]))
+            try await owner.start()
+            let invocation = WorkspaceInvocation(
+                timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID,
+                providerID: owner.workspaceProviderID, toolID: "search", arguments: ["query": .string("owner")]
+            )
+
+            try await owner.invoke(invocation)
+            #expect(try owner.workspaceNode.invocationCount() == 1)
+
+            // The Timeline no longer has the Workspace. The advertisement still says that it does.
+            await owner.answers.set(Self.statusAnswer(timelineID: timelineID, attached: []))
+            let refused = try await owner.refusal(of: invocation)
+
+            #expect(refused?.reasonCode == "workspaceNotAttached")
+            #expect(refused?.statusCode == 403)
+            #expect(refused?.retryable == false)
+            #expect(try owner.workspaceNode.invocationCount() == 1)
+        }
+    }
+
+    @Test("a Timeline owner that does not answer is reported and the call does not run")
+    @MainActor
+    func silentTimelineOwnerIsReported() async throws {
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        try await withTimelineOwnerPeer(workspaceID: workspaceID, timelineID: timelineID) { owner in
+            // No `timeline.status` handler.
+            try await owner.start(answersStatus: false)
+
+            let refused = try await owner.refusal(of: WorkspaceInvocation(
+                timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID,
+                providerID: owner.workspaceProviderID, toolID: "search", arguments: ["query": .string("silent")]
+            ))
+
+            #expect(refused?.reasonCode == "timelineOwnerNotAnswering")
+            #expect(refused?.statusCode == 503)
+            #expect(refused?.retryable == true)
+            #expect(try owner.workspaceNode.invocationCount() == 0)
+        }
+    }
+
+    @Test("a 0.6.0 caller that owns the Timeline can call a Workspace")
+    @MainActor
+    func release060CallerAndOwnerAreAdmitted() async throws {
+        func recorded(_ file: String) throws -> Data {
+            try Data(contentsOf: WireCompatibilityTests.directory.appendingPathComponent(file))
+        }
+        func object(_ data: Data) throws -> [String: Any] {
+            try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        var invocation = try object(recorded("workspace.invoke.request.json"))
+        let workspaceID = try #require((invocation["workspaceID"] as? String).flatMap(UUID.init(uuidString:)))
+        let timelineID = try #require((invocation["timelineID"] as? String).flatMap(UUID.init(uuidString:)))
+        let status = String(decoding: try recorded("timeline.status.response.json"), as: UTF8.self)
+        let question = try object(recorded("timeline.status.request.json"))
+
+        try await withTimelineOwnerPeer(workspaceID: workspaceID, timelineID: timelineID) { owner in
+            await owner.answers.set(status)
+            try await owner.start()
+            // The recorded bytes, with this Node and a tool that it has.
+            invocation["providerID"] = owner.workspaceProviderID
+            invocation["toolID"] = "search"
+
+            try await owner.invoke(parameters: String(
+                decoding: try JSONSerialization.data(withJSONObject: invocation), as: UTF8.self
+            ))
+
+            #expect(try owner.workspaceNode.invocationCount() == 1)
+            // A 0.6.0 owner reads the question that this Node sends.
+            let asked = await owner.answers.questions
+            #expect(!asked.isEmpty)
+            for parameters in asked {
+                let sent = try object(Data(parameters.utf8))
+                #expect(NSDictionary(dictionary: sent) == NSDictionary(dictionary: question))
+            }
+        }
+    }
+
+    private static func statusAnswer(timelineID: UUID, attached: [UUID]) -> String {
+        let status = TimelineStatus(timelineID: timelineID, title: "Peer", attachedWorkspaceIDs: attached)
+        return String(decoding: (try? JSONEncoder().encode(status)) ?? Data(), as: UTF8.self)
+    }
+
+    /// Starts a Workspace Node and gives `body` a raw peer that has a Timeline
+    /// and advertises it with the Workspace attached.
+    @MainActor
+    private func withTimelineOwnerPeer(
+        workspaceID: UUID,
+        timelineID: UUID,
+        body: (TimelineOwnerPeer) async throws -> Void
+    ) async throws {
+        let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "timeline-owner-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(namespace, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let workspaceNode = try await launchWorkspaceNode(
+            namespace: namespace,
+            scratch: scratch,
+            workspaceID: workspaceID,
+            workspaceURI: "workspace://timeline-owner-\(workspaceID.uuidString.lowercased())",
+            serveBinary: serveBinary,
+            agentFixture: agentFixture
+        )
+        var session: GnosticConsumerSession?
+        var peer: CommunicationManager?
+        var registration: CallHandlerRegistration?
+        func stop() async {
+            registration?.cancel()
+            peer?.stop()
+            await session?.stop()
+            await workspaceNode.process.shutdown()
+        }
+        do {
+            let consumer = try GnosticConsumerSession(
+                broker: .test(namespace: namespace), connectTimeout: .seconds(3), discoverTimeout: .seconds(3)
+            )
+            session = consumer
+            try await consumer.start()
+            var providerID: String?
+            for _ in 1...12 where providerID == nil {
+                try await consumer.discover(timeout: .milliseconds(250))
+                providerID = await consumer.networkObjects().first {
+                    $0.objectType == GnosticObjectType.workspace && $0.objectID == workspaceID
+                }?.providerID
+            }
+            let manager = try TestBroker.makeManager(name: "timeline-owner", namespace: namespace)
+            peer = manager
+            let answers = TimelineOwnerAnswers()
+            let workspaceProviderID = try #require(providerID)
+            try await body(TimelineOwnerPeer(
+                manager: manager,
+                answers: answers,
+                workspaceNode: workspaceNode,
+                workspaceProviderID: workspaceProviderID,
+                start: { answersStatus in
+                    if answersStatus {
+                        registration = try await manager.registerCallHandler(
+                            operation: TimelineStatusProvider.statusOperation, context: manager.identity
+                        ) { request in
+                            .success(result: await answers.answer(to: request.parameters))
+                        }
+                    }
+                    try await manager.startAndWaitUntilReady()
+                    manager.publishAdvertise(GnosticTimelineObject(
+                        id: timelineID, title: "Peer", attachedWorkspaceIDs: [workspaceID],
+                        createdAt: Date(), updatedAt: Date(), nodeID: UUID()
+                    ))
+                    // The Workspace Node gets the advertisement before the first call.
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+            ))
+        } catch {
+            await stop()
+            throw error
+        }
+        await stop()
+    }
+}
+
+/// What a raw peer answers to `timeline.status`, and what it was asked.
+private actor TimelineOwnerAnswers {
+    private var current = ""
+    private(set) var questions: [String] = []
+
+    func set(_ answer: String) { current = answer }
+
+    func answer(to parameters: String?) -> String {
+        questions.append(parameters ?? "")
+        return current
+    }
+}
+
+@MainActor
+private struct TimelineOwnerPeer {
+    let manager: CommunicationManager
+    let answers: TimelineOwnerAnswers
+    let workspaceNode: WorkspaceNodeProcess
+    let workspaceProviderID: String
+    let start: (_ answersStatus: Bool) async throws -> Void
+
+    func start(answersStatus: Bool = true) async throws {
+        try await start(answersStatus)
+    }
+
+    func invoke(_ invocation: WorkspaceInvocation) async throws {
+        try await invoke(parameters: String(decoding: JSONEncoder().encode(invocation), as: UTF8.self))
+    }
+
+    func invoke(parameters: String) async throws {
+        _ = try await manager.call(
+            operation: GnosticWorkspaceProtocol.invocationOperation, parameters: parameters,
+            context: .provider(workspaceProviderID), answeredBy: workspaceProviderID, timeout: .seconds(5)
+        )
+    }
+
+    /// The failure that the Workspace Node answers, or `nil` when it ran the call.
+    func refusal(of invocation: WorkspaceInvocation) async throws -> GnosticProtocolFailure? {
+        do {
+            try await invoke(invocation)
+            return nil
+        } catch let failure as RemoteCallFailure {
+            return try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
+        }
+    }
+}
