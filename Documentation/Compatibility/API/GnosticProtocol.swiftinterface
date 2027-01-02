@@ -588,6 +588,16 @@ public struct TimelineStatus : Swift::Codable, Swift::Sendable {
   public init(from decoder: any Swift::Decoder) throws
   public func encode(to encoder: any Swift::Encoder) throws
 }
+public enum TurnPermissionAnswerResult : Swift::Sendable, Swift::Equatable {
+  case accepted
+  case noLongerPending
+  case unknown
+  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticProtocol::TurnPermissionAnswerResult, _ b: GnosticProtocol::TurnPermissionAnswerResult) -> Swift::Bool
+  public func hash(into hasher: inout Swift::Hasher)
+  public var hashValue: Swift::Int {
+    get
+  }
+}
 public struct TurnPermissionDetail : Swift::Codable, Swift::Sendable, Swift::Equatable {
   public enum Kind : Swift::String, Swift::Codable, Swift::Sendable {
     case command
@@ -888,6 +898,7 @@ extension GnosticProtocol::TimelineHistoryEntryKind : Swift::Hashable {}
 extension GnosticProtocol::TimelineHistoryEntryKind : Swift::RawRepresentable {}
 extension GnosticProtocol::TimelineActivity : Swift::Hashable {}
 extension GnosticProtocol::TimelineActivity : Swift::RawRepresentable {}
+extension GnosticProtocol::TurnPermissionAnswerResult : Swift::Hashable {}
 extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::Equatable {}
 extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::Hashable {}
 extension GnosticProtocol::TurnPermissionDetail.GnosticProtocol::Kind : Swift::RawRepresentable {}
