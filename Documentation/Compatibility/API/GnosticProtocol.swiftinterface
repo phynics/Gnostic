@@ -576,6 +576,12 @@ public struct TimelineStatus : Swift::Codable, Swift::Sendable {
   @_hasStorage @_hasInitialValue public var activity: GnosticProtocol::TimelineActivity? {
     get
   }
+  @_hasStorage @_hasInitialValue public var activeClientTurnID: Swift::String? {
+    get
+  }
+  public var activeTurnIDIsUnknown: Swift::Bool {
+    get
+  }
   public init(timelineID: FoundationEssentials::UUID, title: Swift::String, attachedWorkspaceIDs: [FoundationEssentials::UUID], isArchived: Swift::Bool = false, isPrivate: Swift::Bool = false, runtimeInstanceID: FoundationEssentials::UUID? = nil, project: GnosticProtocol::Project? = nil, protocolMajor: Swift::Int = GnosticProtocol.currentMajor)
   public init(from decoder: any Swift::Decoder) throws
   public func encode(to encoder: any Swift::Encoder) throws
