@@ -341,9 +341,29 @@ struct TurnAdmissionJournalTests {
             }
         }
 
+        // A replay ends as the retry does, whether the Turn log holds the Turn or not.
+        let lastReason: String? = switch ending {
+        case .answer, .noOutcomeRecord: nil
+        case .cancelled: "turnCancelled"
+        case .failed: "turnFailed"
+        case .noEndRecord: "insertionUnknown"
+        }
+        func checkReplay(_ label: Comment) async throws {
+            let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+            try await reader.enableDurability(at: eventLog)
+            let replay = try await reader.replay(timelineID: timelineID, clientTurnID: "recorded-1", message: "hello")
+            #expect(replay.terminal, label)
+            #expect(!replay.conflict, label)
+            #expect(replay.updates.filter(\.terminal).count == 1, label)
+            #expect(replay.updates.last?.terminal == true, label)
+            #expect(replay.updates.last?.reasonCode == lastReason, label)
+        }
+
         #expect(try await retry() == expected, "with the Turn log")
+        try await checkReplay("with the Turn log")
         try FileManager.default.removeItem(at: eventLog)
         #expect(try await retry() == expected, "without the Turn log")
+        try await checkReplay("without the Turn log")
         // The answer came from the journal, and reading it wrote nothing.
         #expect(try Data(contentsOf: journalFile) == journalBytes)
     }

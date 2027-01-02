@@ -360,6 +360,17 @@ public struct TurnUpdate: Codable, Sendable, Equatable {
     }
 }
 
+/// The declared vocabulary of ``TurnReplay/state`` values.
+public enum TurnReplayState: String, Sendable, Equatable, CaseIterable {
+    /// The Node runs the Turn, or is admitting it.
+    case running
+    /// The Turn has ended.
+    case ended
+    /// The Node neither runs the Turn nor has its end. A Turn that is not admitted
+    /// yet is also not held, so just after `run` this means "not yet".
+    case notHeld
+}
+
 /// One page of the retained updates for an identified Turn.
 ///
 /// A replay returns the updates whose sequence is greater than the requested
@@ -385,18 +396,25 @@ public struct TurnReplay: Codable, Sendable, Equatable {
     /// this page returned**, not the next event number. Pass it unchanged as
     /// `afterSequence` in the next replay. Adding one skips an update.
     public let nextSequence: Int?
+    /// Whether the Node holds the Turn, as the Node wrote it. `nil` from a Node up
+    /// to 0.6.0. See ``replayState``.
+    public let state: String?
+    /// The declared state, or `nil` when the Node sent none or one that this build
+    /// does not know.
+    public var replayState: TurnReplayState? { state.flatMap(TurnReplayState.init(rawValue:)) }
 
-    public init(updates: [TurnUpdate], compacted: Bool, terminal: Bool, conflict: Bool = false, nextSequence: Int? = nil, protocolMajor: Int = GnosticProtocol.currentMajor) {
+    public init(updates: [TurnUpdate], compacted: Bool, terminal: Bool, conflict: Bool = false, nextSequence: Int? = nil, protocolMajor: Int = GnosticProtocol.currentMajor, state: String? = nil) {
         self.protocolMajor = protocolMajor
         self.updates = updates
         self.compacted = compacted
         self.terminal = terminal
         self.conflict = conflict
         self.nextSequence = nextSequence
+        self.state = state
     }
 
     private enum CodingKeys: String, CodingKey {
-        case protocolMajor, updates, compacted, terminal, conflict, nextSequence
+        case protocolMajor, updates, compacted, terminal, conflict, nextSequence, state
     }
 
     public init(from decoder: Decoder) throws {
@@ -407,5 +425,6 @@ public struct TurnReplay: Codable, Sendable, Equatable {
         terminal = try container.decode(Bool.self, forKey: .terminal)
         conflict = try container.decodeIfPresent(Bool.self, forKey: .conflict) ?? false
         nextSequence = try container.decodeIfPresent(Int.self, forKey: .nextSequence)
+        state = try container.decodeIfPresent(String.self, forKey: .state)
     }
 }

@@ -616,21 +616,13 @@ public actor TurnUpdateStore {
         for recorded: RecordedTurn, key: Key, digest: String, logged: RetainedOutcome?
     ) -> TurnLedgerAdmission {
         guard recorded.admissionDigest == digest else { return .conflict }
-        let timelineID = key.timelineID
-        let clientTurnID = key.clientTurnID
         switch recorded.end {
         case .running:
             return .inFlight
-        case .interrupted, .ended(.insertionUnknown):
-            return .replay(.failed(.insertionUnknown(timelineID: timelineID, clientTurnID: clientTurnID)))
-        case .ended(.cancelled):
-            return .replay(.failed(.cancelled(timelineID: timelineID, clientTurnID: clientTurnID)))
-        case .ended(.failed):
-            return .replay(.failed(.failed(
-                timelineID: timelineID, clientTurnID: clientTurnID, detail: "The Turn failed."
-            )))
         case .ended(.unavailable):
             return .unavailable
+        case .interrupted, .ended(.insertionUnknown), .ended(.cancelled), .ended(.failed):
+            return failure(of: recorded.end, key: key).map { .replay(.failed($0)) } ?? .unavailable
         case .ended(.completed), .ended(.endedUnspecified):
             if let text = recorded.assistantText {
                 return .replay(retainedOutcome(.succeeded(text: text)))
@@ -641,6 +633,24 @@ public actor TurnUpdateStore {
                 return .replay(.succeeded(text: text))
             }
             return .unavailable
+        }
+    }
+
+    /// The error of a recorded end, or `nil` when the Turn runs or completed.
+    private static func failure(of end: RecordedTurn.End, key: Key) -> TurnError? {
+        let timelineID = key.timelineID
+        let clientTurnID = key.clientTurnID
+        return switch end {
+        case .running, .ended(.completed), .ended(.endedUnspecified):
+            nil
+        case .interrupted, .ended(.insertionUnknown):
+            .insertionUnknown(timelineID: timelineID, clientTurnID: clientTurnID)
+        case .ended(.cancelled):
+            .cancelled(timelineID: timelineID, clientTurnID: clientTurnID)
+        case .ended(.failed):
+            .failed(timelineID: timelineID, clientTurnID: clientTurnID, detail: "The Turn failed.")
+        case .ended(.unavailable):
+            .replayUnavailable(timelineID: timelineID, clientTurnID: clientTurnID)
         }
     }
 
@@ -1254,19 +1264,145 @@ public actor TurnUpdateStore {
         evictIfNeeded()
     }
 
-    public func replay(timelineID: UUID, clientTurnID: String, message: String? = nil, afterSequence: Int = 0) throws -> TurnReplay {
+    /// One page of the updates of a Turn, and whether the Node holds the Turn.
+    ///
+    /// A live entry of this process answers first, then the Timeline journal, and
+    /// then an entry recovered from the Turn log. A Turn that the journal has ends
+    /// here as it ends in the Timeline history.
+    ///
+    /// - Throws: An error when the journal cannot be read.
+    public func replay(
+        timelineID: UUID, clientTurnID: String, message: String? = nil, afterSequence: Int = 0
+    ) async throws -> TurnReplay {
         let validated = try validatedClientTurnID(clientTurnID)
-        return replay(timelineID: timelineID, clientTurnID: validated, message: message, afterSequence: afterSequence)
+        let key = Key(timelineID: timelineID, clientTurnID: validated.rawValue)
+        var recovered = entries[key]
+        if let timelineJournals, !answersFromMemory(key) {
+            let recorded = try await timelineJournals.recordedTurn(key.clientTurnID, of: timelineID)
+            // The read let other work run. Memory can have a live entry now, and
+            // another Turn can have taken the recovered one.
+            recovered = entries[key] ?? recovered
+            if let recorded, !answersFromMemory(key) {
+                return Self.recordedReplay(
+                    recorded, key: key, logged: recovered,
+                    digest: message.map { Self.messageDigest($0) }, afterSequence: afterSequence
+                )
+            }
+        }
+        return heldReplay(key, entries[key] ?? recovered, message: message, afterSequence: afterSequence)
     }
 
+    /// The page of what memory holds, without a look at the journal.
     internal func replay(timelineID: UUID, clientTurnID: ValidatedClientTurnID, message: String? = nil, afterSequence: Int = 0) -> TurnReplay {
-        guard let entry = entries[Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)] else {
-            return TurnReplay(updates: [], compacted: false, terminal: false)
+        let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
+        return heldReplay(key, entries[key], message: message, afterSequence: afterSequence)
+    }
+
+    private func answersFromMemory(_ key: Key) -> Bool {
+        entries[key]?.recovered == false || reservingAdmissions.contains(key)
+    }
+
+    private func heldReplay(_ key: Key, _ entry: Entry?, message: String?, afterSequence: Int) -> TurnReplay {
+        guard let entry else {
+            let state: TurnReplayState = reservingAdmissions.contains(key) ? .running : .notHeld
+            return TurnReplay(updates: [], compacted: false, terminal: false, state: state.rawValue)
         }
         if let message, let digest = entry.messageDigest, digest != Self.messageDigest(message) {
-            return TurnReplay(updates: [], compacted: false, terminal: true, conflict: true)
+            return Self.conflictingReplay
         }
-        let available = entry.updates.filter { $0.sequence > afterSequence }
+        // A finished entry without a last update does not run, and has no end.
+        let state: TurnReplayState = entry.terminal ? .ended : entry.finished ? .notHeld : .running
+        return Self.page(
+            entry.updates, compacted: entry.compacted, terminal: entry.terminal,
+            state: state, afterSequence: afterSequence
+        )
+    }
+
+    private static let conflictingReplay = TurnReplay(
+        updates: [], compacted: false, terminal: true, conflict: true, state: TurnReplayState.ended.rawValue
+    )
+
+    /// The page of a Turn that the Timeline journal has and that no live entry holds.
+    ///
+    /// The updates that the Turn log recovered stay, and the journal decides how
+    /// they end. Without them, the answer of the journal is one snapshot.
+    private static func recordedReplay(
+        _ recorded: RecordedTurn, key: Key, logged: Entry?, digest: String?, afterSequence: Int
+    ) -> TurnReplay {
+        if let digest, digest != recorded.admissionDigest { return conflictingReplay }
+        // The Turn log can have another admission of this identity.
+        let logged = logged?.messageDigest == recorded.admissionDigest ? logged : nil
+        var updates = logged?.updates ?? []
+        var compacted = logged?.compacted ?? false
+        guard let end = finalUpdate(for: recorded.end, key: key) else {
+            return page(
+                updates, compacted: compacted, terminal: false, state: .running, afterSequence: afterSequence
+            )
+        }
+        if updates.isEmpty {
+            if let text = recorded.assistantText, !text.isEmpty { updates = [snapshot(of: text, before: end)] }
+            updates.append(end)
+            compacted = true
+        } else if let index = updates.lastIndex(where: \.terminal) {
+            let last = updates[index]
+            if !reportsTheSameEnd(last, as: end) {
+                updates.remove(at: index)
+                // A completion keeps the answer that the log has only in it.
+                updates.append(last.updateKind == end.updateKind && end.updateKind == .completion
+                    ? TurnUpdate(
+                        sequence: end.sequence, kind: .completion, text: last.text, terminal: true,
+                        reasonCode: end.reasonCode
+                    )
+                    : end)
+            }
+        } else {
+            updates.append(end)
+        }
+        return page(updates, compacted: compacted, terminal: true, state: .ended, afterSequence: afterSequence)
+    }
+
+    /// The last update of a recorded end, or `nil` when the Turn runs.
+    private static func finalUpdate(for end: RecordedTurn.End, key: Key) -> TurnUpdate? {
+        if let error = failure(of: end, key: key) {
+            return terminalUpdate(for: .failed(error), sequence: rebuiltTerminalSequence)
+        }
+        if end == .running { return nil }
+        return TurnUpdate(
+            sequence: rebuiltTerminalSequence, kind: .completion, terminal: true,
+            reasonCode: end == .ended(.endedUnspecified) ? TurnTerminalOutcome.endedUnspecified.rawValue : nil
+        )
+    }
+
+    /// Whether a last update of the Turn log names the end that the journal has.
+    /// The journal keeps no code of a failure, so a logged code stands unless it,
+    /// or the journal, names an end of its own.
+    private static func reportsTheSameEnd(_ logged: TurnUpdate, as recorded: TurnUpdate) -> Bool {
+        let ownEnds = ["insertionUnknown", "replayUnavailable", TurnTerminalOutcome.endedUnspecified.rawValue]
+        return logged.kind == recorded.kind
+            && ownEnds.allSatisfy { (logged.reasonCode == $0) == (recorded.reasonCode == $0) }
+    }
+
+    /// The whole answer as one snapshot, cut to share one replay page with `end`.
+    private static func snapshot(of text: String, before end: TurnUpdate) -> TurnUpdate {
+        // One byte is the comma between the two updates.
+        let room = GnosticWirePayload.maximumReplayPageBytes - encodedSize(end) - 1
+        var maximumBytes = room
+        while true {
+            let update = TurnUpdate(
+                sequence: rebuiltTerminalSequence - 1, kind: .assistantTextSnapshot,
+                text: markedPrefix(text, maximumBytes: maximumBytes)
+            )
+            let size = encodedSize(update)
+            guard size > room, maximumBytes > 0 else { return update }
+            // JSON escapes can make the text several times as long.
+            maximumBytes = min(maximumBytes - 1, maximumBytes * room / size)
+        }
+    }
+
+    private static func page(
+        _ retained: [TurnUpdate], compacted: Bool, terminal: Bool, state: TurnReplayState, afterSequence: Int
+    ) -> TurnReplay {
+        let available = retained.filter { $0.sequence > afterSequence }
         var updates: [TurnUpdate] = []
         var pageBytes = 0
         for update in available {
@@ -1289,9 +1425,10 @@ public actor TurnUpdateStore {
         let nextSequence = updates.last?.sequence != available.last?.sequence ? updates.last?.sequence : nil
         return TurnReplay(
             updates: updates,
-            compacted: entry.compacted && afterSequence < (entry.updates.first?.sequence ?? 0),
-            terminal: entry.terminal,
-            nextSequence: nextSequence
+            compacted: compacted && afterSequence < (retained.first?.sequence ?? 0),
+            terminal: terminal,
+            nextSequence: nextSequence,
+            state: state.rawValue
         )
     }
 

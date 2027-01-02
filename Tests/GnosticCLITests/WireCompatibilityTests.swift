@@ -20,7 +20,9 @@ import Testing
 struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
     /// `entries.stateCode`. Name each new key here.
-    private static let addedKeys: [String: [String]] = [:]
+    private static let addedKeys: [String: [String]] = [
+        "turn.replay.response.synthetic.json": ["state"],
+    ]
 
     static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -232,7 +234,8 @@ struct WireSample: Sendable, CustomTestStringConvertible {
             compacted: false, terminal: true
         )),
         value("turn.replay.response.synthetic.json", TurnReplay(
-            updates: [WireValues.fullUpdate], compacted: true, terminal: true, conflict: true, nextSequence: 7
+            updates: [WireValues.fullUpdate], compacted: true, terminal: true, conflict: true, nextSequence: 7,
+            state: TurnReplayState.ended.rawValue
         )),
         value("turn.cancel.request.json", TurnCancellationRequest(timelineID: WireValues.timelineID, clientTurnID: "turn-1")),
         value("turn.cancel.response.json", TurnCancellationResult(cancelled: true)),

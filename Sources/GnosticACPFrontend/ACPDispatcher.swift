@@ -424,7 +424,7 @@ final class ACPDispatcher: Sendable {
                 guard page.terminal else {
                     throw JSONRPCMethodError.invalidState("The Node no longer holds the whole Turn. Read its history instead.")
                 }
-                updates += page.updates
+                Self.collect(page.updates, into: &updates)
                 nextSequence = page.updates.isEmpty ? nil : page.nextSequence
             }
             if let error = updates.last(where: \.isTerminalFailure) {
@@ -497,7 +497,7 @@ final class ACPDispatcher: Sendable {
             afterSequence: after,
             providerID: try await boundProviderID(for: record)
         ) {
-            updates += page.updates
+            Self.collect(page.updates, into: &updates)
             guard page.nextSequence != nil, let last = page.updates.last, last.sequence > after else {
                 hasAllUpdates = page.terminal
                 break
@@ -533,6 +533,25 @@ final class ACPDispatcher: Sendable {
         let end = streamed.end ?? updates.last(where: \.terminal)
         publishState(sessionID: record.id, state: "idle", stopReason: Self.stopReason(of: end), turnID: turnID)
         return .dictionary(["messageId": .string(messageID)])
+    }
+
+    /// Adds the updates of a replay page to those of the pages before it, before
+    /// any of them is published. A snapshot on a later page holds the whole text
+    /// again, because the Node dropped the Turn from memory between the pages.
+    private static func collect(_ page: [TurnUpdate], into updates: inout [TurnUpdate]) {
+        if page.contains(where: { $0.updateKind == .assistantTextSnapshot }) {
+            updates = updates.compactMap { update in
+                guard update.carriesAssistantText else { return update }
+                guard !update.toolStates.isEmpty || !update.permissionStates.isEmpty || !update.plans.isEmpty else {
+                    return nil
+                }
+                return TurnUpdate(
+                    sequence: update.sequence, kind: update.kind, toolStates: update.toolStates,
+                    permissionStates: update.permissionStates, plans: update.plans
+                )
+            }
+        }
+        updates += page
     }
 
     /// The Turn operation remains an authoritative unary completion, but

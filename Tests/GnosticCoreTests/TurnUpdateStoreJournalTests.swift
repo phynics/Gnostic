@@ -286,7 +286,7 @@ struct TurnUpdateStoreJournalTests {
         let expected = try await writer.replay(timelineID: timelineID, clientTurnID: "active")
         let reader = TurnUpdateStore(maxEvents: 2, maxJournalBytes: 0)
         try await reader.enableDurability(at: url)
-        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "active") == expected)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "active") == Self.cut(expected))
         let key = try await reader.validatedClientTurnID("active")
         #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "different") == .conflict)
         #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "hello") ==
@@ -312,7 +312,7 @@ struct TurnUpdateStoreJournalTests {
         let expected = try await writer.replay(timelineID: timelineID, clientTurnID: "turn")
         let reader = TurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
         try await reader.enableDurability(at: longURL)
-        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "turn") == expected)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "turn") == Self.cut(expected))
         try await reader.start(timelineID: UUID(), clientTurnID: "another")
         #expect(await reader.checkpointBuildCount == 1)
         #expect(try log.scan().records.count == 34)
@@ -321,7 +321,7 @@ struct TurnUpdateStoreJournalTests {
         let recovered = TurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
         try await recovered.enableDurability(at: url)
         #expect(try fileSize(url) <= 1_024)
-        #expect(try await recovered.replay(timelineID: timelineID, clientTurnID: "turn") == expected)
+        #expect(try await recovered.replay(timelineID: timelineID, clientTurnID: "turn") == Self.cut(expected))
     }
 
     @Test("compaction preserves the message digest for conflict detection")
@@ -719,6 +719,15 @@ struct TurnUpdateStoreJournalTests {
             let decoded = try decoder.decode(TurnEventRecord.self, from: try encoder.encode(record))
             #expect(decoded == record)
         }
+    }
+
+    /// The page of a running Turn as a restarted store answers it: the same
+    /// updates, and no process runs the Turn.
+    private static func cut(_ running: TurnReplay) -> TurnReplay {
+        TurnReplay(
+            updates: running.updates, compacted: running.compacted, terminal: running.terminal,
+            nextSequence: running.nextSequence, state: TurnReplayState.notHeld.rawValue
+        )
     }
 
     private func fileSize(_ url: URL) throws -> UInt64 {
