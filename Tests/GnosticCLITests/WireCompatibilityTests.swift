@@ -133,14 +133,23 @@ struct WireCompatibilityTests {
         }
     }
 
-    @Test("A 0.6.0 reader keeps a blocked row and reads no activity")
+    /// The recorded page of a 0.6.0 Node, with one more row that is blocked.
+    @Test("A 0.6.0 reader keeps a blocked row of a page and reads no activity for it")
     func release060ReaderReadsBlockedRow() throws {
-        var row = WireValues.status()
-        row.activity = .blocked
-        let data = try JSONEncoder().encode(TimelineListResult(timelines: [row]))
+        var blocked = WireValues.status(id: WireValues.otherTimelineID, title: "Notes")
+        blocked.activity = .blocked
+        guard case var .dictionary(fields) = try Self.recorded("timeline.list.response.synthetic.json"),
+              case var .array(rows)? = fields["timelines"] else {
+            Issue.record("the recorded list answer has no rows")
+            return
+        }
+        rows.append(try Self.json(JSONEncoder().encode(blocked)))
+        fields["timelines"] = .array(rows)
+        let data = Data(try Self.canonical(.dictionary(fields)).utf8)
         let page = try JSONDecoder().decode(Release060.TimelineListResult.self, from: data)
-        #expect(page.timelines.map(\.timelineID) == [row.timelineID])
-        #expect(page.timelines.first?.activity == nil)
+        #expect(page.timelines.map(\.timelineID) == [WireValues.timelineID, WireValues.otherTimelineID])
+        #expect(page.timelines.map(\.activity) == [.waiting, nil])
+        #expect(page.nextOffset == 17)
     }
 
     /// A 0.6.0 client drops a live event over its budget, and the request then

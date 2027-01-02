@@ -86,7 +86,7 @@ struct TimelineActivityTests {
         #expect(await listed() == .blocked)
 
         // A restart keeps the block, and the read stores nothing. It runs on a
-        // copy, because opening a journal appends a record.
+        // copy, which avoids concurrent access to the journal of the running writer.
         let copy = directory.appendingPathExtension("restart")
         defer { try? FileManager.default.removeItem(at: copy) }
         try FileManager.default.copyItem(at: directory, to: copy)
