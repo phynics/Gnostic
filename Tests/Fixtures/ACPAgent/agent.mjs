@@ -280,6 +280,9 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     if (toolsOnce && (serversChanged || !activeSessions.has(params.sessionId))) {
       await connectForTools(params.sessionId, params.mcpServers);
     }
+    // Like some Runtimes, report no options when the resumed Session is active already.
+    const omitsOptions = process.env.GNOSTIC_ACP_FIXTURE_RESUME_OMITS_OPTIONS === "1"
+      && activeSessions.has(params.sessionId);
     activeSessions.add(params.sessionId);
     const trigger = process.env.GNOSTIC_ACP_FIXTURE_RESUME_IDLE_TRIGGER;
     if (trigger) {
@@ -294,7 +297,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
-    return sessionConfig(session);
+    return omitsOptions ? {} : sessionConfig(session);
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
     // Like codex-acp, the fixture forgets the active Session even if the close then fails.
@@ -1126,7 +1129,9 @@ if (configurable) {
     }
     await saveSessions();
     await delayRequest("set", params.sessionId);
-    if (process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE === "1") {
+    // "1" for each change, or the ID of the one option whose changes are uncertain.
+    const uncertain = process.env.GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE;
+    if (uncertain === "1" || uncertain === params.configId) {
       // Apply the change but omit the required response field to simulate an uncertain result.
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, result: {} }) + "\n");
       await new Promise(() => {});
