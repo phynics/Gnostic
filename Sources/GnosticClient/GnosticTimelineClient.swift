@@ -14,6 +14,14 @@ import GnosticProtocol
 /// to be advertised by that provider, because the Node that hosts a Runtime
 /// instance owns Timeline management.
 ///
+/// A caller names a Node by its `nodeID`, which stays the same across restarts,
+/// or names none. The forms with `providerID` address one process of a Node.
+/// When two providers of one Node advertise the target, for example an old and a
+/// new process, the client asks each one and waits for at most 2 seconds. A Node
+/// that sends no `nodeID` cannot be found by one: the error is
+/// ``GnosticClientError/nodeUnavailable``, and the form with `providerID` still
+/// reaches it.
+///
 /// Timeline deletion is not exposed because no delete operation exists in the
 /// Gnostic wire contract.
 @MainActor
@@ -51,24 +59,48 @@ public final class GnosticTimelineClient {
     ///   - runtimeInstanceID: The Runtime instance that will operate the Timeline.
     ///   - project: The Project its Sessions start in, or `nil` for a clean
     ///     scratch folder. A local folder must lie inside one that
-    ///     ``projectRoots(runtimeInstanceID:providerID:)`` lists. A missing folder
+    ///     ``projectRoots(runtimeInstanceID:nodeID:)`` lists. A missing folder
     ///     is created only when the operator configured no list. Otherwise the
     ///     Node refuses with `projectNotAllowed`, `projectUnavailable` or
     ///     `projectInvalid`, creates no Timeline, and never uses another folder.
-    ///   - providerID: The expected provider of the Runtime instance, or `nil`
-    ///     to resolve it from the session catalog.
+    ///   - nodeID: The Node of the Runtime instance, or `nil` to resolve it from
+    ///     the session catalog.
     /// - Returns: The status returned by the serving Node, with the Project it
     ///   applied when `project` is set.
     /// - Throws: ``GnosticClientError`` when the Runtime instance
-    ///   cannot be resolved, the addressed provider does not own it, or the serve
-    ///   rejects the call.
+    ///   cannot be resolved or the serve rejects the call.
+    @_disfavoredOverload
     public func create(
         title: String,
         runtimeInstanceID: UUID,
         project: Project? = nil,
-        providerID expectedProviderID: String? = nil
+        nodeID: UUID? = nil
     ) async throws -> TimelineStatus {
-        let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, expected: expectedProviderID)
+        try await create(
+            title: title, runtimeInstanceID: runtimeInstanceID, project: project, at: NodeAddress(nodeID: nodeID)
+        )
+    }
+
+    /// Creates a Timeline on one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func create(
+        title: String,
+        runtimeInstanceID: UUID,
+        project: Project? = nil,
+        providerID expectedProviderID: String?
+    ) async throws -> TimelineStatus {
+        try await create(
+            title: title, runtimeInstanceID: runtimeInstanceID, project: project,
+            at: NodeAddress(providerID: expectedProviderID)
+        )
+    }
+
+    private func create(
+        title: String, runtimeInstanceID: UUID, project: Project?, at address: NodeAddress
+    ) async throws -> TimelineStatus {
+        let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, at: address)
         return try await channel.call(
             TimelineManagementProvider.createOperation,
             request: TimelineCreateRequest(title: title, runtimeInstanceID: runtimeInstanceID, project: project),
@@ -86,13 +118,26 @@ public final class GnosticTimelineClient {
     ///
     /// - Parameters:
     ///   - runtimeInstanceID: The Runtime instance to ask about.
-    ///   - providerID: The expected provider of the Runtime instance, or `nil`
-    ///     to resolve it from the session catalog.
+    ///   - nodeID: The Node of the Runtime instance, or `nil` to resolve it from
+    ///     the session catalog.
     /// - Returns: The absolute folders. An empty list allows only scratch.
     /// - Throws: ``GnosticClientError`` when the Runtime instance cannot
     ///   be resolved or the serve rejects the call.
-    public func projectRoots(runtimeInstanceID: UUID, providerID expectedProviderID: String? = nil) async throws -> [String] {
-        let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, expected: expectedProviderID)
+    @_disfavoredOverload
+    public func projectRoots(runtimeInstanceID: UUID, nodeID: UUID? = nil) async throws -> [String] {
+        try await projectRoots(runtimeInstanceID: runtimeInstanceID, at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Reads the Project folders of a Runtime on one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    /// It fails with `providerMismatch` when that provider does not own the target.
+    public func projectRoots(runtimeInstanceID: UUID, providerID expectedProviderID: String?) async throws -> [String] {
+        try await projectRoots(runtimeInstanceID: runtimeInstanceID, at: NodeAddress(providerID: expectedProviderID))
+    }
+
+    private func projectRoots(runtimeInstanceID: UUID, at address: NodeAddress) async throws -> [String] {
+        let providerID = try await resolvedRuntimeInstanceProvider(for: runtimeInstanceID, at: address)
         return try await channel.call(
             TimelineManagementProvider.projectRootsOperation,
             request: TimelineProjectRootsRequest(runtimeInstanceID: runtimeInstanceID),
@@ -114,7 +159,25 @@ public final class GnosticTimelineClient {
     ///   Timeline's provider (`runtimeInstanceUnavailable`), or the serve
     ///   rejects the call.
     public func update(timelineID: UUID, title: String) async throws -> TimelineStatus {
-        let providerID = try await resolvedTimelineProvider(for: timelineID, requiringRuntimeInstance: true)
+        try await update(timelineID: timelineID, title: title, at: .unnamed)
+    }
+
+    /// Renames a Timeline of a named Node.
+    ///
+    /// - Parameters:
+    ///   - timelineID: The Timeline to rename.
+    ///   - title: The replacement title.
+    ///   - nodeID: The Node that has the Timeline, or `nil` for the same
+    ///     resolution as ``update(timelineID:title:)``.
+    /// - Returns: The status returned by the serving Node.
+    /// - Throws: ``GnosticClientError`` as ``update(timelineID:title:)`` does.
+    @_disfavoredOverload
+    public func update(timelineID: UUID, title: String, nodeID: UUID? = nil) async throws -> TimelineStatus {
+        try await update(timelineID: timelineID, title: title, at: NodeAddress(nodeID: nodeID))
+    }
+
+    private func update(timelineID: UUID, title: String, at address: NodeAddress) async throws -> TimelineStatus {
+        let providerID = try await resolvedTimelineProvider(for: timelineID, at: address, requiringRuntimeInstance: true)
         return try await channel.call(
             TimelineManagementProvider.updateOperation,
             request: TimelineUpdateRequest(timelineID: timelineID, title: title),
@@ -128,18 +191,32 @@ public final class GnosticTimelineClient {
     /// Reads a Timeline's attachment state from its serving Node.
     ///
     /// Unlike the mutating operations, status does not need the operating Runtime instance to be advertised. When
-    /// `providerID` is given the client asks that provider directly, without a
-    /// catalog refresh, so a caller can probe a Timeline it no longer sees
-    /// advertised; a Node that does not own the Timeline rejects the call.
+    /// `nodeID` is given the client asks the provider of that Node directly, so a
+    /// caller can probe a Timeline it no longer sees advertised; a Node that does
+    /// not own the Timeline rejects the call.
     ///
     /// - Parameters:
     ///   - timelineID: The Timeline to read.
-    ///   - providerID: The provider to ask, or `nil` to resolve the Timeline's
-    ///     provider from the session catalog.
+    ///   - nodeID: The Node to ask, or `nil` to resolve the Timeline's provider
+    ///     from the session catalog.
     /// - Returns: The status returned by the serving Node.
     /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved or the serve rejects the call.
-    public func status(timelineID: UUID, providerID explicitProviderID: String? = nil) async throws -> TimelineStatus {
+    @_disfavoredOverload
+    public func status(timelineID: UUID, nodeID: UUID? = nil) async throws -> TimelineStatus {
+        let providerID = try await provider(ofNode: nodeID, timeline: timelineID)
+        return try await status(timelineID: timelineID, providerID: providerID)
+    }
+
+    /// Reads a Timeline's attachment state from one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    ///
+    /// - Parameters:
+    ///   - timelineID: The Timeline to read.
+    ///   - providerID: The provider to ask, without a catalog refresh, or `nil`
+    ///     to resolve the Timeline's provider from the session catalog.
+    public func status(timelineID: UUID, providerID explicitProviderID: String?) async throws -> TimelineStatus {
         let providerID: String
         if let explicitProviderID {
             providerID = explicitProviderID
@@ -162,18 +239,30 @@ public final class GnosticTimelineClient {
     /// session catalog does not show the others. Every client operation accepts
     /// the identifiers from this list.
     ///
-    /// - Parameter providerID: The Node to ask, or `nil` for the only one that
+    /// - Parameter nodeID: The Node to ask, or `nil` for the only one that
     ///   advertises a Runtime instance.
     /// - Returns: The Timelines, in the order of the Node.
     /// - Throws: ``GnosticClientError/nodeUnavailable`` or
     ///   ``GnosticClientError/nodeAmbiguous`` when no single Node matches, or
     ///   ``GnosticClientError`` with reason code `invalidResponse` when the Node
     ///   cannot return the complete list, or when the Node rejects the call.
-    public func list(providerID expectedProviderID: String? = nil) async throws -> [TimelineStatus] {
+    @_disfavoredOverload
+    public func list(nodeID: UUID? = nil) async throws -> [TimelineStatus] {
+        try await list(at: NodeAddress(nodeID: nodeID))
+    }
+
+    /// Lists all Timelines of one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    public func list(providerID expectedProviderID: String?) async throws -> [TimelineStatus] {
+        try await list(at: NodeAddress(providerID: expectedProviderID))
+    }
+
+    private func list(at address: NodeAddress) async throws -> [TimelineStatus] {
         let providerID: String
-        switch await resolver.resolveProviderAdvertisingRuntimeInstance(expectedProviderID: expectedProviderID) {
+        switch await resolver.resolveProviderAdvertisingRuntimeInstance(at: address) {
         case let .success(target): providerID = target.providerID
-        case .failure(.ambiguous):
+        case .failure(.ambiguous), .failure(.nodeAmbiguous):
             throw GnosticClientError.nodeAmbiguous
         case .failure:
             throw GnosticClientError.nodeUnavailable
@@ -212,7 +301,7 @@ public final class GnosticTimelineClient {
     /// cursor stays valid when the Node restarts, unless the restart recovered more
     /// of a Turn that a quarantined journal had cut off.
     ///
-    /// Like ``status(timelineID:providerID:)``, a read does not need the operating
+    /// Like ``status(timelineID:nodeID:)``, a read does not need the operating
     /// Runtime instance to be advertised.
     ///
     /// - Parameters:
@@ -221,18 +310,32 @@ public final class GnosticTimelineClient {
     ///   - limit: The most entries to return, at least 1. A page holds at most
     ///     ``GnosticWirePayload/maximumListItems`` and fewer when they do not fit
     ///     one payload, so use ``TimelineHistoryPage/hasMore`` and not the count.
-    ///   - providerID: The provider to ask, or `nil` to resolve the Timeline's
-    ///     provider from the session catalog.
+    ///   - nodeID: The Node to ask, or `nil` to resolve the Timeline's provider
+    ///     from the session catalog.
     /// - Returns: The page, with its entries oldest first.
     /// - Throws: ``GnosticClientError`` when the Timeline cannot be
     ///   resolved or the Node rejects the read. Reason code
     ///   `historyCursorInvalid` means the journal no longer holds the cursor's
     ///   entry with the same content: discard the entries you kept and read `newest` again.
+    @_disfavoredOverload
     public func history(
         timelineID: UUID,
         from anchor: TimelineHistoryAnchor = .newest,
         limit: Int = GnosticWirePayload.maximumListItems,
-        providerID explicitProviderID: String? = nil
+        nodeID: UUID? = nil
+    ) async throws -> TimelineHistoryPage {
+        let providerID = try await provider(ofNode: nodeID, timeline: timelineID)
+        return try await history(timelineID: timelineID, from: anchor, limit: limit, providerID: providerID)
+    }
+
+    /// Reads one page of a Timeline's conversation from one provider.
+    ///
+    /// Prefer the form with `nodeID`. A provider ID changes with each start of the Node.
+    public func history(
+        timelineID: UUID,
+        from anchor: TimelineHistoryAnchor = .newest,
+        limit: Int = GnosticWirePayload.maximumListItems,
+        providerID explicitProviderID: String?
     ) async throws -> TimelineHistoryPage {
         let providerID: String
         if let explicitProviderID {
@@ -250,11 +353,20 @@ public final class GnosticTimelineClient {
         )
     }
 
-    private func resolvedRuntimeInstanceProvider(for runtimeInstanceID: UUID, expected: String?) async throws -> String {
+    /// The provider that serves a named Node now, or `nil` when none is named.
+    private func provider(ofNode nodeID: UUID?, timeline timelineID: UUID) async throws -> String? {
+        guard let nodeID else { return nil }
+        switch await resolver.provider(ofNode: nodeID, asking: .timeline(timelineID)) {
+        case let .success(providerID): return providerID
+        case let .failure(failure): throw Self.error(for: failure, timeline: timelineID)
+        }
+    }
+
+    private func resolvedRuntimeInstanceProvider(for runtimeInstanceID: UUID, at address: NodeAddress) async throws -> String {
         switch await resolver.resolve(
             .runtimeInstance,
             id: runtimeInstanceID,
-            expectedProviderID: expected,
+            at: address,
             requiringRuntimeInstance: true
         ) {
         case let .success(target): return target.providerID
@@ -264,8 +376,12 @@ public final class GnosticTimelineClient {
 
     /// Resolves the Timeline's provider and, when required, requires its
     /// operating Runtime instance to be advertised by it.
-    private func resolvedTimelineProvider(for timelineID: UUID, requiringRuntimeInstance: Bool = false) async throws -> String {
-        switch await resolver.resolve(.timeline, id: timelineID, requiringRuntimeInstance: requiringRuntimeInstance) {
+    private func resolvedTimelineProvider(
+        for timelineID: UUID, at address: NodeAddress = .unnamed, requiringRuntimeInstance: Bool = false
+    ) async throws -> String {
+        switch await resolver.resolve(
+            .timeline, id: timelineID, at: address, requiringRuntimeInstance: requiringRuntimeInstance
+        ) {
         case let .success(target): return target.providerID
         case let .failure(failure): throw Self.error(for: failure, timeline: timelineID)
         }
@@ -278,6 +394,8 @@ public final class GnosticTimelineClient {
         case .unavailable, .runtimeInstanceUnavailable: .runtimeInstanceUnavailable(runtimeInstanceID)
         case .ambiguous: .runtimeInstanceAmbiguous(runtimeInstanceID)
         case .providerMismatch: .providerMismatch
+        case .nodeUnavailable: .nodeUnavailable
+        case .nodeAmbiguous: .nodeAmbiguous
         }
     }
 
@@ -289,6 +407,8 @@ public final class GnosticTimelineClient {
         case .ambiguous: .timelineAmbiguous(timelineID)
         case .providerMismatch: .providerMismatch
         case let .runtimeInstanceUnavailable(id): .runtimeInstanceUnavailable(id)
+        case .nodeUnavailable: .nodeUnavailable
+        case .nodeAmbiguous: .nodeAmbiguous
         }
     }
 }
