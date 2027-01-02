@@ -26,6 +26,8 @@ struct WireCompatibilityTests {
         "permission.respond.response.json": ["recorded"],
         // The permission options of #1044.
         "permission.respond.request.json": ["selectedOptionID"],
+        // The folder that the Timeline was attached with (#1046).
+        "workspace.invoke.request.json": ["folderDigest"],
         "channel.permission-response.json": ["selectedOptionID"],
         "channel.turn-update.synthetic.json": [
             "update.permissionState.options", "update.permissionState.optionsTruncated",
@@ -91,6 +93,25 @@ struct WireCompatibilityTests {
         #expect(try Self.canonical(reread) == Self.canonical(recorded))
     }
 
+    /// A 0.6.0 Node sends no folder, and its call is accepted (#1046).
+    @Test("The recorded 0.6.0 Workspace call runs, and its bytes keep their form")
+    func recordedWorkspaceCallRuns() async throws {
+        let file = "workspace.invoke.request.json"
+        let bytes = try Data(contentsOf: Self.directory.appendingPathComponent(file))
+
+        let answer = try await WireValues.answer(
+            to: String(decoding: bytes, as: UTF8.self), returning: .success("file contents")
+        )
+
+        guard case .success = answer else {
+            Issue.record("The call was refused: \(answer)")
+            return
+        }
+        // Without `addedKeys`: an absent folder writes no key.
+        let reread = try JSONEncoder().encode(JSONDecoder().decode(WorkspaceInvocation.self, from: bytes))
+        #expect(try Self.canonical(Self.json(reread)) == Self.canonical(Self.recorded(file)))
+    }
+
     @Test("The 0.6.0 decoders read what the current encoder writes")
     func release060DecoderReadsCurrentAnswers() async throws {
         func read<Value: Decodable>(_ type: Value.Type, _ name: String) async throws {
@@ -101,6 +122,8 @@ struct WireCompatibilityTests {
                 #expect(throws: Never.self, "\(sample.file)") { try JSONDecoder().decode(type, from: data) }
             }
         }
+        // A 0.6.0 Node that serves a Workspace ignores the folder (#1046).
+        try await read(Release060.WorkspaceInvocation.self, "workspace.invoke.request")
         try await read(Release060.TimelineHistoryPage.self, "timeline.history.response")
         try await read(Release060.TimelineStatus.self, "timeline.status.response")
         try await read(Release060.TimelineStatus.self, "timeline.create.response")
@@ -569,7 +592,8 @@ private enum WireValues {
 
     static let invocation = WorkspaceInvocation(
         timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID, providerID: providerID,
-        toolID: "read", arguments: ["path": "notes/today.md", "limit": 20, "follow": true]
+        toolID: "read", arguments: ["path": "notes/today.md", "limit": 20, "follow": true],
+        folderDigest: WorkspaceInvocation.folderDigest(of: "workspace://notes")
     )
 
     static let turnRequest: TurnRequest = {
@@ -743,6 +767,12 @@ private enum WireValues {
     )
 
     static func invoke(returning result: BackendWorkspaceResult) async throws -> CallHandlerResult {
+        let payload = try GnosticWirePayload.encode(invocation, context: "workspace.invoke request")
+        return try await answer(to: String(decoding: payload, as: UTF8.self), returning: result)
+    }
+
+    /// Answers request bytes as the Node of the Workspace does.
+    static func answer(to parameters: String, returning result: BackendWorkspaceResult) async throws -> CallHandlerResult {
         let workspace = await StubWorkspace(id: workspaceID, result: result)
         let provider = MultiplexedWorkspaceProvider(
             workspaces: [workspaceID: workspace],
@@ -752,8 +782,7 @@ private enum WireValues {
             admitInvocation: { _, _, _ in .admitted },
             isAvailable: { true }
         )
-        let payload = try GnosticWirePayload.encode(invocation, context: "workspace.invoke request")
-        return try await provider.handle(parameters: String(decoding: payload, as: UTF8.self))
+        return try await provider.handle(parameters: parameters)
     }
 
     static func respondToPermission() async throws -> CallHandlerResult {

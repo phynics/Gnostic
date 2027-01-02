@@ -256,6 +256,67 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(workspace.invocationCount == 1)
     }
 
+    /// An advertisement cuts a URI to 256 bytes, so the caller knows no more of it.
+    nonisolated private static let longURI = "workspace://" + String(repeating: "a", count: 300)
+
+    @Test("a call for the Workspace's own folder runs, as does a call without a folder", arguments: [
+        ("workspace://fixture", "workspace://fixture"),
+        ("workspace://fixture", nil),
+        ("workspace://fixture", ""),
+        (longURI + "-own", longURI + "-cut-off"),
+        (longURI, String(longURI.prefix(256))),
+    ] as [(String, String?)])
+    func acceptsTheSameFolder(current: String, attached: String?) async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], uri: current)
+        let provider = provider(for: workspace, registry: try registry(for: workspace))
+
+        let response = try await provider.handle(parameters: payload(for: workspace, workspaceURI: attached))
+
+        guard case .success = response else { Issue.record("the call was refused: \(response)"); return }
+        #expect(workspace.invocationCount == 1)
+    }
+
+    @Test("a call for another folder does not run, and the refusal shows no path", arguments: [
+        ("workspace://second", "workspace://first"),
+        (longURI, "workspace://" + String(repeating: "a", count: 200)),
+    ])
+    func refusesAnotherFolder(current: String, attached: String) async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], uri: current)
+        let provider = provider(for: workspace, registry: try registry(for: workspace))
+
+        let failure = try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace, workspaceURI: attached)),
+            code: 409,
+            reason: "workspaceBindingChanged"
+        )
+
+        #expect(failure.message == "The Workspace's folder changed since it was attached. Attach the Workspace again.")
+        #expect(!failure.retryable)
+        #expect(workspace.invocationCount == 0)
+    }
+
+    /// Swift calls the two strings equal. On Linux they name two folders.
+    @Test("a precomposed and a decomposed spelling are two folders")
+    func comparesTheBytesOfTheFolder() async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], uri: "/work/caf\u{00E9}")
+        let provider = provider(for: workspace, registry: try registry(for: workspace))
+
+        try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace, workspaceURI: "/work/cafe\u{0301}")),
+            code: 409,
+            reason: "workspaceBindingChanged"
+        )
+        #expect(workspace.invocationCount == 0)
+    }
+
+    /// Both Nodes build the value, so its input and form are part of the protocol.
+    @Test("the folder digest is 128 bits of SHA-256 of the advertised bytes")
+    func folderDigestHasAFixedForm() {
+        #expect(WorkspaceInvocation.folderDigest(of: "workspace://notes") == "5313eeb958f88c621f350f7788e6699f")
+        let long = "workspace://" + String(repeating: "a", count: 300)
+        #expect(WorkspaceInvocation.folderDigest(of: long) == WorkspaceInvocation.folderDigest(of: String(long.prefix(256))))
+    }
+
     @Test("a stopped Node cannot dispatch a Workspace tool")
     func rejectsStoppedNode() async throws {
         let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition])
@@ -362,12 +423,13 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(decoded.parametersSchema["maximum"] == .integer(bound))
     }
 
-    private func payload(for workspace: WorkspaceInvocationTestWorkspace, toolID: String = "allowed", permissionApproved: Bool = true, timelineID: UUID? = nil) throws -> String {
+    private func payload(for workspace: WorkspaceInvocationTestWorkspace, toolID: String = "allowed", permissionApproved: Bool = true, timelineID: UUID? = nil, workspaceURI: String? = nil) throws -> String {
         String(decoding: try JSONEncoder().encode(WorkspaceInvocation(
             timelineID: timelineID,
             permissionApproved: permissionApproved,
             workspaceID: workspace.reference.id,
-            toolID: toolID
+            toolID: toolID,
+            folderDigest: workspaceURI.flatMap { $0.isEmpty ? nil : WorkspaceInvocation.folderDigest(of: $0) }
         )), as: UTF8.self)
     }
 

@@ -3,9 +3,11 @@
 import Axoloty
 import Foundation
 import GnosticClient
-import GnosticCore
 import GnosticProtocol
 import Testing
+
+@testable import GnosticCLI
+@testable import GnosticCore
 
 extension TwoNodeMQTTIntegrationTests {
     @Test("Node A ACP Runtime reaches Node B Workspace through the gateway and honors owner revocation")
@@ -445,6 +447,253 @@ extension TwoNodeMQTTIntegrationTests {
         await workspaceNode.process.shutdown()
     }
 
+    /// Node A attached the Workspace with its first folder. Node B starts again
+    /// with another folder under the same Workspace ID (#1046).
+    @Test("an old attachment does not reach a Workspace's new folder")
+    @MainActor
+    func changedFolderRefusesAnOldAttachment() async throws {
+        let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "changed-folder-\(UUID().uuidString.lowercased())"
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-changed-folder-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let first = scratch.appendingPathComponent("first-folder", isDirectory: true)
+        let second = scratch.appendingPathComponent("second-folder", isDirectory: true)
+        for (folder, content) in [(first, "first folder words"), (second, "second folder words")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try content.write(to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        }
+
+        func launchOwner(of folder: URL, restarting: Bool) async throws -> WorkspaceNodeProcess {
+            try await launchWorkspaceNode(
+                namespace: namespace,
+                scratch: scratch,
+                workspaceID: workspaceID,
+                workspaceURI: folder.path,
+                workspaceKind: "filesystem",
+                serveBinary: serveBinary,
+                agentFixture: agentFixture,
+                restarting: restarting
+            )
+        }
+        var workspaceNode = try await launchOwner(of: first, restarting: false)
+        let owner: NodeProcess
+        do {
+            owner = try await launchNode(
+                name: "runtime-owner",
+                namespace: namespace,
+                serveBinary: serveBinary,
+                agentFixture: agentFixture,
+                scratch: scratch,
+                timelineID: timelineID,
+                fixtureEnvironment: [
+                    "GNOSTIC_ACP_FIXTURE_EXPECTED_WORKSPACE_TOOL_COUNT": "2",
+                    "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_SUFFIX": "__read_file",
+                    "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_ARGUMENTS": #"{"path":"note.txt"}"#,
+                ]
+            )
+        } catch {
+            await workspaceNode.process.shutdown()
+            throw error
+        }
+        var session: GnosticConsumerSession?
+        do {
+            let consumer = try GnosticConsumerSession(
+                broker: .test(namespace: namespace),
+                connectTimeout: .seconds(3),
+                discoverTimeout: .seconds(3)
+            )
+            session = consumer
+            try await consumer.start()
+            var providerID: String?
+            for _ in 1...12 where providerID == nil {
+                try await consumer.discover(timeout: .milliseconds(250))
+                let objects = await consumer.networkObjects()
+                if objects.contains(where: { $0.objectType == GnosticObjectType.workspace && $0.objectID == workspaceID }) {
+                    providerID = objects.first {
+                        $0.objectType == GnosticObjectType.timeline && $0.objectID == timelineID
+                    }?.providerID
+                }
+            }
+            let timelineProviderID = try #require(providerID)
+            let workspaceClient = try consumer.workspaceClient(timeout: .seconds(5))
+            try await workspaceClient.attach(workspaceID: workspaceID, to: timelineID, providerID: timelineProviderID)
+
+            let client = try consumer.turnClient(timeout: .seconds(3), promptTimeout: .seconds(8))
+            let before = try await runWorkspaceTurn(
+                client: client,
+                timelineID: timelineID,
+                clientTurnID: "first-folder-read",
+                providerID: timelineProviderID,
+                message: "[fixture:workspace-tool]",
+                trace: WorkspaceScenarioTrace(),
+                stagePrefix: "folder.first"
+            )
+            #expect(before.text.contains("first folder words"), Comment(rawValue: before.text))
+
+            await workspaceNode.process.shutdown()
+            workspaceNode = try await launchOwner(of: second, restarting: true)
+
+            // Node A learns the new advertisement some time after Node B is
+            // online. Until then the Turn makes no call or gets no answer.
+            let diagnostics = scratch.appendingPathComponent("runtime-owner/mcp-diagnostics.jsonl")
+            let callsBefore = try Self.toolCalls(in: diagnostics).count
+            var decided: [String: Any]?
+            for attempt in 1...12 where decided == nil {
+                try await consumer.discover(timeout: .milliseconds(250))
+                let turn = try? await runWorkspaceTurn(
+                    client: client,
+                    timelineID: timelineID,
+                    clientTurnID: "second-folder-read-\(attempt)",
+                    providerID: timelineProviderID,
+                    message: "[fixture:workspace-tool]",
+                    trace: WorkspaceScenarioTrace(),
+                    stagePrefix: "folder.second"
+                )
+                let text = turn?.text ?? ""
+                #expect(!text.contains("second folder words"), Comment(rawValue: text))
+                decided = try Self.toolCalls(in: diagnostics).dropFirst(callsBefore).first {
+                    $0["outcome"] as? String == "success"
+                        || $0["errorCategory"] as? String == "gateway-workspace-binding-changed"
+                }
+            }
+            #expect(decided?["errorCategory"] as? String == "gateway-workspace-binding-changed", "\(String(describing: decided))")
+        } catch {
+            await session?.stop()
+            await owner.shutdown()
+            await workspaceNode.process.shutdown()
+            throw error
+        }
+        await session?.stop()
+        await owner.shutdown()
+        await workspaceNode.process.shutdown()
+    }
+
+    /// Node A attached its own Workspace. Its configuration no longer has that
+    /// Workspace, and Node B advertises the same ID with another folder (#1046).
+    @Test("a local attachment does not become a call to another Node")
+    @MainActor
+    func removedLocalWorkspaceIsNotCalledElsewhere() async throws {
+        let serveBinary = try #require(ProcessInfo.processInfo.environment["GNOSTIC_SERVE_BINARY"])
+        let agentFixture = try #require(ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"])
+        let namespace = "removed-local-\(UUID().uuidString.lowercased())"
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-removed-local-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let own = scratch.appendingPathComponent("own-folder", isDirectory: true)
+        let other = scratch.appendingPathComponent("other-folder", isDirectory: true)
+        for (folder, content) in [(own, "own folder words"), (other, "other folder words")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try content.write(to: folder.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        }
+        let ownerDirectory = scratch.appendingPathComponent("runtime-owner", isDirectory: true)
+        try FileManager.default.createDirectory(at: ownerDirectory, withIntermediateDirectories: true)
+        let ownerStore = CLIConfigurationStore(baseDirectory: ownerDirectory, environment: [:])
+        _ = try ownerStore.initializeManifest()
+        try ownerStore.mutateManifest {
+            $0.workspaces = [.init(id: workspaceID, name: "Own", uri: own.path, kind: "filesystem")]
+        }
+        func launchOwner(restarting: Bool) async throws -> NodeProcess {
+            try await launchNode(
+                name: "runtime-owner",
+                namespace: namespace,
+                serveBinary: serveBinary,
+                agentFixture: agentFixture,
+                scratch: scratch,
+                timelineID: timelineID,
+                fixtureEnvironment: [
+                    "GNOSTIC_ACP_FIXTURE_EXPECTED_WORKSPACE_TOOL_COUNT": "2",
+                    "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_SUFFIX": "__read_file",
+                    "GNOSTIC_ACP_FIXTURE_WORKSPACE_TOOL_ARGUMENTS": #"{"path":"note.txt"}"#,
+                ],
+                restarting: restarting
+            )
+        }
+        var owner = try await launchOwner(restarting: false)
+        var workspaceNode: WorkspaceNodeProcess?
+        var session: GnosticConsumerSession?
+        func stop() async {
+            await session?.stop()
+            await owner.shutdown()
+            await workspaceNode?.process.shutdown()
+        }
+        do {
+            let consumer = try GnosticConsumerSession(
+                broker: .test(namespace: namespace), connectTimeout: .seconds(3), discoverTimeout: .seconds(3)
+            )
+            session = consumer
+            try await consumer.start()
+            // The provider of the Timeline, once the catalogue also has the Workspace.
+            func timelineProvider(otherThan previous: String?) async throws -> String {
+                var providerID: String?
+                for _ in 1...24 where providerID == nil {
+                    try await consumer.discover(timeout: .milliseconds(250))
+                    let objects = await consumer.networkObjects()
+                    if objects.contains(where: { $0.objectType == GnosticObjectType.workspace && $0.objectID == workspaceID }) {
+                        providerID = objects.first {
+                            $0.objectType == GnosticObjectType.timeline && $0.objectID == timelineID
+                                && $0.providerID != previous
+                        }?.providerID
+                    }
+                }
+                return try #require(providerID)
+            }
+            let first = try await timelineProvider(otherThan: nil)
+            try await consumer.workspaceClient(timeout: .seconds(5))
+                .attach(workspaceID: workspaceID, to: timelineID, providerID: first)
+            let client = try consumer.turnClient(timeout: .seconds(3), promptTimeout: .seconds(8))
+            let before = try await runWorkspaceTurn(
+                client: client, timelineID: timelineID, clientTurnID: "own-folder-read", providerID: first,
+                message: "[fixture:workspace-tool]", trace: WorkspaceScenarioTrace(), stagePrefix: "local.own"
+            )
+            #expect(before.text.contains("own folder words"), Comment(rawValue: before.text))
+
+            await owner.shutdown()
+            try ownerStore.mutateManifest { $0.workspaces = [] }
+            owner = try await launchOwner(restarting: true)
+            // Node B starts after Node A, so Node A receives its advertisement.
+            workspaceNode = try await launchWorkspaceNode(
+                namespace: namespace, scratch: scratch, workspaceID: workspaceID, workspaceURI: other.path,
+                workspaceKind: "filesystem", serveBinary: serveBinary, agentFixture: agentFixture
+            )
+            let second = try await timelineProvider(otherThan: first)
+
+            // Until Node A has the advertisement of Node B, the Turn makes no call.
+            let diagnostics = ownerDirectory.appendingPathComponent("mcp-diagnostics.jsonl")
+            let callsBefore = try Self.toolCalls(in: diagnostics).count
+            var made: [String: Any]?
+            for attempt in 1...12 where made == nil {
+                try await consumer.discover(timeout: .milliseconds(250))
+                let turn = try? await runWorkspaceTurn(
+                    client: client, timelineID: timelineID, clientTurnID: "other-folder-read-\(attempt)",
+                    providerID: second, message: "[fixture:workspace-tool]", trace: WorkspaceScenarioTrace(),
+                    stagePrefix: "local.other"
+                )
+                let text = turn?.text ?? ""
+                #expect(!text.contains("other folder words"), Comment(rawValue: text))
+                made = try Self.toolCalls(in: diagnostics).dropFirst(callsBefore).first
+            }
+            #expect(made?["errorCategory"] as? String == "gateway-workspace-unknown", "\(String(describing: made))")
+        } catch {
+            await stop()
+            throw error
+        }
+        await stop()
+    }
+
+    /// The Workspace tool calls that the ACP fixture made, in order.
+    private static func toolCalls(in diagnostics: URL) throws -> [[String: Any]] {
+        try String(contentsOf: diagnostics, encoding: .utf8).split(separator: "\n").compactMap {
+            let record = try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+            return record?["method"] as? String == "tools/call" ? record : nil
+        }
+    }
+
     @MainActor
     private func runGatewayRevocationScenario(
         namespace: String,
@@ -687,8 +936,18 @@ extension TwoNodeMQTTIntegrationTests {
                 ])
                 if update.permissionState != nil { requests += 1 }
             }
+            // A cancelled stream ends as a finished one does.
+            try Task.checkCancellation()
             trace.record("\(stagePrefix).updates.finished")
             return requests
+        }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(30))
+            permissionRequests.cancel()
+        }
+        defer {
+            deadline.cancel()
+            permissionRequests.cancel()
         }
         trace.record("\(stagePrefix).run.request", [
             "timelineProviderID": providerID,
@@ -816,6 +1075,30 @@ extension TwoNodeMQTTIntegrationTests {
             #expect(try owner.workspaceNode.invocationCount() == 1)
             // The Node asked again, so the early check did not refuse.
             #expect(await owner.answers.questions.count == 2)
+        }
+    }
+
+    /// The caller can hold an old advertisement, so the Workspace's Node checks the folder itself.
+    @Test("a right owner answer does not let another folder's call run")
+    @MainActor
+    func anotherFolderIsRefusedAfterTheOwnerAnswer() async throws {
+        let workspaceID = UUID()
+        let timelineID = UUID()
+        try await withTimelineOwnerPeer(workspaceID: workspaceID, timelineID: timelineID) { owner in
+            await owner.answers.set(Self.statusAnswer(timelineID: timelineID, attached: [workspaceID]))
+            try await owner.start()
+
+            let refused = try await owner.refusal(of: WorkspaceInvocation(
+                timelineID: timelineID, permissionApproved: true, workspaceID: workspaceID,
+                providerID: owner.workspaceProviderID, toolID: "search", arguments: ["query": .string("folder")],
+                folderDigest: WorkspaceInvocation.folderDigest(of: "workspace://another-folder")
+            ))
+
+            #expect(refused?.reasonCode == "workspaceBindingChanged")
+            #expect(refused?.statusCode == 409)
+            #expect(refused?.retryable == false)
+            #expect(await owner.answers.questions.count == 1)
+            #expect(try owner.workspaceNode.invocationCount() == 0)
         }
     }
 

@@ -417,6 +417,8 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         ["Workspace permission could not be committed.", "gateway-permission-commit-failed"],
         ["Workspace tool permission was not approved.", "gateway-permission-not-approved"],
         ["Workspace attachment or availability changed before dispatch.", "gateway-attachment-changed"],
+        ["The workspace is not known to this runtime.", "gateway-workspace-unknown"],
+        ["The Workspace's folder changed since it was attached. Attach the Workspace again.", "gateway-workspace-binding-changed"],
       ]);
       const errorCategory = (error) => {
         const publicFailure = (() => {
@@ -804,6 +806,17 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
           })
         : undefined;
       const commandPermission = prompt.includes("[fixture:permission-command]");
+      // `permission-remembered` asks again unless the first answer was `allow-always`.
+      const remembered = prompt.includes("[fixture:permission-remembered]");
+      const fourOptions = [
+        { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject-always", name: "Always reject", kind: "reject_always" },
+        { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+      ];
+      // 16 options that do not fit a live update: `permission-long-names` only with whole
+      // names, `permission-long-ids` at any name length.
+      const longOptions = /\[fixture:permission-long-(names|ids)\]/.exec(prompt);
       const asking = client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
         title: commandPermission ? "echo fixture-private-command " + "Run ".repeat(100) : "Inspect fixture input",
@@ -828,13 +841,14 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
               { optionId: "allow", name: "Allow", kind: "allow" },
               { optionId: "reject", name: "Reject", kind: "reject" },
             ]
-          : prompt.includes("[fixture:permission-four]")
-          ? [
-              { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
-              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
-              { optionId: "reject-always", name: "Always reject", kind: "reject_always" },
-              { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
-            ]
+          : remembered || prompt.includes("[fixture:permission-four]")
+          ? fourOptions
+          : longOptions
+          ? Array.from({ length: 16 }, (_, index) => ({
+              optionId: longOptions[1] === "ids" ? `option-${index}-${"i".repeat(100)}` : `option-${index}`,
+              name: `Option ${index} ${"n".repeat(200)}`,
+              kind: "allow_once",
+            }))
           : prompt.includes("[fixture:permission-lasting]")
           ? [
               { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
@@ -877,6 +891,21 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       const permission = await asking;
       if (process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE) {
         await writeFile(process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_RESULT_FILE, JSON.stringify(permission.outcome));
+      }
+      if (remembered) {
+        const again = permission.outcome.optionId !== "allow-always";
+        if (again) {
+          await client.request(acp.methods.client.session.requestPermission, {
+            sessionId: params.sessionId,
+            title: "Inspect fixture input again",
+            subject: {
+              type: "tool_call",
+              toolCall: { toolCallId: "fixture-permission-again", title: "Read", kind: "read", status: "pending" },
+            },
+            options: fourOptions,
+          });
+        }
+        await writeFile(process.env.GNOSTIC_ACP_FIXTURE_PERMISSION_COUNT_FILE, again ? "2" : "1");
       }
       const outcome = prompt.includes("[fixture:permission-cancelled]")
         ? "cancelled"
