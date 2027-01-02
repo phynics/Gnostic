@@ -283,13 +283,20 @@ private actor CompatibilityDispatch {
     }
 
     private let codec: AxolotyPayloadCodec
+    private let participantID: String
+    private var answersUnsupportedOperations = false
     private var runtime: AxolotyRuntime?
     private var callHandlers: [UUID: CallHandler] = [:]
     private var queryHandlers: [UUID: @Sendable (QueryResponderRequest) async throws -> Void] = [:]
     private var advertisedObjects: [String: [UInt8]] = [:]
     private var waitingTurnRequests = 0
 
-    init(codec: AxolotyPayloadCodec) { self.codec = codec }
+    init(codec: AxolotyPayloadCodec, participantID: String) {
+        self.codec = codec
+        self.participantID = participantID
+    }
+
+    func setAnswersUnsupportedOperations(_ enabled: Bool) { answersUnsupportedOperations = enabled }
 
     func attach(runtime: AxolotyRuntime) { self.runtime = runtime }
 
@@ -333,7 +340,7 @@ private actor CompatibilityDispatch {
         // also when it is full: the caller takes the first answer.
         guard let handler = callHandlers.values.first(where: {
             $0.operation == operation && matches($0.providerID, filter: filter)
-        })?.handler else { return .noResponse }
+        })?.handler else { return refusal(of: operation, filter: filter) }
         let isTurn = operation == TurnProvider.turnOperation
         if isTurn {
             guard waitingTurnRequests < CommunicationManager.turnRequestCapacity else {
@@ -363,6 +370,19 @@ private actor CompatibilityDispatch {
         case let .failure(code, message, _):
             return .remoteError(code: UInt16(clamping: code), message: message)
         }
+    }
+
+    /// The answer to a Call that has no handler (#1042). Only a Node that the
+    /// Call names says so. A client session, and every other Node, stay silent.
+    private func refusal(of operation: String, filter: String?) -> RuntimeHandlerResult {
+        guard answersUnsupportedOperations, filter != nil, matches(participantID, filter: filter) else {
+            return .noResponse
+        }
+        return .remoteError(code: 501, message: GnosticProtocol.failureMessage(
+            reasonCode: "unsupportedOperation",
+            message: "This Node does not support the operation \(operation).",
+            statusCode: 501
+        ))
     }
 
     /// Runs `operation`, but returns at once when the caller is cancelled.
@@ -642,7 +662,7 @@ public final class CommunicationManager {
         )
         objectCapacity = capacities.protocolMaximumObjects
         self.codec = codec
-        let dispatch = CompatibilityDispatch(codec: codec)
+        let dispatch = CompatibilityDispatch(codec: codec, participantID: identity.objectId.string)
         self.dispatch = dispatch
         let build: @MainActor (any AxolotyRuntimeTransport) throws -> Link = { transport in
             try Self.link(
@@ -687,6 +707,11 @@ public final class CommunicationManager {
             try builder.respond(to: .call(operation: operation), maximumConcurrentInvocations: limit) { invocation in
                 try await dispatch.handleCall(invocation)
             }
+        }
+        // Every other operation. The first responder that matches takes a Call, and a
+        // busy one has no fallback, so this one must come after the named operations.
+        try builder.respond(to: .call(operation: nil), maximumConcurrentInvocations: 4) { invocation in
+            try await dispatch.handleCall(invocation)
         }
         try builder.respond(to: .discover, maximumConcurrentInvocations: 16) { invocation in
             try await dispatch.handleDiscover(invocation)
@@ -1721,6 +1746,13 @@ public final class CommunicationManager {
         let id = UUID()
         await dispatch.addCallHandler(id: id, operation: operation, providerID: context?.objectId.string, handler: handler)
         return CallHandlerRegistration { [dispatch] in Task { await dispatch.removeCallHandler(id: id) } }
+    }
+
+    /// Makes this participant refuse a Call that names it and has no handler.
+    /// A Node turns it on once it registered its operations, and off before it
+    /// removes them.
+    func setAnswersUnsupportedOperations(_ enabled: Bool) async {
+        await dispatch.setAnswersUnsupportedOperations(enabled)
     }
 
     public func registerQueryResponder(handler: @escaping @Sendable (QueryResponderRequest) async throws -> Void) async -> QueryResponderRegistration {

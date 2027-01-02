@@ -10,7 +10,7 @@ public actor NetworkCatalog {
         "objectId", "coreType", "objectType", "name", "externalId", "parentObjectId", "locationId", "isDeactivated",
     ]
     private static let knownPropertyNames: [String: Set<String>] = [
-        GnosticObjectType.runtimeInstance: ["protocolMajor", "runtimeID", "nodeID", "runtimeKind", "runtimeVersion", "launchFingerprint", "health", "rawCapabilities"],
+        GnosticObjectType.runtimeInstance: ["protocolMajor", "runtimeID", "nodeID", "runtimeKind", "runtimeVersion", "launchFingerprint", "health", "rawCapabilities", "contractRevision"],
         GnosticObjectType.timeline: ["protocolMajor", "title", "isArchived", "isPrivate", "runtimeInstanceID", "attachedWorkspaceIDs", "nodeID", "createdAt", "updatedAt"],
         GnosticObjectType.workspace: ["protocolMajor", "uri", "isAvailable", "trustLevel", "status", "effectiveStatus", "tools", "toolsComplete", "createdAt"],
         GnosticObjectType.workspaceTool: ["protocolMajor", "workspaceID", "toolID", "toolName", "toolDescription", "parametersSchema", "usageExample", "requiresPermission", "page"],

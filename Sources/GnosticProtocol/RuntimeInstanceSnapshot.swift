@@ -25,6 +25,10 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
     /// The protocol major the advertisement carries.
     public let protocolMajor: Int
 
+    /// The contract revision of the hosting Node, see
+    /// ``GnosticProtocol/contractRevision``. Nil when the Node is 0.6.0 or older.
+    public let contractRevision: Int?
+
     /// The identity of the Node that hosts the instance, when the Node sent it.
     public let nodeID: UUID?
 
@@ -53,7 +57,8 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
         runtimeVersion: String? = nil,
         launchFingerprint: String? = nil,
         health: GnosticRuntimeInstanceHealth = .unknown,
-        rawCapabilities: [String: GnosticJSONValue] = [:]
+        rawCapabilities: [String: GnosticJSONValue] = [:],
+        contractRevision: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -64,5 +69,6 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
         self.launchFingerprint = launchFingerprint
         self.health = health
         self.rawCapabilities = rawCapabilities
+        self.contractRevision = contractRevision
     }
 }

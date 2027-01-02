@@ -267,6 +267,45 @@ struct ACPClientProjectTests {
         await client.stop()
     }
 
+    @Test("A Node that refuses the Project probe gets no create request", .timeLimit(.minutes(1)))
+    func refusedProjectProbeSendsNoCreate() async throws {
+        let namespace = "acp-refused-probe-\(UUID().uuidString.lowercased())"
+        let runtimeID = UUID.makeVersion4()
+        let node = try TestBroker.makeManager(name: "provider", namespace: namespace)
+        defer { node.stop() }
+        let roots = try await node.registerCallHandler(
+            operation: TimelineManagementProvider.projectRootsOperation, context: node.identity
+        ) { _ in .failure(code: 501, reasonCode: "unsupportedOperation", message: "Unsupported", retryable: false) }
+        defer { roots.cancel() }
+        let creates = Mutex(0)
+        let create = try await node.registerCallHandler(
+            operation: TimelineManagementProvider.createOperation, context: node.identity
+        ) { _ in
+            creates.withLock { $0 += 1 }
+            return .failure(code: 500, reasonCode: "unexpected", message: "No create was expected.", retryable: false)
+        }
+        defer { create.cancel() }
+        node.publishAdvertise(GnosticRuntimeInstanceObject(id: runtimeID, name: "Provider", kind: "fixture"))
+        try await node.startAndWaitUntilReady()
+        let client = try RemoteTurnClient(
+            host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport
+        )
+        try await client.connect()
+        let refusal = await #expect(throws: JSONRPCMethodError.self) {
+            let provider = try await client.selectRuntime(id: runtimeID).providerID
+            _ = try await client.createTimeline(
+                title: "Local", runtimeID: runtimeID, project: .local("/work"), providerID: provider
+            )
+        }
+        if case let .invalidState(message)? = refusal {
+            #expect(message == "Could not confirm Project selection support. No Timeline create request was sent.")
+        } else {
+            Issue.record("Unexpected refusal: \(String(describing: refusal))")
+        }
+        #expect(creates.withLock { $0 } == 0)
+        await client.stop()
+    }
+
     private func canonicalPath(_ path: String) throws -> String {
         let resolved = try #require(realpath(path, nil))
         defer { free(resolved) }

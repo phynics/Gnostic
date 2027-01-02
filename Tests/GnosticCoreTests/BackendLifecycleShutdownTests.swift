@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import Axoloty
 import Foundation
 @_spi(RuntimeHost) @testable import GnosticCore
 import GnosticProtocol
@@ -74,6 +75,67 @@ extension BackendLifecycleTests {
         await shutdown.value
         await concurrentShutdown.value
         try await withTestTimeout { await backendProbe.waitUntilShutdownCount(1) }
+    }
+
+    @Test("a Call during the stop gets no unsupported answer", .timeLimit(.minutes(1)))
+    @MainActor
+    func stoppingNodeRefusesNoOperation() async throws {
+        let runtimeInstanceID = UUID()
+        let timelineID = UUID()
+        // The held retirement keeps the Node connected after its transport stopped.
+        let backendProbe = LifecycleBackendProbe(blockFirstShutdown: true)
+        let deadline = ManualShutdownDeadline()
+        let manifest = makeManifest(
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "First", runtimeInstanceID: runtimeInstanceID)]
+        )
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(),
+            adapters: makeAdapters(probe: backendProbe, outcomes: [runtimeInstanceID: [.success]]),
+            retirementPolicy: BackendRetirementPolicy(waitForBudget: { await deadline.wait() })
+        )
+        let peer = try CommunicationManager(
+            identity: Identity(name: "raw-peer"),
+            communicationOptions: CommunicationOptions(
+                namespace: manifest.broker.namespace,
+                mqttClientOptions: MQTTClientOptions(host: "127.0.0.1", port: 1883, autoReconnect: false)
+            ),
+            commonOptions: nil
+        )
+        defer { peer.stop() }
+        let advertisements = try await peer.observeAdvertiseStream(withObjectType: GnosticObjectType.runtimeInstance)
+        try await peer.startAndWaitUntilReady()
+        try await runtime.start()
+        let first = Task { () -> String? in
+            for await advertisement in advertisements { return advertisement.sourceId }
+            return nil
+        }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(10))
+            first.cancel()
+        }
+        defer { limit.cancel() }
+        let providerID = try #require(await first.value)
+        func call(_ operation: String, timeout: Duration) async throws {
+            _ = try await peer.call(
+                operation: operation, parameters: #"{"protocolMajor":3}"#, context: .provider(providerID),
+                timeout: timeout
+            )
+        }
+        let refusal = await #expect(throws: RemoteCallFailure.self) {
+            try await call("me.atkn.gnostic.test.unknown", timeout: .seconds(10))
+        }
+        #expect(refusal?.code == 501)
+
+        let shutdown = Task { @MainActor in await runtime.shutdown() }
+        try await withTestTimeout { await backendProbe.waitUntilFirstShutdownStarted() }
+        // One name that no Node has, and one whose handler the stop removed.
+        for operation in ["me.atkn.gnostic.test.unknown", TurnProvider.turnOperation] {
+            await #expect(throws: AxolotyError.self, "\(operation)") { try await call(operation, timeout: .seconds(2)) }
+        }
+        await deadline.release()
+        await backendProbe.releaseFirstShutdown()
+        await shutdown.value
     }
 
     @Test("shutdown is not held by a noncooperative backend cancel")
