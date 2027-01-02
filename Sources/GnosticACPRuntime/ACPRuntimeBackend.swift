@@ -1234,8 +1234,8 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
     /// A caller that is cancelled before its operation starts does not run it.
     /// Cancelling the caller later does not cancel the operation. A lost answer to
     /// `session/new`, `session/resume` or `session/close` would leave the state of
-    /// the Session unknown, and an ambiguous Session blocks the Timeline. The
-    /// protocol timeout bounds the wait.
+    /// the Session unknown, and an ambiguous Session takes no prompt until a resume
+    /// succeeds. The protocol timeout bounds the wait.
     private func withSessionSetup<Value: Sendable>(
         of timelineID: UUID, _ operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
@@ -1370,19 +1370,27 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
     /// Returns the Session to prompt or configure. Runs inside the Timeline's Session setup.
     ///
     /// - Parameter beforePrompt: Whether a prompt follows. Only then does a failed
-    ///   resume leave the Session ambiguous. A read of the options can fail
-    ///   without a trace, and the next prompt sends its own resume.
+    ///   resume leave the Session ambiguous, and only then is the resume of an
+    ///   ambiguous Session sent again. A read of the options can fail without a
+    ///   trace, and the next prompt sends its own resume.
     private func requireSession(
         for timelineID: UUID, connection: ACPProtocolLayer, beforePrompt: Bool
     ) async throws -> String {
-        if sessionStates[timelineID] == .ambiguous {
-            throw RuntimeBackendError.terminal(.init(
-                code: "acpSessionRecoveryAmbiguous",
-                message: "The ACP Runtime could not confirm whether the previous Session survived. This Timeline is blocked to avoid losing or duplicating Runtime context."
-            ))
+        let isAmbiguous = sessionStates[timelineID] == .ambiguous
+        // Without the Session's folder there is no resume to send. This comes before
+        // the resolution of the Project, which would make a new scratch folder.
+        let canResumeAgain = sessionCapabilities?.supportsResume == true && sessionIDs[timelineID] != nil
+            && sessionCwds[timelineID].map(projectResolver.isUsableDirectory) == true
+        if isAmbiguous, !beforePrompt || !canResumeAgain {
+            throw Self.ambiguousSession(canResumeAgain: canResumeAgain)
         }
         let project = projects[timelineID] ?? .scratch
         let desired = try resolvedProject(for: timelineID, project: project)
+        // Only `ensureSessions` replaces an ambiguous Session, for a Project change.
+        if isAmbiguous, sessionCwds[timelineID] != desired.cwd {
+            if desired.isManagedScratch { try? projectResolver.discard(desired) }
+            throw Self.ambiguousSession(canResumeAgain: false)
+        }
 
         if let sessionID = sessionIDs[timelineID],
            sessionCwds[timelineID] == desired.cwd {
@@ -1411,7 +1419,8 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             )
             // Commit uncertainty before dispatch. If the Node exits after the
             // Runtime receives this request but before its response arrives,
-            // recovery must not retry the operation or issue a new prompt.
+            // recovery must not issue a prompt before a resume succeeds. A later
+            // Turn may send the resume again (ADR 0021).
             if beforePrompt {
                 try await recordSessionState(.ambiguous, sessionID: sessionID, timelineID: timelineID, project: desired)
             }
@@ -1426,10 +1435,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             } catch where beforePrompt {
                 // ACP v2 does not define a missing-session error. No failed
                 // resume response proves that the Runtime lost this Session.
-                throw RuntimeBackendError.terminal(.init(
-                    code: "acpSessionRecoveryAmbiguous",
-                    message: "The ACP Runtime could not confirm whether the previous Session survived. This Timeline is blocked to avoid losing or duplicating Runtime context."
-                ))
+                throw Self.ambiguousSession(canResumeAgain: true)
             }
             try await recordSessionState(.live, sessionID: sessionID, timelineID: timelineID, project: desired)
             activeSessionIDs.insert(timelineID)
@@ -1447,6 +1453,16 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             }
         }
         return try await createSession(for: timelineID, project: desired, using: connection)
+    }
+
+    /// The failure of a Turn whose Session takes no prompt, because no resume was confirmed.
+    ///
+    /// - Parameter canResumeAgain: Whether a later prompt sends the resume again.
+    private nonisolated static func ambiguousSession(canResumeAgain: Bool) -> RuntimeBackendError {
+        let message = canResumeAgain
+            ? "The ACP Runtime did not confirm that the previous Session survived, so no prompt was sent. The next prompt tries to resume it again. To give up its context instead, stop the Node and run gnostic abandon-session."
+            : "The ACP Runtime could not confirm whether the previous Session survived. This Timeline is blocked to avoid losing or duplicating Runtime context. To give up its context, stop the Node and run gnostic abandon-session."
+        return .terminal(.init(code: "acpSessionRecoveryAmbiguous", message: message))
     }
 
     /// Resumes a Session that accepted no prompt, or opens a new one if the
