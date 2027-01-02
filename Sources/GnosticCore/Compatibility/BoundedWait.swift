@@ -14,7 +14,7 @@ import Foundation
 /// The timer is a Dispatch work item, not a Swift task. A Swift task timer
 /// runs on the cooperative pool, so a pool whose threads are all blocked would
 /// stop the timer that is meant to bound the blocked caller.
-enum BoundedWait {
+package enum BoundedWait {
     /// Returns the operation's value, or `nil` once `timeout` has elapsed.
     ///
     /// On timeout the operation keeps running unowned. The caller decides what
@@ -22,7 +22,7 @@ enum BoundedWait {
     ///
     /// - Parameter observeState: Receives the wait's internal state object
     ///   once, so a test can check that it is released.
-    static func run<Value: Sendable>(
+    package static func run<Value: Sendable>(
         timeout: Duration,
         observeState: (@Sendable (AnyObject) -> Void)? = nil,
         _ operation: @escaping @Sendable () async -> Value

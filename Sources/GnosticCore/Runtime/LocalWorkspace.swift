@@ -69,7 +69,11 @@ public protocol LocalWorkspaceFileAccess: Sendable {
 @MainActor
 public protocol LocalWorkspaceHealth: Sendable {
     /// Whether the Workspace's backing storage is reachable.
-    var isHealthy: Bool { get }
+    ///
+    /// A false answer makes the Workspace unavailable, and nothing makes it
+    /// available again. An implementation that cannot answer in time returns
+    /// the last known health.
+    var isHealthy: Bool { get async }
 }
 
 /// Invokes a tool on a network Workspace the host knows only through its
