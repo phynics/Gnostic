@@ -35,15 +35,11 @@ public enum GnosticClientError : Swift::Error, Swift::Sendable, Swift::Equatable
 }
 public struct GnosticEndpoint : Swift::Sendable, Swift::Equatable {
   public let transport: GnosticProtocol::GnosticTransport
-  internal let host: Swift::String
-  internal let port: Swift::Int
   public static func zenoh(host: Swift::String, port: Swift::Int = 7447) -> GnosticClient::GnosticEndpoint
   public static func mqtt(host: Swift::String, port: Swift::Int = 1883) -> GnosticClient::GnosticEndpoint
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticClient::GnosticEndpoint, _ b: GnosticClient::GnosticEndpoint) -> Swift::Bool
 }
 public struct GnosticCredentials : Swift::Sendable, Swift::Equatable, Swift::CustomStringConvertible, Swift::CustomReflectable {
-  internal let username: Swift::String?
-  internal let password: Swift::String?
   public static func password(username: Swift::String, password: Swift::String) -> GnosticClient::GnosticCredentials
   public var description: Swift::String {
     get
