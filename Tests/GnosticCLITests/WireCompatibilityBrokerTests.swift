@@ -41,6 +41,71 @@ struct WireCompatibilityBrokerTests {
         #expect(result == expected)
     }
 
+    @Test("A named choice selects its option, by call and by the one-way channel", .timeLimit(.minutes(1)), arguments: [
+        false, true,
+    ])
+    func namedChoiceSelectsItsOption(oneWay: Bool) async throws {
+        let coordinator = PermissionCoordinator(updates: TurnUpdateStore())
+        let provider = PermissionProvider(coordinator: coordinator)
+        let request = BackendPermissionRequest(
+            correlationID: "permission-1", timelineID: UUID(), clientTurnID: "turn-1", toolCallID: "tool-1",
+            title: "Write file", options: [
+                .init(optionID: "allow-once", name: "Allow once", kind: "allow_once"),
+                .init(optionID: "allow-always", name: "Always allow", kind: "allow_always"),
+                .init(optionID: "reject-once", name: "Reject once", kind: "reject_once"),
+                .init(optionID: "reject-always", name: "Always reject", kind: "reject_always"),
+            ]
+        )
+        let response = TurnPermissionResponse(
+            correlationID: request.correlationID, timelineID: request.timelineID,
+            clientTurnID: request.clientTurnID, approved: true, selectedOptionID: "allow-always"
+        )
+        let decision = Task { await coordinator.requestApproval(for: request) }
+        try await Self.wait { await coordinator.pendingCount == 1 }
+
+        if oneWay {
+            let namespace = "wire-\(UUID().uuidString.lowercased())"
+            let owner = try TestBroker.makeManager(name: "wire-owner", namespace: namespace)
+            let caller = try TestBroker.makeManager(name: "wire-caller", namespace: namespace)
+            defer {
+                owner.stop()
+                caller.stop()
+            }
+            try await owner.startAndWaitUntilReady()
+            try await caller.startAndWaitUntilReady()
+            let observer = try await provider.observeResponses(on: owner)
+            defer { observer.cancel() }
+            let event = try PermissionProvider.responseEvent(response)
+            // The channel has no answer, so send until the request ends.
+            try await Self.wait {
+                caller.publishChannel(event)
+                return await coordinator.pendingCount == 0
+            }
+        } else {
+            let answer = try await provider.handle(
+                parameters: String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
+            )
+            guard case .success = answer else {
+                Issue.record("The provider refused the answer: \(answer)")
+                await coordinator.denyAll(reason: .connectionLost)
+                return
+            }
+        }
+        // A request that still waits ends here, so a lost answer cannot hang the test.
+        await coordinator.denyAll(reason: .connectionLost)
+
+        #expect(await decision.value == .selected(optionID: "allow-always"))
+    }
+
+    private static func wait(_ condition: @MainActor () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("The condition did not hold before the deadline.")
+    }
+
     private static func advertisement(of workspaceID: UUID, from providerID: String) throws -> AdvertiseEventSnapshot {
         let object = GnosticWorkspaceObject(workspace: GnosticWorkspaceReference(id: workspaceID, uri: "workspace://notes"))
         return AdvertiseEventSnapshot(sourceId: providerID, object: CoatyObjectSnapshot(

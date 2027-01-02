@@ -150,7 +150,7 @@ extension ACPRuntimeBackendTests {
         let journal = try await store.journal(for: timelineID)
         let records = try await journal.replay()
         let decisionIndex = records.firstIndex { record in
-            if case let .permissionDecision(_, clientTurnID, decision, approved) = record.payload {
+            if case let .permissionDecision(_, clientTurnID, decision, approved, _, _, _) = record.payload {
                 return clientTurnID == "approve-once" && decision == "approved" && approved
             }
             return false
@@ -289,6 +289,30 @@ extension ACPRuntimeBackendTests {
         )
         #expect(response == "fixture reply: \(text)")
         #expect(await permission.requests.count == 1)
+        await backend.shutdown()
+    }
+
+    @Test("the option that the client chose reaches the Runtime")
+    @MainActor
+    func chosenOptionReachesTheRuntime() async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = RecordingPermissionService(decision: .selected(optionID: "allow-always"))
+        let backend = try backend(
+            settings: fixtureSettings(
+                stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "selected:allow-always"
+            ),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission
+        )
+        let text = "[fixture:permission-four] go"
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: "chosen"), updates: RecordingUpdateSink()
+        )
+        #expect(response == "fixture reply: \(text)")
+        let request = try #require(await permission.requests.first)
+        #expect(request.options.map(\.optionID) == ["allow-always", "allow-once", "reject-always", "reject-once"])
         await backend.shutdown()
     }
 
@@ -445,7 +469,7 @@ extension ACPRuntimeBackendTests {
         #expect(await permission.requests.count == 1)
         let records = try await store.journal(for: timelineID).replay()
         let decisions = records.compactMap { record -> (String, Bool)? in
-            if case let .permissionDecision(_, clientTurnID, decision, approved) = record.payload,
+            if case let .permissionDecision(_, clientTurnID, decision, approved, _, _, _) = record.payload,
                clientTurnID == "unavailable-once" {
                 return (decision, approved)
             }
@@ -481,7 +505,7 @@ extension ACPRuntimeBackendTests {
         #expect(response == "fixture reply: nobody answers")
         let records = try await store.journal(for: timelineID).replay()
         let decisions = records.compactMap { record -> String? in
-            if case let .permissionDecision(_, clientTurnID, decision, approved) = record.payload,
+            if case let .permissionDecision(_, clientTurnID, decision, approved, _, _, _) = record.payload,
                clientTurnID == "unanswered-once", !approved {
                 return decision
             }
@@ -511,18 +535,48 @@ extension ACPRuntimeBackendTests {
         await backend.shutdown()
     }
 
-    @Test("unsupported permission options fail closed without asking the host to approve")
+    @Test("options that no client can choose from fail closed and the Turn shows it", arguments: ["duplicate", "empty"])
     @MainActor
-    func unsupportedPermissionOptionsFailClosed() async throws {
+    func unsupportedPermissionOptionsFailClosed(_ fault: String) async throws {
         let stateHome = try makeTemporaryStateHome()
         defer { stateHome.cleanup() }
         let timelineID = UUID()
         let permission = RecordingPermissionService(decision: .approved)
         let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled"),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission
+        )
+        let sink = RecordingUpdateSink()
+
+        let text = "[fixture:permission-\(fault)] go"
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: "unusable"), updates: sink
+        )
+
+        #expect(response == "fixture reply: \(text)")
+        #expect(await permission.requests.isEmpty)
+        let states = await sink.updates.compactMap(\.permissionState)
+        #expect(states.map(\.permissionStatus) == [.unavailable])
+        #expect(states.map(\.toolCallID) == ["fixture-permission-tool"])
+        await backend.shutdown()
+    }
+
+    @Test("an option of a kind Gnostic does not know reaches the host, and only its ID selects it", arguments: [
+        (PermissionDecision.selected(optionID: "authorize"), "selected:authorize"),
+        (.approved, "cancelled"),
+    ])
+    @MainActor
+    func unknownOptionKindReachesTheHost(_ decision: PermissionDecision, _ outcome: String) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let permission = RecordingPermissionService(decision: decision)
+        let backend = try backend(
             settings: fixtureSettings(
                 stateHome: stateHome.url,
                 permissionPrompt: true,
-                permissionOutcome: "cancelled",
+                permissionOutcome: outcome,
                 unsupportedPermissionOptions: true
             ),
             timelines: [.init(id: timelineID, title: "Configured")],
@@ -530,13 +584,143 @@ extension ACPRuntimeBackendTests {
         )
 
         let response = try await backend.runTurn(
-            .init(timelineID: timelineID, message: "reject unsupported options"),
+            .init(timelineID: timelineID, message: "offer unknown options"),
             updates: RecordingUpdateSink()
         )
 
-        #expect(response == "fixture reply: reject unsupported options")
-        #expect(await permission.requests.isEmpty)
+        #expect(response == "fixture reply: offer unknown options")
+        #expect(await permission.requests.map { $0.options.map(\.kind) } == [["authorize", "reject_once"]])
         await backend.shutdown()
+    }
+
+    @Test("a yes or no never selects a lasting option", arguments: [PermissionDecision.approved, .denied])
+    @MainActor
+    func yesOrNoNeverSelectsALastingOption(_ decision: PermissionDecision) async throws {
+        let stateHome = try makeTemporaryStateHome()
+        defer { stateHome.cleanup() }
+        let timelineID = UUID()
+        let journals = TimelineJournalStore(directoryURL: stateHome.url.appendingPathComponent("journals"))
+        let permission = RecordingPermissionService(decision: decision)
+        let backend = try backend(
+            settings: fixtureSettings(stateHome: stateHome.url, permissionPrompt: true, permissionOutcome: "cancelled"),
+            timelines: [.init(id: timelineID, title: "Configured")],
+            permission: permission,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+
+        let text = "[fixture:permission-lasting] go"
+        let response = try await backend.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: "lasting"), updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: \(text)")
+        let request = try #require(await permission.requests.first)
+        let records = try await journals.journal(for: timelineID).replay()
+        #expect(records.map(\.payload).filter(Self.isPermissionDecision) == [.permissionDecision(
+            correlationID: request.correlationID, clientTurnID: "lasting", decision: "unavailable", approved: false,
+            toolCallID: "fixture-permission-tool"
+        )])
+        await backend.shutdown()
+    }
+
+    private nonisolated static func isPermissionDecision(_ payload: TimelineJournalPayload) -> Bool {
+        if case .permissionDecision = payload { true } else { false }
+    }
+
+    @Test("the coordinator and the backend commit one record with the chosen option")
+    @MainActor
+    func chosenOptionIsJournaledOnce() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), turn = "chosen-journaled"
+        let journals = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let coordinator = PermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
+        let instance = try backend(
+            settings: fixtureSettings(
+                stateHome: home.url, permissionPrompt: true, permissionOutcome: "selected:allow-always"
+            ),
+            timelines: [.init(id: timelineID, title: "Chosen")],
+            permission: coordinator,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let events = await updates.events()
+        let answer = Task { () -> TurnPermissionState? in
+            for await event in events {
+                guard let state = event.update.permissionState, state.permissionStatus == .pending,
+                      let option = state.options?.first(where: { $0.optionKind == .allowAlways }) else { continue }
+                _ = await coordinator.respond(TurnPermissionResponse(
+                    permission: state, option: option, timelineID: timelineID, clientTurnID: turn
+                ))
+                return state
+            }
+            return nil
+        }
+        defer { answer.cancel() }
+        let text = "[fixture:permission-four] go"
+
+        let response = try await instance.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: turn), updates: RecordingUpdateSink()
+        )
+
+        // The fixture asserts that it got `allow-always`. A second writer with
+        // another payload would have turned it into `cancelled`.
+        #expect(response == "fixture reply: \(text)")
+        await instance.shutdown()
+        await updates.finish()
+        let state = try #require(await answer.value)
+        let records = try await journals.journal(for: timelineID).replay()
+        #expect(records.map(\.payload).filter(Self.isPermissionDecision) == [.permissionDecision(
+            correlationID: state.correlationID, clientTurnID: turn, decision: "approved", approved: true,
+            toolCallID: "fixture-permission-tool", optionID: "allow-always", optionKind: "allow_always"
+        )])
+    }
+
+    @Test("a request without a tool call gets a display ID, and its record holds no tool call ID")
+    @MainActor
+    func requestWithoutAToolCallJournalsNone() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), turn = "no-tool-call"
+        let journals = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let coordinator = PermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
+        let instance = try backend(
+            settings: fixtureSettings(
+                stateHome: home.url, permissionPrompt: true, permissionOutcome: "selected:allow-once"
+            ),
+            timelines: [.init(id: timelineID, title: "No tool call")],
+            permission: coordinator,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let events = await updates.events()
+        let answer = Task { () -> TurnPermissionState? in
+            for await event in events {
+                guard let state = event.update.permissionState, state.permissionStatus == .pending else { continue }
+                _ = await coordinator.respond(
+                    correlationID: state.correlationID, timelineID: timelineID, clientTurnID: turn, approved: true
+                )
+                return state
+            }
+            return nil
+        }
+        defer { answer.cancel() }
+        let text = "[fixture:permission-no-subject] go"
+
+        let response = try await instance.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: turn), updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: \(text)")
+        await instance.shutdown()
+        await updates.finish()
+        let state = try #require(await answer.value)
+        #expect(state.toolCallID.hasPrefix("acp-"))
+        let records = try await journals.journal(for: timelineID).replay()
+        #expect(records.map(\.payload).filter(Self.isPermissionDecision) == [.permissionDecision(
+            correlationID: state.correlationID, clientTurnID: turn, decision: "approved", approved: true,
+            toolCallID: nil, optionID: "allow-once", optionKind: "allow_once"
+        )])
     }
 
     @Test("a backend-wide cancel resolves an in-flight permission request and surfaces cancellation")

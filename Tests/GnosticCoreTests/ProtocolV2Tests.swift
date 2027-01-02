@@ -122,6 +122,26 @@ struct ProtocolV2Tests {
         #expect(envelope.message == "The Runtime instance backend reported a terminal failure.")
     }
 
+    @Test("an answer that chooses an option keeps it when it is addressed to a provider", arguments: [
+        ("allow_once", true), ("allow_always", true), ("reject_once", false), ("reject_always", false),
+        ("_vendor_ask", false),
+    ])
+    func chosenOptionSurvivesTargeting(kind: String, approved: Bool) throws {
+        let option = TurnPermissionOption(optionID: "chosen", name: "Choose", kind: kind)
+        let state = TurnPermissionState(
+            correlationID: "c", toolCallID: "t", title: "Run", status: "pending", options: [option]
+        )
+        let response = TurnPermissionResponse(
+            permission: state, option: option, timelineID: UUID(), clientTurnID: "turn-1"
+        ).targeted(to: "provider")
+
+        let decoded = try JSONDecoder().decode(TurnPermissionResponse.self, from: JSONEncoder().encode(response))
+
+        #expect(decoded.selectedOptionID == "chosen")
+        #expect(decoded.approved == approved)
+        #expect(decoded.targetProviderID == "provider")
+    }
+
     @Test("ordinary provider failures carry the protocol major envelope")
     func ordinaryProviderFailuresCarryProtocolMajor() async throws {
         let timelineID = UUID()

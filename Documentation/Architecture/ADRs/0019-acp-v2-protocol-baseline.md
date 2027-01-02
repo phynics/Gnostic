@@ -250,6 +250,19 @@ to `allow` or `reject` when necessary. If either choice is missing, it
 answers `cancelled`. Forwarding every option would offer persistent grants
 that Gnostic does not authorize.
 
+**Options, amended 2027-01-02
+([#1044](https://github.com/phynics/Gnostic/issues/1044), owner decision D129).**
+The paragraph above is superseded for 0.7.0. The Node offers every option of the
+Runtime to the client, also lasting ones and kinds that it does not know. The
+Runtime keeps the answer and owns how long it lasts
+([ADR 0023](0023-permission-model.md)), so Gnostic stores no approval memory of
+its own. An answer can name one option, and the Runtime gets that option. An
+answer that holds only yes or no selects a one-time option and never a lasting
+one. When the request offers no one-time option for it, the request ends as
+`unavailable`. Only an empty option list or a repeated option ID fails closed.
+The [0.7.0 compatibility page](../../Compatibility/0.7.0.md#permission-options-of-the-runtime)
+defines the limits.
+
 ### 5. Cancellation
 
 Gnostic cannot know in advance whether a Runtime honours `$/cancel_request`,
