@@ -480,7 +480,8 @@ public struct RuntimeInstanceSnapshot : Swift::Sendable, Swift::Equatable {
   public let launchFingerprint: Swift::String?
   public let health: GnosticProtocol::GnosticRuntimeInstanceHealth
   public let rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue]
-  public init(id: FoundationEssentials::UUID, name: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, nodeID: FoundationEssentials::UUID? = nil, runtimeKind: Swift::String, runtimeVersion: Swift::String? = nil, launchFingerprint: Swift::String? = nil, health: GnosticProtocol::GnosticRuntimeInstanceHealth = .unknown, rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:], contractRevision: Swift::Int? = nil)
+  public init(id: FoundationEssentials::UUID, name: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, nodeID: FoundationEssentials::UUID? = nil, runtimeKind: Swift::String, runtimeVersion: Swift::String? = nil, launchFingerprint: Swift::String? = nil, health: GnosticProtocol::GnosticRuntimeInstanceHealth = .unknown, rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:])
+  public init(id: FoundationEssentials::UUID, name: Swift::String, protocolMajor: Swift::Int = GnosticProtocol.currentMajor, nodeID: FoundationEssentials::UUID? = nil, runtimeKind: Swift::String, runtimeVersion: Swift::String? = nil, launchFingerprint: Swift::String? = nil, health: GnosticProtocol::GnosticRuntimeInstanceHealth = .unknown, rawCapabilities: [Swift::String : GnosticProtocol::GnosticJSONValue] = [:], contractRevision: Swift::Int?)
   @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::RuntimeInstanceSnapshot, _ b: GnosticProtocol::RuntimeInstanceSnapshot) -> Swift::Bool
 }
 public enum TimelineHistoryAnchor : Swift::Sendable, Swift::Equatable {
