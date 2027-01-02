@@ -576,9 +576,16 @@ public actor TimelineJournal {
     }
 
     private func readAdmission(of clientTurnID: String) throws -> (prior: PriorAdmission?, nextTurnSequence: Int) {
-        let prior = try index.lastAdmission(of: clientTurnID, in: log)
-            .map { PriorAdmission(digest: $0.digest, outcome: $0.outcome) }
-        return (prior, index.nextTurnSequence)
+        guard let (turn, digest) = try index.lastAdmission(of: clientTurnID, in: log) else {
+            return (nil, index.nextTurnSequence)
+        }
+        var outcome = index.turns[turn].end.flatMap { $0.mark.kind == .completed ? $0.outcome : nil }
+        for location in index.lateCompletions(matching: clientTurnID, after: turn) {
+            guard case .turnCompleted(clientTurnID, let late, _) = try log.committedRecord(at: location).payload else { continue }
+            outcome = late
+            break
+        }
+        return (PriorAdmission(digest: digest, outcome: outcome), index.nextTurnSequence)
     }
 
     /// A reader of the history that is committed now. It works outside this actor,
@@ -769,22 +776,15 @@ extension AppendOnlyEventLog where Payload == TimelineJournalRecord {
 extension TimelineJournalIndex {
     /// The last admission of `clientTurnID`, read from the file of the index.
     ///
-    /// - Returns: The place of the Turn in ``turns``, its admission digest, and
-    ///   how it ended. `outcome` is `nil` when the journal has no completion of it.
+    /// - Returns: The place of the Turn in ``turns`` and its admission digest.
     func lastAdmission(
         of clientTurnID: String, in log: AppendOnlyEventLog<TimelineJournalRecord>
-    ) throws -> (turn: Int, digest: String, outcome: TurnTerminalOutcome?)? {
+    ) throws -> (turn: Int, digest: String)? {
         for turn in turns(matching: clientTurnID) {
             guard case .turnAdmitted(clientTurnID, let digest, _, _, _) = try log.committedRecord(at: turns[turn].admission).payload else {
                 continue
             }
-            var outcome = turns[turn].end.flatMap { $0.mark.kind == .completed ? $0.outcome : nil }
-            for location in lateCompletions(matching: clientTurnID, after: turn) {
-                guard case .turnCompleted(clientTurnID, let late, _) = try log.committedRecord(at: location).payload else { continue }
-                outcome = late
-                break
-            }
-            return (turn, digest, outcome)
+            return (turn, digest)
         }
         return nil
     }
@@ -798,6 +798,9 @@ public actor TimelineJournalStore {
     public let directoryURL: URL
     private var journals: [UUID: TimelineJournal] = [:]
     private let historyCache = TimelineHistoryCache()
+    /// Runs between the choice of a journal handle and the read of a lookup. A
+    /// test uses it to order other work into that interval.
+    private var lookupPause: (@Sendable (UUID) async -> Void)?
 
     public init(directoryURL: URL) {
         self.directoryURL = directoryURL
@@ -906,13 +909,36 @@ public actor TimelineJournalStore {
     /// - Throws: An error when the journal cannot be read.
     @concurrent
     nonisolated func recordedTurn(_ clientTurnID: String, of timelineID: UUID) async throws -> RecordedTurn? {
-        guard let journal = await openJournal(for: timelineID) else {
-            return try TimelineJournal.unopenedHistoryReader(
+        try await lookUp(in: timelineID) { try $0.recordedTurn(clientTurnID) }
+    }
+
+    /// Whether the journal of a Timeline has an admission of `clientTurnID`. Like
+    /// ``recordedTurn(_:of:)``, it writes nothing.
+    @concurrent
+    nonisolated func holdsAdmission(_ clientTurnID: String, of timelineID: UUID) async throws -> Bool {
+        try await lookUp(in: timelineID) { try $0.holdsAdmission(of: clientTurnID) } == true
+    }
+
+    /// Reads the open journal of a Timeline, or else its file as it is. `nil`
+    /// when there is neither.
+    @concurrent
+    private nonisolated func lookUp<Value: Sendable>(
+        in timelineID: UUID, _ read: @Sendable (TimelineHistoryReader) throws -> Value?
+    ) async throws -> Value? {
+        var opened = await openJournal(for: timelineID)
+        if let pause = await lookupPause { await pause(timelineID) }
+        if opened == nil {
+            let value = try TimelineJournal.unopenedHistoryReader(
                 fileURL: Self.fileURL(for: timelineID, in: directoryURL), timelineID: timelineID, cache: historyCache
-            )?.recordedTurn(clientTurnID)
+            ).flatMap(read)
+            // A writer can have opened the journal during the read. The file then
+            // shows its running Turn as interrupted, so its journal decides.
+            opened = await openJournal(for: timelineID)
+            if opened == nil { return value }
         }
+        guard let journal = opened else { return nil }
         do {
-            return try await journal.historyReader(cache: historyCache).recordedTurn(clientTurnID)
+            return try await read(journal.historyReader(cache: historyCache))
         } catch {
             await journal.report(error)
             throw error
@@ -920,6 +946,8 @@ public actor TimelineJournalStore {
     }
 
     private func openJournal(for timelineID: UUID) -> TimelineJournal? { journals[timelineID] }
+
+    func pauseLookups(_ pause: @escaping @Sendable (UUID) async -> Void) { lookupPause = pause }
 
     /// Lists journal filenames without opening or modifying them.
     public func timelineIDs() throws -> [UUID] {

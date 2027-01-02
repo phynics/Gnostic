@@ -135,6 +135,12 @@ public actor TurnUpdateStore {
     /// In-flight durable admissions that have reserved an identity and entry
     /// slot while awaiting the authoritative Timeline journal append.
     private var reservingAdmissions: Set<Key> = []
+    /// Identities that the Turn log recovered and no Timeline journal is known to
+    /// hold. Nothing else may remember them, so they never leave memory, and they
+    /// do not count against ``identityCapacity``.
+    private var logOnlyIdentities: Set<Key> = []
+    /// Whether the journals were asked which of ``logOnlyIdentities`` they hold.
+    private var askedJournalsForLogIdentities = false
     /// The Runtime message identifiers that confirmed prompts bound to their
     /// Turns, kept until the Turn's outcome is journaled.
     private var boundMessageIDs: [Key: String] = [:]
@@ -227,8 +233,12 @@ public actor TurnUpdateStore {
         let candidate = DurableReplayJournal<TurnEventRecord>(fileURL: url)
         try candidate.recover { try applyJournalRecord($0) }
         // No Turn from an earlier process still runs, so none may hold an
-        // active slot.
-        for key in entries.keys { entries[key]?.finished = true }
+        // active slot. Each entry is recovered, also one whose start record the
+        // log lost.
+        for key in entries.keys {
+            entries[key]?.finished = true
+            entries[key]?.recovered = true
+        }
         rebuildTerminalUpdates()
         journal = candidate
         oversizedJournalBytes = 0
@@ -269,30 +279,51 @@ public actor TurnUpdateStore {
     /// Restores an admitted identity's digest. Recovery records identities even
     /// when their entries are skipped, so a skipped Turn still never reruns.
     private func recoverIdentity(_ key: Key, messageDigest: String?) {
-        guard let messageDigest, identityDigests[key] == nil, makeRoomForIdentity(key) else { return }
+        guard let messageDigest, identityDigests[key] == nil else { return }
+        if timelineJournals == nil {
+            guard makeRoomForIdentity(key) else { return }
+        } else {
+            logOnlyIdentities.insert(key)
+        }
         identityDigests[key] = messageDigest
     }
 
     /// Whether one more identity fits, after dropping finished ones.
     ///
     /// The Timeline journal records every admission, and ``admit(timelineID:clientTurnID:message:admitNew:)``
-    /// reads it for an identity it doesn't hold. Without journals nothing else
-    /// remembers an identity, so none is dropped and the bound is final.
+    /// reads it for an identity it doesn't hold. So only an identity that a
+    /// journal holds is dropped. Without journals nothing else remembers an
+    /// identity, so none is dropped and the bound is final.
     private func makeRoomForIdentity(_ incoming: Key) -> Bool {
         let reserved = reservingAdmissions.subtracting([incoming]).count
-        guard identityDigests.count + reserved >= identityCapacity else { return true }
+        func isFull() -> Bool { identityDigests.count - logOnlyIdentities.count + reserved >= identityCapacity }
+        guard isFull() else { return true }
         guard timelineJournals != nil else { return false }
-        for key in identityDigests.keys where entries[key] == nil {
+        for key in identityDigests.keys where entries[key] == nil && !logOnlyIdentities.contains(key) {
             identityDigests.removeValue(forKey: key)
-            if identityDigests.count + reserved < identityCapacity { return true }
+            if !isFull() { return true }
         }
-        while let oldest = entryOrder.first(where: { entries[$0]?.finished == true && identityDigests[$0] != nil }) {
+        while let oldest = entryOrder.first(where: {
+            entries[$0]?.finished == true && identityDigests[$0] != nil && !logOnlyIdentities.contains($0)
+        }) {
             entryOrder.removeAll { $0 == oldest }
             entries.removeValue(forKey: oldest)
             identityDigests.removeValue(forKey: oldest)
-            if identityDigests.count + reserved < identityCapacity { return true }
+            if !isFull() { return true }
         }
         return false
+    }
+
+    /// Asks the journals once, when the identities of the Turn log fill the bound,
+    /// which of them they hold. Such an identity can then leave memory. A failed
+    /// read keeps the identity.
+    private func confirmLogIdentities(in journals: TimelineJournalStore) async {
+        guard !askedJournalsForLogIdentities, identityDigests.count >= identityCapacity else { return }
+        askedJournalsForLogIdentities = true
+        for key in logOnlyIdentities {
+            guard (try? await journals.holdsAdmission(key.clientTurnID, of: key.timelineID)) == true else { continue }
+            logOnlyIdentities.remove(key)
+        }
     }
 
     private func applyRecoveredOutcome(_ key: Key, _ outcome: TurnJournalOutcome) {
@@ -490,6 +521,7 @@ public actor TurnUpdateStore {
             if prior != nil {
                 return try await recordedAdmission(key, digest: digest, in: timelineJournals) ?? .unavailable
             }
+            await confirmLogIdentities(in: timelineJournals)
             // The journal calls let other work run, so look at memory again.
             if let answer = admissionFromMemory(key, digest: digest) { return answer }
             guard entries[key] == nil, identityDigests[key] == nil else { return .unavailable }
@@ -528,35 +560,51 @@ public actor TurnUpdateStore {
     }
 
     /// What memory alone answers for an admission. `nil` when the identity is
-    /// new, or when it has no live entry and the Timeline journal decides.
+    /// new, or when the Timeline journal decides. With journals, only a live
+    /// entry of this process answers before them.
     private func admissionFromMemory(_ key: Key, digest: String) -> TurnLedgerAdmission? {
-        let admitted = identityDigests[key]
-        if let admitted, admitted != digest { return .conflict }
-        if let entry = entries[key] {
-            // An entry without an admitted identity came from a non-admitted
-            // path. Admission never adopts it, so it fails closed.
-            guard admitted != nil else { return .unavailable }
-            guard entry.recovered, timelineJournals != nil else { return Self.admission(for: entry, key: key) }
-            return nil
+        if timelineJournals == nil || entries[key]?.recovered == false,
+           let answer = Self.admission(
+               from: entries[key], admitted: identityDigests[key], key: key, digest: digest
+           ) {
+            return answer
         }
-        if admitted != nil, timelineJournals == nil { return .unavailable }
         return reservingAdmissions.contains(key) ? .busy : nil
     }
 
-    /// The answer of the Timeline journal, or else of an entry recovered from the
-    /// Turn log, for an identity without a live entry. `nil` when the identity is
-    /// new.
+    /// The answer of an identity and its entry, or `nil` when there is neither.
+    private static func admission(
+        from entry: Entry?, admitted: String?, key: Key, digest: String
+    ) -> TurnLedgerAdmission? {
+        if let admitted, admitted != digest { return .conflict }
+        guard let entry else { return admitted == nil ? nil : .unavailable }
+        // An entry without an admitted identity came from a non-admitted path,
+        // or the Turn log lost its start record. Admission never adopts it, so
+        // it fails closed.
+        guard admitted != nil else { return .unavailable }
+        return admission(for: entry, key: key)
+    }
+
+    /// The answer of the Timeline journal, or else of what the Turn log
+    /// recovered, for an identity without a live entry. `nil` when the identity
+    /// is new.
     private func recordedAdmission(
         _ key: Key, digest: String, in journals: TimelineJournalStore
     ) async throws -> TurnLedgerAdmission? {
+        // Another Turn can take the recovered entry out of memory during the read.
+        let admittedBefore = identityDigests[key]
+        let entryBefore = entries[key]
         let recorded = try await journals.recordedTurn(key.clientTurnID, of: key.timelineID)
         // The read let other work run, so memory can have a live entry now.
         if let answer = admissionFromMemory(key, digest: digest) { return answer }
+        let admitted = identityDigests[key] ?? admittedBefore
+        let entry = entries[key] ?? entryBefore
         if let recorded {
-            return Self.admission(for: recorded, key: key, digest: digest, logged: entries[key]?.outcome)
+            return Self.admission(
+                for: recorded, key: key, digest: digest, logged: admitted == digest ? entry?.outcome : nil
+            )
         }
-        if let entry = entries[key] { return Self.admission(for: entry, key: key) }
-        return identityDigests[key] == nil ? nil : .unavailable
+        return Self.admission(from: entry, admitted: admitted, key: key, digest: digest)
     }
 
     /// The answer to a retry of a Turn that the Timeline journal has. A Turn with

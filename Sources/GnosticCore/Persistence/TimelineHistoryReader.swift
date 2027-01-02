@@ -207,10 +207,9 @@ struct TimelineHistoryReader: Sendable {
     func recordedTurn(_ clientTurnID: String) throws -> RecordedTurn? {
         guard let admission = try index.lastAdmission(of: clientTurnID, in: log) else { return nil }
         let turn = turns[admission.turn]
-        let end: RecordedTurn.End = if let outcome = admission.outcome {
-            .ended(outcome)
-        } else if turn.end != nil {
-            .interrupted
+        // The Turn's own end, as history has it. A later completion ends nothing.
+        let end: RecordedTurn.End = if let end = turn.end {
+            end.mark.kind == .completed ? .ended(end.outcome) : .interrupted
         } else {
             .running
         }
@@ -219,6 +218,11 @@ struct TimelineHistoryReader: Sendable {
         return RecordedTurn(
             admissionDigest: admission.digest, end: end, assistantText: content.hasACPUpdate ? text : nil
         )
+    }
+
+    /// Whether the journal has an admission of `clientTurnID`.
+    func holdsAdmission(of clientTurnID: String) throws -> Bool {
+        try index.lastAdmission(of: clientTurnID, in: log) != nil
     }
 
     /// The admission fixes the prompt. Every later entry also depends on where the
