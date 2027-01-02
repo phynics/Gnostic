@@ -126,6 +126,8 @@ public enum GnosticConnectionState : Swift::Sendable, Swift::Equatable {
   @_Concurrency::MainActor final public func list(providerID expectedProviderID: Swift::String?) async throws -> [GnosticProtocol::TimelineStatus]
   @_disfavoredOverload @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::TimelineHistoryPage
   @_Concurrency::MainActor final public func history(timelineID: FoundationEssentials::UUID, from anchor: GnosticProtocol::TimelineHistoryAnchor = .newest, limit: Swift::Int = GnosticWirePayload.maximumListItems, providerID explicitProviderID: Swift::String?) async throws -> GnosticProtocol::TimelineHistoryPage
+  @_Concurrency::MainActor final public func sessionOptions(timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::GnosticSessionOptions
+  @_Concurrency::MainActor final public func setSessionOption(_ id: Swift::String, to value: GnosticProtocol::GnosticSessionOptionValue, timelineID: FoundationEssentials::UUID, nodeID: FoundationEssentials::UUID? = nil) async throws -> GnosticProtocol::GnosticSessionOptions
   deinit
 }
 @_hasMissingDesignatedInitializers @_Concurrency::MainActor final public class GnosticTurnClient {

@@ -353,6 +353,68 @@ public final class GnosticTimelineClient {
         )
     }
 
+    /// Reads the options of a Timeline's Runtime Session, such as its model.
+    ///
+    /// The Node opens or resumes the Session first. That can start a stopped
+    /// Runtime and take as long as its start.
+    ///
+    /// - Parameters:
+    ///   - timelineID: The Timeline whose Session to read.
+    ///   - nodeID: The Node to ask, or `nil` to resolve the Timeline's provider
+    ///     from the session catalog.
+    /// - Returns: The options. They are `nil` when the Node does not know them.
+    /// - Throws: ``GnosticClientError`` when the Timeline cannot be resolved or
+    ///   the Node rejects the read. A Node up to 0.6.0 has no such operation and
+    ///   does not answer: the call ends with `callTimedOut`.
+    public func sessionOptions(timelineID: UUID, nodeID: UUID? = nil) async throws -> GnosticSessionOptions {
+        try await sessionOptions(SessionOptionsRequest(timelineID: timelineID), nodeID: nodeID)
+    }
+
+    /// Changes one option of a Timeline's Runtime Session.
+    ///
+    /// The Node opens or resumes the Session first. That can start a stopped
+    /// Runtime and take as long as its start. A change can also change the
+    /// choices of other options.
+    ///
+    /// The client and the Node send a change at most once. After reason code
+    /// `configOutcomeUnknown` or `callTimedOut`, the Runtime may have applied it:
+    /// read the options again with ``sessionOptions(timelineID:nodeID:)``, and do
+    /// not repeat the change by itself.
+    ///
+    /// - Parameters:
+    ///   - id: The ``GnosticSessionOption/id``.
+    ///   - value: The new value.
+    ///   - timelineID: The Timeline whose Session to change.
+    ///   - nodeID: The Node to ask, or `nil` to resolve the Timeline's provider
+    ///     from the session catalog.
+    /// - Returns: The options after the change.
+    /// - Throws: ``GnosticClientError`` when the Timeline cannot be resolved or
+    ///   the change is not confirmed. Reason codes include `invalidOption`,
+    ///   `runtimeConfigRejected.<code>` with the Runtime's message,
+    ///   `timelineBusy`, `configUnavailable`, `sessionUnavailable` and
+    ///   `configOutcomeUnknown`.
+    public func setSessionOption(
+        _ id: String, to value: GnosticSessionOptionValue, timelineID: UUID, nodeID: UUID? = nil
+    ) async throws -> GnosticSessionOptions {
+        try await sessionOptions(
+            SessionOptionsRequest(timelineID: timelineID, change: .init(id: id, value: value)), nodeID: nodeID
+        )
+    }
+
+    private func sessionOptions(_ request: SessionOptionsRequest, nodeID: UUID?) async throws -> GnosticSessionOptions {
+        let providerID = try await resolvedTimelineProvider(
+            for: request.timelineID, at: NodeAddress(nodeID: nodeID), requiringRuntimeInstance: true
+        )
+        let reply: SessionOptionsReply = try await channel.call(
+            SessionConfigProvider.optionsOperation, request: request, context: "session.options request",
+            providerID: providerID, timeout: runtimeStartTimeout
+        )
+        guard reply.protocolMajor == GnosticProtocol.currentMajor, reply.timelineID == request.timelineID else {
+            throw GnosticClientError.callFailed(reasonCode: "invalidResponse", statusCode: 502, retryable: false)
+        }
+        return GnosticSessionOptions(timelineID: reply.timelineID, revision: reply.revision, options: reply.options)
+    }
+
     /// The provider that serves a named Node now, or `nil` when none is named.
     private func provider(ofNode nodeID: UUID?, timeline timelineID: UUID) async throws -> String? {
         guard let nodeID else { return nil }

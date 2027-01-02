@@ -21,7 +21,8 @@ struct AxolotyPayloadCodec: Sendable {
         switch operation {
         case TurnProvider.turnOperation, TurnProvider.replayOperation:
             GnosticWirePayload.maximumBytes
-        case GnosticWorkspaceProtocol.invocationOperation where family == .returnEvent:
+        case GnosticWorkspaceProtocol.invocationOperation where family == .returnEvent,
+             SessionConfigProvider.optionsOperation where family == .returnEvent:
             GnosticWirePayload.maximumBytes
         default:
             GnosticWirePayload.maximumStandardEventBytes

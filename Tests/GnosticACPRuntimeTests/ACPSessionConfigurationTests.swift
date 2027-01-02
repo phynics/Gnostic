@@ -44,6 +44,53 @@ struct ACPSessionConfigurationTests {
         #expect(unknown.satisfies([:]))
     }
 
+    @Test("A native client sees each option, and an option that it cannot change says so")
+    func clientOptions() throws {
+        func option(_ id: String, _ type: String, _ current: ACPValue, _ extra: [String: ACPValue] = [:]) -> ACPValue {
+            var fields: [String: ACPValue] = ["configId": .string(id), "type": .string(type), "currentValue": current]
+            fields.merge(extra) { _, new in new }
+            return .object(fields)
+        }
+        let grouped = ACPValue.array([.object([
+            "groupId": .string("fast"), "name": .string("Fast"),
+            "options": .array([.object(["value": .string("a"), "name": .string("A")])]),
+        ])])
+        let read = try #require(ACPSessionConfiguration(.array([
+            option("model", "select", .string("a"), ["name": .string("Model"), "options": grouped]),
+            option("budget", "number", .int(5)),
+            option("twice", "boolean", .bool(true)),
+            option("twice", "boolean", .bool(true)),
+        ]), position: 1).snapshot.clientOptions)
+
+        #expect(read.map(\.id) == ["model", "budget", "twice", "twice"])
+        #expect(read.map(\.isSupported) == [true, false, false, false])
+        #expect(read[0].choices == [.init(value: "a", name: "A", group: "Fast")])
+        #expect(read[1].name == "budget" && read[1].type == "number" && read[1].currentValue == nil)
+        #expect(ACPSessionConfiguration(nil, position: 2).snapshot.clientOptions == [])
+        #expect(ACPSessionConfiguration(unknownAt: 3).snapshot.clientOptions == nil)
+    }
+
+    @Test("The largest option list that the Node keeps fits one reply to a native client")
+    func largestClientOptionsFitOneReply() throws {
+        // The shortest choice takes the most room beside its group.
+        let choices = ACPValue.array(Array(repeating: .object(["value": .string("")]), count: 5_000))
+        let value = ACPValue.array([.object([
+            "configId": .string("m"), "type": .string("select"), "currentValue": .string(""),
+            "options": .array([.object([
+                "groupId": .string("g"), "name": .string(String(repeating: "/", count: 200)), "options": choices,
+            ])]),
+        ])])
+        let snapshot = ACPSessionConfiguration(value, position: 1).snapshot
+        try #require(snapshot.options != nil, "The list is within the limit of the Node.")
+
+        let reply = try JSONEncoder().encode(SessionOptionsReply(
+            timelineID: UUID(), revision: .max, options: snapshot.clientOptions
+        ))
+
+        #expect(snapshot.clientOptions?.first?.choices.count == 5_000)
+        #expect(reply.count > 400_000 && reply.count <= GnosticWirePayload.maximumLargeValueBytes)
+    }
+
     @Test("The Session limit covers the encoded array including JSON escaping")
     func encodedOptionsLimit() throws {
         func options(_ text: String) -> [GnosticJSONValue]? {

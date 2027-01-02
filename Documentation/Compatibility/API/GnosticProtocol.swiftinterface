@@ -286,6 +286,50 @@ public struct GnosticRawWireEvent : Swift::Codable, Swift::Sendable, Swift::Equa
   public func encode(to encoder: any Swift::Encoder) throws
   public init(from decoder: any Swift::Decoder) throws
 }
+public enum GnosticSessionOptionValue : Swift::Codable, Swift::Sendable, Swift::Hashable {
+  case choice(Swift::String)
+  case toggle(Swift::Bool)
+  public init(from decoder: any Swift::Decoder) throws
+  public func encode(to encoder: any Swift::Encoder) throws
+  @_semantics("derived_enum_equals") @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_enum_equals(_ a: GnosticProtocol::GnosticSessionOptionValue, _ b: GnosticProtocol::GnosticSessionOptionValue) -> Swift::Bool
+  public func hash(into hasher: inout Swift::Hasher)
+  public var hashValue: Swift::Int {
+    get
+  }
+}
+public struct GnosticSessionOptionChoice : Swift::Codable, Swift::Sendable, Swift::Equatable {
+  public let value: Swift::String
+  public let name: Swift::String
+  public let group: Swift::String?
+  public init(value: Swift::String, name: Swift::String, group: Swift::String? = nil)
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::GnosticSessionOptionChoice, _ b: GnosticProtocol::GnosticSessionOptionChoice) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+  public init(from decoder: any Swift::Decoder) throws
+}
+public struct GnosticSessionOption : Swift::Codable, Swift::Sendable, Swift::Equatable, Swift::Identifiable {
+  public let id: Swift::String
+  public let name: Swift::String
+  public let description: Swift::String?
+  public let category: Swift::String?
+  public let type: Swift::String
+  public let isSupported: Swift::Bool
+  public let currentValue: GnosticProtocol::GnosticSessionOptionValue?
+  public let choices: [GnosticProtocol::GnosticSessionOptionChoice]
+  public init(id: Swift::String, name: Swift::String, description: Swift::String? = nil, category: Swift::String? = nil, type: Swift::String, isSupported: Swift::Bool, currentValue: GnosticProtocol::GnosticSessionOptionValue? = nil, choices: [GnosticProtocol::GnosticSessionOptionChoice] = [])
+  public init(from decoder: any Swift::Decoder) throws
+  public typealias ID = Swift::String
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::GnosticSessionOption, _ b: GnosticProtocol::GnosticSessionOption) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+}
+public struct GnosticSessionOptions : Swift::Codable, Swift::Sendable, Swift::Equatable {
+  public let timelineID: FoundationEssentials::UUID
+  public let revision: Swift::UInt64
+  public let options: [GnosticProtocol::GnosticSessionOption]?
+  public init(timelineID: FoundationEssentials::UUID, revision: Swift::UInt64, options: [GnosticProtocol::GnosticSessionOption]?)
+  @_implements(Swift::Equatable, ==(_:_:)) public static func __derived_struct_equals(_ a: GnosticProtocol::GnosticSessionOptions, _ b: GnosticProtocol::GnosticSessionOptions) -> Swift::Bool
+  public func encode(to encoder: any Swift::Encoder) throws
+  public init(from decoder: any Swift::Decoder) throws
+}
 public enum GnosticTransport : Swift::String, Swift::Codable, Swift::Sendable {
   case mqtt
   case zenoh

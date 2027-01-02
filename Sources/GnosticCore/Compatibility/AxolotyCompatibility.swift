@@ -571,6 +571,7 @@ public final class CommunicationManager {
         WorkspaceOpsProvider.attachOperation,
         WorkspaceOpsProvider.detachOperation,
         SessionConfigProvider.operation,
+        SessionConfigProvider.optionsOperation,
         TimelineStatusProvider.statusOperation,
         TimelineHistoryProvider.historyOperation,
         TimelineManagementProvider.createOperation,
