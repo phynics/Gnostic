@@ -123,7 +123,7 @@ public enum GnosticWirePayload {
 
     /// Bounds a label by the bytes it takes in JSON, where a quote, a slash or a
     /// control character takes more than one.
-    package static func boundedJSONLabel(_ value: String) -> String {
+    package static func boundedJSONLabel(_ value: String, maximumBytes: Int = maximumLabelBytes) -> String {
         var result = String.UnicodeScalarView()
         var size = 0
         for scalar in value.unicodeScalars {
@@ -133,7 +133,7 @@ public enum GnosticWirePayload {
             default: String(scalar).utf8.count
             }
             size += bytes
-            guard size <= maximumLabelBytes else { break }
+            guard size <= maximumBytes else { break }
             result.append(scalar)
         }
         return String(result)

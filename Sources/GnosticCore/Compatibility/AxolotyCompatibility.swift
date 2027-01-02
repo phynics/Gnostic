@@ -2119,11 +2119,16 @@ private func firstResponse(
 }
 
 private func channelPayload(_ event: ChannelEvent, codec: AxolotyPayloadCodec) throws -> [UInt8] {
+    try codec.encodeChannel(channelEnvelope(event), channelID: event.channelId)
+}
+
+/// The complete envelope of a Channel event, as the wire carries it.
+func channelEnvelope(_ event: ChannelEvent) throws -> [String: Any] {
     var value: [String: Any] = [:]
     if let object = event.object { value["object"] = try JSONSerialization.jsonObject(with: Data(jsonRaw(object))) }
     if let objects = event.objects { value["objects"] = try objects.map { try JSONSerialization.jsonObject(with: Data(jsonRaw($0))) } }
     if let privateData = event.privateData { value["privateData"] = privateData }
-    return try codec.encodeChannel(value, channelID: event.channelId)
+    return value
 }
 
 public struct ObjectFilter: Sendable {

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
+import AxolotyWire
 import Foundation
 @testable import GnosticCore
 import GnosticProtocol
@@ -120,6 +121,78 @@ struct WireCompatibilityTests {
             let event = try JSONSerialization.jsonObject(with: try await update.encode())
             #expect(Release060.hasPermissionDetail(["privateData": event]), "\(file)")
         }
+    }
+
+    /// A 0.6.0 client drops a live event over its budget, and the request then
+    /// stays unanswered. The options of a Runtime must not cause that (#1044).
+    /// A Node shortens names, or leaves the options to the replay.
+    @Test(
+        "A 0.6.0 client receives each pending permission request, and the replay has every option",
+        arguments: [4, 16], [false, true]
+    )
+    func release060ClientReceivesPendingPermissions(optionCount: Int, hasDetail: Bool) async throws {
+        // The longest IDs, names and title that an option and a request keep.
+        func padded(_ index: Int, _ pad: String, to length: Int) -> String {
+            "\(index)-".padding(toLength: length, withPad: pad, startingAt: 0)
+        }
+        let options = (0..<optionCount).map { index in
+            TurnPermissionOption(optionID: padded(index, "i", to: 128), name: padded(index, "n", to: 256), kind: "allow_once")
+        }
+        let detail = hasDetail
+            ? TurnPermissionDetail(kind: .command, text: String(repeating: "c", count: 4_000), cwd: "/workspace") : nil
+        let store = TurnUpdateStore()
+        let update = try await store.append(
+            timelineID: WireValues.timelineID,
+            clientTurnID: "turn-1",
+            kind: TurnUpdateKind.permissionState.rawValue,
+            permissionState: TurnPermissionState(
+                correlationID: "permission-1", toolCallID: String(repeating: "t", count: 128),
+                title: String(repeating: "T", count: 256), status: TurnPermissionStatus.pending.rawValue,
+                detail: detail, options: options
+            )
+        )
+
+        let envelope = try channelEnvelope(TurnProvider.updateEvent(WireValues.event(update)))
+
+        for profile in [WireProfile.coaty3JSON, .axoloty1CBOR] {
+            let codec = AxolotyPayloadCodec(profile: profile)
+            let bytes = try codec.encodeChannel(envelope, channelID: TurnProvider.updateChannel)
+            let received = try codec.channelObject(bytes, channelID: TurnProvider.updateChannel)
+            #expect(bytes.count <= 2_048 || Release060.hasPermissionDetail(received), "\(profile): \(bytes.count) bytes")
+
+            let event = try JSONSerialization.data(withJSONObject: try #require(received["privateData"]))
+            let read = try JSONDecoder().decode(TurnUpdateStore.Event.self, from: event)
+            let state = try #require(read.update.permissionState)
+            _ = try JSONDecoder().decode(Release060.TurnUpdateEvent.self, from: event)
+            #expect(state.permissionStatus == .pending)
+            #expect(state.detail == detail)
+            if let live = state.options {
+                #expect(live.map(\.optionID) == options.map(\.optionID))
+                #expect(live.map(\.kind) == options.map(\.kind))
+                for (sent, offered) in zip(live, options) {
+                    #expect(sent.nameTruncated == (sent.name == offered.name ? nil : true))
+                }
+            } else {
+                #expect(state.optionsTruncated == true)
+            }
+        }
+
+        // The replay has every option in full.
+        let provider = TurnProvider(execute: { _ in throw CancellationError() }, replayStore: store)
+        let request = TurnReplayRequest(
+            timelineID: WireValues.timelineID, clientTurnID: "turn-1", afterSequence: update.sequence - 1
+        )
+        let answer = try await provider.handle(
+            operation: TurnProvider.replayOperation,
+            parameters: String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        )
+        guard case let .success(result, _) = answer else {
+            Issue.record("turn.replay failed: \(answer)")
+            return
+        }
+        let replay = try JSONDecoder().decode(TurnReplay.self, from: Data(result.utf8))
+        #expect(replay.updates.first?.permissionState?.options == options)
+        #expect(replay.updates.first?.permissionState?.optionsTruncated != true)
     }
 
     @Test("A value from a newer Node does not fail a decoder", arguments: UnknownValue.all)

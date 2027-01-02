@@ -52,44 +52,27 @@ struct AxolotyPayloadCodec: Sendable {
         return (data, envelope)
     }
 
-    /// Only the detail and the options of a pending request get extra space. Keep
-    /// unrelated fields and the rest of the envelope within the normal event budget
-    /// on both transports. A newer Node can send a detail or an option with a new
-    /// kind or key. The limits of `text`, `cwd` and the option fields still apply.
+    /// Only the detail itself gets extra space. Keep unrelated fields and the
+    /// rest of the envelope within the normal event budget on both transports.
+    /// A newer Node can send a detail with a new kind or key. The limits of
+    /// `text` and `cwd` still apply to it.
     private static func hasPermissionDetail(_ envelope: [String: Any]) -> Bool {
         guard var event = envelope["privateData"] as? [String: Any],
               var update = event["update"] as? [String: Any],
               update["kind"] as? String == TurnUpdateKind.permissionState.rawValue,
               var state = update["permissionState"] as? [String: Any],
-              state["status"] as? String == TurnPermissionStatus.pending.rawValue else { return false }
-        let detail = state.removeValue(forKey: "detail")
-        let options = state.removeValue(forKey: "options")
-        guard detail != nil || options != nil,
-              detail.map(isBoundedDetail) ?? true,
-              options.map(areBoundedOptions) ?? true else { return false }
+              state["status"] as? String == TurnPermissionStatus.pending.rawValue,
+              let detail = state.removeValue(forKey: "detail") as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: detail),
+              let decoded = try? JSONDecoder().decode(TurnPermissionDetail.self, from: data),
+              decoded.text == detail["text"] as? String,
+              decoded.cwd == detail["cwd"] as? String else { return false }
         update["permissionState"] = state
         event["update"] = update
         var ordinary = envelope
         ordinary["privateData"] = event
         guard let encoded = try? JSONSerialization.data(withJSONObject: ordinary) else { return false }
         return encoded.count <= GnosticWirePayload.maximumStandardEventBytes
-    }
-
-    private static func isBoundedDetail(_ value: Any) -> Bool {
-        guard let detail = value as? [String: Any],
-              let data = try? JSONSerialization.data(withJSONObject: detail),
-              let decoded = try? JSONDecoder().decode(TurnPermissionDetail.self, from: data) else { return false }
-        return decoded.text == detail["text"] as? String && decoded.cwd == detail["cwd"] as? String
-    }
-
-    private static func areBoundedOptions(_ value: Any) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
-              let options = try? JSONDecoder().decode([TurnPermissionOption].self, from: data) else { return false }
-        return options.count <= TurnPermissionOption.maximumCount && options.allSatisfy {
-            $0.optionID.utf8.count <= GnosticWirePayload.maximumIdentifierBytes
-                && GnosticWirePayload.boundedJSONLabel($0.name) == $0.name
-                && GnosticWirePayload.boundedIdentifier($0.kind) == $0.kind
-        }
     }
 
     func encodeReturn(

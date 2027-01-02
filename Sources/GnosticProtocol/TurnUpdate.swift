@@ -143,9 +143,10 @@ public struct TurnPermissionState: Codable, Sendable, Equatable {
     /// True when replay cannot supply the original detail.
     public let detailUnavailable: Bool?
     /// The choices of a pending request. `nil` from an older Node, or when they
-    /// were left out.
+    /// were left out. A live event can carry shorter names than the replay.
     public let options: [TurnPermissionOption]?
-    /// True when some or all options were left out.
+    /// True when some or all options were left out. A live event that carries
+    /// none has them in the replay of the Turn.
     public let optionsTruncated: Bool?
     /// The chosen option, in the state of a resolved request.
     public let selectedOptionID: String?
