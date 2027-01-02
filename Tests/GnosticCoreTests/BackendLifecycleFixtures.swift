@@ -466,6 +466,9 @@ final class LifecycleFixtureBackend: RuntimeBackend, RuntimeBackendWorkspaceCapa
     func validateConfiguration() throws {}
     func operatedTimelines() async throws -> [RuntimeInstanceTimeline] {
         if throwsFromOperatedTimelines { throw InjectedLifecycleFailure() }
+        // A test can hold an attach here, after the backend has it and before it is committed.
+        await probe.beginBlockedOperation("project")
+        await probe.waitForBlockedOperationRelease("project")
         return timelines
     }
     func createTimeline(id: UUID, title: String) async throws -> RuntimeInstanceTimeline {

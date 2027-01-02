@@ -777,23 +777,27 @@ public actor NetworkCatalog {
         return Self.attaches(workspaceID, to: owner)
     }
 
-    /// Authorizes one remote Workspace invocation against a single current
-    /// catalog state. Caller identity, unique Timeline ownership, and the
-    /// Timeline's Workspace attachment are checked synchronously in this actor
-    /// turn so lifecycle ingestion cannot replace the owner between checks.
-    func authorizesWorkspaceCall(
-        sourceID: String,
-        workspaceID: UUID,
-        to timelineID: UUID
-    ) -> Bool {
-        guard let callerID = UUID(uuidString: sourceID),
-              let owner = currentTimelineOwner(id: timelineID),
-              let ownerID = UUID(uuidString: owner.providerID),
-              callerID == ownerID,
-              Self.attaches(workspaceID, to: owner) else {
-            return false
+    /// Whether the catalogue says that a caller does not own a Timeline: the
+    /// Timeline is advertised, and no advertisement is from the caller, or a
+    /// participant of another Node advertises it too. Two advertisements with
+    /// one `nodeID` are a restarted Node.
+    ///
+    /// No advertisement is no contradiction, and no answer here allows a call.
+    func contradictsTimelineOwner(_ callerID: String, of timelineID: UUID) -> Bool {
+        let advertisements = records[timelineID]?.values.map(\.entry)
+            .filter { $0.objectType == GnosticObjectType.timeline } ?? []
+        guard !advertisements.isEmpty else { return false }
+        let caller = UUID(uuidString: callerID)
+        guard let own = advertisements.first(where: { UUID(uuidString: $0.providerID) == caller }) else { return true }
+        let ownNode = Self.nodeID(of: own)
+        return advertisements.contains { other in
+            UUID(uuidString: other.providerID) != caller && (ownNode == nil || Self.nodeID(of: other) != ownNode)
         }
-        return true
+    }
+
+    private static func nodeID(of entry: NetworkCatalogEntry) -> UUID? {
+        guard case let .string(rawID)? = entry.knownProperties["nodeID"] else { return nil }
+        return UUID(uuidString: rawID)
     }
 
     private static func attaches(_ workspaceID: UUID, to owner: NetworkCatalogEntry) -> Bool {

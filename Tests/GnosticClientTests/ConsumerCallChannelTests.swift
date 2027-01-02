@@ -23,10 +23,56 @@ struct ConsumerCallChannelTests {
         #expect(GnosticCallChannel.transportFailure(unavailable) == .callFailed(reasonCode: "transportFailure", statusCode: 503, retryable: true))
     }
 
+    @Test("an answer without a readable reply is unknown", arguments: [
+        "callTimedOut", "callCancelled", "providerOffline", "transportFailure", "invalidResponse", "callFailed",
+    ])
+    func unansweredCallIsUnknown(reason: String) throws {
+        let error = GnosticClientError.callFailed(reasonCode: reason, statusCode: 503, retryable: true)
+
+        #expect(try GnosticTurnClient.answerResult(for: error) == .unknown)
+    }
+
     @Test("a call that was never sent says so, and whether it can be retried")
     func callNotSent() {
         #expect(GnosticCallChannel.notSent(.init(retryable: true)) == .callFailed(reasonCode: "callNotSent", statusCode: 503, retryable: true))
         #expect(GnosticCallChannel.notSent(.init(retryable: false)) == .callFailed(reasonCode: "callNotSent", statusCode: 400, retryable: false))
+    }
+
+    @Test("an answer that was not sent is an error, not an unknown result")
+    func unsentAnswerThrows() async throws {
+        // A manager that never started sends nothing. The catalogue already holds
+        // the Timeline, so the client gets as far as the send.
+        let manager = try CommunicationManager(
+            identity: Identity(name: "unsent"),
+            communicationOptions: CommunicationOptions(
+                namespace: "unsent", shouldEnableCrossNamespacing: false,
+                mqttClientOptions: MQTTClientOptions(host: "127.0.0.1", port: 1883, shouldTryMDNSDiscovery: false),
+                shouldAutoStart: false
+            ),
+            commonOptions: nil
+        )
+        defer { manager.stop() }
+        let catalog = NetworkCatalog()
+        let providerID = manager.identity.objectId.string
+        let runtimeInstanceID = UUID(), timelineID = UUID()
+        await catalog.ingest(try advertisement(of: GnosticRuntimeInstanceObject(
+            id: runtimeInstanceID, name: "Runtime", kind: "acp", nodeID: UUID(), rawCapabilities: [:]
+        ), from: providerID))
+        await catalog.ingest(try advertisement(of: GnosticTimelineObject(timeline: RuntimeInstanceTimeline(
+            id: timelineID, title: "Timeline", attachedWorkspaceIDs: [], runtimeInstanceID: runtimeInstanceID,
+            isArchived: false, isPrivate: false, createdAt: .distantPast, updatedAt: .distantPast
+        )), from: providerID))
+        let client = GnosticTurnClient(
+            manager: manager, catalog: catalog,
+            subscription: GnosticSubscription(catalog: catalog, communicationManager: manager),
+            timeout: .seconds(1), promptTimeout: .seconds(1)
+        )
+
+        await #expect(throws: GnosticClientError.callFailed(reasonCode: "callNotSent", statusCode: 503, retryable: true)) {
+            try await client.answer(TurnPermissionResponse(
+                correlationID: "unsent", timelineID: timelineID, clientTurnID: "turn-1", approved: true
+            ))
+        }
     }
 
     @Test("reason codes are stable and each failure has a description")
@@ -121,6 +167,16 @@ struct ConsumerCallChannelTests {
         #expect(GnosticCatalogLookup.providersAdvertisingRuntimeInstance(in: entries) == ["node-a"])
         #expect(GnosticCatalogLookup.providersAdvertisingRuntimeInstance(in: entries.filter { $0.objectType == GnosticObjectType.timeline }).isEmpty)
         #expect(GnosticCatalogLookup.runtimeInstanceID(ofTimeline: timelineID, providerID: "node-b", in: entries) == nil)
+    }
+
+    private func advertisement(of object: CoatyObject, from providerID: String) throws -> AdvertiseEventSnapshot {
+        AdvertiseEventSnapshot(sourceId: providerID, object: CoatyObjectSnapshot(
+            objectId: object.objectId.string,
+            coreType: .coatyObject,
+            objectType: object.objectType,
+            name: object.name,
+            payload: String(decoding: try JSONEncoder().encode(object), as: UTF8.self)
+        ))
     }
 
     private func entry(

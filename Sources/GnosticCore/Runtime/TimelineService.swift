@@ -34,8 +34,8 @@ public final class TimelineService {
     }
 
     func status(for id: UUID) async throws -> TimelineStatus {
-        guard let record = await registry.timeline(id: id) else { throw NodeRuntimeError.missingTimeline(id) }
-        return Self.status(record.timeline)
+        guard let source = await registry.timelineForStatus(id: id) else { throw NodeRuntimeError.missingTimeline(id) }
+        return Self.status(source.timeline, project: nil, attachedWorkspaceIDs: source.attachedWorkspaceIDs)
     }
 
     func sessionConfig(_ target: SessionConfigTarget, change: SessionConfigChange?) async throws -> SessionConfigSnapshot {
@@ -178,6 +178,6 @@ public final class TimelineService {
         }
     }
     static func status(_ timeline: RuntimeInstanceTimeline) -> TimelineStatus { status(timeline, project: nil) }
-    private static func status(_ timeline: RuntimeInstanceTimeline, project: Project?) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, runtimeInstanceID: timeline.runtimeInstanceID, project: project) }
+    private static func status(_ timeline: RuntimeInstanceTimeline, project: Project?, attachedWorkspaceIDs: [UUID]? = nil) -> TimelineStatus { .init(timelineID: timeline.id, title: timeline.title, attachedWorkspaceIDs: attachedWorkspaceIDs ?? timeline.attachedWorkspaceIDs, isArchived: timeline.isArchived, isPrivate: timeline.isPrivate, runtimeInstanceID: timeline.runtimeInstanceID, project: project) }
 
 }

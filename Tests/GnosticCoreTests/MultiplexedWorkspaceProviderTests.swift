@@ -107,7 +107,7 @@ struct MultiplexedWorkspaceProviderTests {
             admitInvocation: { _, _, workspaceID in
                 await registry.admitsWorkspaceInvocation(id: workspaceID) {
                     _ = await registry.setWorkspaceStatus(id: workspaceID, status: .unavailable)
-                    return true
+                    return .admitted
                 }
             },
             isAvailable: { true }
@@ -136,7 +136,7 @@ struct MultiplexedWorkspaceProviderTests {
             admitInvocation: { _, _, workspaceID in
                 await registry.admitsWorkspaceInvocation(id: workspaceID) {
                     await registry.setLifecycleGeneration(2)
-                    return true
+                    return .admitted
                 }
             },
             isAvailable: { true }
@@ -162,6 +162,18 @@ struct MultiplexedWorkspaceProviderTests {
             sourceId: callerID.uuidString.lowercased(),
             object: timelineSnapshot(timelineID: timelineID, workspaceID: workspace.reference.id)
         ))
+        // The Node of the Timeline detaches. Its advertisement stays as it was.
+        let owner = TimelineOwnerAttachments([workspace.reference.id])
+        let authorizer = WorkspaceCallAuthorizer(
+            nodeProviderID: UUID(),
+            registry: registry,
+            catalogContradicts: { await catalog.contradictsTimelineOwner($0, of: $1) },
+            askOwner: { _, askedID in
+                .status(TimelineStatus(
+                    timelineID: askedID, title: "Remote timeline", attachedWorkspaceIDs: await owner.attached
+                ))
+            }
+        )
         let provider = MultiplexedWorkspaceProvider(
             workspaces: [workspace.reference.id: workspace],
             workspaceStatus: { id in
@@ -172,11 +184,7 @@ struct MultiplexedWorkspaceProviderTests {
             callerBoundAuthorization: { _, _, _ in true },
             admitInvocation: { sourceID, timelineID, workspaceID in
                 await registry.admitsWorkspaceInvocation(id: workspaceID) {
-                    await catalog.authorizesWorkspaceCall(
-                        sourceID: sourceID ?? "",
-                        workspaceID: workspaceID,
-                        to: timelineID ?? UUID()
-                    )
+                    await authorizer.admit(sourceID: sourceID, timelineID: timelineID, workspaceID: workspaceID)
                 }
             },
             isAvailable: { true }
@@ -189,19 +197,39 @@ struct MultiplexedWorkspaceProviderTests {
                 callerSourceID: callerID.uuidString
             )
         }
-        await statusGate.waitUntilPaused()
-        await catalog.ingest(DeadvertiseEventSnapshot(
-            sourceId: callerID.uuidString.lowercased(),
-            objectIds: [timelineID.uuidString]
-        ))
+        do {
+            try await withTestTimeout { await statusGate.waitUntilPaused() }
+        } catch {
+            await statusGate.release()
+            throw error
+        }
+        await owner.detachAll()
         await statusGate.release()
 
         try expectFailure(try await operation.value, code: 403, reason: "workspaceNotAttached")
-        #expect(!(await catalog.authorizesWorkspaceCall(
-            sourceID: callerID.uuidString,
-            workspaceID: workspace.reference.id,
-            to: timelineID
-        )))
+        #expect(workspace.invocationCount == 0)
+    }
+
+    @Test("an admission without an answer of the Timeline's Node is a retryable refusal")
+    func refusesWithoutAnOwnerAnswer() async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition])
+        let registry = try registry(for: workspace)
+        let provider = MultiplexedWorkspaceProvider(
+            workspaces: [workspace.reference.id: workspace],
+            workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
+            setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
+            callerBoundAuthorization: { _, _, _ in true },
+            admitInvocation: { _, _, _ in .ownerDidNotAnswer },
+            isAvailable: { true }
+        )
+
+        let failure = try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 503,
+            reason: "timelineOwnerNotAnswering"
+        )
+
+        #expect(failure.retryable)
         #expect(workspace.invocationCount == 0)
     }
 
@@ -216,7 +244,7 @@ struct MultiplexedWorkspaceProviderTests {
             callerBoundAuthorization: { _, _, _ in true },
             admitInvocation: { _, _, _ in
                 await MainActor.run { workspace.tools = [] }
-                return true
+                return .admitted
             },
             isAvailable: { true }
         )
@@ -236,7 +264,7 @@ struct MultiplexedWorkspaceProviderTests {
             workspaceStatus: { _ in .available },
             setWorkspaceStatus: { _, _ in false },
             callerBoundAuthorization: { _, _, _ in true },
-            admitInvocation: { _, _, _ in true },
+            admitInvocation: { _, _, _ in .admitted },
             isAvailable: { false }
         )
 
@@ -282,7 +310,7 @@ struct MultiplexedWorkspaceProviderTests {
             workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
             setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
             callerBoundAuthorization: { _, _, _ in true },
-            admitInvocation: { _, _, _ in true },
+            admitInvocation: { _, _, _ in .admitted },
             isAvailable: { true }
         )
     }
@@ -378,9 +406,18 @@ struct MultiplexedWorkspaceProviderTests {
     }
 }
 
+private actor TimelineOwnerAttachments {
+    private(set) var attached: [UUID]
+
+    init(_ attached: [UUID]) { self.attached = attached }
+
+    func detachAll() { attached = [] }
+}
+
 private actor WorkspaceAdmissionStatusGate {
     private var reads = 0
     private var paused = false
+    private var released = false
     private var releaseContinuation: CheckedContinuation<Void, Never>?
     private var pauseWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -388,18 +425,26 @@ private actor WorkspaceAdmissionStatusGate {
         reads += 1
         guard reads == 2 else { return }
         paused = true
-        for waiter in pauseWaiters { waiter.resume() }
-        pauseWaiters.removeAll()
+        resumePauseWaiters()
+        guard !released else { return }
         await withCheckedContinuation { releaseContinuation = $0 }
     }
 
     func waitUntilPaused() async {
-        guard !paused else { return }
+        guard !paused, !released else { return }
         await withCheckedContinuation { pauseWaiters.append($0) }
     }
 
+    /// Opens the gate, also for a wait or a read that comes later.
     func release() {
+        released = true
+        resumePauseWaiters()
         releaseContinuation?.resume()
         releaseContinuation = nil
+    }
+
+    private func resumePauseWaiters() {
+        for waiter in pauseWaiters { waiter.resume() }
+        pauseWaiters.removeAll()
     }
 }
