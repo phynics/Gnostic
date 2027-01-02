@@ -830,9 +830,9 @@ final class ACPDispatcher: Sendable {
         for pending in states where pending.status == "pending" && !skipped.contains(pending.correlationID) {
             guard requestedPermissionIDs.insert(pending.correlationID).inserted else { continue }
             defer { requestedPermissionIDs.remove(pending.correlationID) }
-            let state = await wholeRequest(
+            guard let state = await wholeRequest(
                 pending, sequence: update.sequence, timelineID: timelineID, turnID: turnID, providerID: providerID
-            )
+            ) else { continue }
             // Asked after the read, which can outlast the request.
             guard await !isWithdrawn(state.correlationID) else { continue }
             let permissionToken = UUID()
@@ -889,23 +889,34 @@ final class ACPDispatcher: Sendable {
         }
     }
 
-    /// The pending request with its options and names as the Node recorded them.
-    /// When the replay cannot supply them, the client is asked with what `state` has.
+    /// The pending request with its options and names as the Node recorded them,
+    /// or `nil` when the replay shows that it is settled. When the replay cannot
+    /// supply them, the client is asked with what `state` has.
     private func wholeRequest(
         _ state: TurnPermissionState,
         sequence: Int,
         timelineID: UUID,
         turnID: String,
         providerID: String
-    ) async -> TurnPermissionState {
-        guard ACPPermissionBridge.hasCutOptions(state),
-              let page = try? await client.replay(
-                  timelineID: timelineID, clientTurnID: turnID,
-                  afterSequence: max(0, sequence - 1), providerID: providerID
-              ) else { return state }
-        return page.updates.lazy
-            .flatMap { [$0.permissionState].compactMap { $0 } + $0.permissionStates }
-            .first { $0.correlationID == state.correlationID && $0.status == "pending" && $0.options != nil } ?? state
+    ) async -> TurnPermissionState? {
+        guard ACPPermissionBridge.hasCutOptions(state) else { return state }
+        var whole = state
+        var after = max(0, sequence - 1)
+        // A large request can fill a page, so its resolution can be on a later one.
+        for _ in 0..<Self.catchUpPagesPerPass {
+            guard let page = try? await client.replay(
+                timelineID: timelineID, clientTurnID: turnID, afterSequence: after, providerID: providerID
+            ) else { break }
+            // The live resolution can be lost, so the replay decides too.
+            if page.terminal || ACPReplayCatchUp.permissionsToSkip(in: page.updates, turnEnded: false)
+                .contains(state.correlationID) { return nil }
+            whole = page.updates.lazy
+                .flatMap { [$0.permissionState].compactMap { $0 } + $0.permissionStates }
+                .first { $0.correlationID == state.correlationID && $0.options != nil } ?? whole
+            guard let next = page.nextSequence, next > after else { break }
+            after = next
+        }
+        return whole
     }
 
     /// Tells the Node that the client made no decision. It is not a denial.

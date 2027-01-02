@@ -8,13 +8,37 @@ import GnosticProtocol
 import Synchronization
 import Testing
 
-/// What an editor is asked when the live update is all there is: from a 0.6.0
-/// Node, or when the replay that has the whole request cannot be read. The Node
-/// is simulated.
-@Suite("gnostic acp permission options without a replay", .serialized, .timeLimit(.minutes(2)))
+/// What an editor is asked when the live update is all there is, from a 0.6.0
+/// Node or when the replay cannot be read, and that it is not asked about a
+/// request that only the replay shows as settled. The Node is simulated.
+@Suite("gnostic acp permission options from a simulated Node", .serialized, .timeLimit(.minutes(2)))
 struct ACPPermissionOptionsTests {
     enum Node: CaseIterable {
         case release060, namesCut, optionsLeftOut
+        /// The live update lost the end of the request. Only the replay has it.
+        case settledInReplay, settledOnALaterPage, turnEndedInReplay
+
+        var isSettled: Bool { [.settledInReplay, .settledOnALaterPage, .turnEndedInReplay].contains(self) }
+
+        /// The replay of the request, after the sequence `after`, or `nil` when it fails.
+        func page(after: Int) -> TurnReplay? {
+            guard isSettled else { return nil }
+            func update(_ sequence: Int, _ status: String) -> TurnUpdate {
+                TurnUpdate(sequence: sequence, kind: "permission_state", permissionState: TurnPermissionState(
+                    correlationID: "permission-1", toolCallID: "tool-1", title: "Action", status: status,
+                    options: status == "pending" ? [.init(optionID: "allow-always", name: "Always allow", kind: "allow_always")] : nil
+                ))
+            }
+            let pending = update(1, "pending"), resolved = update(2, "selected")
+            switch self {
+            case .settledOnALaterPage:
+                return after == 0
+                    ? TurnReplay(updates: [pending], compacted: false, terminal: false, nextSequence: 1)
+                    : TurnReplay(updates: [resolved], compacted: false, terminal: false)
+            case .turnEndedInReplay: return TurnReplay(updates: [pending], compacted: false, terminal: true)
+            default: return TurnReplay(updates: [pending, resolved], compacted: false, terminal: false)
+            }
+        }
 
         var state: TurnPermissionState {
             TurnPermissionState(
@@ -22,7 +46,7 @@ struct ACPPermissionOptionsTests {
                 options: self == .namesCut
                     ? [.init(optionID: "allow-always", name: "Always all", kind: "allow_always", nameTruncated: true)]
                     : nil,
-                optionsTruncated: self == .optionsLeftOut ? true : nil
+                optionsTruncated: self == .optionsLeftOut || isSettled ? true : nil
             )
         }
 
@@ -36,7 +60,7 @@ struct ACPPermissionOptionsTests {
             switch self {
             case .release060: "Run a command"
             case .namesCut: "Action"
-            case .optionsLeftOut: "Action [options left out]"
+            case .optionsLeftOut, .settledInReplay, .settledOnALaterPage, .turnEndedInReplay: "Action [options left out]"
             }
         }
 
@@ -44,7 +68,7 @@ struct ACPPermissionOptionsTests {
             switch self {
             case .release060: "allow_once"
             case .namesCut: "allow-always"
-            case .optionsLeftOut: "reject_once"
+            case .optionsLeftOut, .settledInReplay, .settledOnALaterPage, .turnEndedInReplay: "reject_once"
             }
         }
     }
@@ -72,7 +96,7 @@ struct ACPPermissionOptionsTests {
     }
 
     @Test(
-        "the editor is asked with what the live update has, and its choice is sent",
+        "the editor is asked with what the live update has, unless the replay shows that the request is settled",
         .enabled(
             if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
             "the test needs the broker of the integration setup"
@@ -97,7 +121,9 @@ struct ACPPermissionOptionsTests {
             operation: TurnProvider.turnOperation, context: node.identity
         ) { _ in
             await node.publishChannel(try Self.event(state, timelineID: timelineID))
-            let deadline = ContinuousClock.now + .seconds(20)
+            // A settled request gets no answer. The Turn then stays open for long
+            // enough that a question would arrive.
+            let deadline = ContinuousClock.now + .seconds(state.isSettled ? 3 : 20)
             while answer.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -107,8 +133,12 @@ struct ACPPermissionOptionsTests {
             operation: TurnProvider.replayOperation, context: node.identity
         ) { call in
             let request = try JSONDecoder().decode(TurnReplayRequest.self, from: Data((call.parameters ?? "").utf8))
-            replayedAfter.withLock { $0.append(request.afterSequence) }
-            return .failure(code: 503, message: "not now")
+            let count = replayedAfter.withLock { $0.append(request.afterSequence); return $0.count }
+            // The first read comes before the prompt starts, when the Node has no such Turn.
+            guard count > 1, let page = state.page(after: request.afterSequence) else {
+                return .failure(code: 503, message: "not now")
+            }
+            return try .encoded(page, context: "replay")
         }
         defer { turns.cancel(); replays.cancel() }
         node.publishAdvertise(GnosticRuntimeInstanceObject(
@@ -166,6 +196,16 @@ struct ACPPermissionOptionsTests {
         ).utf8))
         #expect(await wire.response(id: 2, timeout: .seconds(30))?.result != nil)
 
+        guard !state.isSettled else {
+            #expect(asked.withLock { $0?.params } == nil)
+            #expect(answer.withLock { $0?.correlationID } == nil)
+            // The replay was read, so the silence is not a lost update.
+            #expect(replayedAfter.withLock { $0.count } > 1)
+            await connection.finish()
+            await client.stop()
+            await node.stopAndWait()
+            return
+        }
         let request = try #require(asked.withLock { $0 }, "The client was never asked.")
         guard case let .dictionary(params) = request.params, case let .array(options)? = params["options"] else {
             Issue.record("Expected options: \(request.params)")

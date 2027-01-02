@@ -20,7 +20,6 @@ import Testing
 struct ACPPermissionLifetimeTests {
     /// The fixture fails its Turn unless the Runtime gets this outcome.
     private static let undecided = ["GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME": "cancelled"]
-    private static let allow = #""result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}"#
 
     /// Whether the client was told that `asked` needs no answer.
     private func isWithdrawn(_ asked: JSONRPCRequest, on wire: ACPWireCapture) async -> Bool {
@@ -37,8 +36,10 @@ struct ACPPermissionLifetimeTests {
         ) else { return }
         let prompt = await harness.prompt("[fixture:permission]")
         if let asked = await harness.wire.request(method: "session/request_permission", timeout: .seconds(20)) {
+            // A valid approval that comes too late.
+            #expect(offeredOptions(asked).contains { $0["optionId"] == .string("allow-once") })
             #expect(await isWithdrawn(asked, on: harness.wire))
-            try await harness.answer(#require(asked.id), Self.allow)
+            try await harness.answer(#require(asked.id), Self.selected("allow-once"))
         } else {
             Issue.record("The client was never asked.")
         }
@@ -144,7 +145,20 @@ struct ACPPermissionLifetimeTests {
         guard let harness = try await ACPFrontendHarness.start(
             environment: ["GNOSTIC_ACP_FIXTURE_PERMISSION_OUTCOME": "selected:\(ids[15])"]
         ) else { return }
-        let prompt = await harness.prompt("[fixture:permission-long-\(longPart)]")
+        // A short Turn ID leaves the live update room for the options with cut names.
+        let updates = try await harness.turnUpdates(for: longPart)
+        let live = Task { () -> TurnPermissionState? in
+            for try await update in updates {
+                if let state = update.permissionState, state.permissionStatus == .pending { return state }
+            }
+            return nil
+        }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(30))
+            live.cancel()
+        }
+        defer { deadline.cancel() }
+        let prompt = await harness.prompt("[fixture:permission-long-\(longPart)]", clientTurnID: longPart)
         if let asked = await harness.wire.request(method: "session/request_permission", timeout: .seconds(20)) {
             #expect(offeredOptions(asked).compactMap { $0["optionId"] } == ids.map { .string($0) })
             #expect(offeredOptions(asked).compactMap { $0["name"] } == (0..<16).map {
@@ -156,6 +170,14 @@ struct ACPPermissionLifetimeTests {
         }
         let response = await harness.wire.response(id: prompt, timeout: .seconds(20))
         #expect(response?.result != nil, "\(String(describing: response))")
+        // What the editor got is not what the live update held.
+        let cut = try #require(try await live.value, "No live permission update arrived.")
+        if longPart == "names" {
+            #expect(cut.options?.count == 16)
+            #expect(cut.options?.allSatisfy { $0.nameTruncated == true } == true)
+        } else {
+            #expect(cut.options == nil && cut.optionsTruncated == true)
+        }
         await harness.tearDown()
     }
 
