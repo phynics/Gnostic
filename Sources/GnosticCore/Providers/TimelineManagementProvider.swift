@@ -206,7 +206,7 @@ public struct TimelineManagementProvider: Sendable {
                 return .failure(code: 400, reasonCode: "invalidTimelineListPayload", message: "Invalid timeline.list payload")
             }
             return try await run {
-                let statuses = try await list(request)
+                let statuses = try await list(request).map(Self.fittingRow)
                 try statuses.forEach { try GnosticProtocol.validate($0.protocolMajor) }
                 let page = GnosticCallHandling.boundedPage(
                     statuses,
@@ -239,6 +239,19 @@ public struct TimelineManagementProvider: Sendable {
                 return try .encoded(status, context: "timeline.update result")
             }
         }
+    }
+
+    /// One row that does not fit in a message fails the whole list. A row that
+    /// is too large with its Turn ID leaves the ID out. The row is measured alone,
+    /// with the largest `nextOffset`, so it fits in each page.
+    private static func fittingRow(_ status: TimelineStatus) -> TimelineStatus {
+        guard status.activeClientTurnID != nil,
+              (try? GnosticWirePayload.encode(
+                  TimelineListResult(timelines: [status], nextOffset: Int.max), context: "timeline.list result"
+              )) == nil else { return status }
+        var unnamed = status
+        unnamed.activeClientTurnID = nil
+        return unnamed
     }
 
     private func run(_ body: () async throws -> CallHandlerResult) async throws -> CallHandlerResult {

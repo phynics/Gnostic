@@ -49,6 +49,16 @@ public struct TimelineStatus: Codable, Sendable {
     /// Only a list row reports activity. A missing, unrecognized or uncertain
     /// observation is `nil`. Rows and pages can reflect different instants.
     public package(set) var activity: TimelineActivity?
+    /// The identifier of the Turn that runs or waits. Only a list row reports it.
+    /// It is `nil` when the Timeline is idle, when the identifier is not known,
+    /// and when it does not fit in the row. It gives no right to answer a
+    /// permission request.
+    public package(set) var activeClientTurnID: String?
+
+    /// `true` when a Turn runs or waits and this row does not name it.
+    public var activeTurnIDIsUnknown: Bool {
+        activeClientTurnID == nil && (activity == .running || activity == .waiting)
+    }
 
     public init(
         timelineID: UUID,
@@ -72,7 +82,7 @@ public struct TimelineStatus: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case protocolMajor, timelineID, title, attachedWorkspaceIDs, isArchived, isPrivate, runtimeInstanceID, project, activity
+        case protocolMajor, timelineID, title, attachedWorkspaceIDs, isArchived, isPrivate, runtimeInstanceID, project, activity, activeClientTurnID
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,6 +93,7 @@ public struct TimelineStatus: Codable, Sendable {
         attachedWorkspaceIDs = GnosticWirePayload.boundedWorkspaceIDs(try container.decode([UUID].self, forKey: .attachedWorkspaceIDs))
         isArchived = try container.decode(Bool.self, forKey: .isArchived)
         isPrivate = try container.decode(Bool.self, forKey: .isPrivate)
+        activeClientTurnID = try? container.decodeIfPresent(String.self, forKey: .activeClientTurnID)
         runtimeInstanceID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
         project = try Self.knownProject(in: container)
         activity = try? container.decode(TimelineActivity.self, forKey: .activity)

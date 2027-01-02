@@ -716,7 +716,7 @@ extension ACPRuntimeBackendTests {
             while await permissions.pendingCount == 0 && ContinuousClock.now < limit {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            try #require(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .waiting)
             do {
                 _ = try await instance.runTurn(
                     .init(timelineID: sibling, message: "[fixture:exit-after-insertion]", clientTurnID: "exits"),
@@ -727,7 +727,7 @@ extension ACPRuntimeBackendTests {
             if case .success = await call.result { Issue.record("The interrupted Turn succeeded") }
             // Keep the outer Turn admitted until these reads complete.
             #expect(!Task.isCancelled)
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .running)
             #expect(!(await permissions.hasAnswerableRequest(timelineID: id, clientTurnID: "asking")))
             return "settled"
         }
@@ -809,7 +809,7 @@ extension ACPRuntimeBackendTests {
             throw CancellationError()
         }
         let pending = try await pendingID(for: "asking")
-        try #require(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+        try #require(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .waiting)
         if fence == .terminalIdle {
             // Replay the transport callback while the Runtime waits for the
             // decision. The fixture answers the prompt only after it.
@@ -825,14 +825,14 @@ extension ACPRuntimeBackendTests {
             try await instance.receiveSessionUpdate(sessionID: sessionID, update: text, through: .max)
             try await sink.waitUntilBlocked(expectInsertion: false)
             try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: 0)
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .waiting)
             try await instance.receiveSessionUpdate(sessionID: sessionID, update: idle, through: .max)
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .running)
         } else if fence == .refusal {
             try Data().write(to: refuse)
             for _ in 0..<500 where !routed { try await Task.sleep(for: .milliseconds(10)) }
             try #require(routed)
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .running)
         } else if let afterTimeout {
             try await Task.sleep(until: afterTimeout, clock: .continuous)
             let failure = await nextTurnError(turns, backend: instance, timelineID: probe)
@@ -840,7 +840,7 @@ extension ACPRuntimeBackendTests {
         } else {
             try #require(await turns.cancelTurn(timelineID: id, clientTurnID: "asking"))
         }
-        #expect(await turns.activity(for: id, permissions: permissions, journals: nil) != .waiting)
+        #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity != .waiting)
         #expect(!(await permissions.hasAnswerableRequest(timelineID: id, clientTurnID: "asking")))
         let accepted = await permissions.respond(
             correlationID: pending, timelineID: id, clientTurnID: "asking", approved: true
