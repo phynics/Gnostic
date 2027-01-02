@@ -356,6 +356,18 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     }
   })
   .onRequest(acp.methods.agent.session.prompt, async ({ params, client, signal, requestId }) => {
+    // The Turn of the last dispatch record that is on disk when the prompt arrives.
+    // A journal that cannot be read must not hide the prompt.
+    if (process.env.GNOSTIC_ACP_FIXTURE_DISPATCH_JOURNAL_FILE) {
+      let dispatched;
+      try {
+        const journal = readFileSync(process.env.GNOSTIC_ACP_FIXTURE_DISPATCH_JOURNAL_FILE, "utf8");
+        dispatched = [...journal.matchAll(/"dispatchedTurnID":"([^"]*)"/g)].at(-1)?.[1] ?? "none";
+      } catch {
+        dispatched = "unreadable";
+      }
+      recordWire(`dispatch_record ${dispatched}`);
+    }
     recordWire(`prompt ${requestId}`);
     signal.addEventListener("abort", () => {
       recordWire(`cancel_request ${requestId}`);

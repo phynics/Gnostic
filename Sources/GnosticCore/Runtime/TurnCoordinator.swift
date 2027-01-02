@@ -285,9 +285,13 @@ public actor TurnCoordinator {
     /// and are intentionally not deduplicated, while identified requests share
     /// one task per `(timelineID, clientTurnID)` key. A distinct request is
     /// rejected as busy while another Turn is active on the Timeline.
+    ///
+    /// Set `recordsDispatch` only when `operation` stores a dispatch record in
+    /// the Timeline journal before it sends the prompt.
     package func execute(
         _ request: TurnRequest,
         runtimeInstanceID: UUID,
+        recordsDispatch: Bool = false,
         cancel: @escaping @Sendable () async -> Void = {},
         operation: @escaping TurnOperation
     ) async throws -> TurnResult {
@@ -307,6 +311,7 @@ public actor TurnCoordinator {
             canonicalRequest,
             runtimeInstanceID: runtimeInstanceID,
             operationID: Self.makeOperationID(),
+            recordsDispatch: recordsDispatch,
             cancel: cancel,
             operation: operation
         )
@@ -341,6 +346,7 @@ public actor TurnCoordinator {
         _ request: TurnRequest,
         runtimeInstanceID: UUID,
         operationID: String,
+        recordsDispatch: Bool,
         cancel: @escaping @Sendable () async -> Void,
         operation: @escaping TurnOperation
     ) async throws -> Admitted {
@@ -370,7 +376,8 @@ public actor TurnCoordinator {
                 timelineID: timelineID,
                 clientTurnID: TurnUpdateStore.ValidatedClientTurnID(rawValue: clientTurnID),
                 message: request.message,
-                admitNew: !timelineIsBusy
+                admitNew: !timelineIsBusy,
+                recordsDispatch: recordsDispatch
             )
         } catch TurnUpdateStore.Error.capacityExceeded {
             throw TurnError.capacityExceeded(timelineID: timelineID, clientTurnID: clientTurnID)

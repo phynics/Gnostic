@@ -691,11 +691,16 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             }
             let wasUnused = unusedSessionTimelineIDs.contains(request.timelineID)
             // Committed before the prompt: after an interruption, a Session that
-            // may have context must not count as unused. The Turn is already active,
-            // so a cancel or a shutdown during this write reaches it, and the marker
-            // comes back below. It does not observe updates yet, because an `idle`
-            // that follows a resume would end it before its prompt.
-            if wasUnused { try await recordSessionUse(true, sessionID: sessionID, timelineID: request.timelineID) }
+            // may have context must not count as unused, and a Turn without this
+            // record counts as not sent. The Turn is already active, so a cancel or
+            // a shutdown during this write reaches it, and the marker comes back
+            // below. It does not observe updates yet, because an `idle` that follows
+            // a resume would end it before its prompt.
+            if wasUnused || request.clientTurnID != nil {
+                try await recordSessionUse(
+                    true, sessionID: sessionID, timelineID: request.timelineID, dispatching: request.clientTurnID
+                )
+            }
             // One limit covers the answer to the prompt and the wait for `idle`.
             let deadline = ContinuousClock.now + .seconds(promptTimeoutSeconds)
             let eventStream = updateRouter.beginTurn(sessionID: sessionID, turn: activeTurn)
@@ -1564,8 +1569,17 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
     }
 
     /// Commits whether a prompt may have reached the Session of a Timeline.
-    private func recordSessionUse(_ used: Bool, sessionID: String, timelineID: UUID) async throws {
-        guard sessionIDs[timelineID] == sessionID, let cwd = sessionCwds[timelineID] else { return }
+    ///
+    /// - Parameter turnID: The Turn whose prompt follows. When this throws, the
+    ///   caller must not send the prompt.
+    private func recordSessionUse(
+        _ used: Bool, sessionID: String, timelineID: UUID, dispatching turnID: String? = nil
+    ) async throws {
+        guard sessionIDs[timelineID] == sessionID, let cwd = sessionCwds[timelineID] else {
+            // Only a removed Timeline loses the Session of its active Turn.
+            if turnID != nil { throw RuntimeBackendError.timelineNotFound(timelineID) }
+            return
+        }
         try await timelineJournalRecorder?.appendSessionTransition(
             timelineID: timelineID,
             sessionID: sessionID,
@@ -1573,7 +1587,8 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             state: .live,
             projectKind: sessionProjectKinds[timelineID],
             cwd: cwd,
-            unused: !used
+            unused: !used,
+            dispatchedTurnID: turnID
         )
         // The Timeline can have another Session after the write.
         guard sessionIDs[timelineID] == sessionID else { return }

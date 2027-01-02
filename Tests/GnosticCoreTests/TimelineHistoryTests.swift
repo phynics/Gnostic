@@ -337,7 +337,7 @@ struct TimelineHistoryTests {
         for expected in [admission(UUID(), 2), admission(epoch, 3)] {
             var index = TimelineJournalIndex()
             index.add(expected, at: frame)
-            index.interruptRunningTurn()
+            index.interruptRunningTurn(recordsMayBeMissing: false)
             let reader = TimelineHistoryReader(timelineID: fixture.timelineID, index: index, log: log, isQuarantined: false)
             #expect(throws: TimelineJournalError.readFailed("the file has another record in its place")) {
                 try reader.page(from: .newest, limit: 1)
