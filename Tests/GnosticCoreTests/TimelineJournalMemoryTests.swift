@@ -86,7 +86,7 @@ struct TimelineJournalMemoryTests {
         var prior: TimelineJournal.PriorAdmission?
         for record in records {
             switch record.payload {
-            case let .turnAdmitted(id, digest, turnSequence, _, _):
+            case let .turnAdmitted(id, digest, turnSequence, _, _, _):
                 admitted += 1
                 highest = max(highest, turnSequence)
                 if id == clientTurnID { prior = .init(digest: digest, outcome: nil) }

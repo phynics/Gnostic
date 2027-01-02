@@ -508,11 +508,14 @@ public actor TurnUpdateStore {
     ///   ``TurnLedgerAdmission/busy`` without admitting or journaling it. A retry
     ///   of a known identity is classified as usual, because it never starts a
     ///   second Turn.
+    /// - Parameter recordsDispatch: Whether the backend that runs a new Turn
+    ///   stores a dispatch record before it sends the prompt.
     internal func admit(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
         message: String,
-        admitNew: Bool = true
+        admitNew: Bool = true,
+        recordsDispatch: Bool = false
     ) async throws -> TurnLedgerAdmission {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         let digest = Self.messageDigest(message)
@@ -542,7 +545,8 @@ public actor TurnUpdateStore {
                 admissionDigest: digest,
                 turnSequence: nextTurnSequence,
                 acpVersionTag: ACPv2Protocol.versionTag,
-                prompt: Self.timelineAdmissionPrompt(message)
+                prompt: Self.timelineAdmissionPrompt(message),
+                recordsDispatch: recordsDispatch ? true : nil
             ))
             reservingAdmissions.remove(key)
             do {

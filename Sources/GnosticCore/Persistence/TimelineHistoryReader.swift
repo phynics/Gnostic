@@ -111,7 +111,7 @@ struct TimelineHistoryReader: Sendable {
         cache: TimelineHistoryCache? = nil
     ) {
         var index = index
-        if isQuarantined { index.interruptRunningTurn() }
+        if isQuarantined { index.interruptRunningTurn(recordsMayBeMissing: true) }
         self.timelineID = timelineID
         self.log = log
         journalState = isQuarantined ? .quarantined : .writable
@@ -208,8 +208,9 @@ struct TimelineHistoryReader: Sendable {
         guard let admission = try index.lastAdmission(of: clientTurnID, in: log) else { return nil }
         let turn = turns[admission.turn]
         // The Turn's own end, as history has it. A later completion ends nothing.
+        // A Turn without one can still be known to have sent no prompt.
         let end: RecordedTurn.End = if let end = turn.end {
-            end.mark.kind == .completed ? .ended(end.outcome) : .interrupted
+            end.mark.kind == .interrupted && end.outcome == .insertionUnknown ? .interrupted : .ended(end.outcome)
         } else {
             .running
         }
@@ -261,7 +262,7 @@ struct TimelineHistoryReader: Sendable {
 
         init(_ record: TimelineJournalRecord, at cursor: TimelineReplayCursor) throws {
             guard record.sequence == cursor.sequence, record.replayEpoch == cursor.replayEpoch,
-                  case let .turnAdmitted(id, _, sequence, _, blocks) = record.payload else {
+                  case let .turnAdmitted(id, _, sequence, _, blocks, _) = record.payload else {
                 throw TimelineJournalError.readFailed("the file has another record in its place")
             }
             clientTurnID = id

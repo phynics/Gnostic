@@ -24,6 +24,9 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
     case workspaceDetached(workspaceID: UUID)
     /// `unused` is `true` while the Session accepted no prompt. A record
     /// without it, as in an older journal, counts as used.
+    ///
+    /// `dispatchedTurnID` names the Turn whose prompt is about to leave. The
+    /// record is stored before the prompt is sent.
     case sessionTransition(
         sessionID: String,
         runtimeInstanceID: UUID,
@@ -31,14 +34,20 @@ public enum TimelineJournalPayload: Codable, Sendable, Equatable {
         projectKind: Project.Kind?,
         cwd: String,
         unused: Bool? = nil,
-        operatorAbandoned: Bool? = nil
+        operatorAbandoned: Bool? = nil,
+        dispatchedTurnID: String? = nil
     )
+    /// `recordsDispatch` is `true` when the writer stores a
+    /// `dispatchedTurnID` before it sends the prompt of the Turn. A Turn with
+    /// that promise, no such record and no end sent no prompt. A record without
+    /// it, as in an older journal, makes no promise.
     case turnAdmitted(
         clientTurnID: String,
         admissionDigest: String,
         turnSequence: Int,
         acpVersionTag: String,
-        prompt: [ACPContentBlock]
+        prompt: [ACPContentBlock],
+        recordsDispatch: Bool? = nil
     )
     case acpUpdate(sessionID: String, update: TurnSessionUpdate)
     case rawACPUpdate(sessionID: String, clientTurnID: String?, update: ReceivedACPUpdate)
@@ -356,7 +365,7 @@ public actor TimelineJournal {
         let scan = try Self.scan(log, timelineID: timelineID)
         var index = scan.index
         // No append of this process is in the file, so no Turn in it still runs.
-        index.interruptRunningTurn()
+        index.interruptRunningTurn(recordsMayBeMissing: scan.corruption != nil)
 
         var availability = TimelineJournalAvailability.writable
         if let reason = scan.corruption {
@@ -713,12 +722,16 @@ public actor TimelineJournal {
             if title.isEmpty { return "Timeline title is empty" }
         case let .workspaceAttached(_, uri, scope):
             if !isValid(uri: uri, scope: scope) { return "Workspace attachment has an invalid scope or URI" }
-        case let .sessionTransition(sessionID, _, state, _, cwd, unused, operatorAbandoned):
+        case let .sessionTransition(sessionID, _, state, _, cwd, unused, operatorAbandoned, dispatchedTurnID):
+            if let dispatchedTurnID,
+               (try? GnosticWirePayload.canonicalClientTurnID(dispatchedTurnID)) != dispatchedTurnID {
+                return "Session transition names an invalid dispatched Turn"
+            }
             if operatorAbandoned == true, state != .lost || unused == true {
                 return "Operator abandonment requires a lost, used Session"
             }
             if sessionID.isEmpty || cwd.isEmpty { return "Session transition is missing its session ID or cwd" }
-        case let .turnAdmitted(clientTurnID, digest, turnSequence, acpVersionTag, prompt):
+        case let .turnAdmitted(clientTurnID, digest, turnSequence, acpVersionTag, prompt, _):
             guard (try? GnosticWirePayload.canonicalClientTurnID(clientTurnID)) == clientTurnID,
                   turnSequence > 0,
                   !acpVersionTag.isEmpty,
@@ -809,7 +822,7 @@ extension TimelineJournalIndex {
         of clientTurnID: String, in log: AppendOnlyEventLog<TimelineJournalRecord>
     ) throws -> (turn: Int, digest: String)? {
         for turn in turns(matching: clientTurnID) {
-            guard case .turnAdmitted(clientTurnID, let digest, _, _, _) = try log.committedRecord(at: turns[turn].admission).payload else {
+            guard case .turnAdmitted(clientTurnID, let digest, _, _, _, _) = try log.committedRecord(at: turns[turn].admission).payload else {
                 continue
             }
             return (turn, digest)
@@ -1087,7 +1100,8 @@ public struct TimelineJournalRecorder: RuntimeBackendOptionalCapability, Sendabl
 
     /// Commits one Session transition to its owning Timeline journal.
     ///
-    /// Pass `unused` only while the Session accepted no prompt.
+    /// Pass `unused` only while the Session accepted no prompt. Pass
+    /// `dispatchedTurnID` before the prompt of that Turn is sent.
     public func appendSessionTransition(
         timelineID: UUID,
         sessionID: String,
@@ -1095,7 +1109,8 @@ public struct TimelineJournalRecorder: RuntimeBackendOptionalCapability, Sendabl
         state: TimelineJournalSessionState,
         projectKind: Project.Kind?,
         cwd: String,
-        unused: Bool = false
+        unused: Bool = false,
+        dispatchedTurnID: String? = nil
     ) async throws {
         let journal = try await journals.journal(for: timelineID)
         try await journal.append(.sessionTransition(
@@ -1104,7 +1119,8 @@ public struct TimelineJournalRecorder: RuntimeBackendOptionalCapability, Sendabl
             state: state,
             projectKind: projectKind,
             cwd: cwd,
-            unused: unused ? true : nil
+            unused: unused ? true : nil,
+            dispatchedTurnID: dispatchedTurnID
         ))
     }
 

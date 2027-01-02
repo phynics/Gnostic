@@ -75,7 +75,8 @@ public struct BackendComposition: Sendable {
     private mutating func registerACPBackend() {
         registry.registerBackend(
             kind: ACPRuntimeBackend.kind,
-            settings: ACPRuntimeBackend.settingsSchema
+            settings: ACPRuntimeBackend.settingsSchema,
+            recordsDispatch: true
         ) { runtimeInstance, backend, services, timelines in
             try ACPRuntimeBackend(
                 runtimeInstance: runtimeInstance,

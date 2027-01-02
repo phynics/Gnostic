@@ -71,6 +71,7 @@ public final class TurnService {
         return try await coordinator.execute(
             turnRequest,
             runtimeInstanceID: runtimeInstanceID,
+            recordsDispatch: backendProvider.recordsDispatch(runtimeInstanceID),
             cancel: {
                 await self.cancelScopedTurn(
                     runtimeInstanceID: runtimeInstanceID,

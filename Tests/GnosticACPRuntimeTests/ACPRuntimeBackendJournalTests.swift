@@ -68,13 +68,13 @@ extension ACPRuntimeBackendTests {
             return false
         })
         #expect(records.contains { record in
-            if case let .turnAdmitted(clientTurnID, _, _, _, _) = record.payload {
+            if case let .turnAdmitted(clientTurnID, _, _, _, _, _) = record.payload {
                 return clientTurnID == "raw-acp"
             }
             return false
         })
         #expect(records.contains { record in
-            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _, _) = record.payload {
+            if case let .sessionTransition(_, recordedRuntimeID, state, projectKind, cwd, _, _, _) = record.payload {
                 return recordedRuntimeID == runtimeID && state == .live && projectKind != nil && !cwd.isEmpty
             }
             return false
@@ -445,7 +445,7 @@ extension ACPRuntimeBackendTests {
         var stored: [[UInt8]] = []
         for record in try await reopened.replay() {
             switch record.payload {
-            case let .sessionTransition(id, _, _, _, _, _, _): sessionID = sessionID ?? id
+            case let .sessionTransition(id, _, _, _, _, _, _, _): sessionID = sessionID ?? id
             case let .acpUpdate(_, update): stored.append(Array((update.receivedUpdate.frame ?? "").utf8))
             case let .rawACPUpdate(_, _, update): stored.append(Array((update.frame ?? "").utf8))
             default: break
