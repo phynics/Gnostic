@@ -51,7 +51,6 @@ public final class NodeRuntime {
         coordinator: turnCoordinator,
         updates: turnUpdates,
         backendProvider: backendSupervisor,
-        remoteRouter: runtimeHost.remoteTurnRouter,
         turnStarts: { [projectionRelay] in await projectionRelay.turnStarts(on: $0) },
         turnEnds: { [projectionRelay] in projectionRelay.turnEnds(on: $0) }
     )

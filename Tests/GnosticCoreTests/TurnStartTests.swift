@@ -25,12 +25,6 @@ struct TurnStartTests {
             runtimeInstances: [.init(id: runtimeInstanceID, name: "Echo", defaultTimelineID: timelineID, kind: "example-echo")],
             timelines: [.init(id: timelineID, title: "Hidden", runtimeInstanceID: runtimeInstanceID)]
         )
-        let node = try CommunicationManager(
-            identity: .init(name: "node"),
-            communicationOptions: .init(namespace: "turn-start", mqttClientOptions: MQTTClientOptions()),
-            commonOptions: nil
-        )
-        let catalog = NetworkCatalog()
         return TurnService(
             registry: try NodeRegistry(
                 plan: manifest.compileLaunchPlan(),
@@ -42,10 +36,6 @@ struct TurnStartTests {
             coordinator: TurnCoordinator(),
             updates: TurnUpdateStore(),
             backendProvider: provider,
-            remoteRouter: RemoteTurnRouter(
-                communication: node, catalog: catalog,
-                subscription: GnosticSubscription(catalog: catalog, communicationManager: node), isRunning: { true }
-            ),
             turnStarts: turnStarts,
             turnEnds: turnEnds
         )

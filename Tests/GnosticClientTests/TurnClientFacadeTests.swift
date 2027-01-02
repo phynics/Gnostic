@@ -305,6 +305,35 @@ struct TurnClientFacadeTests {
         }
     }
 
+    @Test("an update with sequence 0 ends a live stream with an error")
+    func updateWithSequenceZeroEndsTheStream() async throws {
+        let namespace = namespaced("lost-observation")
+        let provider = try await startProvider(namespace: namespace)
+        defer { provider.manager.stop() }
+
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            let client = try session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+            let updates = try await client.updates(
+                for: "lost", timelineID: provider.timelineID, providerID: provider.providerID
+            )
+            // A 0.6.0 Node that routes a Turn sends this when it loses the owner.
+            let lost = TurnUpdate(
+                sequence: 0, kind: .error, text: "The remote Turn failed.", terminal: true,
+                reasonCode: "providerOffline", statusCode: 503, retryable: true
+            )
+            for update in [TurnUpdate(sequence: 1, kind: .assistantText, text: "one"), lost] {
+                let event = TurnUpdateStore.Event(timelineID: provider.timelineID, clientTurnID: "lost", update: update)
+                provider.manager.publishChannel(try TurnProvider.updateEvent(event))
+            }
+            var received: [Int] = []
+            await #expect(throws: GnosticClientError.callFailed(reasonCode: "providerOffline", statusCode: 503, retryable: true)) {
+                for try await update in updates { received.append(update.sequence) }
+            }
+            #expect(received == [1])
+        }
+    }
+
     @Test("resolves the provider from discovery when none is supplied")
     func resolvesProviderFromDiscovery() async throws {
         let namespace = namespaced("discovery")
