@@ -18,8 +18,9 @@ final class ACPFrontendHarness {
     let scratch: URL
     let wire: ACPWireCapture
     let sessionID: String
-    private var runtime: NodeRuntime
-    private let makeRuntime: @MainActor () async throws -> NodeRuntime
+    /// `nil` when the caller runs the Node.
+    private var runtime: NodeRuntime?
+    private let makeRuntime: (@MainActor () async throws -> NodeRuntime)?
     let client: RemoteTurnClient
     private let session: JSONRPCSession
     private let registry: ACPSessionRegistry
@@ -97,6 +98,51 @@ final class ACPFrontendHarness {
         }
         let runtime = try await makeRuntime()
         try await runtime.start()
+        let (client, registry, wire, session) = try await connect(
+            namespace: namespace, runtimeID: runtimeID, scratch: scratch,
+            promptTimeout: promptTimeout, omitClientMCPServers: omitClientMCPServers
+        )
+        await session.receive(Data(
+            #"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"\#(scratch.path)","mcpServers":[]}}"#.utf8 + [0x0A]
+        ))
+        guard let created = await wire.response(id: 2, timeout: .seconds(20)),
+              case let .dictionary(result)? = created.result,
+              case let .string(sessionID)? = result["sessionId"] else {
+            Issue.record("session/new did not return a session: \(String(describing: await wire.response(id: 2, timeout: .zero)))")
+            await session.finish()
+            await client.stop()
+            await runtime.shutdown()
+            try? FileManager.default.removeItem(at: scratch)
+            return nil
+        }
+        return ACPFrontendHarness(
+            scratch: scratch, wire: wire, sessionID: sessionID, runtime: runtime, makeRuntime: makeRuntime, client: client,
+            session: session, registry: registry, namespace: namespace, runtimeID: runtimeID
+        )
+    }
+
+    /// A `gnostic acp` connection with a session on one Timeline of a Node that
+    /// the caller runs and stops.
+    static func attach(namespace: String, runtimeID: UUID, timelineID: UUID) async throws -> ACPFrontendHarness {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-acp-frontend-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let (client, registry, wire, session) = try await connect(namespace: namespace, runtimeID: runtimeID, scratch: scratch)
+        let sessionID = try await registry.create(
+            profileFingerprint: "\(namespace):\(runtimeID.uuidString.lowercased())",
+            runtimeInstanceID: runtimeID, timelineID: timelineID, cwd: scratch.path, title: "Attached"
+        ).id
+        return ACPFrontendHarness(
+            scratch: scratch, wire: wire, sessionID: sessionID, runtime: nil, makeRuntime: nil, client: client,
+            session: session, registry: registry, namespace: namespace, runtimeID: runtimeID
+        )
+    }
+
+    /// An initialized `gnostic acp` connection that keeps its sessions in `scratch`.
+    private static func connect(
+        namespace: String, runtimeID: UUID, scratch: URL,
+        promptTimeout: Duration? = nil, omitClientMCPServers: Bool = false
+    ) async throws -> (RemoteTurnClient, ACPSessionRegistry, ACPWireCapture, JSONRPCSession) {
         let client = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport, promptTimeout: promptTimeout)
         try await client.connect()
         let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
@@ -119,32 +165,13 @@ final class ACPFrontendHarness {
             response: { response in await requestBroker.receive(response) },
             replied: { id in await dispatcher.replied(to: id) }
         )
-        func send(_ id: Int, _ method: String, _ params: String) async {
-            await session.receive(Data(
-                #"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)","params":\#(params)}"#.utf8 + [0x0A]
-            ))
-        }
-        await send(1, "initialize", #"{"protocolVersion":2}"#)
-        await send(2, "session/new", #"{"cwd":"\#(scratch.path)","mcpServers":[]}"#)
-        guard let created = await wire.response(id: 2, timeout: .seconds(20)),
-              case let .dictionary(result)? = created.result,
-              case let .string(sessionID)? = result["sessionId"] else {
-            Issue.record("session/new did not return a session: \(String(describing: await wire.response(id: 2, timeout: .zero)))")
-            await session.finish()
-            await client.stop()
-            await runtime.shutdown()
-            try? FileManager.default.removeItem(at: scratch)
-            return nil
-        }
-        return ACPFrontendHarness(
-            scratch: scratch, wire: wire, sessionID: sessionID, runtime: runtime, makeRuntime: makeRuntime, client: client,
-            session: session, registry: registry, namespace: namespace, runtimeID: runtimeID
-        )
+        await session.receive(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"#.utf8 + [0x0A]))
+        return (client, registry, wire, session)
     }
 
     private init(
         scratch: URL, wire: ACPWireCapture, sessionID: String,
-        runtime: NodeRuntime, makeRuntime: @escaping @MainActor () async throws -> NodeRuntime,
+        runtime: NodeRuntime?, makeRuntime: (@MainActor () async throws -> NodeRuntime)?,
         client: RemoteTurnClient, session: JSONRPCSession,
         registry: ACPSessionRegistry, namespace: String, runtimeID: UUID
     ) {
@@ -211,7 +238,7 @@ final class ACPFrontendHarness {
     }
 
     /// Includes Timelines the frontend might have failed to register locally.
-    func timelineCount() async -> Int { await runtime.snapshot().timelineIDs.count }
+    func timelineCount() async -> Int { await runtime?.snapshot().timelineIDs.count ?? 0 }
 
     /// How many objects the Node shows to a client that asks for all of them.
     func visibleObjectCount() async -> Int { await client.listNetworkObjects().count }
@@ -259,9 +286,11 @@ final class ACPFrontendHarness {
     /// provider identity, and waits until the client sees the change.
     func restartNode() async throws {
         let nodeID = try #require(try await registry.record(id: sessionID)?.nodeID)
-        await runtime.shutdown()
-        runtime = try await makeRuntime()
-        try await runtime.start()
+        let makeRuntime = try #require(makeRuntime)
+        await runtime?.shutdown()
+        let restarted = try await makeRuntime()
+        runtime = restarted
+        try await restarted.start()
         for _ in 0..<100 {
             let providers = await client.timelinePresenceSnapshot().providers(of: nodeID)
             if providers.count == 1, !client.evictedProviderIDs.isEmpty,
@@ -362,7 +391,7 @@ final class ACPFrontendHarness {
         }
         await session.finish()
         await client.stop()
-        await runtime.shutdown()
+        await runtime?.shutdown()
         try? FileManager.default.removeItem(at: scratch)
     }
 }
@@ -406,6 +435,10 @@ final class ACPWireCapture: @unchecked Sendable { // SAFETY: `lock` guards every
         try? await Task.sleep(for: .milliseconds(300))
         return locked { Array(notifications.dropFirst(boundary)) }
     }
+
+    /// Every notification so far, without a wait. A handler publishes its updates
+    /// before it answers, so read this after the response.
+    func notificationSnapshot() -> [String] { locked { notifications } }
 
     /// The first request or notification for `method` that was sent as a frame.
     func request(method: String, timeout: Duration) async -> JSONRPCRequest? {
