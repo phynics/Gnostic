@@ -368,6 +368,79 @@ struct TurnAdmissionJournalTests {
         #expect(try Data(contentsOf: journalFile) == journalBytes)
     }
 
+    @Test("a replay takes the end from the journal when the Turn log names another", arguments: [false, true])
+    func replayReplacesAnotherEnd(cancels: Bool) async throws {
+        let directory = makeDirectory("turn-replay-other-end-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journalDirectory = directory.appendingPathComponent("journals")
+        let eventLog = directory.appendingPathComponent("turn-events.jsonl")
+        let timelineID = UUID()
+        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+        try await writer.enableDurability(at: eventLog)
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "other-end")
+        _ = try? await TurnCoordinator(ledger: writer).execute(request, runtimeInstanceID: UUID()) {
+            _ = try await writer.append(
+                timelineID: timelineID, clientTurnID: "other-end", kind: "assistant_text", text: "do"
+            )
+            if cancels { throw CancellationError() }
+            return "done"
+        }
+
+        if cancels {
+            // The log loses the last update. It rebuilds one without the reason of the failure.
+            try dropLastRecords(1, at: eventLog)
+        } else {
+            // Up to 0.6.0 the completion was logged before the end record, and a stop can fall between them.
+            try dropLastRecords(1, at: TimelineJournalStore.fileURL(for: timelineID, in: journalDirectory))
+            let lines = try String(contentsOf: eventLog, encoding: .utf8).split(separator: "\n")
+            try Data(lines.filter { !$0.contains(#""event":{"outcome""#) }.map { $0 + "\n" }.joined().utf8)
+                .write(to: eventLog)
+        }
+
+        let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+        try await reader.enableDurability(at: eventLog)
+        let replay = try await reader.replay(timelineID: timelineID, clientTurnID: "other-end")
+        #expect(replay.replayState == .ended)
+        #expect(replay.terminal)
+        #expect(replay.updates.map(\.kind) == ["assistant_text", cancels ? "cancellation" : "error"])
+        #expect(replay.updates.last?.reasonCode == (cancels ? "turnCancelled" : "insertionUnknown"))
+    }
+
+    @Test("an answer too long for one replay page is cut and marked")
+    func replayCutsALongAnswerToOnePage() async throws {
+        let directory = makeDirectory("turn-replay-long-answer-tests")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let timelineID = UUID()
+        let journals = TimelineJournalStore(directoryURL: directory)
+        // A quote takes two bytes in JSON, so the text has to be cut more than once.
+        let piece = String(repeating: "\"", count: 10_000)
+        let writer = TurnCoordinator(ledger: TurnUpdateStore(timelineJournals: journals))
+        _ = try await writer.execute(
+            TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "long-answer"),
+            runtimeInstanceID: UUID()
+        ) {
+            let recorder = TimelineJournalRecorder(journals: journals)
+            for index in 1...4 {
+                try await recorder.appendTurnUpdate(sessionID: "session", update: TurnSessionUpdate(
+                    timelineID: timelineID, clientTurnID: "long-answer", sequence: index,
+                    update: .agentMessageChunk(.init(messageId: "m1", content: .text(.init(text: piece))))
+                ))
+            }
+            return "unused"
+        }
+
+        let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let replay = try await reader.replay(timelineID: timelineID, clientTurnID: "long-answer")
+        #expect(replay.nextSequence == nil)
+        #expect(replay.updates.map(\.kind) == ["assistant_text_snapshot", "completion"])
+        let text = try #require(replay.updates.first?.text)
+        #expect(text.hasSuffix(TurnUpdate.truncationMarker))
+        #expect(text.dropLast(TurnUpdate.truncationMarker.count).allSatisfy { $0 == "\"" })
+        let sizes = try replay.updates.map { try JSONEncoder().encode($0).count }
+        #expect(sizes.reduce(1, +) <= GnosticWirePayload.maximumReplayPageBytes)
+        #expect(sizes.reduce(1, +) > GnosticWirePayload.maximumReplayPageBytes - 16)
+    }
+
     @Test("a retry of a Turn whose journal cannot be read fails and dispatches nothing", arguments: [false, true])
     func unreadableJournalFailsTheRetry(keepsTurnLog: Bool) async throws {
         let directory = makeDirectory("turn-admission-unreadable-tests")
