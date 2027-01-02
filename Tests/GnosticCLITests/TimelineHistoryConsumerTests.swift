@@ -103,22 +103,32 @@ struct TimelineHistoryConsumerTests {
                         #expect(rows.last?.activity == .waiting)
                         #expect(rows.dropLast().allSatisfy { $0.activity == .idle })
                         #expect(try await timelines.status(timelineID: id).activity == nil)
-                        try turns.respond(to: .init(
-                            correlationID: permission.correlationID, timelineID: id, clientTurnID: "asking", approved: true
+                        #expect(rows.dropLast().allSatisfy { $0.activeClientTurnID == nil })
+                        // The row leads to the pending request. No history is read.
+                        let turnID = try #require(rows.last?.activeClientTurnID)
+                        let joined = try joiner.turnClient(timeout: .seconds(10))
+                        let live = try await joined.updates(for: turnID, timelineID: id, providerID: provider)
+                        let replay = try await joined.replay(timelineID: id, clientTurnID: turnID, providerID: provider)
+                        let pending = try #require(replay.updates.compactMap(\.permissionState)
+                            .first { $0.permissionStatus == .pending })
+                        try joined.respond(to: .init(
+                            correlationID: pending.correlationID, timelineID: id, clientTurnID: turnID, approved: true
                         ), providerID: provider)
                         // A one-way answer is only confirmed by the resolution.
-                        let deadline = ContinuousClock.now + .seconds(10)
                         var selected = false
-                        repeat {
-                            let replay = try await turns.replay(timelineID: id, clientTurnID: "asking")
-                            selected = replay.updates.contains { $0.permissionState?.permissionStatus == .selected }
-                            if !selected { try await Task.sleep(for: .milliseconds(50)) }
-                        } while !selected && ContinuousClock.now < deadline
+                        for try await next in live where next.permissionState?.permissionStatus == .selected {
+                            selected = true
+                            break
+                        }
                         try #require(selected)
-                        #expect(try await timelines.list(providerID: provider).last?.activity == .running)
-                        #expect(try await turns.cancel(timelineID: id, clientTurnID: "asking"))
+                        let resumed = try await timelines.list(providerID: provider).last
+                        #expect(resumed?.activity == .running)
+                        #expect(resumed?.activeClientTurnID == turnID)
+                        #expect(try await joined.cancel(timelineID: id, clientTurnID: turnID))
                         _ = await running.result
-                        #expect(try await timelines.list(providerID: provider).last?.activity == .idle)
+                        let settled = try await timelines.list(providerID: provider).last
+                        #expect(settled?.activity == .idle)
+                        #expect(settled?.activeClientTurnID == nil)
                     }
                     return
                 }

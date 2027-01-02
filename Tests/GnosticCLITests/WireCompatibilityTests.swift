@@ -29,6 +29,7 @@ struct WireCompatibilityTests {
             "update.permissionState.options", "update.permissionState.optionsTruncated",
             "update.permissionStates.selectedOptionID",
         ] + toolStateKeys(at: "update"),
+        "timeline.list.response.synthetic.json": ["timelines.activeClientTurnID"],
         "turn.replay.response.synthetic.json": [
             "updates.permissionState.options", "updates.permissionState.optionsTruncated",
             "updates.permissionStates.selectedOptionID",
@@ -380,7 +381,7 @@ struct WireSample: Sendable, CustomTestStringConvertible {
         value("timeline.create.response.synthetic.json", WireValues.fullStatus),
         value("timeline.list.request.json", TimelineListRequest(offset: 16, limit: 8)),
         value("timeline.list.response.json", TimelineListResult(timelines: WireValues.listRows)),
-        value("timeline.list.response.synthetic.json", TimelineListResult(timelines: [WireValues.fullStatus], nextOffset: 17)),
+        value("timeline.list.response.synthetic.json", TimelineListResult(timelines: [WireValues.fullListRow], nextOffset: 17)),
         value("timeline.update.request.json", TimelineUpdateRequest(timelineID: WireValues.timelineID, title: "Weekly")),
         value("timeline.update.response.json", WireValues.status(title: "Weekly")),
         value("timeline.update.response.synthetic.json", WireValues.fullStatus),
@@ -575,6 +576,13 @@ private enum WireValues {
         )
         status.activity = .waiting
         return status
+    }()
+
+    /// A full list row also names its Turn, with a key that 0.6.0 does not have.
+    static let fullListRow: TimelineStatus = {
+        var row = fullStatus
+        row.activeClientTurnID = "turn-1"
+        return row
     }()
 
     /// The newest page: one finished Turn, then one that still runs.
