@@ -109,6 +109,9 @@ public actor TurnUpdateStore {
         /// True when the entry was rebuilt from the journal rather than admitted here.
         var recovered: Bool = false
         var outcome: RetainedOutcome? = nil
+        /// The end record of a Turn log without Timeline journals, from its write
+        /// until the entry has its outcome. A compaction keeps it.
+        var storedEnd: TurnJournalOutcome? = nil
     }
 
     private let maxEvents: Int
@@ -419,7 +422,7 @@ public actor TurnUpdateStore {
                     compacted: entry.compacted,
                     terminal: entry.terminal,
                     finished: entry.finished,
-                    outcome: Self.journaledOutcome(entry.outcome)
+                    outcome: Self.journaledOutcome(entry.outcome) ?? entry.storedEnd
                 ))
             )
         }
@@ -701,20 +704,26 @@ public actor TurnUpdateStore {
     /// a restarted node answers the same identity from it.
     ///
     /// This is the one ledger call the runtime makes to terminalize a Turn. Only the
-    /// journal's end record ends a Turn, so that record comes first, then the outcome
-    /// record of the Turn log, and then the final update. The append is idempotent
-    /// because ``append`` returns the retained terminal update once an entry holds
-    /// one, so a Turn never gets two.
+    /// journal's end record ends a Turn, so that record comes first, then the release
+    /// of the Timeline, then the outcome record of the Turn log, and then the final
+    /// update. A reader of the final update thus finds the Timeline free. The append
+    /// is idempotent because ``append`` returns the retained terminal update once an
+    /// entry holds one, so a Turn never gets two.
     ///
-    /// Without Timeline journals, the outcome record of the Turn log is the end record.
+    /// Without Timeline journals, the outcome record of the Turn log is the end record,
+    /// so it comes before the release.
     ///
+    /// - Parameter releaseTimeline: Runs after the end record is stored, or has failed,
+    ///   and before the final update. The entry has no outcome while it runs, so an
+    ///   identical retry still joins the Turn.
     /// - Throws: ``TurnError/insertionUnknown(timelineID:clientTurnID:)`` when the end
     ///   record cannot be stored. The Turn then ends with that outcome. A Turn that
     ///   failed already keeps its own error when only its outcome record fails.
     internal func recordOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
-        outcome: TurnLedgerOutcome
+        outcome: TurnLedgerOutcome,
+        releaseTimeline: @Sendable () async -> Void = {}
     ) async throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard entries[key]?.outcome == nil,
@@ -725,6 +734,7 @@ public actor TurnUpdateStore {
             heldFinalUpdates.removeValue(forKey: key)
         }
         var retryAnswer = outcome
+        var unstoredEnd: TurnError?
         if let timelineJournals {
             do {
                 let journal = try await timelineJournals.journal(for: timelineID)
@@ -739,15 +749,41 @@ public actor TurnUpdateStore {
             } catch {
                 // No reader may take the Turn for ended as the backend said, because
                 // history cannot say so (ADR 0021). An observer still needs an end.
-                heldFinalUpdates.removeValue(forKey: key)
-                let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
-                try publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unknown))
-                throw unknown
+                unstoredEnd = .insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
             }
+        } else {
+            unstoredEnd = storeLogEnd(of: key, outcome)
         }
-        try publishOutcome(
-            timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome, retryAnswer: retryAnswer
-        )
+        await releaseTimeline()
+        if let unstoredEnd {
+            heldFinalUpdates.removeValue(forKey: key)
+            publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unstoredEnd))
+            throw unstoredEnd
+        }
+        publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome, retryAnswer: retryAnswer)
+    }
+
+    /// Writes the end record of a Turn without Timeline journals. The Turn log then
+    /// has the only durable copy, and a restart without it does not know that the
+    /// Turn succeeded. Recovery never reruns such a Turn. The entry gets no outcome
+    /// here, so it stays in flight until its final update.
+    ///
+    /// - Returns: `insertionUnknown` when a success cannot be stored.
+    private func storeLogEnd(of key: Key, _ outcome: TurnLedgerOutcome) -> TurnError? {
+        guard entries[key] != nil else { return nil }
+        let end = Self.journalOutcome(outcome)
+        // The entry holds the end first, because this write can compact the log.
+        entries[key]?.storedEnd = end
+        do {
+            try journalRecord(TurnEventRecord(
+                timelineID: key.timelineID, clientTurnID: key.clientTurnID, event: .outcome(end)
+            ))
+        } catch {
+            guard case .succeeded = outcome else { return nil }
+            entries[key]?.storedEnd = nil
+            return .insertionUnknown(timelineID: key.timelineID, clientTurnID: key.clientTurnID)
+        }
+        return nil
     }
 
     /// What a retry gets while the Turn stays in memory. A failed Turn answers
@@ -763,49 +799,33 @@ public actor TurnUpdateStore {
     }
 
     /// Gives the entry its outcome, publishes its final update and releases its slot.
-    ///
-    /// - Throws: ``TurnError/insertionUnknown(timelineID:clientTurnID:)``, after all
-    ///   of that, when `outcome` is a success that has no durable end.
     private func publishOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
         outcome: TurnLedgerOutcome,
         retryAnswer: TurnLedgerOutcome? = nil
-    ) throws {
+    ) {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard var entry = entries[key], entry.outcome == nil else { return }
         entry.outcome = .live(Self.retainedOutcome(retryAnswer ?? outcome))
         entry.terminal = true
         entries[key] = entry
         touch(key)
-        var published = outcome
-        var lostEnd: TurnError?
-        do {
-            // The entry holds the outcome first, because this write can compact the log.
-            try journalRecord(TurnEventRecord(
+        if timelineJournals != nil {
+            // The entry holds the outcome first, because this write can compact the
+            // log. The end is in the journal, so a failed write loses nothing.
+            try? journalRecord(TurnEventRecord(
                 timelineID: timelineID,
                 clientTurnID: key.clientTurnID,
                 event: .outcome(Self.journalOutcome(outcome))
             ))
-        } catch {
-            // With Timeline journals the end is in the journal. Without them this
-            // record is its only durable copy, and a restart without it does not
-            // know that the Turn succeeded. Recovery never reruns such a Turn.
-            if timelineJournals == nil, case .succeeded = outcome {
-                let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
-                lostEnd = unknown
-                published = .failed(unknown)
-                heldFinalUpdates.removeValue(forKey: key)
-                entries[key]?.outcome = .live(published)
-            }
         }
-        appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: published)
+        appendTerminalUpdate(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
         // Only a finished entry can be evicted. Before its last update that
         // would open a second entry, which nothing ever finishes.
         entries[key]?.finished = true
         enforceCompletedCapacity()
         evictIfNeeded()
-        if let lostEnd { throw lostEnd }
     }
 
     /// Commits permission before the coordinator publishes or releases it.
