@@ -52,7 +52,10 @@ struct ACPSessionConfiguration {
 
     /// Malformed or oversized options count as none, so the Session stays usable.
     init(_ value: ACPValue?, position: UInt64) {
-        snapshot = SessionConfigSnapshot(revision: position, options: Self.options(in: value))
+        let options = Self.options(in: value)
+        snapshot = SessionConfigSnapshot(
+            revision: position, options: options, clientOptions: Self.clientOptions(from: options ?? [])
+        )
         isKnown = true
     }
 
@@ -62,6 +65,61 @@ struct ACPSessionConfiguration {
               values.allSatisfy({ if case let .object(option) = $0, case .string? = option["configId"] { true } else { false } })
         else { return nil }
         return values.map(GnosticJSONValue.init(acp:))
+    }
+
+    /// The options in the form of a native client, which knows no ACP names. An
+    /// option is supported when ``request(sessionID:change:)`` can change it.
+    private static func clientOptions(from options: [GnosticJSONValue]) -> [GnosticSessionOption] {
+        func string(_ value: GnosticJSONValue?) -> String? {
+            if case let .string(text)? = value { text } else { nil }
+        }
+        let entries = options.compactMap { option -> (id: String, fields: [String: GnosticJSONValue])? in
+            guard case let .dictionary(fields) = option, let id = string(fields["configId"]) else { return nil }
+            return (id, fields)
+        }
+        // By bytes, as a change finds its option.
+        let counts = entries.reduce(into: [Data: Int]()) { $0[Data($1.id.utf8), default: 0] += 1 }
+        return entries.map { id, fields in
+            let type = string(fields["type"]) ?? ""
+            let current: GnosticSessionOptionValue? = switch fields["currentValue"] {
+            case let .string(value)?: .choice(value)
+            case let .boolean(value)?: .toggle(value)
+            default: nil
+            }
+            let choices = type == "select" ? clientChoices(in: fields["options"], group: nil) : []
+            let isChangeable = switch (type, current) {
+            case ("select", .choice?): !choices.isEmpty
+            case ("boolean", .toggle?): true
+            default: false
+            }
+            return GnosticSessionOption(
+                id: id, name: string(fields["name"]) ?? id, description: string(fields["description"]),
+                category: string(fields["category"]), type: type,
+                isSupported: isChangeable && counts[Data(id.utf8)] == 1, currentValue: current, choices: choices
+            )
+        }
+    }
+
+    /// The choices without their groups. The label of a group repeats for each of
+    /// its choices, so it is cut to 40 bytes and marked: the largest list then
+    /// fits one reply.
+    private static func clientChoices(
+        in value: GnosticJSONValue?, group: (label: String, isCut: Bool)?
+    ) -> [GnosticSessionOptionChoice] {
+        guard case let .array(entries)? = value else { return [] }
+        return entries.flatMap { entry -> [GnosticSessionOptionChoice] in
+            guard case let .dictionary(fields) = entry else { return [] }
+            let name: String? = if case let .string(text)? = fields["name"] { text } else { nil }
+            if case let .string(groupID)? = fields["groupId"], case .array? = fields["options"] {
+                let full = name ?? groupID
+                let label = GnosticWirePayload.boundedJSONLabel(full, maximumBytes: 40)
+                return clientChoices(in: fields["options"], group: (label, label.utf8.count < full.utf8.count))
+            }
+            guard case let .string(id)? = fields["value"] else { return [] }
+            return [GnosticSessionOptionChoice(
+                value: id, name: name ?? id, group: group?.label, groupTruncated: group?.isCut == true ? true : nil
+            )]
+        }
     }
 
     /// Whether the Session has the values that the user chose. Unknown options

@@ -17,10 +17,14 @@ package protocol RuntimeSessionConfiguring: AnyObject, Sendable {
 package struct SessionConfigSnapshot: Sendable {
     package let revision: UInt64
     package let options: [GnosticJSONValue]?
+    /// The options in the form of a native client. `nil` when Gnostic does not
+    /// know them, and empty when the Runtime has none.
+    package let clientOptions: [GnosticSessionOption]?
 
-    package init(revision: UInt64, options: [GnosticJSONValue]?) {
+    package init(revision: UInt64, options: [GnosticJSONValue]?, clientOptions: [GnosticSessionOption]? = nil) {
         self.revision = revision
         self.options = options
+        self.clientOptions = clientOptions
     }
 
     /// The current value of each option.
@@ -90,12 +94,53 @@ package struct SessionConfigPage: Codable, Sendable {
     package let more: Bool
 }
 
+/// Reads the options of a Timeline's Session, or changes one, for a native
+/// client. The Node finds the Runtime instance of the Timeline.
+package struct SessionOptionsRequest: Codable, Sendable, SessionOptionRequestPayload {
+    package struct Change: Codable, Sendable {
+        package let id: String
+        package let value: GnosticSessionOptionValue
+
+        package init(id: String, value: GnosticSessionOptionValue) {
+            self.id = id
+            self.value = value
+        }
+    }
+
+    package let protocolMajor: Int
+    package let timelineID: UUID
+    package let change: Change?
+
+    package init(timelineID: UUID, change: Change? = nil) {
+        protocolMajor = GnosticProtocol.currentMajor
+        self.timelineID = timelineID
+        self.change = change
+    }
+}
+
+/// The fields of ``GnosticSessionOptions``, in one message.
+package struct SessionOptionsReply: Codable, Sendable {
+    package let protocolMajor: Int
+    package let timelineID: UUID
+    package let revision: UInt64
+    package let options: [GnosticSessionOption]?
+
+    package init(timelineID: UUID, revision: UInt64, options: [GnosticSessionOption]?) {
+        protocolMajor = GnosticProtocol.currentMajor
+        self.timelineID = timelineID
+        self.revision = revision
+        self.options = options
+    }
+}
+
 /// Serves options in pages, because a list can exceed one message. A page is a
 /// slice of the encoded bytes, so one large option and unknown fields survive.
+/// A native client gets its options in one message of the large budget.
 @MainActor
 package final class SessionConfigProvider {
     package nonisolated static let operation = "me.atkn.gnostic.session.config"
     package nonisolated static let updates = "me.atkn.gnostic.session.config.update"
+    package nonisolated static let optionsOperation = "me.atkn.gnostic.session.options"
     private static let maximumStored = 64
 
     private var stored: [(notice: SessionConfigNotice, data: Data)] = []
@@ -152,11 +197,61 @@ package final class SessionConfigProvider {
               request.revision == nil ? request.offset == 0 : request.change == nil else {
             return .failure(code: 400, reasonCode: "invalidSessionConfig", message: "Invalid Session configuration request.")
         }
-        do {
+        return try await Self.answeringSessionFailures {
             if let revision = request.revision { return try page(revision, of: request.target, at: request.offset) }
             guard let operations else { throw SessionConfigError.unavailable }
             let snapshot = try await operations.sessionConfig(request.target, change: request.change)
             return try page(store(snapshot, for: request.target).revision, of: request.target, at: 0)
+        }
+    }
+
+    func handleOptions(_ parameters: String?) async throws -> CallHandlerResult {
+        let invalidReasonCode = "invalidSessionConfig", invalidMessage = "Invalid Session options request."
+        if let failure = GnosticCallHandling.protocolFailure(
+            parameters, invalidReasonCode: invalidReasonCode, invalidMessage: invalidMessage
+        ) { return failure }
+        guard let request = GnosticCallHandling.decode(SessionOptionsRequest.self, from: parameters) else {
+            return .failure(code: 400, reasonCode: invalidReasonCode, message: invalidMessage)
+        }
+        let status: TimelineStatus
+        do {
+            guard let operations else { throw NodeRuntimeError.notRunning }
+            status = try await operations.timelineStatus(for: request.timelineID)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .failure(GnosticProtocol.publicFailure(
+                for: error, fallbackCode: 500, fallbackReasonCode: "internalError",
+                fallbackMessage: "The Session options operation failed."
+            ))
+        }
+        return try await Self.answeringSessionFailures {
+            guard let operations, let runtimeID = status.runtimeInstanceID else { throw SessionConfigError.unavailable }
+            let snapshot = try await operations.sessionConfig(
+                .init(timelineID: request.timelineID, runtimeID: runtimeID),
+                change: request.change.map { change in
+                    switch change.value {
+                    case let .choice(value): .init(configId: change.id, value: .string(value))
+                    case let .toggle(value): .init(configId: change.id, value: .boolean(value))
+                    }
+                }
+            )
+            let data = try JSONEncoder().encode(SessionOptionsReply(
+                timelineID: request.timelineID, revision: snapshot.revision, options: snapshot.clientOptions
+            ))
+            try GnosticWirePayload.validateEvent(
+                data, context: "session.options result", maximumBytes: GnosticWirePayload.maximumLargeValueBytes
+            )
+            return .success(result: String(decoding: data, as: UTF8.self))
+        }
+    }
+
+    /// The failures of both operations on the options of a Session.
+    private static func answeringSessionFailures(
+        _ body: () async throws -> CallHandlerResult
+    ) async throws -> CallHandlerResult {
+        do {
+            return try await body()
         } catch is CancellationError {
             throw CancellationError()
         } catch let SessionConfigError.rejected(code, message) {

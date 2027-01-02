@@ -49,7 +49,7 @@ public final class TimelineService {
             .sessionConfiguration, as: (any RuntimeSessionConfiguring).self
         ) else {
             if change != nil { throw SessionConfigError.invalidOption }
-            return SessionConfigSnapshot(revision: 0, options: nil)
+            return SessionConfigSnapshot(revision: 0, options: nil, clientOptions: [])
         }
         do {
             let snapshot = try await adapter.sessionConfig(timelineID: target.timelineID, change: change)

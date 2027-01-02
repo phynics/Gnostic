@@ -17,6 +17,8 @@ import Testing
 /// with its own identifiers put in. A `synthetic` file covers decoders only: it
 /// fills fields that no live value carries together, or holds a cursor that a
 /// live Node refuses.
+///
+/// `Tests/Fixtures/Wire/0.7.0/` holds the operations that 0.6.0 does not have.
 @Suite("Wire compatibility with 0.6.0")
 struct WireCompatibilityTests {
     /// Keys that a release after 0.6.0 adds, by file, as dotted paths such as
@@ -49,10 +51,15 @@ struct WireCompatibilityTests {
         }
     }
 
-    static let directory = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/Wire/0.6.0")
+    static let directory = releaseDirectory("0.6.0")
+    private static let directories = [directory, releaseDirectory("0.7.0")]
+
+    private static func releaseDirectory(_ release: String) -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/Wire/\(release)")
+    }
 
     @Test("Each registered operation and channel has golden bytes")
     func everyOperationHasGoldenBytes() throws {
@@ -62,7 +69,12 @@ struct WireCompatibilityTests {
         } + CommunicationManager.registeredChannelIdentifiers.map {
             "channel.\(short($0).replacingOccurrences(of: ".", with: "-")).json"
         }
-        let files = Set((try? FileManager.default.contentsOfDirectory(atPath: Self.directory.path)) ?? [])
+        let recorded = Self.directories.flatMap {
+            (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? []
+        }
+        let files = Set(recorded)
+        // A file belongs to the release that first wrote it.
+        #expect(recorded.count == files.count)
 
         #expect(Set(required).subtracting(files).sorted() == [])
         // A file without a sample would never be checked.
@@ -302,6 +314,22 @@ struct WireCompatibilityTests {
         }
     }
 
+    /// A later Node can offer a kind of option that this build cannot change, and
+    /// say that it is supported (#1057).
+    @Test(
+        "A client does not trust the support flag of an option that it cannot change",
+        arguments: ["number", "select", "boolean"]
+    )
+    func unchangeableOptionIsNotSupported(_ type: String) throws {
+        let data = Data(#"{"id":"budget","name":"Budget","type":"\#(type)","isSupported":true,"currentValue":5}"#.utf8)
+
+        let option = try JSONDecoder().decode(GnosticSessionOption.self, from: data)
+
+        #expect(!option.isSupported)
+        #expect(option.currentValue == nil)
+        #expect(option.type == type)
+    }
+
     @Test("A value from a newer Node does not fail a decoder", arguments: UnknownValue.all)
     func unknownValuesDoNotFailADecoder(_ value: UnknownValue) throws {
         let recorded = try Self.json(value.source())
@@ -344,7 +372,9 @@ struct WireCompatibilityTests {
     }
 
     private static func recorded(_ file: String) throws -> GnosticJSONValue {
-        try json(try Data(contentsOf: directory.appendingPathComponent(file)))
+        let urls = directories.map { $0.appendingPathComponent(file) }
+        let url = urls.first { FileManager.default.fileExists(atPath: $0.path) } ?? urls[0]
+        return try json(try Data(contentsOf: url))
     }
 
     private static func json(_ data: Data) throws -> GnosticJSONValue {
@@ -446,6 +476,23 @@ struct WireSample: Sendable, CustomTestStringConvertible {
         // One request carries a change or names a page, never both.
         value("session.config.request.json", SessionConfigRequest(
             target: WireValues.sessionTarget, change: SessionConfigChange(configId: "model", value: "large")
+        )),
+        value("session.options.request.json", SessionOptionsRequest(
+            timelineID: WireValues.timelineID, change: .init(id: "model-choice", value: .choice("deep"))
+        )),
+        value("session.options.response.json", SessionOptionsReply(
+            timelineID: WireValues.timelineID, revision: 7, options: [
+                .init(
+                    id: "model-choice", name: "Model", description: "The model of the Session.", category: "model",
+                    type: "select", isSupported: true, currentValue: .choice("deep"),
+                    choices: [
+                        .init(value: "compact", name: "Compact", group: "Fast", groupTruncated: true),
+                        .init(value: "deep", name: "Deep"),
+                    ]
+                ),
+                .init(id: "auto-summary", name: "Auto summary", type: "boolean", isSupported: true, currentValue: .toggle(false)),
+                .init(id: "budget", name: "Budget", type: "number", isSupported: false),
+            ]
         )),
         value("session.config.request.page.json", SessionConfigRequest(
             target: WireValues.sessionTarget, revision: 4, offset: SessionConfigPage.pageBytes

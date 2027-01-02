@@ -7,6 +7,10 @@ import Foundation
 /// budget instead of the budget of every other embedded value.
 package protocol TurnTextPayload {}
 
+/// A value that names one Session option and its value, so it may use
+/// ``GnosticWirePayload/maximumSessionOptionRequestBytes``.
+package protocol SessionOptionRequestPayload {}
+
 /// The payload budget shared by every Gnostic Axoloty event.
 ///
 /// Axoloty validates the complete event payload, including its small protocol
@@ -35,6 +39,10 @@ public enum GnosticWirePayload {
     /// The largest encoded Turn request or result, or Workspace tool result. The
     /// rest of ``maximumBytes`` is for the event envelope and the provider filter.
     package static let maximumLargeValueBytes = maximumBytes - 4_096
+
+    /// The largest encoded Session option request. A Node keeps an option list of
+    /// up to 65,536 bytes, and one of its IDs or values can take almost all of it.
+    package static let maximumSessionOptionRequestBytes = 69_632
 
     /// Encoded update bytes per ordinary replay page. A larger pending
     /// permission with detail travels alone within the Turn reply bound (D77).
@@ -81,7 +89,13 @@ public enum GnosticWirePayload {
     /// Encodes one application value and rejects values that cannot safely be
     /// embedded in a bounded Gnostic operation payload.
     package static func encode<T: Encodable>(_ value: T, context: String) throws -> Data {
-        let limit = value is any TurnTextPayload ? maximumLargeValueBytes : maximumEmbeddedValueBytes
+        let limit = if value is any TurnTextPayload {
+            maximumLargeValueBytes
+        } else if value is any SessionOptionRequestPayload {
+            maximumSessionOptionRequestBytes
+        } else {
+            maximumEmbeddedValueBytes
+        }
         let data = try JSONEncoder().encode(value)
         guard data.count <= limit else {
             throw Error.tooLarge(context: context, actualBytes: data.count, maximumBytes: limit)

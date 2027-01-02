@@ -490,10 +490,11 @@ public final class GnosticConsumerSession {
     /// - Parameters:
     ///   - timeout: The bounded window for discovery refreshes and each Timeline
     ///     call that needs no Runtime.
-    ///   - runtimeStartTimeout: The bounded window for a create, a rename and a
-    ///     read of the Project folders. The Node may first start a stopped Runtime
-    ///     again, and a create whose answer comes too late still makes a Timeline.
-    ///     A value below `timeout` has no effect.
+    ///   - runtimeStartTimeout: The bounded window for a create, a rename, a read
+    ///     of the Project folders, and a read or change of Session options. The
+    ///     Node may first start a stopped Runtime again, and a create whose answer
+    ///     comes too late still makes a Timeline. A value below `timeout` has no
+    ///     effect.
     /// - Returns: A Timeline client bound to this session's transport.
     /// - Throws: ``GnosticClientError/notStarted`` when the session is
     ///   not running.

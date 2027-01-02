@@ -31,7 +31,8 @@ if (process.env.GNOSTIC_ACP_FIXTURE_PROCESS_EXIT_FILE) {
 if (process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE) {
   await appendFile(process.env.GNOSTIC_ACP_FIXTURE_START_COUNT_FILE, "started\n");
 }
-// "1" stores the options with the Session, "forget" loses them when the process ends, and
+// "1" stores the options with the Session, "forget" loses them when the process ends,
+// "file" reports the list in GNOSTIC_ACP_FIXTURE_CONFIG_FILE, and
 // "oversized" and "malformed" report options that Gnostic cannot offer.
 const configurable = process.env.GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS;
 const sessions = await loadSessions();
@@ -41,6 +42,12 @@ function sessionConfig(session) {
   if (!configurable) return {};
   if (configurable === "oversized") return { configOptions: [{ configId: "large", description: "m".repeat(70_000) }] };
   if (configurable === "malformed") return { configOptions: [{ name: "An option without an ID" }] };
+  // The list of a test. A change sets the value of its first option.
+  if (configurable === "file") {
+    const configOptions = JSON.parse(readFileSync(process.env.GNOSTIC_ACP_FIXTURE_CONFIG_FILE, "utf8"));
+    if (session.model !== undefined) configOptions[0].currentValue = session.model;
+    return { configOptions };
+  }
   const model = session.model ?? "compact";
   const efforts = model === "deep" ? ["low", "high"] : ["low"];
   return {
