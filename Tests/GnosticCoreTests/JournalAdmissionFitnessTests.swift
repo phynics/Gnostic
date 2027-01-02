@@ -568,7 +568,7 @@ struct JournalAdmissionFitnessTests {
         #expect(history.entries.allSatisfy { !$0.turnIsRunning })
 
         try FileManager.default.removeItem(at: eventLog)
-        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
+        await #expect(throws: TurnError.failed(timelineID: timelineID, clientTurnID: "blocked", detail: "The Turn failed.")) {
             _ = try await coordinator.execute(blocked, runtimeInstanceID: runtimeID) {
                 Issue.record("A recorded Turn ran again.")
                 return "unexpected"
@@ -582,7 +582,7 @@ struct JournalAdmissionFitnessTests {
         let restartedLedger = TurnUpdateStore(timelineJournals: restartedJournals)
         try await restartedLedger.enableDurability(at: eventLog)
         let restarted = TurnCoordinator(ledger: restartedLedger)
-        await #expect(throws: TurnError.replayUnavailable(timelineID: timelineID, clientTurnID: "blocked")) {
+        await #expect(throws: TurnError.failed(timelineID: timelineID, clientTurnID: "blocked", detail: "The Turn failed.")) {
             _ = try await restarted.execute(blocked, runtimeInstanceID: runtimeID) {
                 Issue.record("A recorded Turn ran again after a restart.")
                 return "unexpected"
