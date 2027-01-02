@@ -89,7 +89,7 @@ struct TurnUpdateVocabularyTests {
     @Test("tool and permission status vocabularies are declared")
     func statusVocabulariesAreDeclared() {
         #expect(TurnToolStatus.allCases.map(\.rawValue).sorted() == [
-            "completed", "failed", "in_progress", "pending",
+            "cancelled", "completed", "failed", "in_progress", "pending",
         ])
         #expect(TurnPermissionStatus.allCases.map(\.rawValue).sorted() == [
             "connection_lost", "denied", "pending", "selected", "unavailable",
