@@ -128,14 +128,30 @@ extension BackendLifecycleTests {
         #expect(refusal?.code == 501)
 
         let shutdown = Task { @MainActor in await runtime.shutdown() }
-        try await withTestTimeout { await backendProbe.waitUntilFirstShutdownStarted() }
-        // One name that no Node has, and one whose handler the stop removed.
-        for operation in ["me.atkn.gnostic.test.unknown", TurnProvider.turnOperation] {
-            await #expect(throws: AxolotyError.self, "\(operation)") { try await call(operation, timeout: .seconds(2)) }
+        // A failed check must not leave the retirement held.
+        func release() async {
+            await deadline.release()
+            await backendProbe.releaseFirstShutdown()
         }
-        await deadline.release()
-        await backendProbe.releaseFirstShutdown()
-        await shutdown.value
+        do {
+            try await withTestTimeout { await backendProbe.waitUntilFirstShutdownStarted() }
+            // One name that no Node has, and one whose handler the stop removed.
+            for operation in ["me.atkn.gnostic.test.unknown", TurnProvider.turnOperation] {
+                let silence = await #expect(throws: AxolotyError.self, "\(operation)") {
+                    try await call(operation, timeout: .seconds(2))
+                }
+                guard case let .runtime(code, _)? = silence else {
+                    Issue.record("\(operation) did not time out: \(String(describing: silence))")
+                    continue
+                }
+                #expect(code == .timedOut, "\(operation)")
+            }
+        } catch {
+            await release()
+            throw error
+        }
+        await release()
+        try await withTestTimeout { await shutdown.value }
     }
 
     @Test("shutdown is not held by a noncooperative backend cancel")

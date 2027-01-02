@@ -47,7 +47,26 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
     /// The capabilities from the Runtime's ACP `initialize` answer, unparsed.
     public let rawCapabilities: [String: GnosticJSONValue]
 
-    /// Creates a Runtime instance snapshot.
+    /// Creates a Runtime instance snapshot with no contract revision.
+    public init(
+        id: UUID,
+        name: String,
+        protocolMajor: Int = GnosticProtocol.currentMajor,
+        nodeID: UUID? = nil,
+        runtimeKind: String,
+        runtimeVersion: String? = nil,
+        launchFingerprint: String? = nil,
+        health: GnosticRuntimeInstanceHealth = .unknown,
+        rawCapabilities: [String: GnosticJSONValue] = [:]
+    ) {
+        self.init(
+            id: id, name: name, protocolMajor: protocolMajor, nodeID: nodeID, runtimeKind: runtimeKind,
+            runtimeVersion: runtimeVersion, launchFingerprint: launchFingerprint, health: health,
+            rawCapabilities: rawCapabilities, contractRevision: nil
+        )
+    }
+
+    /// Creates a Runtime instance snapshot with the contract revision of its Node.
     public init(
         id: UUID,
         name: String,
@@ -58,7 +77,7 @@ public struct RuntimeInstanceSnapshot: Sendable, Equatable {
         launchFingerprint: String? = nil,
         health: GnosticRuntimeInstanceHealth = .unknown,
         rawCapabilities: [String: GnosticJSONValue] = [:],
-        contractRevision: Int? = nil
+        contractRevision: Int?
     ) {
         self.id = id
         self.name = name

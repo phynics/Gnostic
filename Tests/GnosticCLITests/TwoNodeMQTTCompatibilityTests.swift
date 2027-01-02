@@ -25,7 +25,9 @@ extension TwoNodeMQTTIntegrationTests {
                 try await expectUnsupported(operation, from: peer, to: providerID)
             }
             let entry = try #require(await session.networkObjects().first { $0.runtimeInstance?.id == node.runtimeID })
-            #expect(entry.runtimeInstance?.contractRevision == GnosticProtocol.contractRevision)
+            #expect(GnosticProtocol.contractRevision == 1)
+            #expect(entry.runtimeInstance?.contractRevision == 1)
+            #expect(entry.knownProperties["contractRevision"] == .integer(1))
             #expect(entry.dynamicProperties["contractRevision"] == nil)
         }
     }
@@ -169,6 +171,64 @@ extension TwoNodeMQTTIntegrationTests {
         await session.stop()
     }
 
+    @Test("A Runtime instance with no room for the revision is advertised without it")
+    @MainActor
+    func advertisementWithNoRoomForTheRevisionDropsOnlyTheRevision() async throws {
+        let namespace = "wide-advertisement-\(UUID().uuidString.lowercased())"
+        let node = try TestBroker.makeManager(name: "wide-node", namespace: namespace)
+        let client = try TestBroker.makeManager(name: "raw-client", namespace: namespace)
+        defer { client.stop(); node.stop() }
+        try await node.startAndWaitUntilReady()
+        try await client.startAndWaitUntilReady()
+
+        func instance(padding: Int, revision: Int?) -> GnosticRuntimeInstanceObject {
+            GnosticRuntimeInstanceObject(
+                id: UUID(), name: "wide", kind: "acp",
+                rawCapabilities: ["padding": .string(String(repeating: "x", count: padding))],
+                contractRevision: revision
+            )
+        }
+        func json(_ object: GnosticRuntimeInstanceObject) throws -> [String: Any] {
+            try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(object)) as? [String: Any])
+        }
+        // The largest padding with which the event of 0.6.0, without a revision, fits.
+        var event: [String: Any] = ["object": try json(instance(padding: 0, revision: nil))]
+        if node.usesZenoh {
+            event["leaseMS"] = CommunicationManager.zenohLeaseMS
+            event["ownerEpoch"] = Int.max
+        }
+        let largest = try GnosticWirePayload.maximumStandardEventBytes
+            - JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]).count
+
+        let roomy = instance(padding: largest - #","contractRevision":1"#.utf8.count, revision: 1)
+        let old = instance(padding: largest, revision: nil)
+        let full = instance(padding: largest, revision: 1)
+        let tooWide = instance(padding: largest + 1, revision: 1)
+        for object in [tooWide, roomy, old, full] { await node.readvertiseDiscoverableObjectAndWait(object) }
+
+        let responses = await client.publishDiscover(.with(objectTypes: [GnosticObjectType.runtimeInstance]))
+        let collector = Task { () -> [String] in
+            var payloads: [String] = []
+            for await response in responses { payloads.append(response.payload) }
+            return payloads
+        }
+        try await Task.sleep(for: Self.silence)
+        collector.cancel()
+        var received: [String: NSDictionary] = [:]
+        for payload in await collector.value {
+            let answer = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            let object = try #require(answer?["object"] as? [String: Any])
+            received[try #require(object["objectId"] as? String)] = object as NSDictionary
+        }
+        var fullWithoutRevision = try json(full)
+        fullWithoutRevision["contractRevision"] = nil
+        #expect(received == [
+            roomy.objectId.string: try json(roomy) as NSDictionary,
+            old.objectId.string: try json(old) as NSDictionary,
+            full.objectId.string: fullWithoutRevision as NSDictionary,
+        ])
+    }
+
     private static func recorded(_ file: String) throws -> Data {
         try Data(contentsOf: WireCompatibilityTests.directory.appendingPathComponent(file))
     }
@@ -184,19 +244,27 @@ extension TwoNodeMQTTIntegrationTests {
         #expect(failure.code == 501)
         let envelope = try JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
         #expect(envelope.reasonCode == "unsupportedOperation")
+        #expect(envelope.statusCode == 501)
+        #expect(envelope.protocolMajor == 3)
         #expect(envelope.message == "This Node does not support the operation \(operation).")
         #expect(!envelope.retryable)
     }
 
-    /// An answer, with or without an error, fails this check.
+    /// Only a timeout passes: an answer, or any other error, fails this check.
     @MainActor
     private func expectSilence(_ operation: String, from peer: CommunicationManager, to providerID: String?) async {
-        await #expect(throws: AxolotyError.self, "\(operation) to \(providerID ?? "every participant")") {
+        let label = "\(operation) to \(providerID ?? "every participant")"
+        let silence = await #expect(throws: AxolotyError.self, "\(label)") {
             try await peer.call(
                 operation: operation, parameters: Self.parameters, context: providerID.map(ObjectFilter.provider),
                 timeout: Self.silence
             )
         }
+        guard case let .runtime(code, _)? = silence else {
+            Issue.record("\(label) did not time out: \(String(describing: silence))")
+            return
+        }
+        #expect(code == .timedOut, "\(label)")
     }
 
     /// Runs `body` with one served Node, a client session and a raw peer.

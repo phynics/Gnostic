@@ -275,7 +275,7 @@ public final class ObjectLifecycleController {
     }
 }
 
-private actor CompatibilityDispatch {
+actor CompatibilityDispatch {
     private struct CallHandler {
         let operation: String
         let providerID: String?
@@ -374,7 +374,7 @@ private actor CompatibilityDispatch {
 
     /// The answer to a Call that has no handler (#1042). Only a Node that the
     /// Call names says so. A client session, and every other Node, stay silent.
-    private func refusal(of operation: String, filter: String?) -> RuntimeHandlerResult {
+    func refusal(of operation: String, filter: String?) -> RuntimeHandlerResult {
         guard answersUnsupportedOperations, filter != nil, matches(participantID, filter: filter) else {
             return .noResponse
         }
@@ -1574,7 +1574,7 @@ public final class CommunicationManager {
                 envelope["leaseMS"] = Self.zenohLeaseMS
                 envelope["ownerEpoch"] = Int.max
             }
-            let payload = try codec.encode(envelope, family: .advertise)
+            let payload = try advertisementPayload(envelope, of: object)
             if object.objectType == GnosticObjectType.timeline {
                 let changedAt = (object as? GnosticTimelineObject)?.updatedAt ?? .now
                 timelineDates[id] = max(changedAt, timelineDates[id] ?? .distantPast)
@@ -1585,6 +1585,21 @@ public final class CommunicationManager {
                 ServeLogging.warn("Zenoh projection \(id) could not be encoded: \(error)", component: "transport")
             }
             return []
+        }
+    }
+
+    /// The contract revision is information (#1042). A Runtime instance whose
+    /// advertisement has no room for it goes without it, and stays discoverable.
+    private func advertisementPayload(_ envelope: [String: Any], of object: CoatyObject) throws -> [UInt8] {
+        do {
+            return try codec.encode(envelope, family: .advertise)
+        } catch {
+            guard object.objectType == GnosticObjectType.runtimeInstance,
+                  var fields = envelope["object"] as? [String: Any],
+                  fields.removeValue(forKey: "contractRevision") != nil else { throw error }
+            var smaller = envelope
+            smaller["object"] = fields
+            return try codec.encode(smaller, family: .advertise)
         }
     }
 
