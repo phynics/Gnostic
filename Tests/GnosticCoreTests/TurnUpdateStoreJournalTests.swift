@@ -25,8 +25,8 @@ struct TurnUpdateStoreJournalTests {
         try await writer.enableDurability(at: url)
         try await writer.start(timelineID: timelineID, clientTurnID: "turn-1", message: "hello")
         _ = try await writer.append(timelineID: timelineID, clientTurnID: "turn-1", kind: "assistant_text", text: "hi")
-        _ = try await writer.append(timelineID: timelineID, clientTurnID: "turn-1", kind: "completion", text: "hi", terminal: true)
-        try await writer.finish(timelineID: timelineID, clientTurnID: "turn-1")
+        let key = try await writer.validatedClientTurnID("turn-1")
+        try await writer.recordOutcome(timelineID: timelineID, clientTurnID: key, outcome: .succeeded(text: "hi"))
 
         let reader = TurnUpdateStore()
         try await reader.enableDurability(at: url)
@@ -245,11 +245,7 @@ struct TurnUpdateStoreJournalTests {
         let actual = try await reader.replay(
             timelineID: timelineID, clientTurnID: "turn-bound", message: "hello"
         )
-        #expect(actual.updates.map(\.sequence) == expected.updates.map(\.sequence))
-        #expect(actual.updates.map(\.kind) == expected.updates.map(\.kind))
-        #expect(actual.updates.map(\.text) == expected.updates.map(\.text))
-        #expect(actual.compacted == expected.compacted)
-        #expect(actual.terminal == expected.terminal)
+        #expect(actual == Self.cut(expected, timelineID: timelineID, clientTurnID: "turn-bound"))
     }
 
     @Test("an oversized retained ledger batches checkpoint rewrites and recovers the tail")
@@ -286,7 +282,7 @@ struct TurnUpdateStoreJournalTests {
         let expected = try await writer.replay(timelineID: timelineID, clientTurnID: "active")
         let reader = TurnUpdateStore(maxEvents: 2, maxJournalBytes: 0)
         try await reader.enableDurability(at: url)
-        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "active") == expected)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "active") == Self.cut(expected, timelineID: timelineID, clientTurnID: "active"))
         let key = try await reader.validatedClientTurnID("active")
         #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "different") == .conflict)
         #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "hello") ==
@@ -312,16 +308,20 @@ struct TurnUpdateStoreJournalTests {
         let expected = try await writer.replay(timelineID: timelineID, clientTurnID: "turn")
         let reader = TurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
         try await reader.enableDurability(at: longURL)
-        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "turn") == expected)
+        #expect(try await reader.replay(timelineID: timelineID, clientTurnID: "turn") == Self.cut(expected, timelineID: timelineID, clientTurnID: "turn"))
         try await reader.start(timelineID: UUID(), clientTurnID: "another")
         #expect(await reader.checkpointBuildCount == 1)
         #expect(try log.scan().records.count == 34)
+
+        let key = try await reader.validatedClientTurnID("turn")
+        #expect(try await reader.admit(timelineID: timelineID, clientTurnID: key, message: "hello") ==
+            .replay(.failed(.insertionUnknown(timelineID: timelineID, clientTurnID: "turn"))))
 
         try FileManager.default.moveItem(at: longURL, to: url)
         let recovered = TurnUpdateStore(maxEvents: 2, maxJournalBytes: 1_024)
         try await recovered.enableDurability(at: url)
         #expect(try fileSize(url) <= 1_024)
-        #expect(try await recovered.replay(timelineID: timelineID, clientTurnID: "turn") == expected)
+        #expect(try await recovered.replay(timelineID: timelineID, clientTurnID: "turn") == Self.cut(expected, timelineID: timelineID, clientTurnID: "turn"))
     }
 
     @Test("compaction preserves the message digest for conflict detection")
@@ -719,6 +719,20 @@ struct TurnUpdateStoreJournalTests {
             let decoded = try decoder.decode(TurnEventRecord.self, from: try encoder.encode(record))
             #expect(decoded == record)
         }
+    }
+
+    /// The page of a running Turn as a restarted store answers it: the same
+    /// updates, and the end that a retry gets, because no process runs the Turn.
+    private static func cut(_ running: TurnReplay, timelineID: UUID, clientTurnID: String) -> TurnReplay {
+        let error = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: clientTurnID)
+        let end = TurnUpdate(
+            sequence: Int(Int32.max), kind: .error, text: error.publicMessage, terminal: true,
+            reasonCode: error.reasonCode, statusCode: error.statusCode, retryable: error.retryable
+        )
+        return TurnReplay(
+            updates: running.updates + [end], compacted: running.compacted, terminal: true,
+            state: TurnReplayState.ended.rawValue
+        )
     }
 
     private func fileSize(_ url: URL) throws -> UInt64 {

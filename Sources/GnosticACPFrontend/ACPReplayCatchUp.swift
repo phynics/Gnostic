@@ -24,6 +24,27 @@ enum ACPReplayCatchUp {
         return skipped
     }
 
+    /// Whether `snapshot` was cut, and what it kept is a shorter start of `text`.
+    static func isShorterCut(_ snapshot: String, of text: String) -> Bool {
+        let marker = TurnUpdate.truncationMarker
+        guard snapshot.hasSuffix(marker) else { return false }
+        let body = snapshot.utf8.dropLast(marker.utf8.count)
+        return body.count < text.utf8.count && text.utf8.starts(with: body)
+    }
+
+    /// The text that replaces the client's message, or `nil` when `update` only adds to it.
+    ///
+    /// A snapshot adds to the message when the client's text starts it. It does
+    /// not when the journal joins each message of a Runtime that writes several by
+    /// turns, or when the Runtime replaced a message.
+    static func replacementText(for update: TurnUpdate, deliveredText: String) -> String? {
+        guard !deliveredText.isEmpty, update.updateKind == .assistantTextSnapshot,
+              let text = update.text, !isShorterCut(text, of: deliveredText) else { return nil }
+        let marker = TurnUpdate.truncationMarker
+        let body = text.utf8.dropLast(text.hasSuffix(marker) ? marker.utf8.count : 0)
+        return body.starts(with: deliveredText.utf8) ? nil : text
+    }
+
     /// `update` without text the client already holds, or `nil` when nothing is left.
     ///
     /// A retention snapshot holds the Turn's text from its start, so a client
@@ -31,8 +52,8 @@ enum ACPReplayCatchUp {
     /// snapshot is cut before the point the client reached, only the marker is
     /// new: it says text after that point was lost.
     ///
-    /// A prompt never delivers past a gap, so what the client holds is always a
-    /// prefix of the snapshot and the byte offset falls on a scalar boundary.
+    /// The caller has checked with ``replacementText(for:deliveredText:)`` that the
+    /// client's text starts the snapshot, so the byte offset falls on a scalar boundary.
     /// `deliveredTextBytes` counts assistant text only. A snapshot holds no thought
     /// text, so thought bytes the client received must not shift the offset.
     static func removingDeliveredText(

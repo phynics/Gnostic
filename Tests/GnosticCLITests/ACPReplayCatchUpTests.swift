@@ -79,6 +79,21 @@ struct ACPReplayCatchUpTests {
         #expect(result?.toolStates.count == 1)
     }
 
+    @Test("a snapshot replaces the message only when the client's text does not start it")
+    func replacementNeedsAnotherText() {
+        func replacement(_ text: String, delivered: String) -> String? {
+            ACPReplayCatchUp.replacementText(for: snapshot(text), deliveredText: delivered)
+        }
+        let marker = TurnUpdate.truncationMarker
+        #expect(replacement("ABC", delivered: "AB") == nil)
+        #expect(replacement("ABC", delivered: "") == nil)
+        #expect(replacement("AB" + marker, delivered: "ABCD") == nil)
+        #expect(replacement("ACB", delivered: "AB") == "ACB")
+        // The Runtime replaced a message with a shorter one.
+        #expect(replacement("AB", delivered: "ABAB") == "AB")
+        #expect(replacement("AC" + marker, delivered: "ABCD") == "AC" + marker)
+    }
+
     @Test("other updates pass through unchanged")
     func otherUpdatesAreUntouched() {
         let update = TurnUpdate(sequence: 2, kind: .assistantText, text: "ABC")

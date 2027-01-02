@@ -32,28 +32,63 @@ struct ACPPromptReplayTests {
         case lateThoughtOnly
         /// The client repeats an ended Turn. The Node drops it between two pages.
         case repeatedTurnIsDropped
+        /// The same, but the Node then answers from its journal, with a snapshot on the later page.
+        case repeatedTurnBecomesASnapshot
+        /// Nothing arrives live. Replay answers late, and its later page is such a snapshot.
+        case lateReplayBecomesASnapshot
+        /// The client repeats an ended Turn. The snapshot on the third page is cut, and
+        /// shorter than the text of the two pages before it.
+        case repeatedTurnBecomesACutSnapshot
+        /// The same, for a replay that answers late.
+        case lateReplayBecomesACutSnapshot
+        /// The Runtime writes two messages by turns, and the client misses the last part
+        /// of the first one and the end. The journal joins each message.
+        case interleavedMessagesBecomeASnapshot
+
+        var repeatsATurn: Bool {
+            [.repeatedTurnIsDropped, .repeatedTurnBecomesASnapshot, .repeatedTurnBecomesACutSnapshot].contains(self)
+        }
 
         var live: [TurnUpdate] {
             switch self {
             case .endArrives: ACPPromptReplayTests.updates
             case .endIsLost, .replayAfterTheMarker: Array(ACPPromptReplayTests.updates.prefix(1))
             case .onlyAThought: [TurnUpdate(sequence: 1, kind: .thought, text: "hm")]
+            case .interleavedMessagesBecomeASnapshot:
+                [TurnUpdate(sequence: 1, kind: .assistantText, text: "A"), TurnUpdate(sequence: 2, kind: .assistantText, text: "B")]
             default: []
             }
         }
 
-        var answer: String { self == .onlyACutResult ? String(repeating: "x", count: 70_000) : "first second" }
+        var answer: String {
+            switch self {
+            case .onlyACutResult: String(repeating: "x", count: 70_000)
+            case .interleavedMessagesBecomeASnapshot: "ACB"
+            default: "first second"
+            }
+        }
 
         /// Only an update can say how the Turn ended. The result does not.
-        var clientSeesTheEnd: Bool { self == .endArrives || self == .lateReplay }
+        var clientSeesTheEnd: Bool {
+            switch self {
+            case .endArrives, .lateReplay, .repeatedTurnBecomesASnapshot, .lateReplayBecomesASnapshot,
+                 .repeatedTurnBecomesACutSnapshot, .lateReplayBecomesACutSnapshot, .interleavedMessagesBecomeASnapshot:
+                true
+            default: false
+            }
+        }
 
         var expected: String {
             switch self {
             case .repeatedTurnIsDropped: ""
-            case .endArrives, .onlyTheResult, .lateReplay, .onlyAThought, .lateThoughtOnly: "first second"
+            case .endArrives, .onlyTheResult, .lateReplay, .onlyAThought, .lateThoughtOnly,
+                 .repeatedTurnBecomesASnapshot, .lateReplayBecomesASnapshot: "first second"
             case .endIsLost, .lateReplayBreaks, .replayAfterTheMarker: "first " + TurnUpdate.truncationMarker
             case .onlyACutResult:
                 String(repeating: "x", count: GnosticWirePayload.maximumTurnResultTextBytes) + TurnUpdate.truncationMarker
+            case .repeatedTurnBecomesACutSnapshot, .lateReplayBecomesACutSnapshot:
+                "first second" + TurnUpdate.truncationMarker
+            case .interleavedMessagesBecomeASnapshot: "ACB"
             }
         }
 
@@ -73,6 +108,29 @@ struct ACPPromptReplayTests {
                     updates: Array(ACPPromptReplayTests.updates.prefix(1)), compacted: false, terminal: true, nextSequence: 1
                 )
             case .endIsLost: return TurnReplay(updates: [], compacted: false, terminal: false)
+            case .repeatedTurnBecomesASnapshot, .lateReplayBecomesASnapshot:
+                if self == .lateReplayBecomesASnapshot, count <= 3 { return nil }
+                guard sequence == 0 else {
+                    return TurnReplay(updates: ACPPromptReplayTests.journalPage(text: "first second"), compacted: true, terminal: true)
+                }
+                return TurnReplay(
+                    updates: Array(ACPPromptReplayTests.updates.prefix(1)), compacted: false, terminal: true, nextSequence: 1
+                )
+            case .repeatedTurnBecomesACutSnapshot, .lateReplayBecomesACutSnapshot:
+                if self == .lateReplayBecomesACutSnapshot, count <= 3 { return nil }
+                guard sequence < 2 else {
+                    return TurnReplay(
+                        updates: ACPPromptReplayTests.journalPage(text: "first" + TurnUpdate.truncationMarker),
+                        compacted: true, terminal: true
+                    )
+                }
+                return TurnReplay(
+                    updates: [ACPPromptReplayTests.updates[sequence]], compacted: false, terminal: true,
+                    nextSequence: sequence + 1
+                )
+            case .interleavedMessagesBecomeASnapshot:
+                guard sequence == 2 else { return nil }
+                return TurnReplay(updates: ACPPromptReplayTests.journalPage(text: "ACB"), compacted: true, terminal: true)
             case .lateReplay, .lateReplayBreaks, .replayAfterTheMarker:
                 guard count > 3, self != .lateReplayBreaks || sequence == 0 else { return nil }
                 let rest = ACPPromptReplayTests.updates.filter { $0.sequence > sequence }
@@ -89,6 +147,38 @@ struct ACPPromptReplayTests {
         TurnUpdate(sequence: 2, kind: .assistantText, text: "second"),
         TurnUpdate(sequence: 3, kind: .completion, terminal: true),
     ]
+
+    /// What a Node answers for a Turn that it has only in its journal.
+    private static func journalPage(text: String) -> [TurnUpdate] {
+        [
+            TurnUpdate(sequence: Int(Int32.max) - 1, kind: .assistantTextSnapshot, text: text),
+            TurnUpdate(sequence: Int(Int32.max), kind: .completion, terminal: true),
+        ]
+    }
+
+    /// The text that an editor shows. A chunk adds to its message, and an
+    /// `agent_message` replaces it.
+    private static func shownText(_ notifications: [String], replayed: Bool) -> String {
+        var order: [String] = []
+        var messages: [String: String] = [:]
+        for line in notifications {
+            guard line.hasPrefix("session/update "),
+                  let object = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(15).utf8)) as? [String: Any],
+                  let update = object["update"] as? [String: Any],
+                  let id = update["messageId"] as? String,
+                  let meta = update["_meta"] as? [String: Any],
+                  (meta["replayed"] as? Bool ?? false) == replayed else { continue }
+            switch update["sessionUpdate"] as? String {
+            case "agent_message_chunk":
+                messages[id, default: ""] += (update["content"] as? [String: Any])?["text"] as? String ?? ""
+            case "agent_message":
+                messages[id] = (update["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined()
+            default: continue
+            }
+            if !order.contains(id) { order.append(id) }
+        }
+        return order.map { messages[$0] ?? "" }.joined()
+    }
 
     @Test(
         "the client gets the complete answer, or a marker where text can be missing",
@@ -162,7 +252,7 @@ struct ACPPromptReplayTests {
             output: { data in wire.record(frame: data) },
             initialize: { try await dispatcher.initialize() }
         )
-        let meta = state == .repeatedTurnIsDropped ? #","_meta":{"\#(ACPProtocol.turnIDMetadataKey)":"again"}"# : ""
+        let meta = state.repeatsATurn ? #","_meta":{"\#(ACPProtocol.turnIDMetadataKey)":"again"}"# : ""
         await connection.receive(Data((
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n"
                 + #"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"\#(session)","#
@@ -172,9 +262,7 @@ struct ACPPromptReplayTests {
         #expect(response != nil && (response?.error != nil) == (state == .repeatedTurnIsDropped), "\(String(describing: response))")
         let notifications = await wire.notificationsAfterBoundary()
         #expect(notifications.contains { $0.contains(#""stopReason":"end_turn""#) } == state.clientSeesTheEnd)
-        let text = ACPThoughtAndPlanTests.rendered(
-            notifications, sessionUpdate: "agent_message_chunk"
-        ).compactMap(\.text).joined()
+        let text = Self.shownText(notifications, replayed: state.repeatsATurn)
         #expect(text == state.expected, "got \(text.utf8.count) bytes: \(text.prefix(60))…\(text.suffix(30))")
 
         await connection.finish()
