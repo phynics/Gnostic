@@ -531,6 +531,19 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
         throw acp.RequestError.requestCancelled({ requestId });
       }
     }
+    // With `[fixture:refuse-after-progress]` the Runtime reports progress and then refuses the
+    // prompt, so the update precedes an insertion that never happens.
+    if (promptText.includes("[fixture:refuse-after-progress]")) {
+      await client.notify(acp.methods.client.session.update, {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "progress-before-refusal",
+          content: { type: "text", text: "progress before refusal" },
+        },
+      });
+      throw acp.RequestError.invalidParams({ details: "fixture refusal" }, "Fixture refuses the prompt");
+    }
     // With `[fixture:silent-ignore-cancel]` the prompt is inserted and answered at once, with
     // no update, and the Runtime then ignores every cancel. It leaves the Turn open with
     // nothing in flight, so a cancel cannot race an update.
