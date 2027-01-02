@@ -697,20 +697,25 @@ public actor TurnUpdateStore {
     /// a restarted node answers the same identity from it.
     ///
     /// This is the one ledger call the runtime makes to terminalize a Turn. Only the
-    /// journal's end record ends a Turn, so that record comes first, then the outcome
-    /// record of the Turn log, and then the final update. The append is idempotent
-    /// because ``append`` returns the retained terminal update once an entry holds
-    /// one, so a Turn never gets two.
+    /// journal's end record ends a Turn, so that record comes first, then the release
+    /// of the Timeline, then the outcome record of the Turn log, and then the final
+    /// update. A reader of the final update thus finds the Timeline free. The append
+    /// is idempotent because ``append`` returns the retained terminal update once an
+    /// entry holds one, so a Turn never gets two.
     ///
     /// Without Timeline journals, the outcome record of the Turn log is the end record.
     ///
+    /// - Parameter releaseTimeline: Runs after the journal stored the end record, or
+    ///   failed to, and before the final update. The Turn has no outcome here while
+    ///   it runs, so an identical retry still joins the Turn.
     /// - Throws: ``TurnError/insertionUnknown(timelineID:clientTurnID:)`` when the end
     ///   record cannot be stored. The Turn then ends with that outcome. A Turn that
     ///   failed already keeps its own error when only its outcome record fails.
     internal func recordOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
-        outcome: TurnLedgerOutcome
+        outcome: TurnLedgerOutcome,
+        releaseTimeline: @Sendable () async -> Void = {}
     ) async throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard entries[key]?.outcome == nil,
@@ -721,6 +726,7 @@ public actor TurnUpdateStore {
             heldFinalUpdates.removeValue(forKey: key)
         }
         var retryAnswer = outcome
+        var unstoredEnd: TurnError?
         if let timelineJournals {
             do {
                 let journal = try await timelineJournals.journal(for: timelineID)
@@ -735,11 +741,14 @@ public actor TurnUpdateStore {
             } catch {
                 // No reader may take the Turn for ended as the backend said, because
                 // history cannot say so (ADR 0021). An observer still needs an end.
-                heldFinalUpdates.removeValue(forKey: key)
-                let unknown = TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
-                try publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unknown))
-                throw unknown
+                unstoredEnd = .insertionUnknown(timelineID: timelineID, clientTurnID: key.clientTurnID)
             }
+        }
+        await releaseTimeline()
+        if let unstoredEnd {
+            heldFinalUpdates.removeValue(forKey: key)
+            try publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: .failed(unstoredEnd))
+            throw unstoredEnd
         }
         try publishOutcome(
             timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome, retryAnswer: retryAnswer

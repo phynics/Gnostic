@@ -49,9 +49,12 @@ public actor TurnCoordinator {
     /// Runs after `activity` looked up a permission request. A test ends the Turn
     /// in that interval.
     private var permissionLookupPause: (@Sendable () async -> Void)?
-    /// Runs after the ledger stored a Turn's outcome and before the coordinator
+    /// Runs after the ledger stored a Turn's end record and before the coordinator
     /// releases the Timeline. A test reads the activity in that interval.
     private var outcomePause: (@Sendable () async -> Void)?
+    /// Runs after that release and before the ledger publishes the final update.
+    /// A test sends a retry in that interval.
+    private var releasePause: (@Sendable () async -> Void)?
     /// Timelines whose admission is being classified. A request waits here so it
     /// always observes the active Turn that an earlier admission registered, and
     /// two distinct Turns cannot both be admitted to one Timeline.
@@ -279,6 +282,10 @@ public actor TurnCoordinator {
 
     func pauseAfterOutcome(_ pause: @escaping @Sendable () async -> Void) {
         outcomePause = pause
+    }
+
+    func pauseAfterRelease(_ pause: @escaping @Sendable () async -> Void) {
+        releasePause = pause
     }
 
     /// Admits one turn. Requests without a client id use the compatibility path
@@ -526,7 +533,15 @@ public actor TurnCoordinator {
         waiters.forEach { $0.resume() }
     }
 
-    /// Frees the Timeline once its Turn has committed its outcome.
+    /// Frees the Timeline of an identified Turn between its end record and its
+    /// final update. The Turn stays in ``inFlight``, so a retry still joins it.
+    private func releaseAfterEndRecord(_ timelineID: UUID, operationID: String) async {
+        if let pause = outcomePause { await pause() }
+        releaseTimeline(timelineID, operationID: operationID)
+        if let pause = releasePause { await pause() }
+    }
+
+    /// Frees the Timeline once its Turn has ended.
     private func releaseTimeline(_ timelineID: UUID, operationID: String) {
         guard activeTurns[timelineID]?.operationID == operationID else { return }
         activeTurns.removeValue(forKey: timelineID)
@@ -595,7 +610,8 @@ public actor TurnCoordinator {
                 try await ledger.recordOutcome(
                     timelineID: key.timelineID,
                     clientTurnID: TurnUpdateStore.ValidatedClientTurnID(rawValue: key.clientTurnID),
-                    outcome: outcome
+                    outcome: outcome,
+                    releaseTimeline: { await self.releaseAfterEndRecord(request.timelineID, operationID: operationID) }
                 )
             } catch {
                 inFlight.removeValue(forKey: key)
@@ -612,7 +628,6 @@ public actor TurnCoordinator {
                 throw error
             }
             inFlight.removeValue(forKey: key)
-            if let pause = outcomePause { await pause() }
         }
 
         await scheduleObservation(TerminalTurnRecord(

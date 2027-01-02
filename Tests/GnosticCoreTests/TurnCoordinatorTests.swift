@@ -346,6 +346,152 @@ struct TurnCoordinatorTests {
         }
         #expect(await probe.starts == 2)
     }
+
+    enum TurnEnd: CaseIterable, Sendable {
+        case succeeded, failed, cancelled
+
+        var updateKind: TurnUpdateKind {
+            switch self {
+            case .succeeded: .completion
+            case .failed: .error
+            case .cancelled: .cancellation
+            }
+        }
+    }
+
+    @Test("the final update of a Turn means that its Timeline is free", .timeLimit(.minutes(1)), arguments: TurnEnd.allCases)
+    func finalUpdateMeansTheTimelineIsFree(_ end: TurnEnd) async throws {
+        let ledger = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: ledger)
+        // Holds the release back, so that a final update sent before it loses the
+        // race every time. A cancelled Turn's task must wait too.
+        await coordinator.pauseAfterOutcome {
+            await Task { try? await Task.sleep(for: .milliseconds(200)) }.value
+        }
+        let events = await ledger.events()
+        let timelineID = UUID()
+        let started = TurnSignal()
+        let observer = Task { () -> (TurnUpdateKind?, String)? in
+            for await event in events where event.clientTurnID == "first" && event.update.terminal {
+                let next = try await coordinator.execute(
+                    TurnRequest(message: "next", timelineID: timelineID, clientTurnID: "next"), runtimeInstanceID: UUID()
+                ) { "next answer" }
+                return (event.update.updateKind, next.text)
+            }
+            return nil
+        }
+        let first = Task {
+            try await coordinator.execute(
+                TurnRequest(message: "first", timelineID: timelineID, clientTurnID: "first"), runtimeInstanceID: UUID()
+            ) {
+                await started.set()
+                switch end {
+                case .succeeded: return "answer"
+                case .failed: throw TestTurnError.failed
+                case .cancelled:
+                    try await Task.sleep(for: .seconds(10))
+                    return "not cancelled"
+                }
+            }
+        }
+        await started.wait()
+        if end == .cancelled {
+            #expect(await coordinator.cancelTurn(timelineID: timelineID, clientTurnID: "first"))
+        }
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(10))
+            observer.cancel()
+        }
+        defer { watchdog.cancel() }
+
+        let observed = try #require(try await observer.value, "The Turn published no final update.")
+        #expect(observed.0 == end.updateKind)
+        #expect(observed.1 == "next answer")
+        _ = await first.result
+    }
+
+    @Test("a retry between the release and the final update joins its Turn", .timeLimit(.minutes(1)))
+    func retryAfterTheReleaseJoinsTheTurn() async throws {
+        let ledger = TurnUpdateStore()
+        let coordinator = TurnCoordinator(ledger: ledger)
+        let released = TurnSignal(), publish = TurnSignal(), classified = TurnSignal()
+        let timelineID = UUID()
+        let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "retried")
+        let turnID = try await ledger.validatedClientTurnID("retried")
+        await coordinator.pauseAfterRelease {
+            await released.set()
+            await publish.wait()
+        }
+        let first = Task {
+            try await coordinator.execute(request, runtimeInstanceID: UUID()) { "answer" }
+        }
+        await released.wait()
+        #expect(await coordinator.retainedTimelineCount == 0)
+        #expect(!(await ledger.replay(timelineID: timelineID, clientTurnID: turnID).terminal))
+
+        await coordinator.pauseAfterClassification { await classified.set() }
+        let retry = Task {
+            let result = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                Issue.record("A retry dispatched an admitted Turn.")
+                return "duplicate"
+            }
+            return (result, await ledger.replay(timelineID: timelineID, clientTurnID: turnID).terminal)
+        }
+        await classified.wait()
+        // Time for an answer that does not wait for the Turn.
+        try await Task.sleep(for: .milliseconds(50))
+        await publish.set()
+
+        let (result, sawFinalUpdate) = try await retry.value
+        #expect(result.text == "answer")
+        #expect(result.replayed)
+        #expect(sawFinalUpdate)
+        #expect(try await first.value.text == "answer")
+    }
+
+    @Test("a failed journal commit publishes no success and frees the Timeline", .timeLimit(.minutes(1)))
+    func failedCommitPublishesNoSuccess() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ledger = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: directory))
+        let coordinator = TurnCoordinator(ledger: ledger)
+        await coordinator.pauseAfterOutcome {
+            await Task { try? await Task.sleep(for: .milliseconds(200)) }.value
+        }
+        let events = await ledger.events()
+        let timelineID = UUID()
+        let journalFile = TimelineJournalStore.fileURL(for: timelineID, in: directory)
+        let observer = Task { () -> (updates: [TurnUpdate], heldTimelines: Int) in
+            var updates: [TurnUpdate] = []
+            for await event in events {
+                updates.append(event.update)
+                if event.update.terminal { break }
+            }
+            return (updates, await coordinator.retainedTimelineCount)
+        }
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(10))
+            observer.cancel()
+        }
+        defer { watchdog.cancel() }
+
+        await #expect(throws: TurnError.insertionUnknown(timelineID: timelineID, clientTurnID: "unstored")) {
+            _ = try await coordinator.execute(
+                TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "unstored"), runtimeInstanceID: UUID()
+            ) {
+                // A folder in the place of the file fails only the completion write.
+                try FileManager.default.removeItem(at: journalFile)
+                try FileManager.default.createDirectory(at: journalFile, withIntermediateDirectories: false)
+                return "lost"
+            }
+        }
+
+        let observed = await observer.value
+        #expect(observed.updates.filter(\.terminal).map(\.updateKind) == [.error])
+        #expect(observed.updates.last?.reasonCode == "insertionUnknown")
+        #expect(!observed.updates.contains { $0.updateKind == .completion })
+        #expect(observed.heldTimelines == 0)
+    }
 }
 
     @Test("completed coordinator state is globally retained within its bound")
@@ -860,6 +1006,21 @@ private actor TurnProbe {
     }
 }
 
+
+/// A flag that a test waits for, for ten seconds at most.
+private actor TurnSignal {
+    private var isSet = false
+
+    func set() { isSet = true }
+
+    func wait() async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !isSet, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        if !isSet { Issue.record("A signal was not set in ten seconds.") }
+    }
+}
 
 private actor TurnGate {
     private var waiters: [CheckedContinuation<Void, Never>] = []
