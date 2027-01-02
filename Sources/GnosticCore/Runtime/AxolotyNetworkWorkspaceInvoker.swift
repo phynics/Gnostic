@@ -42,9 +42,14 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
         self.timeout = timeout
     }
 
-    private static func isBindingChanged(_ failure: RemoteCallFailure) -> Bool {
+    /// The refusals of the Workspace's Node that have an error of their own here.
+    private static func serviceError(for failure: RemoteCallFailure) -> WorkspaceServiceError? {
         let decoded = try? JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(failure.message.utf8))
-        return decoded?.reasonCode == WorkspaceInvocation.bindingChangedReasonCode
+        return switch decoded?.reasonCode {
+        case WorkspaceInvocation.bindingChangedReasonCode: .bindingChanged
+        case WorkspaceInvocation.outcomeUnknownReasonCode: .outcomeUnknown
+        default: nil
+        }
     }
 
     func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult {
@@ -84,8 +89,12 @@ struct AxolotyNetworkWorkspaceInvoker: NetworkWorkspaceInvoking {
                 answeredBy: providerID,
                 timeout: timeout
             )
-        } catch let failure as RemoteCallFailure where Self.isBindingChanged(failure) {
-            throw WorkspaceServiceError.bindingChanged
+        } catch let failure as RemoteCallFailure {
+            guard let error = Self.serviceError(for: failure) else { throw failure }
+            throw error
+        } catch AxolotyError.runtime(code: .timedOut, reason: _) {
+            // Only a call that was sent times out this way, so the tool can have run.
+            throw WorkspaceServiceError.outcomeUnknown
         }
         guard response.sourceId?.caseInsensitiveCompare(providerID) == .orderedSame else {
             throw WorkspaceServiceError.connectionFailed
