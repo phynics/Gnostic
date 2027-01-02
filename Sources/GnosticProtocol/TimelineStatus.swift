@@ -29,6 +29,11 @@ public enum TimelineActivity: String, Codable, Sendable, Equatable {
     case running
     /// At least one permission request for the active Turn is answerable.
     case waiting
+    /// No Turn is active and the resume of the Runtime Session is not
+    /// confirmed. The Node sends no prompt before a resume succeeds. The next
+    /// prompt tries the resume again when there is one to send. Readers up to
+    /// 0.6.0 read this value as `nil`.
+    case blocked
 }
 
 /// The wire result describing a timeline's attachment state.

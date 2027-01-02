@@ -35,7 +35,7 @@ struct ListPaginationBudgetTests {
         let legacy = try encoder.encode(previous)
         #expect(try decoder.decode(TimelineStatus.self, from: legacy).activity == nil)
         #expect(try decoder.decode(TimelineStatus.self, from: legacy).activeClientTurnID == nil)
-        for activity in [TimelineActivity.running, .waiting, .idle] {
+        for activity in [TimelineActivity.running, .waiting, .idle, .blocked] {
             status.activity = activity
             let current = try encoder.encode(status)
             #expect(try decoder.decode(PreviousStatus.self, from: current) == previous)
@@ -63,15 +63,18 @@ struct ListPaginationBudgetTests {
         }
     }
 
-    @Test("the largest list row fits with a full-width offset", arguments: [WireProfile.coaty3JSON, .axoloty1CBOR])
-    func maximumActivityRow(profile: WireProfile) throws {
+    @Test(
+        "the largest list row fits with a full-width offset",
+        arguments: [WireProfile.coaty3JSON, .axoloty1CBOR], [TimelineActivity.waiting, .blocked]
+    )
+    func maximumActivityRow(profile: WireProfile, activity: TimelineActivity) throws {
         var status = TimelineStatus(
             timelineID: UUID(),
             title: String(repeating: "\"", count: GnosticWirePayload.maximumLabelBytes / 2),
             attachedWorkspaceIDs: (0..<GnosticWirePayload.maximumAttachedWorkspaceIDs).map { _ in UUID() },
             runtimeInstanceID: UUID()
         )
-        status.activity = .waiting
+        status.activity = activity
         let result = TimelineListResult(timelines: [status], nextOffset: Int.max)
         let data = try GnosticWirePayload.encode(result, context: "timeline.list result")
         let codec = AxolotyPayloadCodec(profile: profile)
@@ -83,7 +86,7 @@ struct ListPaginationBudgetTests {
         #expect(decoded.nextOffset == Int.max)
         #expect(decoded.timelines.first?.title == status.title)
         #expect(decoded.timelines.first?.attachedWorkspaceIDs == status.attachedWorkspaceIDs)
-        #expect(decoded.timelines.first?.activity == .waiting)
+        #expect(decoded.timelines.first?.activity == activity)
     }
 
     @Test("a list drops a Turn ID that does not fit in its row, and returns every Timeline")
