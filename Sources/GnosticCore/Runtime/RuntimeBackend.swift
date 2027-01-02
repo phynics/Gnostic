@@ -347,6 +347,22 @@ public protocol RuntimeBackendWorkspaceService: Sendable {
     func invoke(_ invocation: BackendWorkspaceInvocation) async throws -> BackendWorkspaceResult
 }
 
+/// One choice that a Runtime offers with a permission request.
+public struct BackendPermissionOption: Sendable, Equatable {
+    /// The Runtime's identifier of the option.
+    public let optionID: String
+    /// The Runtime's label for a person.
+    public let name: String
+    /// The Runtime's ACP kind, unchanged.
+    public let kind: String
+
+    public init(optionID: String, name: String, kind: String) {
+        self.optionID = optionID
+        self.name = name
+        self.kind = kind
+    }
+}
+
 /// Permission mediation is intentionally a narrow host service.
 public struct BackendPermissionRequest: Sendable, Equatable {
     /// Correlates the request with its response and its replayed update.
@@ -357,23 +373,98 @@ public struct BackendPermissionRequest: Sendable, Equatable {
     public let clientTurnID: String
     /// The tool call awaiting approval.
     public let toolCallID: String
+    /// The Runtime's own ID of the tool call, which the journal records. `nil`
+    /// when the Runtime gave none and ``toolCallID`` is a display ID.
+    package var runtimeToolCallID: String?
     /// What the client is being asked to approve.
     public let title: String
 
     /// A bounded display copy, separate from the invocation and decision.
     public let detail: TurnPermissionDetail?
 
+    /// The choices of the Runtime. Empty when the backend offers none.
+    public let options: [BackendPermissionOption]
+
     /// Creates a correlated permission request.
     public init(
         correlationID: String = UUID().uuidString.lowercased(), timelineID: UUID,
         clientTurnID: String, toolCallID: String, title: String, detail: TurnPermissionDetail? = nil
     ) {
+        self.init(
+            correlationID: correlationID, timelineID: timelineID, clientTurnID: clientTurnID,
+            toolCallID: toolCallID, title: title, detail: detail, options: []
+        )
+    }
+
+    /// Creates a correlated permission request with the Runtime's options.
+    public init(
+        correlationID: String = UUID().uuidString.lowercased(), timelineID: UUID,
+        clientTurnID: String, toolCallID: String, title: String, detail: TurnPermissionDetail? = nil,
+        options: [BackendPermissionOption]
+    ) {
         self.detail = detail
+        self.options = options
         self.correlationID = correlationID
         self.timelineID = timelineID
         self.clientTurnID = clientTurnID
         self.toolCallID = toolCallID
+        runtimeToolCallID = toolCallID
         self.title = title
+    }
+}
+
+/// What a decision does to a request. The journal record, the Turn update and the
+/// answer to the Runtime all come from it, so the two journal writers agree.
+package struct PermissionResolution: Sendable, Equatable {
+    /// The journal's word.
+    package let decision: String
+    package let approved: Bool
+    package let status: TurnPermissionStatus
+    /// The option that the decision selects. `nil` when none was chosen.
+    package let option: BackendPermissionOption?
+}
+
+extension BackendPermissionRequest {
+    /// Whether a client can be offered these options and the Runtime can tell the
+    /// answers apart. Only an ACP Runtime gives options, and it must give one.
+    package var hasUsableOptions: Bool {
+        !options.isEmpty
+            && Set(options.map(\.optionID)).count == options.count
+            && Set(options.map { TurnUpdateStore.displayOptionID($0.optionID) }).count == options.count
+    }
+
+    /// - Returns: `nil` when the decision names no option of the request: an
+    ///   unknown option ID, or a yes or no without a one-time option.
+    package func resolution(of decision: PermissionDecision) -> PermissionResolution? {
+        func oneTime(_ kinds: String...) -> BackendPermissionOption? {
+            kinds.lazy.compactMap { kind in options.first { $0.kind == kind } }.first
+        }
+        let option: BackendPermissionOption?
+        switch decision {
+        case .unavailable:
+            return .init(decision: "unavailable", approved: false, status: .unavailable, option: nil)
+        case let .selected(optionID):
+            guard let chosen = options.first(where: { $0.optionID == optionID }) else { return nil }
+            return switch chosen.kind {
+            case "allow_once", "allow_always", "allow":
+                .init(decision: "approved", approved: true, status: .selected, option: chosen)
+            case "reject_once", "reject_always", "reject":
+                .init(decision: "denied", approved: false, status: .denied, option: chosen)
+            default:
+                .init(decision: "selected", approved: false, status: .selected, option: chosen)
+            }
+        case .approved:
+            // A yes or no never selects a lasting option.
+            option = oneTime("allow_once", "allow")
+        case .denied:
+            option = oneTime("reject_once", "reject")
+        }
+        guard option != nil || options.isEmpty else { return nil }
+        let approved = decision == .approved
+        return .init(
+            decision: approved ? "approved" : "denied", approved: approved,
+            status: approved ? .selected : .denied, option: option
+        )
     }
 }
 
@@ -387,13 +478,16 @@ public enum PermissionDecision: Sendable, Equatable {
     case approved
     /// The client was asked and refused.
     case denied
+    /// The client chose one of the request's options.
+    case selected(optionID: String)
     /// The host could not put the request to the client.
     ///
     /// - Parameter reason: A stable, low-cardinality reason code. It carries
     ///   no user content.
     case unavailable(reason: String)
 
-    /// Whether the tool call may proceed.
+    /// Whether the client answered yes without naming an option. The kind of a
+    /// chosen option says what it allows.
     public var isApproved: Bool { self == .approved }
 }
 
