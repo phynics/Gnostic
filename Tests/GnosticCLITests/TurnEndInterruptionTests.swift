@@ -31,6 +31,15 @@ struct TurnEndInterruptionTests {
         case endRecordWriteFails
 
         var completes: Bool { self != .afterIdle && self != .endRecordWriteFails }
+
+        /// The failed write needs a hook that only debug builds have.
+        static var runnable: [Stop] {
+#if DEBUG
+            allCases
+#else
+            allCases.filter { $0 != .endRecordWriteFails }
+#endif
+        }
     }
 
     private static let turnID = "cut"
@@ -52,7 +61,7 @@ struct TurnEndInterruptionTests {
             if: ProcessInfo.processInfo.environment["GNOSTIC_ACP_AGENT_FIXTURE"] != nil,
             "GNOSTIC_ACP_AGENT_FIXTURE is not set"
         ),
-        arguments: Stop.allCases
+        arguments: Stop.runnable
     )
     func readersAgree(after stop: Stop) async throws {
         let node = try TimelineTestNode(withTurnLog: true)
@@ -81,6 +90,7 @@ struct TurnEndInterruptionTests {
     /// and the observer got where they have an end to compare.
     private func runTurn(on node: TimelineTestNode, journal: URL, stop: Stop) async throws {
         let saved = node.scratch.appendingPathComponent("saved-journal")
+#if DEBUG
         if stop == .endRecordWriteFails {
             try #require(node.backend).testAfterPromptResponse = {
                 // With the `idle` journaled, the end record is the only write left.
@@ -94,6 +104,7 @@ struct TurnEndInterruptionTests {
                 try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: false)
             }
         }
+#endif
         try await node.withSession { session in
             let turns = try session.turnClient(timeout: .seconds(30))
             let provider = try #require(await session.networkObjects().first { $0.objectID == node.timelineID }?.providerID)
@@ -206,22 +217,23 @@ struct TurnEndInterruptionTests {
         )
         let request = await editor.prompt(Self.prompt, clientTurnID: Self.turnID)
         let response = await editor.wire.response(id: request, timeout: .seconds(30))
-        let shown = Self.sessionUpdates(await editor.wire.notificationsAfterBoundary())
+        let shown = Self.sessionUpdates(editor.wire.notificationSnapshot())
         await editor.tearDown()
 
         let answered = try #require(response, "gnostic acp did not answer the prompt.")
-        let text = shown.filter { $0["sessionUpdate"] as? String == "agent_message_chunk" }
-            .compactMap { ($0["content"] as? [String: Any])?["text"] as? String }.joined()
-        let stopReasons = shown.filter { $0["sessionUpdate"] as? String == "state_update" }
-            .map { $0["stopReason"] as? String }
+        let text = Self.shownText(shown)
+        let states = shown.filter { $0["sessionUpdate"] as? String == "state_update" }
+            .map { "\($0["state"] as? String ?? "-") \($0["stopReason"] as? String ?? "-")" }
         if completes {
             #expect(answered.error == nil)
             #expect(text == Self.answer)
-            #expect(stopReasons == ["end_turn"])
+            // One end, and nothing that says the Turn runs again after it.
+            #expect(states.filter { $0 != "running -" } == ["idle end_turn"])
+            #expect(states.last == "idle end_turn")
         } else {
             #expect(answered.error?.data == .dictionary(["gnosticCode": .string("insertionUnknown")]))
             #expect(text.isEmpty)
-            #expect(stopReasons.isEmpty)
+            #expect(states.isEmpty)
         }
     }
 
@@ -232,6 +244,25 @@ struct TurnEndInterruptionTests {
             else { return nil }
             return object["update"] as? [String: Any]
         }
+    }
+
+    /// The assistant text that an editor shows. A chunk adds to its message, and
+    /// an `agent_message` replaces it.
+    private static func shownText(_ updates: [[String: Any]]) -> String {
+        var order: [String] = []
+        var messages: [String: String] = [:]
+        for update in updates {
+            guard let id = update["messageId"] as? String else { continue }
+            switch update["sessionUpdate"] as? String {
+            case "agent_message_chunk":
+                messages[id, default: ""] += (update["content"] as? [String: Any])?["text"] as? String ?? ""
+            case "agent_message":
+                messages[id] = (update["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined()
+            default: continue
+            }
+            if !order.contains(id) { order.append(id) }
+        }
+        return order.map { messages[$0] ?? "" }.joined()
     }
 
     private static func lines(_ url: URL) throws -> [String] {

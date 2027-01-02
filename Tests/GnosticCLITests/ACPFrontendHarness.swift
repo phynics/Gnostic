@@ -436,6 +436,10 @@ final class ACPWireCapture: @unchecked Sendable { // SAFETY: `lock` guards every
         return locked { Array(notifications.dropFirst(boundary)) }
     }
 
+    /// Every notification so far, without a wait. A handler publishes its updates
+    /// before it answers, so read this after the response.
+    func notificationSnapshot() -> [String] { locked { notifications } }
+
     /// The first request or notification for `method` that was sent as a frame.
     func request(method: String, timeout: Duration) async -> JSONRPCRequest? {
         let deadline = ContinuousClock.now + timeout
