@@ -515,17 +515,24 @@ struct NodeRegistryTests {
         #expect(await registry.recoveredAttachmentConflicts().isEmpty)
     }
 
-    @Test("a rebind of a stopped generation changes nothing")
-    func supersededRebindChangesNothing() async throws {
-        let fixture = try Fixture()
-        let registry = try NodeRegistry(plan: fixture.plan, operatedTimelines: [fixture.operated])
+    /// Swift calls the two strings equal. On Linux they name two folders.
+    @Test("two spellings of a folder conflict, after a rebind and after a restart")
+    func spellingsOfAFolderConflict() async throws {
+        let journal = try await RecoveredJournal(fixture: Fixture())
+        defer { try? FileManager.default.removeItem(at: journal.directory) }
         let workspaceID = UUID()
-        try await registry.resolveLazyWorkspace(id: workspaceID, uri: "workspace://old", toolIDs: [])
-        await registry.setLifecycleGeneration(1)
-        let recorded = await registry.workspace(id: workspaceID)
+        let low = UUID(uuidString: "C21D0000-0000-4000-8000-000000000001")!
+        let high = UUID(uuidString: "C21D0000-0000-4000-8000-000000000002")!
+        _ = try await journal.createTimeline(id: low, title: "Low")
+        _ = try await journal.createTimeline(id: high, title: "High")
+        try await journal.attach(.network(workspaceID, uri: "/work/caf\u{00E9}"), to: low)
+        try await journal.attach(.network(workspaceID, uri: "/work/cafe\u{0301}"), to: high)
 
-        #expect(await registry.rebindWorkspace(id: workspaceID, uri: "workspace://new", toolIDs: [], generation: 0) == .superseded)
-        #expect(await registry.workspace(id: workspaceID) == recorded)
+        let restarted = try await journal.restart()
+
+        #expect(await restarted.recoveredAttachmentConflicts().map(\.timelineID) == [high])
+        #expect(await restarted.rebindWorkspace(id: workspaceID, uri: "/work/cafe\u{0301}", toolIDs: [], generation: 0) == .rebound)
+        #expect(await restarted.recoveredAttachmentConflicts().map(\.timelineID) == [low])
     }
 
     /// The restart does not read that an attachment is newer. The lower Timeline

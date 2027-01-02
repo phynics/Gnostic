@@ -128,6 +128,46 @@ extension BackendLifecycleTests {
         #expect(await runtime.workspaceReference(id: workspaceID)?.uri == uri)
     }
 
+    @Test("diagnostics report a Workspace as unavailable for the Timeline whose attachment conflicts")
+    @MainActor
+    func diagnosticsReportAConflictedAttachment() async throws {
+        let runtimeID = UUID(), timelineID = UUID(), otherTimelineID = UUID(), workspaceID = UUID(), nodeID = UUID()
+        let stateDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("conflict-diagnostics-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: stateDirectory) }
+        let journals = TimelineJournalStore(
+            directoryURL: stateDirectory.appendingPathComponent(nodeID.uuidString.lowercased(), isDirectory: true)
+        )
+        try await journals.ensureTimelineCreated(
+            timelineID: otherTimelineID,
+            title: "Other folder",
+            runtimeInstanceID: runtimeID,
+            attachments: [.network(workspaceID, uri: "workspace://user:secret@host.example/old?token=private")]
+        )
+        var manifest = NodeManifest(
+            broker: .init(host: "127.0.0.1", port: 1883, namespace: "conflict-diagnostics-\(UUID().uuidString.lowercased())"),
+            node: .init(id: nodeID),
+            runtimeInstances: [.init(id: runtimeID, name: "First", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "Current folder", runtimeInstanceID: runtimeID, attachments: [.local(workspaceID)])]
+        )
+        manifest.workspaces = [.init(id: workspaceID, name: "Current", uri: "workspace://fixture", kind: "lifecycle-test-local")]
+        let runtime = try await NodeRuntime(
+            plan: manifest.compileLaunchPlan(),
+            adapters: makeAdapters(probe: LifecycleBackendProbe(), outcomes: [runtimeID: [.success]]),
+            timelineJournalDirectory: stateDirectory
+        )
+        try await runtime.start()
+        defer { Task { @MainActor in await runtime.shutdown() } }
+
+        let current = try await runtime.diagnosticsTimelineSnapshot(timelineID).workspaces
+        let other = try await runtime.diagnosticsTimelineSnapshot(otherTimelineID).workspaces
+
+        #expect(current.map(\.status) == [.available])
+        #expect(current.map(\.uri) == ["workspace://fixture"])
+        #expect(other.map(\.status) == [.unavailable])
+        #expect(other.map(\.uri) == ["workspace://host.example/old"])
+    }
+
     @Test("diagnostics report a quarantined Timeline journal as read-only without a path or frame")
     @MainActor
     func diagnosticsReportQuarantinedJournal() async throws {

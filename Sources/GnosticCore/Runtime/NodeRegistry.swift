@@ -119,6 +119,10 @@ public actor NodeRegistry {
         let lifecycleGeneration: UInt64
     }
 
+    /// Whether two URIs have the same bytes. Swift string equality calls a
+    /// precomposed and a decomposed spelling equal, and on Linux they name two folders.
+    static func isSameURI(_ lhs: String, _ rhs: String) -> Bool { lhs.utf8.elementsEqual(rhs.utf8) }
+
     private let nodeID: UUID
     private let runtimeInstanceIDs: Set<UUID>
     private let configuredRuntimeInstanceIDs: [UUID]
@@ -290,7 +294,7 @@ public actor NodeRegistry {
                 // that before comparing, so the order of the Timelines in the
                 // manifest does not matter.
                 guard attachmentIntents[timeline.id]?.contains(attachment) == true else { continue }
-                if let existing = configuredURIs[attachment.workspaceID], existing != uri {
+                if let existing = configuredURIs[attachment.workspaceID], !Self.isSameURI(existing, uri) {
                     throw NodeRuntimeError.invalidWorkspaceURI(attachment.workspaceID)
                 }
                 configuredURIs[attachment.workspaceID] = uri
@@ -314,7 +318,7 @@ public actor NodeRegistry {
         for (timelineID, intents) in attachmentIntents.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
             for attachment in intents where attachment.scope == .network {
                 guard let uri = attachment.uri else { continue }
-                if let recorded = recordedURIs[attachment.workspaceID], recorded != uri {
+                if let recorded = recordedURIs[attachment.workspaceID], !Self.isSameURI(recorded, uri) {
                     attachmentConflicts.append(.init(
                         timelineID: timelineID,
                         workspaceID: attachment.workspaceID,
@@ -701,11 +705,13 @@ public actor NodeRegistry {
             advanceWorkspaceAdmissionRevision(id)
             return true
         }
-        guard current.uri == uri else { return false }
+        guard Self.isSameURI(current.uri, uri) else { return false }
         workspaces[id] = .init(id: id, uri: current.uri, status: .available, toolIDs: toolIDs.sorted())
         advanceWorkspaceAdmissionRevision(id)
         return true
     }
+
+    func hasConfiguredURI(workspaceID: UUID) -> Bool { configuredURIWorkspaceIDs.contains(workspaceID) }
 
     /// Replaces the recorded URI of a Workspace for a client's new attach,
     /// unless the configuration gave that URI. Each Timeline that holds another
@@ -719,7 +725,7 @@ public actor NodeRegistry {
         attachmentConflicts.removeAll { $0.workspaceID == id }
         for (timelineID, intents) in attachmentIntents {
             for attachment in intents where attachment.workspaceID == id && attachment.scope == .network {
-                guard let attached = attachment.uri, attached != uri else { continue }
+                guard let attached = attachment.uri, !Self.isSameURI(attached, uri) else { continue }
                 attachmentConflicts.append(.init(
                     timelineID: timelineID, workspaceID: id,
                     attachedURI: attached, recordedURI: uri, recordedBy: .newAttachment

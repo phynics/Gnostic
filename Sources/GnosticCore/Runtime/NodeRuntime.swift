@@ -357,7 +357,9 @@ public final class NodeRuntime {
         guard let record = await registry.timeline(id: timelineID) else {
             throw NodeRuntimeError.missingTimeline(timelineID)
         }
-        let workspaces = await diagnosticsWorkspaceSummaries(ids: record.timeline.attachedWorkspaceIDs)
+        let workspaces = await diagnosticsWorkspaceSummaries(
+            ids: record.timeline.attachedWorkspaceIDs, timelineID: timelineID
+        )
         let projection = try await timelineJournals?.timelineProjection(for: timelineID)
         let sessionState: DiagnosticsTimelineSessionState?
         switch projection?.latestSession?.state {
@@ -422,14 +424,20 @@ public final class NodeRuntime {
         )
     }
 
-    private func diagnosticsWorkspaceSummaries(ids: [UUID]) async -> [DiagnosticsWorkspaceSummary] {
+    private func diagnosticsWorkspaceSummaries(
+        ids: [UUID], timelineID: UUID? = nil
+    ) async -> [DiagnosticsWorkspaceSummary] {
         var summaries: [DiagnosticsWorkspaceSummary] = []
         for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
             guard let record = await registry.workspace(id: id) else { continue }
+            // A Timeline with a conflicted attachment cannot use the Workspace, whatever the record says.
+            var conflict: NodeRegistry.WorkspaceAttachmentConflict?
+            if let timelineID { conflict = await registry.attachmentConflict(timelineID: timelineID, workspaceID: id) }
+            let status = GnosticWorkspaceEffectiveStatus(rawValue: record.status.rawValue) ?? .unsupported
             summaries.append(DiagnosticsWorkspaceSummary(
                 id: record.id,
-                uri: WorkspaceURILogForm.redacted(record.uri),
-                status: GnosticWorkspaceEffectiveStatus(rawValue: record.status.rawValue) ?? .unsupported
+                uri: WorkspaceURILogForm.redacted(conflict?.attachedURI ?? record.uri),
+                status: conflict == nil ? status : .unavailable
             ))
         }
         return summaries
