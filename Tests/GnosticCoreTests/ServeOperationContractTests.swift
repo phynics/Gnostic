@@ -3,7 +3,9 @@
 import Axoloty
 import AxolotyWire
 import Foundation
-import GnosticCore
+import GnosticACPWire
+@testable import GnosticCore
+import GnosticProtocol
 import Testing
 
 @Suite("Serve network operation contracts")
@@ -237,6 +239,91 @@ struct ServeOperationContractTests {
         let replay = try await store.replay(timelineID: timelineID, clientTurnID: "active-terminal")
         #expect(replay.updates.filter(\.terminal).count == 1)
         #expect(replay.updates.first?.kind == "cancellation")
+    }
+
+    @Test("turn.replay names a Turn that the Node does not hold, one that runs and one that ended")
+    func turnReplayState() async throws {
+        struct Wire: Decodable { let state: String? }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let store = TurnUpdateStore(maxEntries: 1, timelineJournals: journals)
+        let coordinator = TurnCoordinator(ledger: store)
+        let provider = TurnProvider(execute: { _ in TurnResult(text: "unused") }, replayStore: store)
+        @Sendable func replay(_ timelineID: UUID, _ clientTurnID: String, message: String? = nil) async throws
+            -> (page: TurnReplay, state: String?) {
+            let response = try await provider.handle(
+                operation: TurnProvider.replayOperation,
+                parameters: payload(TurnReplayRequest(timelineID: timelineID, clientTurnID: clientTurnID, message: message))
+            )
+            let data = Data(try resultText(response).utf8)
+            let decoder = JSONDecoder()
+            return try (decoder.decode(TurnReplay.self, from: data), decoder.decode(Wire.self, from: data).state)
+        }
+        let timelineID = UUID()
+        func run(_ clientTurnID: String, answer: String, duringTurn: @escaping @Sendable () async throws -> Void = {}) async throws {
+            let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: clientTurnID)
+            _ = try await coordinator.execute(request, runtimeInstanceID: UUID()) {
+                try await TimelineJournalRecorder(journals: journals).appendTurnUpdate(
+                    sessionID: "session", update: TurnSessionUpdate(
+                        timelineID: timelineID, clientTurnID: clientTurnID, sequence: 1,
+                        update: .agentMessageChunk(.init(messageId: "m1", content: .text(.init(text: answer))))
+                    )
+                )
+                try await duringTurn()
+                return answer
+            }
+        }
+
+        try await run("first", answer: "the first answer") {
+            let running = try await replay(timelineID, "first")
+            #expect(running.state == "running")
+            #expect(!running.page.terminal)
+        }
+        #expect(try await replay(timelineID, "first").state == "ended")
+        // The store holds one Turn, so the second one evicts the first.
+        try await run("second", answer: "the second answer")
+
+        let evicted = try await replay(timelineID, "first")
+        #expect(evicted.state == "ended")
+        #expect(evicted.page.terminal)
+        #expect(evicted.page.compacted)
+        #expect(evicted.page.nextSequence == nil)
+        #expect(evicted.page.updates.map(\.kind) == ["assistant_text_snapshot", "completion"])
+        #expect(evicted.page.updates.first?.text == "the first answer")
+
+        let unknown = try await replay(timelineID, "unknown")
+        #expect(unknown.state == "notHeld")
+        #expect(!unknown.page.terminal)
+        #expect(unknown.page.updates.isEmpty)
+        let otherTimelineID = UUID()
+        #expect(try await replay(otherTimelineID, "unknown").state == "notHeld")
+        #expect(!FileManager.default.fileExists(
+            atPath: TimelineJournalStore.fileURL(for: otherTimelineID, in: directory).path
+        ))
+
+        // The journal knows the prompt of a Turn that left memory.
+        let conflict = try await provider.handle(
+            operation: TurnProvider.replayOperation,
+            parameters: payload(TurnReplayRequest(timelineID: timelineID, clientTurnID: "first", message: "different"))
+        )
+        guard case let .failure(code, _, _) = conflict else {
+            Issue.record("A different prompt under an evicted ID did not conflict: \(conflict)")
+            return
+        }
+        #expect(code == 409)
+    }
+
+    @Test("a replay page decodes without a state and with an unknown one", arguments: [
+        (#""#, nil, nil),
+        (#","state":"notHeld""#, "notHeld", TurnReplayState.notHeld),
+        (#","state":"future_value""#, "future_value", nil),
+    ] as [(String, String?, TurnReplayState?)])
+    func turnReplayStateIsOpen(key: String, state: String?, typed: TurnReplayState?) throws {
+        let page = #"{"protocolMajor":3,"updates":[],"compacted":false,"terminal":false,"conflict":false\#(key)}"#
+        let replay = try JSONDecoder().decode(TurnReplay.self, from: Data(page.utf8))
+        #expect(replay.state == state)
+        #expect(replay.replayState == typed)
     }
 
     @Test("turn.replay returns bounded identified-turn updates")
