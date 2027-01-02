@@ -4,27 +4,40 @@ import Foundation
 import GnosticProtocol
 
 enum ACPPermissionBridge {
+    /// The choices for a request without the Runtime's options: from a 0.6.0
+    /// Node, or when the replay cannot supply them either.
+    private static let yesOrNo = [
+        TurnPermissionOption(optionID: "allow_once", name: "Allow once", kind: "allow_once"),
+        TurnPermissionOption(optionID: "reject_once", name: "Reject once", kind: "reject_once"),
+    ]
+
+    private static func runtimeOptions(of state: TurnPermissionState) -> [TurnPermissionOption]? {
+        state.options.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Whether the state lacks options or parts of their names. A live update is
+    /// cut to stay small, and the replay of the Turn can have the rest.
+    static func hasCutOptions(_ state: TurnPermissionState) -> Bool {
+        state.optionsTruncated == true || state.options?.contains { $0.nameTruncated == true } == true
+    }
+
     static func parameters(sessionID: String, state: TurnPermissionState) -> GnosticJSONValue {
         var title = state.title
         if state.titleTruncated == true { title += " [title truncated]" }
         if state.detailUnavailable == true { title += " [action unavailable on replay]" }
         if state.detail?.truncated == true { title += " [action truncated]" }
+        if state.optionsTruncated == true { title += " [options left out]" }
         var fields: [String: GnosticJSONValue] = [
             "sessionId": .string(sessionID),
             "title": .string(title),
             "subject": subject(state, title: title),
-            "options": .array([
+            "options": .array((runtimeOptions(of: state) ?? yesOrNo).map { option in
                 .dictionary([
-                    "optionId": .string("allow_once"),
-                    "name": .string("Allow once"),
-                    "kind": .string("allow_once"),
-                ]),
-                .dictionary([
-                    "optionId": .string("reject_once"),
-                    "name": .string("Reject once"),
-                    "kind": .string("reject_once"),
-                ]),
-            ]),
+                    "optionId": .string(option.optionID),
+                    "name": .string(option.nameTruncated == true ? option.name + " [name truncated]" : option.name),
+                    "kind": .string(option.kind),
+                ])
+            }),
         ]
         // The client must also see an action of a kind that this build does not know.
         if let detail = state.detail, detail.truncated || detail.detailKind == .other || detail.detailKind == nil {
@@ -53,17 +66,23 @@ enum ACPPermissionBridge {
     enum Answer: Equatable {
         case approved
         case denied
+        /// One of the options of the Runtime.
+        case chose(TurnPermissionOption)
         /// The client ended the request without deciding. This is not a denial.
         case undecided
     }
 
-    /// Reads a client's response, or returns `nil` when it is malformed.
-    static func answer(from response: GnosticJSONValue) -> Answer? {
+    /// Reads a client's response to the request for `state`, or returns `nil`
+    /// when it is malformed or names an option that the client was not offered.
+    static func answer(from response: GnosticJSONValue, to state: TurnPermissionState? = nil) -> Answer? {
         guard case let .dictionary(root) = response,
               case let .dictionary(outcome)? = root["outcome"],
               case let .string(kind)? = outcome["outcome"] else { return nil }
         if kind == "cancelled" { return .undecided }
         guard kind == "selected", case let .string(optionID)? = outcome["optionId"] else { return nil }
+        if let options = state.flatMap(runtimeOptions) {
+            return options.first { $0.optionID == optionID }.map(Answer.chose)
+        }
         switch optionID {
         case "allow_once": return .approved
         case "reject_once": return .denied

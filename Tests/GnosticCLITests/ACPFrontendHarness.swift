@@ -249,6 +249,14 @@ final class ACPFrontendHarness {
         return try await client.replay(timelineID: timelineID, clientTurnID: clientTurnID).terminal
     }
 
+    /// The live updates of a Turn of this session, as the frontend gets them.
+    func turnUpdates(for clientTurnID: String) async throws -> AsyncThrowingStream<TurnUpdate, any Error> {
+        let record = try #require(try await registry.record(id: sessionID))
+        let nodeID = try #require(record.nodeID)
+        let providerID = try #require(await client.timelinePresenceSnapshot().providers(of: nodeID).first)
+        return try await client.turnUpdates(for: clientTurnID, timelineID: record.timelineID, providerID: providerID)
+    }
+
     /// Records a session on a Timeline that the Node does not have.
     func addLostSession() async throws -> String {
         let known = try #require(try await registry.record(id: sessionID))
