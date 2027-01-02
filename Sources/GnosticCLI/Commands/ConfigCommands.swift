@@ -23,8 +23,8 @@ struct ConfigCommand: AsyncParsableCommand {
           gnostic config backend set-secret <runtime-instance-id> env-secret.API_TOKEN   # reads stdin
         """,
         subcommands: [
-            Init.self, Show.self, Validate.self, Migrate.self, Path.self, Broker.self, Backend.self,
-            RuntimeInstance.self, LegacyRuntimeInstanceAlias.self, Timeline.self, Workspace.self,
+            Init.self, Show.self, Validate.self, Path.self, Broker.self, Backend.self,
+            RuntimeInstance.self, Timeline.self, Workspace.self,
         ]
     )
 
@@ -96,35 +96,6 @@ struct ConfigCommand: AsyncParsableCommand {
                 print(try JSONOutput.encode(report))
             }
             if !report.valid { throw ExitCode.failure }
-        }
-    }
-
-    struct Migrate: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "migrate",
-            abstract: "Migrate an immediate pre-v0.5 schema-v2 manifest to Runtime instance configuration."
-        )
-        @OptionGroup var configOptions: ConfigPathOptions
-        @Flag(name: .customLong("dry-run"), help: "Show the structured migration diff without writing or backing up the source.")
-        var dryRun = false
-        @OptionGroup var formatOptions: OutputFormatOptions
-
-        func run() async throws {
-            let format = try formatOptions.resolved()
-            let report = try ConfigurationMigration.migrate(at: configOptions.store().path(), dryRun: dryRun)
-            switch format {
-            case .json:
-                print(try JSONOutput.encode(report))
-            case .human:
-                print(dryRun ? "Configuration migration preview (no files changed):" : "Configuration migrated:")
-                print("  source: \(report.source)")
-                if let backup = report.backup { print("  backup: \(backup)") }
-                for change in report.changedFields { print("  change: \(change)") }
-                print("  preserved Node: \(report.preservedNodeID.uuidString)")
-                print("  preserved Runtime instances: \(report.preservedRuntimeInstanceIDs.count)")
-                print("  preserved Timelines: \(report.preservedTimelineIDs.count)")
-                print("  preserved Workspaces: \(report.preservedWorkspaceIDs.count)")
-            }
         }
     }
 
@@ -372,30 +343,6 @@ struct ConfigCommand: AsyncParsableCommand {
         }
     }
 
-    /// The name of `runtime-instance` before 0.5.0. It works, but help does not show it.
-    struct LegacyRuntimeInstanceAlias: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "ascendant",
-            abstract: "Old name of 'config runtime-instance'.",
-            shouldDisplay: false,
-            subcommands: RuntimeInstance.configuration.subcommands
-        )
-    }
-
-    /// The name of `--runtime-instance` before 0.5.0.
-    struct OperatorAliasOption: ParsableArguments {
-        @Option(name: .customLong("operating-ascendant"), help: .hidden)
-        var legacyRuntimeInstance: String?
-
-        /// Returns the operator that the new or the old option names.
-        func resolve(_ runtimeInstance: String?) throws -> String? {
-            guard runtimeInstance == nil || legacyRuntimeInstance == nil else {
-                throw ValidationError("Use --runtime-instance only. --operating-ascendant is its old name.")
-            }
-            return runtimeInstance ?? legacyRuntimeInstance
-        }
-    }
-
     struct Timeline: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "timeline",
@@ -422,7 +369,6 @@ struct ConfigCommand: AsyncParsableCommand {
             var title: String?
             @Option(name: .customLong("runtime-instance"), help: "UUID of the Runtime instance that operates this Timeline.")
             var runtimeInstance: String?
-            @OptionGroup var aliases: OperatorAliasOption
             @Option(name: .customLong("project-local"), help: "Use this absolute local directory as the Runtime Session cwd.")
             var projectLocal: String?
             @Flag(name: .customLong("project-scratch"), help: "Use a clean Gnostic-managed scratch directory for the Runtime Session.")
@@ -434,11 +380,10 @@ struct ConfigCommand: AsyncParsableCommand {
                 if projectLocal != nil && projectScratch {
                     throw ValidationError("Use either --project-local or --project-scratch, not both.")
                 }
-                let runtimeInstanceID = try aliases.resolve(runtimeInstance)
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.addTimeline(
-                        title: title ?? titleArgument, runtimeInstanceID: runtimeInstanceID,
+                        title: title ?? titleArgument, runtimeInstanceID: runtimeInstance,
                         project: projectLocal.map(Project.local) ?? (projectScratch ? .scratch : nil),
                         store: target, writeOutput: dryRun ? { _ in } : { print($0) }
                     )
@@ -457,9 +402,6 @@ struct ConfigCommand: AsyncParsableCommand {
             var runtimeInstance: String?
             @Flag(name: .customLong("clear-runtime-instance"), help: "Leave this Timeline without a Runtime instance.")
             var clearRuntimeInstance = false
-            @OptionGroup var aliases: OperatorAliasOption
-            @Flag(name: .customLong("clear-operating-ascendant"), help: .hidden)
-            var clearLegacyRuntimeInstance = false
             @Option(name: .customLong("project-local"), help: "Set the local Project directory used as the Runtime Session cwd.")
             var projectLocal: String?
             @Flag(name: .customLong("project-scratch"), help: "Set the Project to a clean Gnostic-managed scratch directory.")
@@ -470,9 +412,7 @@ struct ConfigCommand: AsyncParsableCommand {
             var dryRun = false
 
             func run() async throws {
-                let runtimeInstanceID = try aliases.resolve(runtimeInstance)
-                let clearsRuntimeInstance = clearRuntimeInstance || clearLegacyRuntimeInstance
-                if runtimeInstanceID != nil && clearsRuntimeInstance {
+                if runtimeInstance != nil && clearRuntimeInstance {
                     throw ValidationError("Use either --runtime-instance or --clear-runtime-instance, not both.")
                 }
                 if [projectLocal != nil, projectScratch, clearProject].filter({ $0 }).count > 1 {
@@ -481,8 +421,8 @@ struct ConfigCommand: AsyncParsableCommand {
                 let store = configOptions.store()
                 try ConfigConsoleLogic.applyMutation(store: store, dryRun: dryRun) { target in
                     try ConfigCommandLogic.updateTimeline(
-                        id: id, title: title, runtimeInstanceID: runtimeInstanceID,
-                        clearRuntimeInstance: clearsRuntimeInstance,
+                        id: id, title: title, runtimeInstanceID: runtimeInstance,
+                        clearRuntimeInstance: clearRuntimeInstance,
                         project: projectLocal.map(Project.local) ?? (projectScratch ? .scratch : nil),
                         clearProject: clearProject,
                         store: target

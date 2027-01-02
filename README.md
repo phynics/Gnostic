@@ -24,7 +24,9 @@ deployment-target fix. The
 consumer clients. The [0.3.0 declaration](Documentation/Compatibility/0.3.0.md)
 remains authoritative for the protocol, manifest, and intentional 0.2 breaks.
 The pre-reset configuration migrations were retired after 0.4 (ADR 0003
-amendment): migrate an older file with Gnostic 0.4 first.
+amendment): migrate an older file with Gnostic 0.4 first. 0.7.0 removed
+`gnostic config migrate`: [convert a 0.4.2 file with Gnostic 0.6.0](Documentation/Compatibility/Configuration-Migration.md)
+first.
 
 ## Start a Node
 
@@ -466,20 +468,6 @@ directory to that Runtime's `projectRoots` and start the frontend with
 `gnostic acp --config <manifest> --use-client-cwd`. A refused folder fails
 Session creation. See [ACP Project selection](Documentation/Compatibility/0.6.0.md#acp-project-selection).
 
-For compatibility with
-[pi-acp-client](https://github.com/phynics/pi-acp-client), you can emit
-runtime-targeted profile descriptors (the `profiles` helper is deprecated
-vocabulary under ADR 0020 O7 and kept for compatibility while clients target
-Runtime instances):
-
-```sh
-gnostic acp profiles --json
-```
-
-Profiles select a Runtime instance with `--runtime`. When multiple Nodes
-advertise the same instance, the generated profile adds `--node` or, when
-a stable Node identity is unavailable, `--provider`.
-
 Start `gnostic serve` with a writable `GNOSTIC_STATE_HOME` or an explicit
 `--turn-log` path. Each Node needs its own state folder: the folder of the
 `--turn-log` file if you use that option, otherwise `GNOSTIC_STATE_HOME`. A
@@ -644,7 +632,7 @@ mediated regardless of Project placement.
 ## Run the local ACP stack
 
 For manual testing, start a Node as described in [Start a Node](#start-a-node)
-and discover a profile as described in [Use ACP](#use-acp). Set
+and connect a client as described in [Use ACP](#use-acp). Set
 `GNOSTIC_STATE_HOME` to a writable directory that survives Node restart. An
 isolated test namespace separates discovery and routing from other deployments.
 

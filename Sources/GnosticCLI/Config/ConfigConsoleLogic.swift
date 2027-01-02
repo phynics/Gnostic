@@ -75,7 +75,7 @@ public enum ConfigConsoleLogic {
                 return nil
             }
             let folders = manifest.runtimeInstances.flatMap { runtime in
-                ConfigurationMigration.projectFolderProblems(in: runtime.backend).map { problem in
+                ProjectFolderValidation.problems(in: runtime.backend).map { problem in
                     ValidationIssue(
                         path: "runtimeInstances[\(runtime.id.uuidString.lowercased())].backend.settings.\(problem.key)",
                         reasonCode: "invalidProjectFolderSetting",
@@ -117,6 +117,9 @@ public enum ConfigConsoleLogic {
         case .unsupportedSchemaVersion:
             path = "schemaVersion"
             hint = "Recreate the manifest with `gnostic config init`, or migrate it with Gnostic 0.4."
+        case let .removedKey(keyPath, _, replacement):
+            path = keyPath
+            hint = "Rename the key to `\(replacement)`."
         case .invalidBroker:
             path = "broker"
             hint = "Set a non-empty host and namespace and a port between 1 and 65535."

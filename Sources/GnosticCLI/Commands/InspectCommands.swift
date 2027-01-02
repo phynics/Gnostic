@@ -10,7 +10,7 @@ struct InspectCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "inspect",
         abstract: "Inspect advertised Gnostic objects on the broker.",
-        subcommands: [List.self, Object.self, Node.self, RuntimeInstance.self, LegacyRuntimeInstanceAlias.self, Timeline.self, Events.self]
+        subcommands: [List.self, Object.self, Node.self, RuntimeInstance.self, Timeline.self, Events.self]
     )
 
     /// Common broker connection options, overridable per invocation.
@@ -68,8 +68,7 @@ struct InspectCommand: AsyncParsableCommand {
 
         static func canonicalType(for alias: String) -> String {
             switch alias.lowercased() {
-            // `ascendant` is the name before 0.5.0 (D41).
-            case "ascendant", "runtime-instance", "runtimeinstance": GnosticObjectType.runtimeInstance
+            case "runtime-instance", "runtimeinstance": GnosticObjectType.runtimeInstance
             case "timeline": GnosticObjectType.timeline
             case "workspace": GnosticObjectType.workspace
             default: alias
@@ -146,7 +145,7 @@ struct InspectCommand: AsyncParsableCommand {
         }
     }
 
-    /// The arguments and the action of `inspect runtime-instance`, which its old name shares.
+    /// The arguments and the action of `inspect runtime-instance`.
     struct RuntimeInstanceInspection: ParsableArguments {
         @OptionGroup var connection: ConnectionOptions
 
@@ -180,22 +179,6 @@ struct InspectCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "runtime-instance",
             abstract: "Show live, payload-free diagnostics for one Runtime instance."
-        )
-
-        @OptionGroup var inspection: RuntimeInstanceInspection
-
-        @MainActor
-        func run() async throws {
-            try await inspection.printDiagnostics()
-        }
-    }
-
-    /// The name of `inspect runtime-instance` before 0.5.0. It works, but help does not show it.
-    struct LegacyRuntimeInstanceAlias: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "ascendant",
-            abstract: "Old name of 'inspect runtime-instance'.",
-            shouldDisplay: false
         )
 
         @OptionGroup var inspection: RuntimeInstanceInspection

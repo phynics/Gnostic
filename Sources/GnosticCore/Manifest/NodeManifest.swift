@@ -120,18 +120,21 @@ public struct NodeManifest: Codable, Equatable, Sendable {
 
         public var timelineID: UUID { get { defaultTimelineID } set { defaultTimelineID = newValue } }
 
-        enum CodingKeys: String, CodingKey { case id, kind, name, description, metadata, backend, defaultTimelineID, timelineID }
+        enum CodingKeys: String, CodingKey {
+            case id, kind, name, description, metadata, backend, defaultTimelineID
+            case removedTimelineID = "timelineID"
+        }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             id = try container.decode(UUID.self, forKey: .id)
+            try container.refuse(.removedTimelineID, in: "runtimeInstances[\(id.uuidString.lowercased())].", replacedBy: .defaultTimelineID)
             kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "acp-client"
             name = try container.decode(String.self, forKey: .name)
             description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
             metadata = try container.decodeIfPresent([String: String].self, forKey: .metadata) ?? [:]
             backend = try container.decode(RuntimeBackendConfiguration.self, forKey: .backend)
-            defaultTimelineID = try container.decodeIfPresent(UUID.self, forKey: .defaultTimelineID)
-                ?? container.decode(UUID.self, forKey: .timelineID)
+            defaultTimelineID = try container.decode(UUID.self, forKey: .defaultTimelineID)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -203,16 +206,16 @@ public struct NodeManifest: Codable, Equatable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case id, kind, title, runtimeInstanceID, flags, attachments, project
-            case legacyRuntimeInstanceID = "operatingAscendantID"
+            case removedRuntimeInstanceID = "operatingAscendantID"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             id = try container.decode(UUID.self, forKey: .id)
+            try container.refuse(.removedRuntimeInstanceID, in: "timelines[\(id.uuidString.lowercased())].", replacedBy: .runtimeInstanceID)
             kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "timeline"
             title = try container.decode(String.self, forKey: .title)
             runtimeInstanceID = try container.decodeIfPresent(UUID.self, forKey: .runtimeInstanceID)
-                ?? container.decodeIfPresent(UUID.self, forKey: .legacyRuntimeInstanceID)
             flags = try container.decodeIfPresent(Set<String>.self, forKey: .flags) ?? []
             attachments = try container.decodeIfPresent([WorkspaceAttachment].self, forKey: .attachments) ?? []
             project = try container.decodeIfPresent(Project.self, forKey: .project)
@@ -365,22 +368,23 @@ public struct NodeManifest: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, broker, node, runtimeInstances, timelines, workspaces
-        case legacyRuntimeInstances = "ascendants"
+        case removedRuntimeInstances = "ascendants"
     }
 
     /// Decodes a current-schema manifest. Any other schema version is
-    /// rejected; the pre-reset v1 migration was retired after 0.4.
+    /// rejected; the pre-reset v1 migration was retired after 0.4. A key that
+    /// 0.7.0 removed is refused by name, because ignoring it would drop the
+    /// value that it holds.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         guard schemaVersion == Self.currentSchemaVersion else {
             throw NodeManifestError.unsupportedSchemaVersion(schemaVersion)
         }
+        try container.refuse(.removedRuntimeInstances, replacedBy: .runtimeInstances)
         broker = try container.decode(Broker.self, forKey: .broker)
         node = try container.decode(Node.self, forKey: .node)
-        runtimeInstances = try container.decodeIfPresent([RuntimeInstance].self, forKey: .runtimeInstances)
-            ?? container.decodeIfPresent([RuntimeInstance].self, forKey: .legacyRuntimeInstances)
-            ?? []
+        runtimeInstances = try container.decodeIfPresent([RuntimeInstance].self, forKey: .runtimeInstances) ?? []
         timelines = try container.decodeIfPresent([Timeline].self, forKey: .timelines) ?? []
         workspaces = try container.decodeIfPresent([Workspace].self, forKey: .workspaces) ?? []
     }
@@ -393,6 +397,16 @@ public struct NodeManifest: Codable, Equatable, Sendable {
         try container.encode(runtimeInstances, forKey: .runtimeInstances)
         try container.encode(timelines, forKey: .timelines)
         try container.encode(workspaces, forKey: .workspaces)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// Fails when the object at `prefix` still has the removed `key`.
+    func refuse(_ key: Key, in prefix: String = "", replacedBy replacement: Key) throws {
+        guard contains(key) else { return }
+        throw NodeManifestError.removedKey(
+            path: prefix + key.stringValue, key: key.stringValue, replacement: replacement.stringValue
+        )
     }
 }
 

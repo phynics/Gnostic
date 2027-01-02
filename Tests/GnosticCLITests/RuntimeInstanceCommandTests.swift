@@ -7,19 +7,9 @@ import Testing
 
 @testable import GnosticCLI
 
-/// The Runtime instance commands of #844. The names from before 0.5.0 still work, but help does not show them.
+/// The Runtime instance commands of #844. 0.7.0 removed the old command names (#1048).
 @Suite("Runtime instance commands")
 struct RuntimeInstanceCommandTests {
-    struct Names: Sendable, CustomTestStringConvertible {
-        let command: String, option: String, clearOption: String
-        var testDescription: String { command }
-    }
-
-    static let names = [
-        Names(command: "runtime-instance", option: "--runtime-instance", clearOption: "--clear-runtime-instance"),
-        Names(command: "ascendant", option: "--operating-ascendant", clearOption: "--clear-operating-ascendant"),
-    ]
-
     private func run(_ arguments: [String], _ store: CLIConfigurationStore) async throws {
         var command = try GnosticCLI.parseAsRoot(arguments + ["--config", store.path().path])
         if var asynchronous = command as? any AsyncParsableCommand {
@@ -29,61 +19,80 @@ struct RuntimeInstanceCommandTests {
         }
     }
 
-    @Test("the new and the old names manage Runtime instances and Timelines", arguments: names)
-    func configCommands(_ names: Names) async throws {
+    @Test("the commands manage Runtime instances and Timelines")
+    func configCommands() async throws {
         let folder = try TemporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder.url) }
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
 
-        try await run(["config", names.command, "add", "Atlas"], store)
+        try await run(["config", "runtime-instance", "add", "Atlas"], store)
         let atlas = try #require(try store.loadManifest().runtimeInstances.first { $0.name == "Atlas" })
-        try await run(["config", names.command, "update", atlas.id.uuidString, "--name", "Atlas II"], store)
+        try await run(["config", "runtime-instance", "update", atlas.id.uuidString, "--name", "Atlas II"], store)
         #expect(try store.loadManifest().runtimeInstances.first { $0.id == atlas.id }?.name == "Atlas II")
 
         func notes() throws -> NodeManifest.Timeline {
             try #require(try store.loadManifest().timelines.first { $0.title == "Notes" })
         }
-        try await run(["config", "timeline", "add", "Notes", names.option, atlas.id.uuidString], store)
+        try await run(["config", "timeline", "add", "Notes", "--runtime-instance", atlas.id.uuidString], store)
         #expect(try notes().runtimeInstanceID == atlas.id)
-        try await run(["config", "timeline", "update", notes().id.uuidString, names.clearOption], store)
+        try await run(["config", "timeline", "update", notes().id.uuidString, "--clear-runtime-instance"], store)
         #expect(try notes().runtimeInstanceID == nil)
-        try await run(["config", "timeline", "update", notes().id.uuidString, names.option, atlas.id.uuidString], store)
+        try await run(["config", "timeline", "update", notes().id.uuidString, "--runtime-instance", atlas.id.uuidString], store)
         #expect(try notes().runtimeInstanceID == atlas.id)
 
-        try await run(["config", names.command, "remove", atlas.id.uuidString], store)
+        try await run(["config", "runtime-instance", "remove", atlas.id.uuidString], store)
         #expect(try !store.loadManifest().runtimeInstances.contains { $0.id == atlas.id })
         #expect(try notes().runtimeInstanceID == nil)
     }
 
-    @Test("the new and the old name inspect a Runtime instance with the same options", arguments: names)
-    func inspectCommand(_ names: Names) throws {
+    @Test("inspect runtime-instance takes the connection, provider and format options")
+    func inspectCommand() throws {
         let id = UUID().uuidString
-        let parsed = try GnosticCLI.parseAsRoot(["inspect", names.command, id, "--provider", "node", "--host", "broker", "--format", "json"])
-        let inspection = try #require(
-            (parsed as? InspectCommand.RuntimeInstance)?.inspection ?? (parsed as? InspectCommand.LegacyRuntimeInstanceAlias)?.inspection
-        )
+        let parsed = try GnosticCLI.parseAsRoot(["inspect", "runtime-instance", id, "--provider", "node", "--host", "broker", "--format", "json"])
+        let inspection = try #require((parsed as? InspectCommand.RuntimeInstance)?.inspection)
         #expect(inspection.uuid == id)
         #expect(inspection.provider == "node")
         #expect(inspection.connection.broker.host == "broker")
         #expect(try inspection.formatOptions.resolved() == .json)
-        #expect(InspectCommand.List.canonicalType(for: names.command) == GnosticObjectType.runtimeInstance)
+        #expect(InspectCommand.List.canonicalType(for: "runtime-instance") == GnosticObjectType.runtimeInstance)
+        #expect(InspectCommand.List.canonicalType(for: "ascendant") != GnosticObjectType.runtimeInstance)
     }
 
-    @Test("a dry run leaves the manifest unchanged", arguments: names)
-    func dryRun(_ names: Names) async throws {
+    @Test("removed commands and options are unknown", arguments: [
+        ["config", "ascendant", "add", "Atlas"],
+        ["inspect", "ascendant", "11111111-1111-4111-8111-111111111111"],
+        ["config", "timeline", "add", "Notes", "--operating-ascendant", "A"],
+        ["config", "timeline", "update", "A", "--operating-ascendant", "B"],
+        ["config", "timeline", "update", "A", "--clear-operating-ascendant"],
+        ["config", "migrate"],
+        ["acp", "profiles"],
+        ["acp", "--json"],
+        ["acp", "--refresh"],
+    ])
+    func removedCommandsAreUnknown(_ arguments: [String]) {
+        do {
+            let command = try GnosticCLI.parseAsRoot(arguments)
+            Issue.record("\(arguments) still parses as \(type(of: command)).")
+        } catch {
+            #expect(GnosticCLI.exitCode(for: error) == .validationFailure, "\(GnosticCLI.fullMessage(for: error))")
+        }
+    }
+
+    @Test("a dry run leaves the manifest unchanged")
+    func dryRun() async throws {
         let folder = try TemporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder.url) }
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         try ConfigCommandLogic.initialize(store: store, writeOutput: { _ in })
         let before = try Data(contentsOf: store.path())
-        try await run(["config", names.command, "add", "Atlas", "--dry-run"], store)
+        try await run(["config", "runtime-instance", "add", "Atlas", "--dry-run"], store)
         #expect(try Data(contentsOf: store.path()) == before)
     }
 
-    @Test("help and errors show the usage of the command that was given", arguments: names)
-    func usage(_ names: Names) throws {
-        for path in [["inspect", names.command], ["config", names.command, "add"]] {
+    @Test("help and errors show the usage of the command that was given")
+    func usage() throws {
+        for path in [["inspect", "runtime-instance"], ["config", "runtime-instance", "add"]] {
             for flag in ["--help", "--bogus"] {
                 do {
                     // `--help` parses to a command that throws the help text when it runs.
@@ -99,19 +108,13 @@ struct RuntimeInstanceCommandTests {
         }
     }
 
-    @Test("two options that disagree about the operator are refused", arguments: [
-        ["--runtime-instance", "A", "--operating-ascendant", "B"],
-        ["--runtime-instance", "A", "--clear-operating-ascendant"],
-        ["--operating-ascendant", "A", "--clear-runtime-instance"],
-        ["--runtime-instance", "A", "--clear-runtime-instance"],
-        ["--operating-ascendant", "A", "--clear-operating-ascendant"],
-    ])
-    func conflictingOptions(_ options: [String]) async throws {
+    @Test("two options that disagree about the operator are refused")
+    func conflictingOptions() async throws {
         let folder = try TemporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder.url) }
         let store = CLIConfigurationStore(baseDirectory: folder.url, environment: [:])
         await #expect(throws: ValidationError.self) {
-            try await run(["config", "timeline", "update", UUID().uuidString] + options, store)
+            try await run(["config", "timeline", "update", UUID().uuidString, "--runtime-instance", "A", "--clear-runtime-instance"], store)
         }
     }
 
