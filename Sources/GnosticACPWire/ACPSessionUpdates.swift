@@ -387,8 +387,11 @@ public struct ACPToolCallUpdate: Codable, Sendable, Equatable {
     public var rawInput: ACPValue?
     public var rawOutput: ACPValue?
     public var meta: [String: ACPValue]?
+    /// The fields that this patch sets to `null`, which clears them. An absent
+    /// field keeps its value, and both decode as `nil` above.
+    package var clearedFields: Set<CodingKeys> = []
 
-    enum CodingKeys: String, CodingKey {
+    package enum CodingKeys: String, CodingKey {
         case toolCallId
         case name
         case title
@@ -399,6 +402,40 @@ public struct ACPToolCallUpdate: Codable, Sendable, Equatable {
         case rawInput
         case rawOutput
         case meta = "_meta"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        toolCallId = try container.decode(String.self, forKey: .toolCallId)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        content = try container.decodeIfPresent([ACPToolCallContent].self, forKey: .content)
+        locations = try container.decodeIfPresent([ACPToolCallLocation].self, forKey: .locations)
+        rawInput = try container.decodeIfPresent(ACPValue.self, forKey: .rawInput)
+        rawOutput = try container.decodeIfPresent(ACPValue.self, forKey: .rawOutput)
+        meta = try container.decodeIfPresent([String: ACPValue].self, forKey: .meta)
+        for key in [CodingKeys.name, .title, .kind, .status, .locations, .rawOutput]
+        where container.contains(key) {
+            if try container.decodeNil(forKey: key) { clearedFields.insert(key) }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        // A value that was set after decoding replaces its `null` below.
+        for key in clearedFields { try container.encodeNil(forKey: key) }
+        try container.encode(toolCallId, forKey: .toolCallId)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(title, forKey: .title)
+        try container.encodeIfPresent(kind, forKey: .kind)
+        try container.encodeIfPresent(status, forKey: .status)
+        try container.encodeIfPresent(content, forKey: .content)
+        try container.encodeIfPresent(locations, forKey: .locations)
+        try container.encodeIfPresent(rawInput, forKey: .rawInput)
+        try container.encodeIfPresent(rawOutput, forKey: .rawOutput)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 
     public init(
