@@ -34,6 +34,8 @@ public actor TurnCoordinator {
         let operationID: String
         let clientTurnID: String?
         let task: Task<String, Error>
+        /// History can already show the end of a Turn that still has the Timeline.
+        var isRecordingEnd = false
     }
 
     private let ledger: TurnUpdateStore
@@ -44,6 +46,12 @@ public actor TurnCoordinator {
     /// Runs after the ledger classified a request and before the coordinator acts
     /// on the answer. A test uses it to order other work into that interval.
     private var classificationPause: (@Sendable () async -> Void)?
+    /// Runs after `activity` looked up a permission request. A test ends the Turn
+    /// in that interval.
+    private var permissionLookupPause: (@Sendable () async -> Void)?
+    /// Runs after the ledger stored a Turn's outcome and before the coordinator
+    /// releases the Timeline. A test reads the activity in that interval.
+    private var outcomePause: (@Sendable () async -> Void)?
     /// Timelines whose admission is being classified. A request waits here so it
     /// always observes the active Turn that an earlier admission registered, and
     /// two distinct Turns cannot both be admitted to one Timeline.
@@ -85,9 +93,13 @@ public actor TurnCoordinator {
         for timelineID: UUID, permissions: PermissionCoordinator, journals: TimelineJournalStore?
     ) async -> (activity: TimelineActivity, activeClientTurnID: String?)? {
         if let active = activeTurns[timelineID] {
+            // Neither this Turn nor an idle Timeline is known while it records its end.
+            guard !active.isRecordingEnd else { return nil }
             guard let id = active.clientTurnID else { return (.running, nil) }
             let waiting = await permissions.hasAnswerableRequest(timelineID: timelineID, clientTurnID: id)
-            guard activeTurns[timelineID]?.operationID == active.operationID else { return nil }
+            if let pause = permissionLookupPause { await pause() }
+            guard let current = activeTurns[timelineID], current.operationID == active.operationID,
+                  !current.isRecordingEnd else { return nil }
             // Cancellation ends answerability before permission cleanup can
             // remove the entry. The Turn still owns its slot until settlement.
             return (waiting && !active.task.isCancelled ? .waiting : .running, id)
@@ -259,6 +271,14 @@ public actor TurnCoordinator {
 
     func pauseAfterClassification(_ pause: @escaping @Sendable () async -> Void) {
         classificationPause = pause
+    }
+
+    func pauseAfterPermissionLookup(_ pause: @escaping @Sendable () async -> Void) {
+        permissionLookupPause = pause
+    }
+
+    func pauseAfterOutcome(_ pause: @escaping @Sendable () async -> Void) {
+        outcomePause = pause
     }
 
     /// Admits one turn. Requests without a client id use the compatibility path
@@ -536,6 +556,10 @@ public actor TurnCoordinator {
             guard let active = inFlight[key] else { return }
             committedOperationID = active.operationID
         }
+        // Set before the ledger stores the end. The slot stays until release.
+        if activeTurns[request.timelineID]?.operationID == operationID {
+            activeTurns[request.timelineID]?.isRecordingEnd = true
+        }
 
         let outcome: TurnLedgerOutcome
         let terminalOutcome: TerminalTurnOutcome
@@ -588,6 +612,7 @@ public actor TurnCoordinator {
                 throw error
             }
             inFlight.removeValue(forKey: key)
+            if let pause = outcomePause { await pause() }
         }
 
         await scheduleObservation(TerminalTurnRecord(
