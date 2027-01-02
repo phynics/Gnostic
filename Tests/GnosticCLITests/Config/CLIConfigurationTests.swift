@@ -470,8 +470,8 @@ struct CLIConfigurationTests {
         #expect(broker.port == GnosticTransport.preferred.defaultPort)
     }
 
-    @Test("Both v2 manifest spellings keep MQTT and write canonical Runtime bindings", arguments: [false, true])
-    func storedManifestWithoutTransportStaysOnMQTT(legacy: Bool) throws {
+    @Test("a stored v2 manifest without a transport stays on MQTT and keeps its Runtime bindings")
+    func storedManifestWithoutTransportStaysOnMQTT() throws {
         let folder = try TemporaryFolder()
         let store = self.store(folder: folder)
         let runtimeID = "11111111-1111-4111-8111-111111111111"
@@ -481,14 +481,14 @@ struct CLIConfigurationTests {
           "schemaVersion": 2,
           "broker": {"host":"broker.example", "port":1883, "namespace":"old"},
           "node": {"id":"33333333-3333-4333-8333-333333333333", "kind":"node", "approvalMode":"auto", "logLevel":"info"},
-          "\(legacy ? "ascendants" : "runtimeInstances")": [{
+          "runtimeInstances": [{
             "id":"\(runtimeID)", "name":"Runtime",
             "backend":{"kind":"acp-client", "schemaVersion":1, "settings":{}, "secrets":{}},
-            "\(legacy ? "timelineID" : "defaultTimelineID")":"\(timelineID)"
+            "defaultTimelineID":"\(timelineID)"
           }],
           "timelines": [{
             "id":"\(timelineID)", "title":"Default",
-            "\(legacy ? "operatingAscendantID" : "runtimeInstanceID")":"\(runtimeID)"
+            "runtimeInstanceID":"\(runtimeID)"
           }]
         }
         """
@@ -511,15 +511,36 @@ struct CLIConfigurationTests {
         let data = try Data(contentsOf: store.path())
         let saved = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(saved["schemaVersion"] as? Int == 2)
-        #expect(saved["ascendants"] == nil)
         let instance = try #require((saved["runtimeInstances"] as? [[String: Any]])?.first)
         #expect(instance["id"] as? String == runtimeID)
         #expect(instance["defaultTimelineID"] as? String == timelineID)
-        #expect(instance["timelineID"] == nil)
         let timeline = try #require((saved["timelines"] as? [[String: Any]])?.first)
         #expect(timeline["id"] as? String == timelineID)
         #expect(timeline["runtimeInstanceID"] as? String == runtimeID)
-        #expect(timeline["operatingAscendantID"] == nil)
+    }
+
+    @Test("the store refuses a 0.4.2 manifest by name and leaves the file")
+    func storeRefusesARemovedKeyAndLeavesTheFile() throws {
+        let folder = try TemporaryFolder()
+        let store = self.store(folder: folder)
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/operator-schema-v2.json")
+        let source = try Data(contentsOf: fixture)
+        try source.write(to: store.path())
+
+        let removed = NodeManifestError.removedKey(path: "ascendants", key: "ascendants", replacement: "runtimeInstances")
+        #expect(throws: CLIConfigurationError.invalidManifest(removed, store.path())) { try store.loadManifest() }
+        #expect(throws: CLIConfigurationError.invalidManifest(removed, store.path())) {
+            try ConfigCommandLogic.setBroker(host: "other.example", port: nil, namespace: nil, username: nil, store: store)
+        }
+        let issues = ConfigConsoleLogic.validationReport(store: store).issues
+        #expect(issues.map(\.reasonCode) == ["removedKey"])
+        #expect(issues.first?.path == "ascendants")
+        #expect(issues.first?.hint == "Rename the key to `runtimeInstances`.")
+        #expect(try Data(contentsOf: store.path()) == source)
     }
 
     @Test("a changed transport moves the default port and keeps a chosen one", arguments: [

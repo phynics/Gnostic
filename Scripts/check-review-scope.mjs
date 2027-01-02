@@ -10,8 +10,8 @@ const reviewPaths = [
   /^Sources\/GnosticEventLog\//,
   /^Sources\/GnosticCore\/Manifest\//,
   /^Sources\/GnosticCore\/Runtime\/(?:Ascendant)?Turn(UpdateStore|Coordinator)\.swift$/,
-  /^Sources\/GnosticACPFrontend\/ACP(SessionRegistry|ProfileCache)\.swift$/,
-  /^Sources\/GnosticCLI\/Config\/(CLIConfigurationStore|ConfigurationMigration)\.swift$/,
+  /^Sources\/GnosticACPFrontend\/ACPSessionRegistry\.swift$/,
+  /^Sources\/GnosticCLI\/Config\/(CLIConfigurationStore|ProjectFolderValidation)\.swift$/,
 ];
 
 function reviewRequiredPaths(files) {
@@ -53,8 +53,9 @@ if (process.argv[2] === "--self-test") {
     "Sources/GnosticCore/Persistence/TimelineJournal.swift",
   ]);
   for (const filename of [
-    "Sources/GnosticACPFrontend/ACPProfileCache.swift",
-    "Sources/GnosticCLI/Config/ConfigurationMigration.swift",
+    "Sources/GnosticACPFrontend/ACPSessionRegistry.swift",
+    "Sources/GnosticCLI/Config/CLIConfigurationStore.swift",
+    "Sources/GnosticCLI/Config/ProjectFolderValidation.swift",
     "Sources/GnosticCore/Manifest/NodeManifest.swift",
     "Sources/GnosticEventLog/AppendOnlyEventLog.swift",
     "Sources/GnosticEventLog/DurableReplayJournal.swift",

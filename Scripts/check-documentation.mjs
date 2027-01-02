@@ -189,8 +189,8 @@ function validateTerminology(root, failures) {
       if (inDeprecatedTerms && /^\s*\|/.test(line)) continue;
 
       // Exempt exact compatibility keys, not whole code spans or lines:
-      // the hidden alias `gnostic config ascendant add` still works, but guides
-      // must show `gnostic config runtime-instance add`.
+      // 0.7.0 removed `gnostic config ascendant add`, so guides must show
+      // `gnostic config runtime-instance add`.
       const prose = line
         .replace(/\[ADR \d{4}[^\]]*\]\((?:[.\w-]+\/)*ADRs\/\d{4}-[^)]+\)/g, " ")
         .replace(/(\[[^\]]*\])\([^)]+\)/g, "$1")
@@ -639,7 +639,7 @@ function writeFixture(root) {
   rmSync(join(root, "Sources"), { recursive: true, force: true });
   const files = {
     "AGENTS.md": "# Agent Instructions\n\nUse CONTEXT.md and the architecture index.\n",
-    "README.md": "# Fixture\n\nRun `make docs-check`. Protocol: `me.atkn.gnostic.workspace.invoke`.\n\n```sh\ngnostic acp profiles --json\n```\n",
+    "README.md": "# Fixture\n\nRun `make docs-check`. Protocol: `me.atkn.gnostic.workspace.invoke`.\n\n```sh\ngnostic inspect list --format json\n```\n",
     "CONTEXT.md": "# Context\n\n## Deprecated terms\n\n| Deprecated term | Use instead | Why (decision) |\n| --- | --- | --- |\n| Ascendant | Timeline and Runtime instance | ADR 0021 |\n",
     "Makefile": "docs-check:\nverify:\n",
     "Package.swift": `let package = Package(
@@ -757,7 +757,7 @@ function testTerminology(root) {
     "An ACP agent session belongs to the Runtime. Claude Agent and ACP Agent are valid.",
     "Agent Client Protocol uses agent message chunks. Build a Node image.",
     "The stable client projects `TurnUpdateKind`. `session/load` remains unsupported.",
-    "Read `ascendants`, `operatingAscendantID` and `ascendantID`. Run `gnostic acp profiles`.",
+    "Read `ascendants`, `operatingAscendantID` and `ascendantID`. Run `gnostic acp`.",
     '    {"ascendants": [{"operatingAscendantID": "id"}]}',
   ].join("\n"));
   const failures = [];
