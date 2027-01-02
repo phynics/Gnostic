@@ -607,6 +607,11 @@ public actor NetworkCatalog {
             let providers = Set(records.values.flatMap { $0.keys })
                 .union(workspaceToolOwners.keys.map(\.providerID))
             for provider in providers { evictProvider(provider) }
+            // The loss also ends the watch of a provider that was never listed.
+            let listed = Set(providers.map { $0.lowercased() })
+            for observer in providerEvictionContinuations.values {
+                if let watched = observer.providerID, !listed.contains(watched) { observer.continuation.yield(watched) }
+            }
         }
     }
 

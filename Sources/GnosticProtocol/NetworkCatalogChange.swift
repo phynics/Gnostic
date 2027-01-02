@@ -19,6 +19,9 @@ public enum NetworkCatalogChange: Sendable {
 
     /// This reader fell behind, and the stream dropped changes.
     ///
-    /// Read the whole catalogue. Changes that follow apply to it.
+    /// Read the whole catalogue. Changes that were already waiting can be older
+    /// than what you read, so one that you apply can bring back an older state
+    /// until the later changes follow. When you need the newest state, read the
+    /// catalogue again.
     case changesLost
 }

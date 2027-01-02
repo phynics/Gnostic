@@ -106,14 +106,17 @@ public enum GnosticConnectionState: Sendable, Equatable {
 /// ``connectionStates()`` reports ``GnosticConnectionState/reconnecting`` and then
 /// ``GnosticConnectionState/online``.
 ///
-/// On Zenoh, a loss that heals within about 1 second is not reported: the state
-/// stays ``GnosticConnectionState/online``, running calls go on, and messages from
-/// that moment can be missing. The rules below apply to a reported loss.
+/// On Zenoh, not each loss is reported: one that heals within about 1 second is
+/// not, and one right after ``start()``, before a first call, can be missed. The
+/// state then stays ``GnosticConnectionState/online``, running calls go on, and
+/// messages from that moment can be missing. The rules below apply to a reported
+/// loss.
 ///
-/// - A running Turn call ends with `providerOffline`. An
-///   ``GnosticTurnClient/updates(for:timelineID:providerID:)`` stream whose Timeline
-///   owner the client knew ends with `providerOffline` or `observationEnded`.
-///   Another running call can end only at its timeout.
+/// - A running Turn call ends with `providerOffline`, unless its own timeout
+///   comes first. An open ``GnosticTurnClient/updates(for:timelineID:providerID:)``
+///   stream ends with `providerOffline` or `observationEnded`.
+/// - Another running call can still complete when its answer arrives. Without an
+///   answer it ends at its timeout.
 /// - A call that was sent is never sent again. A call that starts while the
 ///   session is reconnecting can wait for the connection, within its timeout.
 /// - The catalogue is cleared, and discovered again when the session is online.
@@ -159,6 +162,8 @@ public final class GnosticConsumerSession {
     /// The state of the connection now.
     public private(set) var connectionState = GnosticConnectionState.reconnecting
     private var connectionStateObservers: [UUID: AsyncStream<GnosticConnectionState>.Continuation] = [:]
+    /// What the transport reported last. A loss can arrive before the start ends.
+    private var transportIsOnline = true
 
     /// Creates a session bound to a broker namespace.
     ///
@@ -250,11 +255,14 @@ public final class GnosticConsumerSession {
             case nil: throw unreachable("did not come online within \(connectTimeout)")
             }
             try requireReady()
+            // The subscription follows what comes after this first state.
+            for await _ in laterStates { break }
+            subscription.transportFollower = (laterStates, { [weak self] in self?.follow($0) })
             try await subscription.start()
             try requireReady()
             state = .running
-            publish(.online)
-            monitorConnection(laterStates)
+            publish(transportIsOnline ? .online : .reconnecting)
+            monitorConnection()
         } catch {
             let wasStopped = state == .stopped
             state = .stopped
@@ -294,6 +302,14 @@ public final class GnosticConsumerSession {
             if newState == .stopped { observer.finish() }
         }
         if newState == .stopped { connectionStateObservers.removeAll() }
+    }
+
+    /// Hears of each transport state after the subscription handled it, so that
+    /// the catalog is cleared before a reader learns of a loss or a recovery.
+    private func follow(_ transportState: CommunicationState) {
+        transportIsOnline = transportState == .online
+        if !transportIsOnline { hasLostConnection = true }
+        if state == .running { publish(transportIsOnline ? .online : .reconnecting) }
     }
 
     func transportStates() async -> AsyncStream<CommunicationState> {
@@ -499,12 +515,12 @@ public final class GnosticConsumerSession {
         await teardown()
     }
 
-    /// Follows the transport after its start, and records that it went offline.
-    private func monitorConnection(_ states: AsyncStream<CommunicationState>) {
-        connectionMonitor = Task { @MainActor [weak self] in
-            for await state in states {
-                if state != .online { self?.hasLostConnection = true }
-                self?.publish(state == .online ? .online : .reconnecting)
+    /// Records the first transport state change away from online.
+    private func monitorConnection() {
+        connectionMonitor = Task { @MainActor [weak self, manager] in
+            let states = await manager.observeCommunicationStateStream()
+            for await state in states where state != .online {
+                self?.hasLostConnection = true
             }
         }
     }

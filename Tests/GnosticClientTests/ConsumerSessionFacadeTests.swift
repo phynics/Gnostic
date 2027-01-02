@@ -204,9 +204,16 @@ struct ConsumerSessionFacadeTests {
     @Test("a lost connection ends a running Turn and an open updates stream, and sends nothing again")
     func aLostConnectionEndsRunningWork() async throws {
         try await withProxiedNode("running") { session, fixture, proxy in
+            let store = TurnUpdateStore()
+            let forwarding = TurnClientFacadeServeBridge.forwardUpdates(from: store, to: fixture.manager)
+            defer { forwarding.cancel() }
             let calls = Mutex(0)
             let registration = try await fixture.manager.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
                 calls.withLock { $0 += 1 }
+                _ = try await store.append(
+                    timelineID: fixture.timelineID, clientTurnID: "turn-1", kind: TurnUpdateKind.assistantText.rawValue, text: "Hel", terminal: false
+                )
+                // Longer than the test: the Turn is still running when the connection goes.
                 try await Task.sleep(for: .seconds(30))
                 return .failure(code: 500, message: "unused")
             }
@@ -214,27 +221,90 @@ struct ConsumerSessionFacadeTests {
             try await session.discover()
             let client = try session.turnClient()
             let updates = try await client.updates(for: "turn-1", timelineID: fixture.timelineID)
+            let received = Mutex<[String]>([])
+            let observation = Task {
+                for try await update in updates { received.withLock { $0.append(update.text ?? "") } }
+            }
+            defer { observation.cancel() }
             let turn = Task { try await client.run(message: "Hello", timelineID: fixture.timelineID, clientTurnID: "turn-1") }
+            defer { turn.cancel() }
             let deadline = ContinuousClock.now + .seconds(10)
-            while calls.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+            while received.withLock({ $0.isEmpty }), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
-            try #require(calls.withLock { $0 } == 1)
-            var states = session.connectionStates().makeAsyncIterator()
-            #expect(await states.next() == .online)
+            try #require(received.withLock { $0 } == ["Hel"])
 
-            proxy.dropConnections()
-            let streamError = await #expect(throws: GnosticClientError.self) {
-                for try await _ in updates {}
-            }
+            #expect(await loseConnection(of: session, through: proxy) == [.online, .reconnecting, .online])
+            let observed = await bounded(observation)
+            let streamError = #expect(throws: GnosticClientError.self) { try observed.get() }
             #expect(["providerOffline", "observationEnded"].contains(streamError?.reasonCode))
-            let callError = await #expect(throws: GnosticClientError.self) { _ = try await turn.value }
+            let answered = await bounded(turn)
+            let callError = #expect(throws: GnosticClientError.self) { _ = try answered.get() }
             #expect(callError?.reasonCode == "providerOffline")
-            #expect(await states.next() == .reconnecting)
-            #expect(await states.next() == .online)
-            // A second copy of the Call would arrive soon after the reconnect.
-            try await Task.sleep(for: .seconds(1))
+
+            // The observation window for a second copy of the Call ends when a
+            // later call over the recovered connection was answered.
+            let timelines = try session.timelineClient(timeout: .seconds(2))
+            #expect(try await timelines.list().map(\.timelineID) == [fixture.timelineID])
             #expect(calls.withLock { $0 } == 1)
+        }
+    }
+
+    // MQTT only: Zenoh reports no loss this short.
+    @Test("a Turn started after a second loss does not fail for the first one")
+    func aSecondLossEndsNothingThatStartsLater() async throws {
+        try await withProxiedNode("twice", over: (.mqtt, anonymousPort)) { session, fixture, proxy in
+            let registration = try await fixture.manager.registerCallHandler(operation: TurnProvider.turnOperation) { _ in
+                // Longer than the discovery that follows the first recovery.
+                try await Task.sleep(for: .seconds(4))
+                let result = TurnResult(clientTurnID: "turn-2", text: "Done")
+                return .success(result: String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
+            }
+            defer { registration.cancel() }
+            try await session.discover()
+            let client = try session.turnClient()
+            let blink = Duration.milliseconds(100)
+            #expect(await loseConnection(of: session, through: proxy, for: blink) == [.online, .reconnecting, .online])
+            // The second loss comes while the discovery of the first recovery
+            // still collects, and after it listed the Timeline again.
+            let listedAgain = ContinuousClock.now + .seconds(2)
+            for id in [fixture.runtimeInstanceID, fixture.timelineID] {
+                while await session.object(id: id, providerID: fixture.providerID) == nil, ContinuousClock.now < listedAgain {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                try #require(await session.object(id: id, providerID: fixture.providerID) != nil)
+            }
+            #expect(await loseConnection(of: session, through: proxy, for: blink) == [.online, .reconnecting, .online])
+            let turn = Task { try await client.run(message: "Hello", timelineID: fixture.timelineID, clientTurnID: "turn-2") }
+            defer { turn.cancel() }
+            let answered = await bounded(turn)
+            #expect(throws: Never.self) { _ = try answered.get() }
+            #expect((try? answered.get())?.text == "Done")
+        }
+    }
+
+    @Test("a reported loss ends an updates stream whose owner this session never discovered")
+    func aLossEndsAnUndiscoveredObservation() async throws {
+        try await withProxiedNode("undiscovered") { session, fixture, proxy in
+            let client = try session.turnClient()
+            let named = try await client.updates(
+                for: "turn-1", timelineID: fixture.timelineID, providerID: fixture.providerID
+            )
+            let unknown = try await client.updates(for: "turn-1", timelineID: UUID())
+            // A direct call, which discovers nothing. A Zenoh loss right after the
+            // start, with no traffic yet, is not reported.
+            let timelines = try session.timelineClient(timeout: .seconds(2))
+            _ = try await timelines.status(timelineID: fixture.timelineID, providerID: fixture.providerID)
+            #expect(await session.object(id: fixture.timelineID, providerID: fixture.providerID) == nil)
+            let observations = [named, unknown].map { updates in Task { for try await _ in updates {} } }
+            defer { observations.forEach { $0.cancel() } }
+
+            #expect(await loseConnection(of: session, through: proxy) == [.online, .reconnecting, .online])
+            for observation in observations {
+                let observed = await bounded(observation)
+                let error = #expect(throws: GnosticClientError.self) { try observed.get() }
+                #expect(error?.reasonCode == "providerOffline")
+            }
         }
     }
 
@@ -557,9 +627,10 @@ struct ConsumerSessionFacadeTests {
     /// directly, so that only the session loses its connection.
     private func withProxiedNode(
         _ label: String,
+        over carrier: (transport: GnosticTransport, port: Int)? = nil,
         _ body: (GnosticConsumerSession, TimelineClientFacadeBridge.Fixture, ConnectionProxy) async throws -> Void
     ) async throws {
-        let (transport, port) = Self.connectionTransport
+        let (transport, port) = carrier ?? Self.connectionTransport
         let namespace = namespaced(label)
         let fixture = try await TimelineClientFacadeBridge.makeFixture(
             namespace: namespace, host: host, port: port, options: .init(transport: transport)
@@ -570,6 +641,42 @@ struct ConsumerSessionFacadeTests {
         try await withSession(broker: .init(host: host, port: proxy.port, namespace: namespace, transport: transport)) { session in
             try await body(session, fixture, proxy)
         }
+    }
+
+    /// Cuts the connection and returns the states that a reader sees until the
+    /// session is back, or until 15 seconds passed.
+    private func loseConnection(
+        of session: GnosticConsumerSession, through proxy: ConnectionProxy, for outage: Duration = .seconds(3)
+    ) async -> [GnosticConnectionState] {
+        let states = session.connectionStates()
+        let reader = Task {
+            var seen: [GnosticConnectionState] = []
+            for await state in states {
+                seen.append(state)
+                if state == .online, seen.contains(.reconnecting) { break }
+            }
+            return seen
+        }
+        // The reader takes the current state before the next one replaces it.
+        await Task.yield()
+        proxy.dropConnections(for: outage)
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(15))
+            reader.cancel()
+        }
+        defer { watchdog.cancel() }
+        return await reader.value
+    }
+
+    /// The result of a task, which is cancelled after 10 seconds, so that a
+    /// missing end fails the test instead of holding it.
+    private func bounded<Value: Sendable>(_ task: Task<Value, any Error>) async -> Result<Value, any Error> {
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(10))
+            task.cancel()
+        }
+        defer { watchdog.cancel() }
+        return await task.result
     }
 
     private func withSession(
