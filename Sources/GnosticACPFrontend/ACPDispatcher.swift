@@ -650,6 +650,7 @@ final class ACPDispatcher: Sendable {
                 sessionID: record.id,
                 timelineID: record.timelineID,
                 turnID: turnID,
+                providerID: providerID,
                 skipping: skipped,
                 isWithdrawn: isWithdrawn
             )
@@ -826,14 +827,19 @@ final class ACPDispatcher: Sendable {
         sessionID: String,
         timelineID: UUID,
         turnID: String,
+        providerID: String,
         skipping skipped: Set<String> = [],
         isWithdrawn: @escaping @Sendable (String) async -> Bool
     ) async throws {
         let states = [update.permissionState].compactMap { $0 } + update.permissionStates
-        for state in states where state.status == "pending" && !skipped.contains(state.correlationID) {
+        for pending in states where pending.status == "pending" && !skipped.contains(pending.correlationID) {
+            guard requestedPermissionIDs.insert(pending.correlationID).inserted else { continue }
+            defer { requestedPermissionIDs.remove(pending.correlationID) }
+            guard let state = await wholeRequest(
+                pending, sequence: update.sequence, timelineID: timelineID, turnID: turnID, providerID: providerID
+            ) else { continue }
+            // Asked after the read, which can outlast the request.
             guard await !isWithdrawn(state.correlationID) else { continue }
-            guard requestedPermissionIDs.insert(state.correlationID).inserted else { continue }
-            defer { requestedPermissionIDs.remove(state.correlationID) }
             let permissionToken = UUID()
             let permissionTask = Task {
                 try await requestPermission(
@@ -854,7 +860,7 @@ final class ACPDispatcher: Sendable {
                 guard let response = try await ACPPermissionBridge.answerUnlessWithdrawn(
                     from: permissionTask, isWithdrawn: { await isWithdrawn(state.correlationID) }
                 ) else { continue }
-                guard let answer = ACPPermissionBridge.answer(from: response) else {
+                guard let answer = ACPPermissionBridge.answer(from: response, to: state) else {
                     try await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: "clientRequestFailed")
                     continue
                 }
@@ -863,13 +869,17 @@ final class ACPDispatcher: Sendable {
                     try await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: "clientCancelled")
                     continue
                 }
-                let providerID = try await currentRuntime().providerID
-                try client.respondToPermission(TurnPermissionResponse(
-                    correlationID: state.correlationID,
-                    timelineID: timelineID,
-                    clientTurnID: turnID,
-                    approved: answer == .approved
-                ), providerID: providerID)
+                let decision = if case let .chose(option) = answer {
+                    TurnPermissionResponse(permission: state, option: option, timelineID: timelineID, clientTurnID: turnID)
+                } else {
+                    TurnPermissionResponse(
+                        correlationID: state.correlationID, timelineID: timelineID, clientTurnID: turnID,
+                        approved: answer == .approved
+                    )
+                }
+                // One-way: ACP has no message that tells a client what became of
+                // its answer. The updates of the Turn say what the Runtime did.
+                try client.respondToPermission(decision, providerID: try await currentRuntime().providerID)
             } catch ACPClientRequestError.remote {
                 // The client could not ask. That is no decision, and the Turn goes on.
                 try? await withholdPermission(state, timelineID: timelineID, turnID: turnID, reason: "clientRequestFailed")
@@ -882,6 +892,36 @@ final class ACPDispatcher: Sendable {
                 throw error
             }
         }
+    }
+
+    /// The pending request with its options and names as the Node recorded them,
+    /// or `nil` when the replay shows that it is settled. When the replay cannot
+    /// supply them, the client is asked with what `state` has.
+    private func wholeRequest(
+        _ state: TurnPermissionState,
+        sequence: Int,
+        timelineID: UUID,
+        turnID: String,
+        providerID: String
+    ) async -> TurnPermissionState? {
+        guard ACPPermissionBridge.hasCutOptions(state) else { return state }
+        var whole = state
+        var after = max(0, sequence - 1)
+        // A large request can fill a page, so its resolution can be on a later one.
+        for _ in 0..<Self.catchUpPagesPerPass {
+            guard let page = try? await client.replay(
+                timelineID: timelineID, clientTurnID: turnID, afterSequence: after, providerID: providerID
+            ) else { break }
+            // The live resolution can be lost, so the replay decides too.
+            if page.terminal || ACPReplayCatchUp.permissionsToSkip(in: page.updates, turnEnded: false)
+                .contains(state.correlationID) { return nil }
+            whole = page.updates.lazy
+                .flatMap { [$0.permissionState].compactMap { $0 } + $0.permissionStates }
+                .first { $0.correlationID == state.correlationID && $0.options != nil } ?? whole
+            guard let next = page.nextSequence, next > after else { break }
+            after = next
+        }
+        return whole
     }
 
     /// Tells the Node that the client made no decision. It is not a denial.
