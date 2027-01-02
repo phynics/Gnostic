@@ -404,6 +404,7 @@ public enum NetworkCatalogChange : Swift::Sendable {
   case advertised(GnosticProtocol::NetworkCatalogEntry)
   case deadvertised(objectID: FoundationEssentials::UUID, providerID: Swift::String)
   case providerEvicted(Swift::String)
+  case changesLost
 }
 indirect public enum NetworkDynamicValue : Swift::Codable, Swift::Sendable, Swift::Equatable {
   case null

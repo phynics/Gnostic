@@ -54,6 +54,24 @@ struct NetworkCatalogDeadvertiseTests {
         )
     }
 
+    @Test("A reader that falls behind learns that changes were lost")
+    func unreadChangesAreMarkedAsLost() async throws {
+        let catalog = NetworkCatalog()
+        var reader = await catalog.changes().makeAsyncIterator()
+        // The stream holds 64 changes. Take what it holds, and count the marks.
+        func markCount() async -> Int {
+            var marks = 0
+            for _ in 0..<64 {
+                if case .changesLost = await reader.next() { marks += 1 }
+            }
+            return marks
+        }
+        for (count, marks) in [(64, 0), (65, 1), (200, 1), (65, 1)] {
+            for _ in 0..<count { await catalog.ingest(advertised(UUID())) }
+            #expect(await markCount() == marks, "after \(count) changes")
+        }
+    }
+
     @Test("A repeated Zenoh advertisement or Resolve renews evidence without reporting another change")
     func quietZenohRefresh() async throws {
         let catalog = NetworkCatalog()
