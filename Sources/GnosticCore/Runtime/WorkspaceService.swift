@@ -108,7 +108,8 @@ public final class WorkspaceService {
         } else {
             reference = try await resolveNetworkWorkspace(
                 workspaceID: request.workspaceID,
-                timeout: Self.attachmentResolutionBudget
+                timeout: Self.attachmentResolutionBudget,
+                replacingRecordedURI: true
             )
         }
         try await attach(
@@ -239,7 +240,13 @@ public final class WorkspaceService {
         return true
     }
 
-    func resolveNetworkWorkspace(workspaceID: UUID, timeout: Duration = .seconds(5)) async throws -> BackendWorkspaceReference {
+    /// - Parameter replacingRecordedURI: Whether a URI other than the recorded
+    ///   one replaces it. Only a client's explicit attach asks for that.
+    func resolveNetworkWorkspace(
+        workspaceID: UUID,
+        timeout: Duration = .seconds(5),
+        replacingRecordedURI: Bool = false
+    ) async throws -> BackendWorkspaceReference {
         guard backendProvider.isRunning else { throw NodeRuntimeError.notRunning }
         let generation = backendProvider.lifecycleGeneration
         let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -314,12 +321,20 @@ public final class WorkspaceService {
             throw DiscoveredWorkspaceAttachmentError.unavailable(.unavailable)
         }
         let reference = WorkspaceReferenceProjection.backendReference(from: descriptor)
-        if let configured = await registry.workspace(id: workspaceID), configured.uri != uri {
+        if let recorded = await registry.workspace(id: workspaceID), recorded.uri != uri {
             try requireCurrentGeneration(generation)
-            guard await registry.setWorkspaceStatus(id: workspaceID, status: .unsupported, generation: generation) else {
-                throw NodeRuntimeError.notRunning
+            var rebind: NodeRegistry.WorkspaceRebind?
+            if replacingRecordedURI {
+                rebind = await registry.rebindWorkspace(
+                    id: workspaceID, uri: uri, toolIDs: reference.tools.map(\.id), generation: generation
+                )
             }
-            throw DiscoveredWorkspaceAttachmentError.unavailable(.malformed)
+            if rebind != .rebound {
+                guard await registry.setWorkspaceStatus(id: workspaceID, status: .unsupported, generation: generation) else {
+                    throw NodeRuntimeError.notRunning
+                }
+                throw DiscoveredWorkspaceAttachmentError.unavailable(.malformed)
+            }
         }
         if await registry.workspace(id: workspaceID) != nil {
             try requireCurrentGeneration(generation)

@@ -425,6 +425,68 @@ struct BackendLifecycleTests {
         #expect(await service.reference(id: workspaceID) == nil)
     }
 
+    @Test("only a client's attach replaces the recorded URI of a Workspace")
+    @MainActor
+    func onlyAClientAttachReplacesTheRecordedURI() async throws {
+        let runtimeInstanceID = UUID()
+        let timelineID = UUID()
+        let workspaceID = UUID()
+        let manifest = makeManifest(
+            runtimeInstances: [.init(id: runtimeInstanceID, name: "Owner", defaultTimelineID: timelineID, kind: "lifecycle-fixture")],
+            timelines: [.init(id: timelineID, title: "Owner Timeline", runtimeInstanceID: runtimeInstanceID)]
+        )
+        let plan = try manifest.compileLaunchPlan()
+        let provider = StubBackendSessionProvider(lifecycleGeneration: 1)
+        let backend = LifecycleFixtureBackend(
+            runtimeInstance: manifest.runtimeInstances[0],
+            timelines: manifest.timelines,
+            probe: LifecycleBackendProbe(),
+            outcome: .success
+        )
+        let session = provider.install(backend, for: runtimeInstanceID, generation: 1)
+        let registry = try NodeRegistry(
+            plan: plan,
+            operatedTimelines: [RuntimeInstanceTimeline(
+                id: timelineID,
+                title: "Owner Timeline",
+                attachedWorkspaceIDs: [],
+                runtimeInstanceID: runtimeInstanceID,
+                isArchived: false,
+                isPrivate: false,
+                createdAt: Date(),
+                updatedAt: Date()
+            )]
+        )
+        await registry.setLifecycleGeneration(1)
+        await registry.activateBackendLease(session.lease, for: runtimeInstanceID)
+        try await registry.resolveLazyWorkspace(id: workspaceID, uri: "workspace://old", toolIDs: [])
+        let gate = WorkspaceResolutionGate()
+        await gate.releaseQuery()
+        let service = WorkspaceService(
+            plan: plan,
+            registry: registry,
+            discovery: SuspendedWorkspaceResolutionDiscovery(
+                workspaceID: workspaceID, providerID: "peer", uri: "workspace://new", gate: gate
+            ),
+            localWorkspaces: [:],
+            references: [:],
+            backendProvider: provider,
+            readvertiseTimeline: { _ in }
+        )
+
+        await #expect(throws: DiscoveredWorkspaceAttachmentError.unavailable(.malformed)) {
+            try await service.attachFromBackend(
+                workspaceID: workspaceID, timelineID: timelineID,
+                runtimeInstanceID: runtimeInstanceID, backendLease: session.lease
+            )
+        }
+        #expect(await registry.workspace(id: workspaceID)?.uri == "workspace://old")
+
+        #expect(try await service.attach(WorkspaceOpsRequest(workspaceID: workspaceID, timelineID: timelineID)))
+        #expect(await registry.workspace(id: workspaceID)?.uri == "workspace://new")
+        #expect(await registry.attachmentIntent(for: timelineID) == [.network(workspaceID, uri: "workspace://new")])
+    }
+
     @Test(
         "an attach stops when the final Workspace descriptor is not available",
         arguments: [GnosticWorkspaceEffectiveStatus.unavailable, .unsupported]
