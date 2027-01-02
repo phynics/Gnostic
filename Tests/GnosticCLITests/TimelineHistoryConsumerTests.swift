@@ -98,15 +98,35 @@ struct TimelineHistoryConsumerTests {
         return replay.updates.last(where: \.terminal)?.reasonCode
     }
 
-    /// A repeat of a call gets the recorded end.
-    private static func retry(_ client: GnosticTurnClient, _ timelineID: UUID, _ turn: ReasonedTurn) async {
+    /// The last update that a live observer gets, within 30 seconds.
+    private static func liveEnd(of updates: AsyncThrowingStream<TurnUpdate, any Error>) async throws -> TurnUpdate? {
+        let observed = Task {
+            for try await update in updates where update.terminal { return Optional(update) }
+            return nil
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(30))
+            observed.cancel()
+        }
+        defer {
+            timeout.cancel()
+            observed.cancel()
+        }
+        return try await withTaskCancellationHandler { try await observed.value } onCancel: { observed.cancel() }
+    }
+
+    /// The answer of the call that ran the Turn, or of a repeat of it.
+    private static func check(
+        _ call: () async throws -> TurnResult, of turn: ReasonedTurn, replayed: Bool
+    ) async {
         do {
-            let result = try await client.run(message: turn.prompt, timelineID: timelineID, clientTurnID: turn.id)
+            let result = try await call()
             #expect(!turn.fails, "\(turn.id)")
-            #expect(result.text == "fixture reply: \(turn.prompt)")
+            #expect(result.text == "fixture reply: \(turn.prompt)", "\(turn.id)")
+            #expect(result.replayed == replayed, "\(turn.id)")
         } catch let GnosticClientError.callFailed(reasonCode, _, _, _) {
             #expect(turn.fails, "\(turn.id)")
-            #expect(reasonCode == turn.reasonCode)
+            #expect(reasonCode == turn.reasonCode, "\(turn.id)")
         } catch {
             Issue.record("\(turn.id): \(error)")
         }
@@ -136,16 +156,16 @@ struct TimelineHistoryConsumerTests {
                     let running = Task { @MainActor in
                         try await turns.run(message: turn.prompt, timelineID: id, clientTurnID: turn.id)
                     }
-                    var live: TurnUpdate?
-                    for try await update in updates where update.terminal {
-                        live = update
-                        break
-                    }
+                    defer { running.cancel() }
+                    let live = try await Self.liveEnd(of: updates)
                     #expect(live?.reasonCode == turn.reasonCode, "\(turn.id)")
                     #expect(live?.updateKind == (turn.fails ? .error : .completion), "\(turn.id)")
-                    _ = await running.result
+                    await Self.check({ try await running.value }, of: turn, replayed: false)
                     #expect(try await Self.replayedReason(turns, id, turn.id) == turn.reasonCode)
-                    await Self.retry(turns, id, turn)
+                    await Self.check(
+                        { try await turns.run(message: turn.prompt, timelineID: id, clientTurnID: turn.id) },
+                        of: turn, replayed: true
+                    )
                 }
                 let entries = try await TimelineTestNode.history(session, id)
                 #expect(entries.filter { $0.entryKind == .outcome }.map(\.outcome) == [.completed, .completed, .failed])
@@ -164,7 +184,10 @@ struct TimelineHistoryConsumerTests {
                 for turn in turnsToRun {
                     #expect(try Self.reason(after, of: turn.id) == turn.reasonCode, "\(turn.id)")
                     #expect(try await Self.replayedReason(turns, id, turn.id) == turn.reasonCode)
-                    await Self.retry(turns, id, turn)
+                    await Self.check(
+                        { try await turns.run(message: turn.prompt, timelineID: id, clientTurnID: turn.id) },
+                        of: turn, replayed: true
+                    )
                 }
             }
         }

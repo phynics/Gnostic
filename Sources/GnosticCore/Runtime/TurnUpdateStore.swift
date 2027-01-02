@@ -720,15 +720,18 @@ public actor TurnUpdateStore {
             boundMessageIDs.removeValue(forKey: key)
             heldFinalUpdates.removeValue(forKey: key)
         }
+        var retryAnswer = outcome
         if let timelineJournals {
             do {
                 let journal = try await timelineJournals.journal(for: timelineID)
+                let reasonCode = endReasonCode(of: outcome, key: key)
                 try await journal.append(.turnCompleted(
                     clientTurnID: clientTurnID.rawValue,
                     outcome: Self.timelineOutcome(outcome, endedUnspecified: endedUnspecified(key)),
                     messageID: boundMessageIDs[key],
-                    reasonCode: endReasonCode(of: outcome, key: key)
+                    reasonCode: reasonCode
                 ))
+                retryAnswer = Self.retryAnswer(to: outcome, recordedReason: reasonCode, key: key)
             } catch {
                 // No reader may take the Turn for ended as the backend said, because
                 // history cannot say so (ADR 0021). An observer still needs an end.
@@ -738,7 +741,21 @@ public actor TurnUpdateStore {
                 throw unknown
             }
         }
-        try publishOutcome(timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome)
+        try publishOutcome(
+            timelineID: timelineID, clientTurnID: clientTurnID, outcome: outcome, retryAnswer: retryAnswer
+        )
+    }
+
+    /// What a retry gets while the Turn stays in memory. A failed Turn answers
+    /// with the code of its end record, as it does after the entry is gone. The
+    /// call that ran the Turn keeps its own error.
+    private static func retryAnswer(
+        to outcome: TurnLedgerOutcome, recordedReason: String?, key: Key
+    ) -> TurnLedgerOutcome {
+        guard case let .failed(error) = outcome, timelineOutcome(outcome, endedUnspecified: false) == .failed,
+              error.reasonCode != recordedReason,
+              let recorded = failure(of: .ended(.failed), reasonCode: recordedReason, key: key) else { return outcome }
+        return .failed(recorded)
     }
 
     /// Gives the entry its outcome, publishes its final update and releases its slot.
@@ -748,11 +765,12 @@ public actor TurnUpdateStore {
     private func publishOutcome(
         timelineID: UUID,
         clientTurnID: ValidatedClientTurnID,
-        outcome: TurnLedgerOutcome
+        outcome: TurnLedgerOutcome,
+        retryAnswer: TurnLedgerOutcome? = nil
     ) throws {
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
         guard var entry = entries[key], entry.outcome == nil else { return }
-        entry.outcome = .live(Self.retainedOutcome(outcome))
+        entry.outcome = .live(Self.retainedOutcome(retryAnswer ?? outcome))
         entry.terminal = true
         entries[key] = entry
         touch(key)

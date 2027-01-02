@@ -454,39 +454,65 @@ struct TurnAdmissionJournalTests {
         }
     }
 
-    @Test("a replay after a restart keeps the reason code of the last update that the Node published", arguments: [
-        (RuntimeBackendUpdate(kind: .completion, terminal: true, reasonCode: "maxTokens"), "maxTokens"),
-        (RuntimeBackendUpdate(kind: .error, terminal: true, reasonCode: "acpTurnStopped", statusCode: 503), "acpTurnStopped"),
-        (RuntimeBackendUpdate(kind: .cancellation, terminal: true, reasonCode: "cancelled"), "cancelled"),
+    @Test("a replay and a retry agree on the end of a Turn before and after a restart", arguments: [
+        (RuntimeBackendUpdate(kind: .completion, terminal: true, reasonCode: "maxTokens"), "maxTokens", "done"),
+        (RuntimeBackendUpdate(kind: .error, terminal: true, reasonCode: "acpTurnStopped", statusCode: 503), "acpTurnStopped", "acpTurnStopped"),
+        (RuntimeBackendUpdate(kind: .cancellation, terminal: true, reasonCode: "cancelled"), "cancelled", "turnCancelled"),
     ])
-    func replayKeepsThePublishedReasonCode(published: RuntimeBackendUpdate, reasonCode: String) async throws {
+    func replayKeepsThePublishedReasonCode(published: RuntimeBackendUpdate, reasonCode: String, retried: String) async throws {
         let directory = makeDirectory("turn-replay-reason-code-tests")
         defer { try? FileManager.default.removeItem(at: directory) }
         let journalDirectory = directory.appendingPathComponent("journals")
         let eventLog = directory.appendingPathComponent("turn-events.jsonl")
         let timelineID = UUID()
-        let writer = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
+        let journals = TimelineJournalStore(directoryURL: journalDirectory)
+        let writer = TurnUpdateStore(timelineJournals: journals)
         try await writer.enableDurability(at: eventLog)
         let request = TurnRequest(message: "hello", timelineID: timelineID, clientTurnID: "published")
-        _ = try? await TurnCoordinator(ledger: writer).execute(request, runtimeInstanceID: UUID()) {
+        /// The text of the answer, or the reason code of the failure.
+        func answer(_ coordinator: TurnCoordinator, _ operation: @escaping @Sendable () async throws -> String) async -> String {
+            do {
+                return try await coordinator.execute(request, runtimeInstanceID: UUID(), operation: operation).text
+            } catch {
+                return (error as? TurnError)?.reasonCode ?? String(describing: error)
+            }
+        }
+        let live = TurnCoordinator(ledger: writer)
+        let original = await answer(live) {
             let validated = try await writer.validatedClientTurnID("published")
             await writer.holdFinalUpdate(timelineID: timelineID, clientTurnID: validated, published)
             switch published.kind {
             case .cancellation: throw CancellationError()
             case .error:
                 throw TurnError.lifecycleUnusable(timelineID: timelineID, clientTurnID: "published", detail: "gone")
-            default: return "done"
+            default:
+                try await TimelineJournalRecorder(journals: journals).appendTurnUpdate(
+                    sessionID: "session", update: TurnSessionUpdate(
+                        timelineID: timelineID, clientTurnID: "published", sequence: 1,
+                        update: .agentMessageChunk(.init(messageId: "m1", content: .text(.init(text: "done"))))
+                    )
+                )
+                return "done"
             }
         }
-
+        // The call that ran the Turn keeps the error of its backend.
+        #expect(original == (published.kind == .error ? "backendLifecycleUnusable" : retried))
+        func retry(_ coordinator: TurnCoordinator, _ label: Comment) async {
+            let code = await answer(coordinator) {
+                Issue.record("A retry must not dispatch the Turn.")
+                return "dispatched again"
+            }
+            #expect(code == retried, label)
+        }
+        await retry(live, "while the entry is live")
         func check(_ label: Comment) async throws {
             let reader = TurnUpdateStore(timelineJournals: TimelineJournalStore(directoryURL: journalDirectory))
             try await reader.enableDurability(at: eventLog)
             let replay = try await reader.replay(timelineID: timelineID, clientTurnID: "published")
             #expect(replay.updates.last?.updateKind == published.kind, label)
             #expect(replay.updates.last?.reasonCode == reasonCode, label)
+            await retry(TurnCoordinator(ledger: reader), label)
         }
-
         try await check("with the Turn log")
         // The log loses the last update and rebuilds one, which does not name the code.
         try dropLastRecords(1, at: eventLog)
