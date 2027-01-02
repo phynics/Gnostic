@@ -31,7 +31,7 @@ struct WireCompatibilityTests {
         ] + toolStateKeys(at: "update"),
         "timeline.list.response.synthetic.json": ["timelines.activeClientTurnID"],
         "turn.replay.response.synthetic.json": [
-            "updates.permissionState.options", "updates.permissionState.optionsTruncated",
+            "state", "updates.permissionState.options", "updates.permissionState.optionsTruncated",
             "updates.permissionStates.selectedOptionID",
         ] + toolStateKeys(at: "updates"),
     ]
@@ -337,7 +337,8 @@ struct WireSample: Sendable, CustomTestStringConvertible {
             compacted: false, terminal: true
         )),
         value("turn.replay.response.synthetic.json", TurnReplay(
-            updates: [WireValues.fullUpdate], compacted: true, terminal: true, conflict: true, nextSequence: 7
+            updates: [WireValues.fullUpdate], compacted: true, terminal: true, conflict: true, nextSequence: 7,
+            state: TurnReplayState.ended.rawValue
         )),
         value("turn.cancel.request.json", TurnCancellationRequest(timelineID: WireValues.timelineID, clientTurnID: "turn-1")),
         value("turn.cancel.response.json", TurnCancellationResult(cancelled: true)),
