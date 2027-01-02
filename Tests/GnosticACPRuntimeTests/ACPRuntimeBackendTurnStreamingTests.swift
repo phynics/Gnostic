@@ -144,16 +144,25 @@ extension ACPRuntimeBackendTests {
         #expect(updates.last?.terminal == true)
 
         let limitedSink = RecordingUpdateSink()
+        let limited = try await backend.runTurn(
+            .init(timelineID: timelineID, message: "[fixture:max-tokens]"),
+            updates: limitedSink
+        )
+        #expect(limited == "fixture reply: [fixture:max-tokens]")
+        #expect(await limitedSink.updates.last?.kind == TurnUpdateKind.completion)
+        #expect(await limitedSink.updates.last?.reasonCode == "maxTokens")
+
+        let refusedSink = RecordingUpdateSink()
         do {
             _ = try await backend.runTurn(
-                .init(timelineID: timelineID, message: "[fixture:max-tokens]"),
-                updates: limitedSink
+                .init(timelineID: timelineID, message: "[fixture:refusal]"),
+                updates: refusedSink
             )
-            Issue.record("Expected the fixture's max_tokens stop reason to be terminal.")
+            Issue.record("Expected the fixture's refusal stop reason to be terminal.")
         } catch let RuntimeBackendError.terminal(failure) {
-            #expect(failure.code == "acpTurnStopped")
+            #expect(failure.code == "refusal")
         }
-        #expect(await limitedSink.updates.last?.kind == TurnUpdateKind.error)
+        #expect(await refusedSink.updates.last?.kind == TurnUpdateKind.error)
         await backend.shutdown()
     }
 

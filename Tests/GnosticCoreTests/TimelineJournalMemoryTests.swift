@@ -90,7 +90,7 @@ struct TimelineJournalMemoryTests {
                 admitted += 1
                 highest = max(highest, turnSequence)
                 if id == clientTurnID { prior = .init(digest: digest, outcome: nil) }
-            case let .turnCompleted(id, outcome, _) where id == clientTurnID:
+            case let .turnCompleted(id, outcome, _, _) where id == clientTurnID:
                 if let found = prior { prior = .init(digest: found.digest, outcome: outcome) }
             default:
                 break

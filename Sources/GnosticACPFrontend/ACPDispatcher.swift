@@ -780,11 +780,16 @@ final class ACPDispatcher: Sendable {
     }
 
     /// The stop reason of a completed Turn, or `nil` when its last update is
-    /// missing or records an idle without a stop reason.
+    /// missing or records an idle without a stop reason that Gnostic knows.
     private static func stopReason(of end: TurnUpdate?) -> String? {
         guard let end else { return nil }
-        let isUnspecified = end.updateKind == .completion && end.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
-        return isUnspecified ? nil : "end_turn"
+        guard end.updateKind == .completion else { return "end_turn" }
+        return switch end.reasonCode {
+        case TurnTerminalOutcome.endedUnspecified.rawValue: nil
+        case "maxTokens": "max_tokens"
+        case "maxTurnRequests": "max_turn_requests"
+        default: "end_turn"
+        }
     }
 
     fileprivate enum PromptWaitOutcome: Sendable {

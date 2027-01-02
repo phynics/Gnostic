@@ -1060,6 +1060,9 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
 
     const stopReason = prompt.includes("[fixture:max-tokens]") ? "max_tokens"
       : prompt.includes("[fixture:refusal]") ? "refusal"
+      : prompt.includes("[fixture:max-turn-requests]") ? "max_turn_requests"
+      : prompt.includes("[fixture:idle-error]") ? "error"
+      : prompt.includes("[fixture:unknown-stop-reason]") ? "fixture_private_reason"
       : "end_turn";
     if (process.env.GNOSTIC_ACP_FIXTURE_EXIT_AFTER_PROMPT_MS) {
       setTimeout(() => process.exit(19), Number(process.env.GNOSTIC_ACP_FIXTURE_EXIT_AFTER_PROMPT_MS));

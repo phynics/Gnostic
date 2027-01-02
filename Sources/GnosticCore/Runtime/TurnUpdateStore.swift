@@ -626,7 +626,8 @@ public actor TurnUpdateStore {
         case .ended(.unavailable):
             return .unavailable
         case .interrupted, .ended(.insertionUnknown), .ended(.cancelled), .ended(.failed):
-            return failure(of: recorded.end, key: key).map { .replay(.failed($0)) } ?? .unavailable
+            return failure(of: recorded.end, reasonCode: recorded.reasonCode, key: key)
+                .map { .replay(.failed($0)) } ?? .unavailable
         case .ended(.completed), .ended(.endedUnspecified):
             if let text = recorded.assistantText {
                 return .replay(retainedOutcome(.succeeded(text: text)))
@@ -641,7 +642,7 @@ public actor TurnUpdateStore {
     }
 
     /// The error of a recorded end, or `nil` when the Turn runs or completed.
-    private static func failure(of end: RecordedTurn.End, key: Key) -> TurnError? {
+    private static func failure(of end: RecordedTurn.End, reasonCode: String?, key: Key) -> TurnError? {
         let timelineID = key.timelineID
         let clientTurnID = key.clientTurnID
         return switch end {
@@ -652,7 +653,16 @@ public actor TurnUpdateStore {
         case .ended(.cancelled):
             .cancelled(timelineID: timelineID, clientTurnID: clientTurnID)
         case .ended(.failed):
-            .failed(timelineID: timelineID, clientTurnID: clientTurnID, detail: "The Turn failed.")
+            // A record without a code, and the code of `failed` itself, are the
+            // plain failure.
+            if let reasonCode, reasonCode != "turnFailed" {
+                .terminal(
+                    timelineID: timelineID, clientTurnID: clientTurnID, code: reasonCode,
+                    detail: "The Turn failed.", retryable: false
+                )
+            } else {
+                .failed(timelineID: timelineID, clientTurnID: clientTurnID, detail: "The Turn failed.")
+            }
         case .ended(.unavailable):
             .replayUnavailable(timelineID: timelineID, clientTurnID: clientTurnID)
         }
@@ -716,7 +726,8 @@ public actor TurnUpdateStore {
                 try await journal.append(.turnCompleted(
                     clientTurnID: clientTurnID.rawValue,
                     outcome: Self.timelineOutcome(outcome, endedUnspecified: endedUnspecified(key)),
-                    messageID: boundMessageIDs[key]
+                    messageID: boundMessageIDs[key],
+                    reasonCode: endReasonCode(of: outcome, key: key)
                 ))
             } catch {
                 // No reader may take the Turn for ended as the backend said, because
@@ -790,6 +801,20 @@ public actor TurnUpdateStore {
         return held.kind == .completion && held.reasonCode == TurnTerminalOutcome.endedUnspecified.rawValue
     }
 
+    /// The backend's own final update. It stands for `built` when it names the
+    /// same kind of end.
+    private func heldFinalUpdate(for key: Key, as built: TurnUpdate) -> RuntimeBackendUpdate? {
+        heldFinalUpdates[key].flatMap { $0.kind.rawValue == built.kind ? $0 : nil }
+    }
+
+    /// The reason code of the final update that `outcome` publishes, for the end
+    /// record. A code that no record can hold is left out.
+    private func endReasonCode(of outcome: TurnLedgerOutcome, key: Key) -> String? {
+        let built = Self.terminalUpdate(for: outcome, sequence: 0)
+        let code = if let held = heldFinalUpdate(for: key, as: built) { held.reasonCode } else { built.reasonCode }
+        return code.flatMap { TimelineJournal.isReasonCode($0) ? $0 : nil }
+    }
+
     private static func timelineOutcome(
         _ outcome: TurnLedgerOutcome,
         endedUnspecified: Bool
@@ -819,7 +844,7 @@ public actor TurnUpdateStore {
         // The backend's own final update stands when it names the same kind of end.
         // Its backend also sent the text of the Turn, so none is added here.
         let key = Key(timelineID: timelineID, clientTurnID: clientTurnID.rawValue)
-        if let held = heldFinalUpdates[key], held.kind.rawValue == built.kind {
+        if let held = heldFinalUpdate(for: key, as: built) {
             _ = try? append(
                 timelineID: timelineID,
                 clientTurnID: clientTurnID,
@@ -856,7 +881,11 @@ public actor TurnUpdateStore {
         )
     }
 
-    private static func terminalUpdate(for outcome: TurnLedgerOutcome, sequence: Int) -> TurnUpdate {
+    /// - Parameter recordedReason: The code of a recorded end, which stands for
+    ///   the code of a failure.
+    private static func terminalUpdate(
+        for outcome: TurnLedgerOutcome, sequence: Int, recordedReason: String? = nil
+    ) -> TurnUpdate {
         switch outcome {
         case let .succeeded(text):
             return TurnUpdate(sequence: sequence, kind: .completion, text: text, terminal: true)
@@ -864,7 +893,7 @@ public actor TurnUpdateStore {
             let kind: TurnUpdateKind = if case .cancelled = error { .cancellation } else { .error }
             return TurnUpdate(
                 sequence: sequence, kind: kind, text: error.publicMessage, terminal: true,
-                reasonCode: error.reasonCode, statusCode: error.statusCode, retryable: error.retryable
+                reasonCode: recordedReason ?? error.reasonCode, statusCode: error.statusCode, retryable: error.retryable
             )
         }
     }
@@ -1316,7 +1345,7 @@ public actor TurnUpdateStore {
         // A recovered admission without an outcome never runs again, and a retry
         // of it gets insertionUnknown. The replay ends the same way.
         if entry.recovered, entry.messageDigest != nil, entry.outcome == nil,
-           let end = Self.finalUpdate(for: .interrupted, key: key) {
+           let end = Self.finalUpdate(for: .interrupted, reasonCode: nil, key: key) {
             updates = Self.ending(updates, with: end)
             terminal = true
         }
@@ -1329,11 +1358,15 @@ public actor TurnUpdateStore {
     }
 
     /// `logged` with `end` as its last update. A logged one that names the same end stays.
-    private static func ending(_ logged: [TurnUpdate], with end: TurnUpdate) -> [TurnUpdate] {
+    ///
+    /// - Parameter recordedReason: The reason code that the journal has, if any.
+    private static func ending(
+        _ logged: [TurnUpdate], with end: TurnUpdate, recordedReason: String? = nil
+    ) -> [TurnUpdate] {
         var updates = logged
         guard let index = updates.lastIndex(where: \.terminal) else { return updates + [end] }
         let last = updates[index]
-        guard !reportsTheSameEnd(last, as: end) else { return updates }
+        guard !reportsTheSameEnd(last, as: end, recordedReason: recordedReason) else { return updates }
         updates.remove(at: index)
         // A completion keeps the answer that the log has only in it.
         updates.append(last.updateKind == end.updateKind && end.updateKind == .completion
@@ -1362,13 +1395,13 @@ public actor TurnUpdateStore {
         let logged = logged?.messageDigest == recorded.admissionDigest ? logged : nil
         var updates = logged?.updates ?? []
         var compacted = logged?.compacted ?? false
-        guard let end = finalUpdate(for: recorded.end, key: key) else {
+        guard let end = finalUpdate(for: recorded.end, reasonCode: recorded.reasonCode, key: key) else {
             return page(
                 updates, compacted: compacted, terminal: false, state: .running, afterSequence: afterSequence
             )
         }
         if updates.isEmpty { compacted = true }
-        updates = ending(updates, with: end)
+        updates = ending(updates, with: end, recordedReason: recorded.reasonCode)
         // The journal has the text of the Turn. The Turn log can lack it, for
         // example when the Runtime sent it after a cancellation request.
         if let text = recorded.assistantText, !text.isEmpty,
@@ -1389,21 +1422,27 @@ public actor TurnUpdateStore {
     }
 
     /// The last update of a recorded end, or `nil` when the Turn runs.
-    private static func finalUpdate(for end: RecordedTurn.End, key: Key) -> TurnUpdate? {
-        if let error = failure(of: end, key: key) {
-            return terminalUpdate(for: .failed(error), sequence: rebuiltTerminalSequence)
+    private static func finalUpdate(for end: RecordedTurn.End, reasonCode: String?, key: Key) -> TurnUpdate? {
+        if let error = failure(of: end, reasonCode: reasonCode, key: key) {
+            return terminalUpdate(for: .failed(error), sequence: rebuiltTerminalSequence, recordedReason: reasonCode)
         }
         if end == .running { return nil }
+        // A record of 0.6.0 names `endedUnspecified` by its outcome only.
+        let unspecified = end == .ended(.endedUnspecified) ? TurnTerminalOutcome.endedUnspecified.rawValue : nil
         return TurnUpdate(
             sequence: rebuiltTerminalSequence, kind: .completion, terminal: true,
-            reasonCode: end == .ended(.endedUnspecified) ? TurnTerminalOutcome.endedUnspecified.rawValue : nil
+            reasonCode: reasonCode ?? unspecified
         )
     }
 
     /// Whether a last update of the Turn log names the end that the journal has.
-    /// The journal keeps no code of a failure, so a logged code stands unless it,
-    /// or the journal, names an end of its own.
-    private static func reportsTheSameEnd(_ logged: TurnUpdate, as recorded: TurnUpdate) -> Bool {
+    /// A reason code of the journal decides. A record without one keeps no code
+    /// of a failure, so a logged code stands unless it, or the journal, names an
+    /// end of its own.
+    private static func reportsTheSameEnd(
+        _ logged: TurnUpdate, as recorded: TurnUpdate, recordedReason: String?
+    ) -> Bool {
+        if let recordedReason, logged.reasonCode != recordedReason { return false }
         let ownEnds = ["insertionUnknown", "replayUnavailable", TurnTerminalOutcome.endedUnspecified.rawValue]
         return logged.kind == recorded.kind
             && ownEnds.allSatisfy { (logged.reasonCode == $0) == (recorded.reasonCode == $0) }
