@@ -377,7 +377,14 @@ struct FilesystemWorkspaceTests {
         let registry = try registry(for: files)
         let provider = provider(for: files, registry: registry)
 
+        // The first question waits for the deadline of 500 ms, and not much
+        // longer. The margin above it allows for a busy machine.
+        let clock = ContinuousClock()
+        let asked = clock.now
         #expect(await files.isHealthy)
+        let waited = clock.now - asked
+        #expect(waited >= .milliseconds(450))
+        #expect(waited < .seconds(2))
         // The tool is not advertised, so the call checks health and reads no file.
         let response = try await provider.handle(parameters: try payload(for: files, toolID: "none"))
 
@@ -391,6 +398,22 @@ struct FilesystemWorkspaceTests {
         try FileManager.default.removeItem(at: fixture.root)
         gate.release()
         try await wait(until: { await !files.isHealthy })
+    }
+
+    @Test("a stalled health probe keeps one waiter, however often health is asked")
+    func stalledHealthProbeKeepsOneWaiter() async throws {
+        let fixture = try Fixture(); defer { fixture.tearDown() }
+        let gate = FileAccessGate()
+        defer { gate.release() }
+        let files = try gatedWorkspace(at: fixture.root, gate: gate)
+
+        // Each question after the first one comes past the deadline.
+        for _ in 0..<8 { #expect(await files.isHealthy) }
+
+        #expect(files.healthWaiterCount == 1)
+        #expect(!gate.timedOut)
+        gate.release()
+        try await wait(until: { files.healthWaiterCount == 0 })
     }
 
     private func registry(for files: FilesystemWorkspace) throws -> NodeRegistry {

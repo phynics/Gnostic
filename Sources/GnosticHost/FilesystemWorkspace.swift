@@ -92,7 +92,7 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     nonisolated private static let maximumPathBytes = 1_024
     nonisolated private static let maximumEnumeratedEntries = 4_096
     private static let maximumOutstandingCalls = 4
-    private static let healthWait = Duration.milliseconds(500)
+    private static let healthTimeout = Duration.milliseconds(500)
 
     /// The resolved root, as the file work sees it.
     private struct Root: Sendable {
@@ -110,7 +110,12 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
     private let healthWork = BoundedBlockingWork(
         label: "me.atkn.gnostic.filesystem-workspace.health", maximumOutstanding: 1
     )
-    private var healthProbe: Task<Bool, Never>?
+    /// The one bounded wait on the outstanding health probe. It ends at the
+    /// deadline or with the probe, and it is cleared when the probe ends.
+    private var healthWait: Task<Void, Never>?
+    /// The detached tasks that wait for a health probe to end. A timeout does
+    /// not end one, so each probe gets only one.
+    private(set) var healthWaiterCount = 0
     /// The root was a directory when the Workspace was created.
     private var lastKnownHealth = true
 
@@ -155,19 +160,19 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
 
     /// Whether the root is still a directory.
     ///
-    /// A probe that does not answer in time gives the last known health. A slow
-    /// volume is not an unhealthy one, and nothing sets an unavailable local
-    /// Workspace back.
+    /// A probe that does not answer in time gives the last known health, until
+    /// it ends. A slow volume is not an unhealthy one, and nothing sets an
+    /// unavailable local Workspace back.
     var isHealthy: Bool {
         get async {
-            let probe = healthProbe ?? startHealthProbe()
-            return await BoundedWait.run(timeout: Self.healthWait) { await probe.value } ?? lastKnownHealth
+            await (healthWait ?? startHealthProbe()).value
+            return lastKnownHealth
         }
     }
 
-    /// Starts the one outstanding probe. The task only waits for it: the file
-    /// call runs on ``healthWork``.
-    private func startHealthProbe() -> Task<Bool, Never> {
+    /// Starts the one outstanding probe and the one wait on it. The tasks only
+    /// wait: the file call runs on ``healthWork``.
+    private func startHealthProbe() -> Task<Void, Never> {
         let probe = Task { [path = root.path, healthWork, beforeFileAccess] in
             let answer = try? await healthWork.run {
                 beforeFileAccess()
@@ -175,11 +180,17 @@ final class FilesystemWorkspace: LocalWorkspace, LocalWorkspaceHealth {
                 return stat(path, &info) == 0 && Self.isKind(info, S_IFDIR)
             }
             if let answer { lastKnownHealth = answer }
-            healthProbe = nil
-            return lastKnownHealth
+            healthWait = nil
         }
-        healthProbe = probe
-        return probe
+        healthWaiterCount += 1
+        let wait = Task {
+            _ = await BoundedWait.run(timeout: Self.healthTimeout) { @MainActor in
+                await probe.value
+                self.healthWaiterCount -= 1
+            }
+        }
+        healthWait = wait
+        return wait
     }
 
     func listTools() async throws -> [BackendWorkspaceTool] { Self.tools }
