@@ -183,6 +183,132 @@ struct TurnClientFacadeTests {
         }
     }
 
+    @Test("an answer reports that it was accepted, and a later one that the request is gone")
+    func answerReportsAcceptedAndLate() async throws {
+        try await withPendingPermission("answer") { client, pending in
+            let first = try await client.answer(pending.allow, providerID: pending.providerID)
+            // Stops here when no answer arrived, and does not wait for one.
+            try #require(first == .accepted)
+            #expect(await pending.decision.value == .approved)
+            let late = try await client.answer(pending.allow, providerID: pending.providerID)
+            #expect(late == .noLongerPending)
+        }
+    }
+
+    @Test("a second client with the same choice learns that the request is gone")
+    func secondClientWithTheSameChoiceIsLate() async throws {
+        try await withPendingPermission("second") { client, pending in
+            try await withSession(broker: .init(host: host, port: port, namespace: pending.namespace, transport: .mqtt)) { other in
+                try await other.discover()
+                let second = try other.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3))
+                let first = try await client.answer(pending.allow)
+                let late = try await second.answer(pending.allow)
+                #expect(first == .accepted)
+                #expect(late == .noLongerPending)
+            }
+        }
+    }
+
+    @Test("a decision that cannot be recorded is an error, not a late answer", arguments: [nil, "clientCancelled"])
+    func answerReportsAFailedJournalWrite(unavailableReason: String?) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let coordinator = PermissionCoordinator(updates: TurnUpdateStore(timelineJournals: journals))
+        try await withPendingPermission("journal", coordinator: coordinator) { client, pending in
+            // The journal holds another decision, so it refuses this one.
+            try await TimelineJournalRecorder(journals: journals).appendPermissionDecision(
+                timelineID: pending.allow.timelineID, clientTurnID: pending.allow.clientTurnID,
+                correlationID: pending.allow.correlationID, decision: "denied", approved: false
+            )
+            let answer = TurnPermissionResponse(
+                correlationID: pending.allow.correlationID, timelineID: pending.allow.timelineID,
+                clientTurnID: pending.allow.clientTurnID, approved: unavailableReason == nil,
+                unavailableReason: unavailableReason
+            )
+            await expectCallFailure("journalUnavailable", status: 503) { try await client.answer(answer) }
+        }
+    }
+
+    @Test("an unknown option is an error that leaves the request open")
+    func answerReportsAnUnknownOption() async throws {
+        let options = [BackendPermissionOption(optionID: "allow-once", name: "Allow once", kind: "allow_once")]
+        try await withPendingPermission("option", options: options) { client, pending in
+            let unknown = TurnPermissionResponse(
+                correlationID: pending.allow.correlationID, timelineID: pending.allow.timelineID,
+                clientTurnID: pending.allow.clientTurnID, approved: true, selectedOptionID: "allow-forever"
+            )
+            await expectCallFailure("permissionOptionUnknown", status: 400) { try await client.answer(unknown) }
+            let next = try await client.answer(pending.allow)
+            #expect(next == .accepted)
+        }
+    }
+
+    @Test("a yes that matches no one-time option is not reported as accepted")
+    func answerReportsARequiredOption() async throws {
+        let options = [BackendPermissionOption(optionID: "allow-always", name: "Always allow", kind: "allow_always")]
+        try await withPendingPermission("required", options: options) { client, pending in
+            await expectCallFailure("permissionOptionRequired", status: 409) { try await client.answer(pending.allow) }
+            #expect(await pending.decision.value == .unavailable(reason: "permissionOptionRequired"))
+        }
+    }
+
+    @Test("an answer to a Node that stopped is an error")
+    func answerReportsAStoppedNode() async throws {
+        try await withPendingPermission("stopped") { client, pending in
+            await pending.coordinator.denyAll(reason: .connectionLost)
+            await expectCallFailure("permissionMediationStopped", status: 503) { try await client.answer(pending.allow) }
+        }
+    }
+
+    @Test("a Node that stops while it records the answer leaves the result unknown")
+    func answerReportsAStopDuringTheRecordAsUnknown() async throws {
+        let coordinator = TurnClientFacadeServeBridge.coordinatorThatStopsWhileItRecords()
+        try await withPendingPermission("stopping", coordinator: coordinator) { client, pending in
+            let result = try await client.answer(pending.allow)
+            #expect(result == .unknown)
+            #expect(await pending.decision.value == .unavailable(reason: "permissionMediationStopped"))
+        }
+    }
+
+    /// The replies of `PermissionProvider` in 0.6.0, which the client reads as it
+    /// reads any reply.
+    @Test("the replies of a 0.6.0 Node read as accepted or unknown", arguments: [true, false])
+    func answerReadsA060Node(accepted: Bool) async throws {
+        let recorded = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Fixtures/Wire/0.6.0/permission.respond.response.json"),
+            encoding: .utf8
+        )
+        let reply: CallHandlerResult = accepted ? .success(result: recorded) : .failure(
+            code: 409,
+            message: GnosticProtocol.failureMessage(
+                reasonCode: "permissionCorrelationStale", message: "Permission correlation is stale or mismatched",
+                statusCode: 409
+            )
+        )
+        let calls = CallCounter()
+        try await withScriptedNode("release060", reply: { await calls.count(); return reply }) { client, answer in
+            let result = try await client.answer(answer)
+            #expect(result == (accepted ? .accepted : .unknown))
+            #expect(await calls.value == 1)
+        }
+    }
+
+    @Test("a lost reply leaves the result unknown, and the answer is sent once")
+    func answerReportsALostReplyAsUnknown() async throws {
+        let calls = CallCounter()
+        try await withScriptedNode("lost", reply: {
+            await calls.count()
+            try? await Task.sleep(for: .seconds(4))
+            return .failure(code: 500, message: "Too late")
+        }) { client, answer in
+            let result = try await client.answer(answer)
+            #expect(result == .unknown)
+            #expect(await calls.value == 1)
+        }
+    }
+
     @Test("an evicted owner never advances the replay cursor past a real update")
     func evictionDoesNotAdvanceReplayCursor() async throws {
         let namespace = namespaced("eviction-cursor")
@@ -695,6 +821,105 @@ struct TurnClientFacadeTests {
             Issue.record("a turn client was created without a running session")
         } catch let error as GnosticClientError {
             #expect(error == .notStarted)
+        }
+    }
+
+    private struct PendingPermission {
+        let namespace: String
+        let providerID: String
+        let coordinator: PermissionCoordinator
+        let decision: Task<PermissionDecision, Never>
+        /// The answer "yes" to the request.
+        let allow: TurnPermissionResponse
+    }
+
+    /// A provider whose `permission.respond` call the production coordinator
+    /// answers, with one request that waits, and a client of it.
+    private func withPendingPermission(
+        _ label: String,
+        coordinator: PermissionCoordinator = PermissionCoordinator(updates: TurnUpdateStore()),
+        options: [BackendPermissionOption] = [],
+        _ body: (GnosticTurnClient, PendingPermission) async throws -> Void
+    ) async throws {
+        let namespace = namespaced(label)
+        let provider = try await startProvider(namespace: namespace)
+        defer { provider.manager.stop() }
+        let registration = try await PermissionProvider(coordinator: coordinator).register(on: provider.manager)
+        defer { registration.cancel() }
+
+        let request = BackendPermissionRequest(
+            correlationID: "answered", timelineID: provider.timelineID,
+            clientTurnID: "turn-1", toolCallID: "tool-1", title: "Run the tool", options: options
+        )
+        let decision = Task { await coordinator.requestApproval(for: request) }
+        do {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while await coordinator.pendingCount == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+                try await session.discover()
+                try await body(
+                    session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3)),
+                    PendingPermission(
+                        namespace: namespace, providerID: provider.providerID, coordinator: coordinator,
+                        decision: decision,
+                        allow: TurnPermissionResponse(
+                            correlationID: request.correlationID, timelineID: request.timelineID,
+                            clientTurnID: request.clientTurnID, approved: true
+                        )
+                    )
+                )
+            }
+        } catch {
+            await coordinator.denyAll(reason: .connectionLost)
+            throw error
+        }
+        await coordinator.denyAll(reason: .connectionLost)
+    }
+
+    private actor CallCounter {
+        private(set) var value = 0
+
+        func count() { value += 1 }
+    }
+
+    /// A provider whose `permission.respond` call gives a scripted reply, a
+    /// client of it, and an answer to send.
+    private func withScriptedNode(
+        _ label: String,
+        reply: @escaping @Sendable () async -> CallHandlerResult,
+        _ body: (GnosticTurnClient, TurnPermissionResponse) async throws -> Void
+    ) async throws {
+        let namespace = namespaced(label)
+        let provider = try await startProvider(namespace: namespace)
+        defer { provider.manager.stop() }
+        let registration = try await provider.manager.registerCallHandler(
+            operation: PermissionProvider.responseOperation
+        ) { _ in await reply() }
+        defer { registration.cancel() }
+        try await withSession(broker: .init(host: host, port: port, namespace: namespace, transport: .mqtt)) { session in
+            try await session.discover()
+            try await body(
+                session.turnClient(timeout: .seconds(2), promptTimeout: .seconds(3)),
+                TurnPermissionResponse(
+                    correlationID: "scripted", timelineID: provider.timelineID, clientTurnID: "turn-1", approved: true
+                )
+            )
+        }
+    }
+
+    private func expectCallFailure(
+        _ reason: String, status: Int, _ call: () async throws -> TurnPermissionAnswerResult
+    ) async {
+        do {
+            let result = try await call()
+            Issue.record("Expected \(reason), got the result \(result).")
+        } catch let GnosticClientError.callFailed(reasonCode, statusCode, _, _) {
+            #expect(reasonCode == reason)
+            #expect(statusCode == status)
+        } catch {
+            Issue.record("Expected \(reason), got \(error).")
         }
     }
 

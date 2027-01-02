@@ -97,6 +97,56 @@ struct WireCompatibilityBrokerTests {
         #expect(await decision.value == .selected(optionID: "allow-always"))
     }
 
+    /// The one-way answer of a 0.6.0 client, as recorded and as a plain yes.
+    @Test("A 0.6.0 client's one-way answer resolves a request", .timeLimit(.minutes(1)), arguments: [false, true])
+    func recordedOneWayAnswerResolves(asYes: Bool) async throws {
+        let file = WireCompatibilityTests.directory.appendingPathComponent("channel.permission-response.json")
+        var recorded = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        )
+        if asYes {
+            recorded["approved"] = true
+            recorded["unavailableReason"] = nil
+        }
+        let timelineID = try #require((recorded["timelineID"] as? String).flatMap(UUID.init(uuidString:)))
+        let coordinator = PermissionCoordinator(updates: TurnUpdateStore())
+        let request = BackendPermissionRequest(
+            correlationID: "permission-1", timelineID: timelineID, clientTurnID: "turn-1",
+            toolCallID: "tool-1", title: "Write file",
+            options: [.init(optionID: "allow-once", name: "Allow once", kind: "allow_once")]
+        )
+        let decision = Task { await coordinator.requestApproval(for: request) }
+        try await Self.wait { await coordinator.pendingCount == 1 }
+
+        let namespace = "wire-\(UUID().uuidString.lowercased())"
+        let owner = try TestBroker.makeManager(name: "wire-owner", namespace: namespace)
+        let caller = try TestBroker.makeManager(name: "wire-caller", namespace: namespace)
+        defer {
+            owner.stop()
+            caller.stop()
+        }
+        try await owner.startAndWaitUntilReady()
+        try await caller.startAndWaitUntilReady()
+        let observer = try await PermissionProvider(coordinator: coordinator).observeResponses(on: owner)
+        defer { observer.cancel() }
+        let event = try ChannelEvent.with(
+            object: CoatyObject(
+                coreType: .coatyObject, objectType: CoatyObject.objectType, objectId: CoatyUUID(),
+                name: "Gnostic permission response"
+            ),
+            channelId: PermissionProvider.responseChannel,
+            privateData: recorded
+        )
+        try await Self.wait {
+            caller.publishChannel(event)
+            return await coordinator.pendingCount == 0
+        }
+        await coordinator.denyAll(reason: .connectionLost)
+
+        let expected: PermissionDecision = asYes ? .approved : .unavailable(reason: "permissionUnanswered")
+        #expect(await decision.value == expected)
+    }
+
     private static func wait(_ condition: @MainActor () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {

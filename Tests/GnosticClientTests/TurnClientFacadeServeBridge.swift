@@ -2,6 +2,7 @@
 
 import Foundation
 @testable import GnosticCore
+import Synchronization
 
 /// Test-only serve-side scaffolding for the public turn client tests.
 ///
@@ -12,6 +13,24 @@ import Foundation
 /// update publish loop.
 @MainActor
 enum TurnClientFacadeServeBridge {
+    /// A coordinator whose Node stops while it commits a decision.
+    static func coordinatorThatStopsWhileItRecords() -> PermissionCoordinator {
+        let node = StoppingNode()
+        let coordinator = PermissionCoordinator(updates: TurnUpdateStore(), recordDecision: { _, _ in
+            await node.stop()
+        })
+        node.coordinator.withLock { $0 = coordinator }
+        return coordinator
+    }
+
+    private final class StoppingNode: Sendable {
+        let coordinator = Mutex<PermissionCoordinator?>(nil)
+
+        func stop() async {
+            await coordinator.withLock { $0 }?.denyAll(reason: .connectionLost)
+        }
+    }
+
     /// Forwards retained Turn update events to the public update channel.
     ///
     /// - Parameters:

@@ -19,6 +19,25 @@ public enum TurnPermissionContext {
     @TaskLocal public static var current: Value?
 }
 
+/// What the coordinator did with one answer to a permission request.
+enum PermissionAnswerOutcome: Sendable, Equatable {
+    /// The decision is committed, and the Turn got it.
+    case recorded
+    /// No such request is open.
+    case notPending
+    /// The answer names an option that the request does not offer. It stays open.
+    case unknownOption
+    /// A yes or no answer matched no one-time option. The request ended without
+    /// the decision.
+    case optionRequired
+    /// The decision could not be committed.
+    case journalFailed
+    /// The Node stopped before it took the answer.
+    case stopped
+    /// The Node stopped after it committed the decision. The Turn did not get it.
+    case stoppedAfterRecord
+}
+
 public actor PermissionCoordinator {
     /// A Runtime can withdraw a permission without cancelling the Turn.
     /// Cancellation must be visible before the actor resumes for cleanup.
@@ -39,7 +58,11 @@ public actor PermissionCoordinator {
         let continuation: AsyncStream<PermissionDecision>.Continuation
     }
 
+    /// Commits the decision about a request.
+    typealias DecisionRecorder = @Sendable (BackendPermissionRequest, PermissionDecision) async throws -> Void
+
     private let updates: TurnUpdateStore
+    private let recordDecision: DecisionRecorder
     private let logger: Logger
     private var pending: [String: Pending] = [:]
     private let unansweredBound: Duration
@@ -56,7 +79,19 @@ public actor PermissionCoordinator {
     ///   - unansweredBound: How long to wait for a client answer before the
     ///     request resolves as unavailable (ADR 0019 §4).
     public init(updates: TurnUpdateStore, unansweredBound: Duration = defaultUnansweredBound) {
+        self.init(updates: updates, unansweredBound: unansweredBound) {
+            try await updates.recordPermissionDecision(request: $0, decision: $1)
+        }
+    }
+
+    /// A test passes its own `recordDecision` to fail the write, or to stop the
+    /// Node while it runs.
+    init(
+        updates: TurnUpdateStore, unansweredBound: Duration = defaultUnansweredBound,
+        recordDecision: @escaping DecisionRecorder
+    ) {
         self.updates = updates
+        self.recordDecision = recordDecision
         self.unansweredBound = unansweredBound
         self.logger = ServeLogging.makeLogger(label: "\(ServeLogging.subsystem).permission")
     }
@@ -131,12 +166,22 @@ public actor PermissionCoordinator {
         await resolveUnavailable(value, reason: reason, status: .unavailable)
     }
 
-    private func resolveUnavailable(_ value: Pending, reason: String, status: TurnPermissionStatus) async {
-        try? await updates.recordPermissionDecision(request: value.request, decision: .unavailable(reason: reason))
+    /// Ends `value` without a decision.
+    ///
+    /// - Returns: Whether that end is committed. The request ends either way.
+    @discardableResult
+    private func resolveUnavailable(_ value: Pending, reason: String, status: TurnPermissionStatus) async -> Bool {
+        var committed = true
+        do {
+            try await recordDecision(value.request, .unavailable(reason: reason))
+        } catch {
+            committed = false
+        }
         await append(value.request, clientTurnID: value.clientTurnID, status: status)
         await finishOwnedEntry(of: value)
         value.continuation.yield(.unavailable(reason: reason))
         value.continuation.finish()
+        return committed
     }
 
     @discardableResult
@@ -160,46 +205,55 @@ public actor PermissionCoordinator {
     ///   the decision could not be committed.
     @discardableResult
     public func respond(_ response: TurnPermissionResponse) async -> Bool {
+        switch await settle(response) {
+        case .recorded, .optionRequired: true
+        case .notPending, .unknownOption, .journalFailed, .stopped, .stoppedAfterRecord: false
+        }
+    }
+
+    /// Ends the pending request that `response` answers, and says what happened.
+    func settle(_ response: TurnPermissionResponse) async -> PermissionAnswerOutcome {
         let (correlationID, timelineID, clientTurnID) = (response.correlationID, response.timelineID, response.clientTurnID)
-        guard acceptingResponses else { return false }
         guard let responseClientTurnID = try? await updates.validatedClientTurnID(clientTurnID) else {
             logger.warning("permission response rejected: invalid client turn ID")
-            return false
+            return .notPending
         }
+        // Read after the await: the Node can stop meanwhile.
+        guard acceptingResponses else { return .stopped }
         guard let value = pending[correlationID], !value.lifetime.isWithdrawn,
               value.request.timelineID == timelineID,
-              value.request.clientTurnID == responseClientTurnID.rawValue else { return false }
+              value.request.clientTurnID == responseClientTurnID.rawValue else { return .notPending }
         let decision: PermissionDecision
         if response.unavailableReason == nil, let selected = response.selectedOptionID {
             // A client names an option by the ID that it was shown.
             guard let option = value.request.options.prefix(TurnPermissionOption.maximumCount)
-                .first(where: { TurnUpdateStore.displayOptionID($0.optionID) == selected }) else { return false }
+                .first(where: { TurnUpdateStore.displayOptionID($0.optionID) == selected }) else { return .unknownOption }
             decision = .selected(optionID: option.optionID)
         } else {
             decision = response.approved ? .approved : .denied
         }
         pending[correlationID] = nil
         if let unavailableReason = response.unavailableReason {
-            await resolveUnavailable(value, reason: unavailableReason, status: .unavailable)
-            return true
+            let committed = await resolveUnavailable(value, reason: unavailableReason, status: .unavailable)
+            return committed ? .recorded : .journalFailed
         }
         guard let resolution = value.request.resolution(of: decision) else {
-            await resolveUnavailable(value, reason: "permissionOptionRequired", status: .unavailable)
-            return true
+            let committed = await resolveUnavailable(value, reason: "permissionOptionRequired", status: .unavailable)
+            return committed ? .optionRequired : .journalFailed
         }
         do {
-            try await updates.recordPermissionDecision(request: value.request, decision: decision)
+            try await recordDecision(value.request, decision)
         } catch {
             await append(value.request, clientTurnID: value.clientTurnID, status: .unavailable)
             await finishOwnedEntry(of: value)
             value.continuation.yield(.unavailable(reason: "journalUnavailable"))
             value.continuation.finish()
-            return false
+            return .journalFailed
         }
         guard acceptingResponses else {
             value.continuation.yield(.unavailable(reason: "permissionMediationStopped"))
             value.continuation.finish()
-            return false
+            return .stoppedAfterRecord
         }
         await append(
             value.request, clientTurnID: value.clientTurnID, status: resolution.status,
@@ -208,7 +262,7 @@ public actor PermissionCoordinator {
         await finishOwnedEntry(of: value)
         value.continuation.yield(decision)
         value.continuation.finish()
-        return true
+        return .recorded
     }
 
     public func denyAll(reason: TurnPermissionStatus) async {
