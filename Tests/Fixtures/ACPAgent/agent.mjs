@@ -776,7 +776,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       const asking = client.request(acp.methods.client.session.requestPermission, {
         sessionId: params.sessionId,
         title: commandPermission ? "echo fixture-private-command " + "Run ".repeat(100) : "Inspect fixture input",
-        subject: commandPermission ? {
+        subject: prompt.includes("[fixture:permission-no-subject]") ? undefined : commandPermission ? {
           type: "command",
           command: "echo fixture-private-command",
           cwd: "/fixture/private-directory",

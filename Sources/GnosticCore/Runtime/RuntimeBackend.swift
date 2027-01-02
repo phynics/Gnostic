@@ -373,6 +373,9 @@ public struct BackendPermissionRequest: Sendable, Equatable {
     public let clientTurnID: String
     /// The tool call awaiting approval.
     public let toolCallID: String
+    /// The Runtime's own ID of the tool call, which the journal records. `nil`
+    /// when the Runtime gave none and ``toolCallID`` is a display ID.
+    package var runtimeToolCallID: String?
     /// What the client is being asked to approve.
     public let title: String
 
@@ -405,6 +408,7 @@ public struct BackendPermissionRequest: Sendable, Equatable {
         self.timelineID = timelineID
         self.clientTurnID = clientTurnID
         self.toolCallID = toolCallID
+        runtimeToolCallID = toolCallID
         self.title = title
     }
 }

@@ -676,6 +676,53 @@ extension ACPRuntimeBackendTests {
         )])
     }
 
+    @Test("a request without a tool call gets a display ID, and its record holds no tool call ID")
+    @MainActor
+    func requestWithoutAToolCallJournalsNone() async throws {
+        let home = try makeTemporaryStateHome()
+        defer { home.cleanup() }
+        let timelineID = UUID(), turn = "no-tool-call"
+        let journals = TimelineJournalStore(directoryURL: home.url.appendingPathComponent("journals"))
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let coordinator = PermissionCoordinator(updates: updates, unansweredBound: .seconds(10))
+        let instance = try backend(
+            settings: fixtureSettings(
+                stateHome: home.url, permissionPrompt: true, permissionOutcome: "selected:allow-once"
+            ),
+            timelines: [.init(id: timelineID, title: "No tool call")],
+            permission: coordinator,
+            optionalCapabilities: [TimelineJournalRecorder(journals: journals)]
+        )
+        let events = await updates.events()
+        let answer = Task { () -> TurnPermissionState? in
+            for await event in events {
+                guard let state = event.update.permissionState, state.permissionStatus == .pending else { continue }
+                _ = await coordinator.respond(
+                    correlationID: state.correlationID, timelineID: timelineID, clientTurnID: turn, approved: true
+                )
+                return state
+            }
+            return nil
+        }
+        defer { answer.cancel() }
+        let text = "[fixture:permission-no-subject] go"
+
+        let response = try await instance.runTurn(
+            .init(timelineID: timelineID, message: text, clientTurnID: turn), updates: RecordingUpdateSink()
+        )
+
+        #expect(response == "fixture reply: \(text)")
+        await instance.shutdown()
+        await updates.finish()
+        let state = try #require(await answer.value)
+        #expect(state.toolCallID.hasPrefix("acp-"))
+        let records = try await journals.journal(for: timelineID).replay()
+        #expect(records.map(\.payload).filter(Self.isPermissionDecision) == [.permissionDecision(
+            correlationID: state.correlationID, clientTurnID: turn, decision: "approved", approved: true,
+            toolCallID: nil, optionID: "allow-once", optionKind: "allow_once"
+        )])
+    }
+
     @Test("a backend-wide cancel resolves an in-flight permission request and surfaces cancellation")
     @MainActor
     func cancelledTurnCancelsPermissionRequest() async throws {

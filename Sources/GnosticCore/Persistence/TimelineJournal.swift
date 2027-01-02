@@ -1099,7 +1099,7 @@ public struct TimelineJournalRecorder: RuntimeBackendOptionalCapability, Sendabl
         let journal = try await journals.journal(for: request.timelineID)
         try await journal.recordPermissionDecision(
             correlationID: request.correlationID, clientTurnID: request.clientTurnID,
-            decision: resolution.decision, approved: resolution.approved, toolCallID: request.toolCallID,
+            decision: resolution.decision, approved: resolution.approved, toolCallID: request.runtimeToolCallID,
             optionID: resolution.option?.optionID, optionKind: resolution.option?.kind
         )
     }

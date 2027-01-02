@@ -1962,7 +1962,7 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
 
         // The default correlation ID is a new UUID. A JSON-RPC request ID is
         // unique only within one Runtime's connection.
-        let backendPermissionRequest = BackendPermissionRequest(
+        var described = BackendPermissionRequest(
             timelineID: timelineID,
             clientTurnID: activeTurn.clientTurnID,
             toolCallID: toolCallID,
@@ -1970,6 +1970,8 @@ public final class ACPRuntimeBackend: RuntimeBackend, RuntimeBackendTurnCancella
             detail: detail,
             options: permissionRequest.options.map { .init(optionID: $0.optionId, name: $0.name, kind: $0.kind) }
         )
+        described.runtimeToolCallID = subjectID
+        let backendPermissionRequest = described
         guard backendPermissionRequest.hasUsableOptions else {
             Self.recordPermissionFailure(
                 "unsupported permission options",

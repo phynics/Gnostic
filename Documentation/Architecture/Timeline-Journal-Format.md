@@ -160,7 +160,8 @@ A `permissionDecision` holds the correlation ID, the `clientTurnID`, the word
 `decision` and the flag `approved`. From 0.7.0 it can also hold `toolCallID`,
 the Runtime's ID of the tool call, and `optionID` and `optionKind` of the option
 that was chosen. All three are optional, and a record of an older Node has none.
-A record of a decision that chose no option has `toolCallID` only. The `decision`
+The Node leaves `toolCallID` out when the Runtime gave none. A record of a
+decision that chose no option has no `optionID` and no `optionKind`. The `decision`
 is `approved`, `denied`, `unavailable`, or `selected` for an option of a kind that
 Gnostic does not know, with `approved: false`. The record holds no title and no
 option name, which can repeat a command. A 0.6.0 Node ignores the three fields.
