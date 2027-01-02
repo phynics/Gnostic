@@ -5,6 +5,7 @@ import Foundation
 @testable import GnosticCore
 import GnosticProtocol
 import GnosticWorkspaceTestSupport
+import Synchronization
 import Testing
 
 @Suite("Production Workspace invocation and query")
@@ -333,6 +334,230 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(workspace.invocationCount == 0)
     }
 
+    @Test("a tool that does not end in time is an unknown outcome and runs to its end", .timeLimit(.minutes(1)))
+    func slowToolReportsAnUnknownOutcome() async throws {
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let (ends, endSignal) = AsyncStream<Bool>.makeStream()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            let released = await BoundedWait.run(timeout: .seconds(10)) {
+                for await _ in release { return true }
+                return false
+            }
+            endSignal.yield(released == true && !Task.isCancelled)
+            return .success("late")
+        })
+        let provider = provider(
+            for: workspace, registry: try registry(for: workspace), deadline: .milliseconds(200), clock: ManualClock()
+        )
+
+        let failure = try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 504,
+            reason: "workspaceOutcomeUnknown"
+        )
+
+        #expect(failure.message == "The Workspace tool did not finish in time. It can still be running.")
+        #expect(!failure.retryable)
+        // The Node stopped waiting. The tool was not cancelled, and nothing ran it again.
+        releaseSignal.yield()
+        #expect(await BoundedWait.run(timeout: .seconds(5)) {
+            for await end in ends { return end }
+            return false
+        } == true)
+        #expect(workspace.invocationCount == 1)
+    }
+
+    @Test("the Node runs a tool again only when the caller calls again", .timeLimit(.minutes(1)))
+    func retryAfterAnUnknownOutcomeIsTheCallersCall() async throws {
+        let (release, releaseSignal) = AsyncStream<Void>.makeStream()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            _ = await BoundedWait.run(timeout: .seconds(2)) {
+                for await _ in release { return true }
+                return false
+            }
+            return .success("late")
+        })
+        let provider = provider(
+            for: workspace, registry: try registry(for: workspace), deadline: .milliseconds(200), clock: ManualClock()
+        )
+
+        try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 504,
+            reason: "workspaceOutcomeUnknown"
+        )
+        #expect(workspace.invocationCount == 1)
+        releaseSignal.finish()
+
+        guard case .success = try await provider.handle(parameters: payload(for: workspace)) else {
+            Issue.record("the caller's retry was refused")
+            return
+        }
+        #expect(workspace.invocationCount == 2)
+    }
+
+    /// The clock stands still except where the test moves it. The admission takes
+    /// 30 of the 40 seconds, so the tool has 10.
+    @Test("the deadline counts the time before the tool starts", .timeLimit(.minutes(1)), arguments: [
+        (9, nil), (10, "workspaceOutcomeUnknown"),
+    ] as [(Int, String?)])
+    func deadlineCountsTheAdmission(toolSeconds: Int, refusal: String?) async throws {
+        let clock = ManualClock()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            clock.advance(by: .seconds(toolSeconds))
+            return .success("done")
+        })
+        let provider = try timedProvider(for: workspace, clock: clock, admissionTakes: .seconds(30))
+
+        let response = try await provider.handle(parameters: payload(for: workspace))
+
+        #expect(workspace.invocationCount == 1)
+        if let refusal {
+            try expectFailure(response, code: 504, reason: refusal)
+        } else if case .success = response {} else {
+            Issue.record("a result from before the deadline was refused: \(response)")
+        }
+    }
+
+    @Test("a tool does not start when no time is left for it", .timeLimit(.minutes(1)))
+    func toolDoesNotStartAfterTheDeadline() async throws {
+        let clock = ManualClock()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition])
+        let provider = try timedProvider(for: workspace, clock: clock, admissionTakes: .seconds(40))
+
+        let failure = try expectFailure(
+            try await provider.handle(parameters: payload(for: workspace)),
+            code: 503,
+            reason: "workspaceBusy"
+        )
+
+        #expect(failure.retryable)
+        #expect(failure.message == "The time for the Workspace call ran out before the tool started, so the tool did not run.")
+        #expect(workspace.invocationCount == 0)
+    }
+
+    /// The tool ends at once, and then no task of the cooperative pool runs until
+    /// after the deadline. Only the main actor and Dispatch go on.
+    @Test("a result that exists before the deadline wins when its waiter runs late", .timeLimit(.minutes(1)))
+    func resultBeforeTheDeadlineWinsOverALateWaiter() async throws {
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            holdCooperativePool(until: .now() + 3.5)
+            return .success("in time")
+        })
+        let provider = provider(for: workspace, registry: try registry(for: workspace), deadline: .seconds(2))
+
+        let start = ContinuousClock.now
+        let response = try await provider.handle(parameters: payload(for: workspace))
+
+        // The holders delayed the waiter until after the deadline, as the test needs.
+        #expect(start.duration(to: .now) > .seconds(2))
+        guard case .success = response else {
+            Issue.record("the result was lost: \(response)")
+            return
+        }
+    }
+
+    @Test("tools that no caller waits for keep their places until they end", .timeLimit(.minutes(1)))
+    func unfinishedToolsAreLimited() async throws {
+        let gate = ToolGate()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            let opened = await BoundedWait.run(timeout: .seconds(20)) {
+                await gate.pass()
+                return true
+            }
+            return .success(opened == true ? "released" : "gave up")
+        })
+        let provider = provider(
+            for: workspace, registry: try registry(for: workspace), deadline: .milliseconds(200), clock: ManualClock()
+        )
+        let parameters = try payload(for: workspace)
+        let reasons = try await withThrowingTaskGroup(of: String?.self) { group in
+            for _ in 0..<16 {
+                group.addTask { Self.reason(of: try await provider.handle(parameters: parameters)) }
+            }
+            var reasons: [String?] = []
+            while let reason = try await group.next() { reasons.append(reason) }
+            return reasons
+        }
+        #expect(reasons == Array(repeating: "workspaceOutcomeUnknown", count: 16))
+
+        let refused = try expectFailure(
+            try await provider.handle(parameters: parameters), code: 503, reason: "workspaceBusy"
+        )
+        #expect(refused.retryable)
+        #expect(workspace.invocationCount == 16)
+
+        await gate.open()
+        // A place is free when its tool has returned, which is soon after the gate opens.
+        let end = ContinuousClock.now + .seconds(10)
+        var response = try await provider.handle(parameters: parameters)
+        while Self.reason(of: response) == "workspaceBusy", ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(20))
+            response = try await provider.handle(parameters: parameters)
+        }
+        guard case .success = response else {
+            Issue.record("no place was free after the tools ended: \(response)")
+            return
+        }
+        #expect(workspace.invocationCount == 17)
+    }
+
+    @Test("a cancelled call cancels its tool", .timeLimit(.minutes(1)))
+    func cancelledCallCancelsTheTool() async throws {
+        let (starts, startSignal) = AsyncStream<Void>.makeStream()
+        let (cancels, cancelSignal) = AsyncStream<Void>.makeStream()
+        let workspace = WorkspaceInvocationTestWorkspace(id: UUID(), tools: [definition], execute: { _, _ in
+            startSignal.yield()
+            do {
+                try await Task.sleep(for: .seconds(10))
+            } catch is CancellationError {
+                cancelSignal.yield()
+                throw CancellationError()
+            }
+            return .success("not cancelled")
+        })
+        let provider = provider(for: workspace, registry: try registry(for: workspace), deadline: .seconds(20))
+        let parameters = try payload(for: workspace)
+        let call = Task { try await provider.handle(parameters: parameters) }
+        #expect(await BoundedWait.run(timeout: .seconds(5)) {
+            for await _ in starts { return true }
+            return false
+        } == true)
+
+        call.cancel()
+
+        #expect(await BoundedWait.run(timeout: .seconds(5)) {
+            for await _ in cancels { return true }
+            return false
+        } == true)
+        await #expect(throws: CancellationError.self) { try await call.value }
+    }
+
+    /// A provider with a deadline of 40 seconds of `clock`, whose admission takes a part of it.
+    private func timedProvider(
+        for workspace: WorkspaceInvocationTestWorkspace, clock: ManualClock, admissionTakes: Duration
+    ) throws -> MultiplexedWorkspaceProvider {
+        let registry = try registry(for: workspace)
+        return MultiplexedWorkspaceProvider(
+            workspaces: [workspace.reference.id: workspace],
+            workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
+            setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
+            callerBoundAuthorization: { _, _, _ in true },
+            admitInvocation: { _, _, _ in
+                clock.advance(by: admissionTakes)
+                return .admitted
+            },
+            isAvailable: { true },
+            executionDeadline: .seconds(40),
+            now: { clock.now }
+        )
+    }
+
+    nonisolated private static func reason(of response: CallHandlerResult) -> String? {
+        guard case let .failure(_, encoded, _) = response else { return nil }
+        return (try? JSONDecoder().decode(GnosticProtocolFailure.self, from: Data(encoded.utf8)))?.reasonCode
+    }
+
     @Test("query defaults to the first sorted page and preserves the terminal answer")
     func queryPagination() async throws {
         let second = GnosticWorkspaceToolDefinition(id: "z-last", name: "Last", description: "Last tool.")
@@ -365,14 +590,20 @@ struct MultiplexedWorkspaceProviderTests {
         return try NodeRegistry(plan: manifest.compileLaunchPlan(), operatedTimelines: [])
     }
 
-    private func provider(for workspace: WorkspaceInvocationTestWorkspace, registry: NodeRegistry) -> MultiplexedWorkspaceProvider {
+    /// With a `clock`, the time before the tool takes none of the deadline.
+    private func provider(
+        for workspace: WorkspaceInvocationTestWorkspace, registry: NodeRegistry, deadline: Duration = .seconds(4),
+        clock: ManualClock? = nil
+    ) -> MultiplexedWorkspaceProvider {
         MultiplexedWorkspaceProvider(
             workspaces: [workspace.reference.id: workspace],
             workspaceStatus: { id in await registry.effectiveWorkspaceStatus(id: id) },
             setWorkspaceStatus: { id, status in await registry.setWorkspaceStatus(id: id, status: status) },
             callerBoundAuthorization: { _, _, _ in true },
             admitInvocation: { _, _, _ in .admitted },
-            isAvailable: { true }
+            isAvailable: { true },
+            executionDeadline: deadline,
+            now: { clock?.now ?? ContinuousClock.now }
         )
     }
 
@@ -466,6 +697,46 @@ struct MultiplexedWorkspaceProviderTests {
         #expect(failure.protocolMajor == GnosticProtocol.currentMajor)
         return failure
     }
+}
+
+/// A clock that moves only when a test moves it.
+private final class ManualClock: Sendable {
+    private let instant = Mutex(ContinuousClock.now)
+
+    var now: ContinuousClock.Instant { instant.withLock { $0 } }
+
+    func advance(by duration: Duration) { instant.withLock { $0 = $0.advanced(by: duration) } }
+}
+
+/// Holds each tool until `open()`.
+private actor ToolGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        guard !opened else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
+    }
+}
+
+/// Fills the cooperative pool until `end`, and returns when no further thread takes a holder.
+private func holdCooperativePool(until end: DispatchTime) {
+    let started = DispatchSemaphore(value: 0)
+    // More holders than the pool has threads. Those that start after `end` return at once.
+    for _ in 0..<(4 * ProcessInfo.processInfo.processorCount) {
+        Task.detached {
+            started.signal()
+            // A blocked thread can make Linux add a thread, so the holder spins.
+            while DispatchTime.now() < end {}
+        }
+    }
+    while DispatchTime.now() < end, started.wait(timeout: .now() + 0.2) == .success {}
 }
 
 private actor TimelineOwnerAttachments {

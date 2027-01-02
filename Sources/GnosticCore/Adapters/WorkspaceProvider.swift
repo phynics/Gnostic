@@ -56,6 +56,7 @@ public struct WorkspaceInvocation: Codable, Sendable {
     static let folderDigestMemberBytes = 50
 
     static let bindingChangedReasonCode = "workspaceBindingChanged"
+    static let outcomeUnknownReasonCode = "workspaceOutcomeUnknown"
 
     /// The first 128 bits of the SHA-256 digest of a Workspace URI, as 32
     /// hexadecimal digits.
