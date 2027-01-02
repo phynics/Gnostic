@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticCore
 
 /// Failures produced by the remote Turn client.
 public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
@@ -69,7 +70,7 @@ public enum RemoteTurnClientError: Error, Sendable, LocalizedError {
         case .sessionOptionsChanged:
             "The Runtime no longer has an option that you chose, so the prompt was not sent. Check the options and send it again."
         case .sessionOptionsUnknown:
-            "The Session options are unknown, so the prompt was not sent. Send it again, or close and resume the Session to go on with the values that the Runtime has."
+            TurnError.sessionOptionsUnknownMessage
         }
     }
 

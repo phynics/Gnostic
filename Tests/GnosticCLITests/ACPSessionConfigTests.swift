@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
-import GnosticACPFrontend
+@testable import GnosticACPFrontend
+@testable import GnosticCore
 import GnosticProtocol
 import Testing
 
@@ -124,6 +125,111 @@ struct ACPSessionConfigTests {
             #expect(lines(in: resumes) == (readFails ? 2 : 1), "Known options are not read again.")
             #expect(lines(in: prompted) == 2)
         }
+    }
+
+    /// The Runtime reports no options when it resumes an active Session, so no
+    /// read makes them known again. The editor goes on after it dropped the choice.
+    @Test(.timeLimit(.minutes(2)), arguments: [true, false])
+    func editorGoesOnWhenTheRuntimeKeepsOmittingItsOptions(restartsFrontend: Bool) async throws {
+        try await withHarness(environment: [
+            "GNOSTIC_ACP_FIXTURE_CONFIG_OPTIONS": "1",
+            "GNOSTIC_ACP_FIXTURE_MALFORMED_CONFIG_RESPONSE": "effort-choice",
+            "GNOSTIC_ACP_FIXTURE_RESUME_OMITS_OPTIONS": "1",
+        ]) { harness in
+            try checkOptions(try await set("model-choice", to: "deep", on: harness).result, model: "deep", effort: "low")
+            #expect(try await set("effort-choice", to: "high", on: harness).error?.message.contains("unknown") == true)
+            for _ in 0..<2 {
+                let refused = try await prompt(on: harness)
+                #expect(fields(refused.error?.data)["gnosticCode"] == .string("sessionOptionsUnknown"))
+                #expect(refused.error?.message.contains("Send a new prompt") == true)
+            }
+            if restartsFrontend {
+                let editor = try await harness.openSecondConnection(restarted: true)
+                let reopened = await editor.send("session/resume", resumeParameters(harness))
+                #expect(try #require(await editor.wire.response(id: reopened, timeout: .seconds(20))).error == nil)
+                let next = await editor.prompt("Go on with the options of the Runtime")
+                #expect(try #require(await editor.wire.response(id: next, timeout: .seconds(20))).error == nil)
+            } else {
+                let close = await harness.send("session/close", #"{"sessionId":"\#(harness.sessionID)"}"#)
+                _ = try #require(await harness.wire.response(id: close, timeout: .seconds(20)))
+                #expect(try await resume(harness).error == nil)
+                #expect(try await prompt(on: harness).error == nil)
+            }
+        }
+    }
+
+    /// A 0.6.0 `gnostic acp` does not know `sessionOptionsUnknown`. Its dispatcher
+    /// is the same as this one, so a reason code that this one does not know
+    /// stands for it. The Node is simulated, to send such a code with the message
+    /// of a real Node.
+    @Test(.timeLimit(.minutes(2)))
+    func olderFrontendShowsTheMessageOfTheNode() async throws {
+        let message = TurnError.terminal(
+            timelineID: UUID(), clientTurnID: "turn", code: "sessionOptionsUnknown", detail: "private detail",
+            retryable: false
+        ).publicMessage
+        #expect(message == "The Session options are unknown, so the prompt was not sent. Send a new prompt to read "
+            + "them again. If that fails too, restart gnostic acp, or close and resume the Session.")
+
+        let namespace = "acp-options-\(UUID().uuidString.lowercased())"
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gnostic-acp-options-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let runtimeID = UUID.makeVersion4(), timelineID = UUID.makeVersion4(), nodeID = UUID.makeVersion4()
+        let node = try TestBroker.makeManager(name: "node", namespace: namespace)
+        let turns = try await node.registerCallHandler(
+            operation: TurnProvider.turnOperation, context: node.identity
+        ) { _ in .failure(code: 500, reasonCode: "reasonOfALaterRelease", message: message) }
+        let replays = try await node.registerCallHandler(
+            operation: TurnProvider.replayOperation, context: node.identity
+        ) { _ in .failure(code: 503, message: "not now") }
+        defer { turns.cancel(); replays.cancel() }
+        node.publishAdvertise(GnosticRuntimeInstanceObject(
+            id: runtimeID, name: "Runtime", kind: "fixture", nodeID: nodeID, rawCapabilities: ["session": .dictionary([:])]
+        ))
+        node.publishAdvertise(GnosticTimelineObject(
+            id: timelineID, title: "Timeline", runtimeInstanceID: runtimeID, createdAt: .now, updatedAt: .now
+        ))
+        try await node.startAndWaitUntilReady()
+
+        let client = try RemoteTurnClient(host: "127.0.0.1", port: TestBroker.port, namespace: namespace, transport: TestBroker.transport)
+        try await client.connect()
+        while await client.listNetworkObjects().count < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        let registry = ACPSessionRegistry(url: scratch.appendingPathComponent("acp-sessions.json"))
+        let session = try await registry.create(
+            profileFingerprint: "\(namespace):\(runtimeID.uuidString.lowercased())", runtimeInstanceID: runtimeID,
+            timelineID: timelineID, cwd: scratch.path, title: "Timeline", nodeID: nodeID
+        ).id
+        let wire = ACPWireCapture()
+        let dispatcher = ACPDispatcher(
+            client: client,
+            registry: registry,
+            requestedRuntimeID: runtimeID,
+            publish: { method, params in wire.record(notification: method, params: params) },
+            requestPermission: { _ in throw CancellationError() }
+        )
+        let connection = JSONRPCSession(
+            handler: { request in try await dispatcher.handle(request) },
+            output: { data in wire.record(frame: data) },
+            initialize: { try await dispatcher.initialize() }
+        )
+        await connection.receive(Data((
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n"
+                + #"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"\#(session)","#
+                + #""prompt":[{"type":"text","text":"go"}]}}"# + "\n"
+        ).utf8))
+        let response = try #require(await wire.response(id: 2, timeout: .seconds(30)))
+        let notifications = await wire.notificationsAfterBoundary()
+        await connection.finish()
+        await client.stop()
+        await node.stopAndWait()
+
+        #expect(response.error?.code == JSONRPCErrorCode.invalidState.rawValue)
+        #expect(response.error?.message
+            == "The serve rejected the operation: \(message) (reasonOfALaterRelease, status 500).")
+        #expect(response.error?.data == nil)
+        #expect(notifications.contains { $0.contains(#""state":"idle""#) && $0.contains(#""stopReason":"error""#) })
     }
 
     @Test(.timeLimit(.minutes(2)), arguments: ["", "oversized", "malformed"])

@@ -41,32 +41,6 @@ struct ACPQuarantinedTimelineTests {
         #expect(!error.message.contains("/"), "The error message names a path.")
     }
 
-    /// 0.6.0 does not know `sessionOptionsUnknown`, so its `remoteError` hands
-    /// the client error to `JSONRPCSession`, which is unchanged since 0.6.0.
-    @Test("a 0.6.0 gnostic acp answers sessionOptionsUnknown as a failed prompt")
-    func olderClientSeesAFailedPrompt() async throws {
-        let wire = ACPWireCapture()
-        let session = JSONRPCSession(
-            handler: { _ in
-                throw GnosticClientError.callFailed(reasonCode: "sessionOptionsUnknown", statusCode: 500, retryable: false)
-            },
-            output: { data in wire.record(frame: data) }
-        )
-        await session.receive(Data(
-            (#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}}"# + "\n").utf8
-        ))
-        _ = await wire.response(id: 1, timeout: .seconds(5))
-        await session.receive(Data(
-            (#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[]}}"# + "\n").utf8
-        ))
-
-        let response = try #require(await wire.response(id: 2, timeout: .seconds(5)))
-        let error = try #require(response.error)
-        #expect(error.code == JSONRPCErrorCode.internalError.rawValue)
-        #expect(error.message == "Internal error")
-        #expect(error.data == nil)
-    }
-
     @Test("a Node's reason code maps to the ACP error of the call that failed")
     @MainActor
     func reasonCodesOfTurnsAndTimelineCalls() {

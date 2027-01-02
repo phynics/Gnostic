@@ -280,6 +280,9 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
     if (toolsOnce && (serversChanged || !activeSessions.has(params.sessionId))) {
       await connectForTools(params.sessionId, params.mcpServers);
     }
+    // Like some Runtimes, report no options when the resumed Session is active already.
+    const omitsOptions = process.env.GNOSTIC_ACP_FIXTURE_RESUME_OMITS_OPTIONS === "1"
+      && activeSessions.has(params.sessionId);
     activeSessions.add(params.sessionId);
     const trigger = process.env.GNOSTIC_ACP_FIXTURE_RESUME_IDLE_TRIGGER;
     if (trigger) {
@@ -294,7 +297,7 @@ const app = acp.agent({ name: "gnostic-deterministic-acp-fixture" })
       }, 10);
       timer.unref();
     }
-    return sessionConfig(session);
+    return omitsOptions ? {} : sessionConfig(session);
   })
   .onRequest(acp.methods.agent.session.close, async ({ params }) => {
     // Like codex-acp, the fixture forgets the active Session even if the close then fails.
