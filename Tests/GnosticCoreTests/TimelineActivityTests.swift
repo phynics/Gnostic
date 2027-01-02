@@ -33,7 +33,7 @@ struct TimelineActivityTests {
         let turns = TurnCoordinator(ledger: updates)
         let permissions = PermissionCoordinator(updates: updates)
         func activity(_ id: UUID) async -> TimelineActivity? {
-            await turns.activity(for: id, permissions: permissions, journals: journals)
+            await turns.activity(for: id, permissions: permissions, journals: journals)?.activity
         }
         let file = TimelineJournalStore.fileURL(for: completed, in: directory)
         let before = try Data(contentsOf: file)
@@ -100,15 +100,20 @@ struct TimelineActivityTests {
             updates: updates, unansweredBound: resolution == .expire ? .seconds(1) : .seconds(10)
         )
         @Sendable func activity() async -> TimelineActivity? {
-            await turns.activity(for: id, permissions: permissions, journals: journals)
+            await turns.activity(for: id, permissions: permissions, journals: journals)?.activity
+        }
+        @Sendable func namedTurn() async -> String? {
+            await turns.activity(for: id, permissions: permissions, journals: journals)?.activeClientTurnID
         }
         let request = BackendPermissionRequest(timelineID: id, clientTurnID: "first", toolCallID: "t", title: "Write")
         let turn = Task {
             try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), runtimeInstanceID: runtime) {
                 #expect(await activity() == .running)
+                #expect(await namedTurn() == "first")
                 let decision = Task { await permissions.requestApproval(for: request) }
                 try await Self.waitForPending(1, on: permissions)
                 #expect(await activity() == .waiting)
+                #expect(await namedTurn() == "first")
                 switch resolution {
                 case .answer, .failedWrite:
                     if resolution == .failedWrite {
@@ -140,6 +145,7 @@ struct TimelineActivityTests {
             _ = try await turn.value
             #expect(await activity() == .idle)
         }
+        #expect(await namedTurn() == nil)
     }
 
     @Test("a Runtime can withdraw a permission while its Turn is still settling")
@@ -153,10 +159,10 @@ struct TimelineActivityTests {
             let approval = Task { await permissions.requestApproval(for: request) }
             defer { approval.cancel() }
             try await Self.waitForPending(1, on: permissions)
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .waiting)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .waiting)
             await Self.withdraw(approval, for: request, on: permissions)
             #expect(!Task.isCancelled)
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            #expect(await turns.activity(for: id, permissions: permissions, journals: nil)?.activity == .running)
             #expect(!(await approval.value).isApproved)
             try await Self.waitForPending(0, on: permissions)
             return "done"
@@ -214,10 +220,12 @@ struct TimelineActivityTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try #require(try await runtime.listTimelines().first?.activity == .waiting)
+            #expect(try await runtime.listTimelines().first?.activeClientTurnID == "asking")
             #expect(await runtime.cancelTurn(.init(timelineID: id, clientTurnID: "other")) == false)
             #expect(try await runtime.listTimelines().first?.activity == .waiting)
             try #require(await runtime.cancelTurn(.init(timelineID: id, clientTurnID: "asking")))
             #expect(try await runtime.listTimelines().first?.activity == .running)
+            #expect(try await runtime.listTimelines().first?.activeClientTurnID == "asking")
         } catch {
             cleanup.continuation.finish()
             _ = await turn.result
@@ -227,6 +235,75 @@ struct TimelineActivityTests {
         cleanup.continuation.finish()
         _ = await turn.result
         await runtime.shutdown()
+    }
+
+    @Test("a Turn whose end is in history is not listed as running before its release")
+    func endInHistory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journals = TimelineJournalStore(directoryURL: directory)
+        let id = UUID(), runtime = UUID()
+        try await journals.ensureTimelineCreated(timelineID: id, title: "Test", runtimeInstanceID: runtime, attachments: [])
+        let updates = TurnUpdateStore(timelineJournals: journals)
+        let turns = TurnCoordinator(ledger: updates)
+        let permissions = PermissionCoordinator(updates: updates)
+        let recorded = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        await turns.pauseAfterOutcome {
+            recorded.continuation.yield()
+            for await _ in release.stream {}
+        }
+        let turn = Task {
+            try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), runtimeInstanceID: runtime) {
+                "done"
+            }
+        }
+        for await _ in recorded.stream { break }
+        let page = try await journals.history(.init(timelineID: id))
+        #expect(page.entries.last?.outcome == .completed)
+        #expect(await turns.retainedTimelineCount == 1)
+        let observed = await turns.activity(for: id, permissions: permissions, journals: journals)
+        #expect(observed?.activity == nil)
+        #expect(observed?.activeClientTurnID == nil)
+        release.continuation.finish()
+        _ = try await turn.value
+        #expect(await turns.activity(for: id, permissions: permissions, journals: journals)?.activity == .idle)
+    }
+
+    @Test("a list read that the end of its Turn overtakes does not name the Turn")
+    func endOvertakesRead() async throws {
+        let updates = TurnUpdateStore()
+        let turns = TurnCoordinator(ledger: updates)
+        let permissions = PermissionCoordinator(updates: updates)
+        let id = UUID()
+        let started = AsyncStream<Void>.makeStream(), finish = AsyncStream<Void>.makeStream()
+        let looked = AsyncStream<Void>.makeStream(), resume = AsyncStream<Void>.makeStream()
+        let recorded = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        await turns.pauseAfterPermissionLookup {
+            looked.continuation.yield()
+            for await _ in resume.stream {}
+        }
+        await turns.pauseAfterOutcome {
+            recorded.continuation.yield()
+            for await _ in release.stream {}
+        }
+        let turn = Task {
+            try await turns.execute(.init(message: "go", timelineID: id, clientTurnID: "first"), runtimeInstanceID: UUID()) {
+                started.continuation.yield()
+                for await _ in finish.stream {}
+                return "done"
+            }
+        }
+        for await _ in started.stream { break }
+        let read = Task { await turns.activity(for: id, permissions: permissions, journals: nil) }
+        for await _ in looked.stream { break }
+        finish.continuation.finish()
+        for await _ in recorded.stream { break }
+        resume.continuation.finish()
+        let observed = await read.value
+        #expect(observed?.activity == nil)
+        #expect(observed?.activeClientTurnID == nil)
+        release.continuation.finish()
+        _ = try await turn.value
     }
 
     @Test("a permission left by an earlier Turn cannot make its successor wait")
@@ -243,7 +320,9 @@ struct TimelineActivityTests {
         defer { stale.cancel() }
         try await Self.waitForPending(1, on: permissions)
         _ = try await turns.execute(.init(message: "next", timelineID: id, clientTurnID: "next"), runtimeInstanceID: runtime) {
-            #expect(await turns.activity(for: id, permissions: permissions, journals: nil) == .running)
+            let observed = await turns.activity(for: id, permissions: permissions, journals: nil)
+            #expect(observed?.activity == .running)
+            #expect(observed?.activeClientTurnID == "next")
             return "done"
         }
     }

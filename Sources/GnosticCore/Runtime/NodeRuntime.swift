@@ -536,9 +536,11 @@ public final class NodeRuntime {
         let limit = request.map { min($0.limit, GnosticWirePayload.maximumListItems) } ?? statuses.count
         for index in statuses.indices.dropFirst(request?.offset ?? 0).prefix(limit) {
             try Task.checkCancellation()
-            statuses[index].activity = await turnCoordinator.activity(
+            let observed = await turnCoordinator.activity(
                 for: statuses[index].timelineID, permissions: permissionCoordinator, journals: timelineJournals
             )
+            statuses[index].activity = observed?.activity
+            statuses[index].activeClientTurnID = observed?.activeClientTurnID
         }
         return statuses
     }
