@@ -123,23 +123,34 @@ struct TimelineJournalGoldenTests {
         #expect(try verifyFrames(try golden()) == Self.goldenRecordCount)
     }
 
-    @Test("a journal written as the format reference describes opens, replays every payload, and starts a new epoch")
+    @Test("a journal written as the format reference describes opens and replays every payload, and an append starts a new epoch")
     func goldenJournalReplays() async throws {
         let golden = try golden()
         let url = try install(golden)
         let journal = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
 
         try #require(await journal.status() == .writable, "The golden journal did not open as writable.")
+        #expect(try Data(contentsOf: url) == golden, "Opening changed the file.")
+        let runtime = UUID(uuidString: "00000000-0000-4000-8000-0000000000b1")!
+        let projection = try #require(await journal.timelineProjection())
+        #expect(projection.title == "Renamed")
+        #expect(projection.runtimeInstanceID == runtime)
+        #expect(projection.attachments.map(\.scope) == [.network])
+        #expect(projection.project == .local("/srv/golden"))
+        #expect(projection.latestSession?.sessionID == "session-golden")
+        #expect(projection.latestSession?.state == .live)
+        #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+        try await journal.append(.timelineRenamed(title: "Appended"))
+        #expect(await journal.timelineProjection()?.title == "Appended")
         let records = try await journal.replay()
         try #require(
-            records.map(\.sequence) == Array(1...UInt64(Self.goldenRecordCount + 1)),
+            records.map(\.sequence) == Array(1...UInt64(Self.goldenRecordCount + 2)),
             "The golden journal did not replay all its records."
         )
         #expect(records.allSatisfy { $0.formatVersion == 1 && $0.timelineID == Self.timelineID })
         #expect(records.prefix(12).allSatisfy { $0.replayEpoch == Self.firstEpoch })
 
         let workspace = UUID(uuidString: "00000000-0000-4000-8000-0000000000a1")!
-        let runtime = UUID(uuidString: "00000000-0000-4000-8000-0000000000b1")!
         let prompt: [ACPContentBlock] = [.text(ACPTextContent(text: "hello"))]
         let payloads = records.map(\.payload)
         #expect(payloads[0] == .replayEpochStarted(previousEpoch: nil, afterSequence: 0))
@@ -189,21 +200,12 @@ struct TimelineJournalGoldenTests {
         #expect(records[11].causalSpanID == UUID(uuidString: "00000000-0000-4000-8000-0000000000c1"))
         #expect(records[12].replayEpoch == Self.secondEpoch)
 
-        // Opening continues the log with a fresh epoch that names the last one.
+        // The first append continues the log with a fresh epoch that names the last one.
         #expect(records[13].replayEpoch != Self.secondEpoch)
         #expect(records[13].payload == .replayEpochStarted(previousEpoch: Self.secondEpoch, afterSequence: 13))
         let onDisk = try Data(contentsOf: url)
-        #expect(onDisk.prefix(golden.count) == golden, "Opening rewrote committed frames.")
-        #expect(try verifyFrames(onDisk) == Self.goldenRecordCount + 1)
-
-        let projection = try #require(await journal.timelineProjection())
-        #expect(projection.title == "Renamed")
-        #expect(projection.runtimeInstanceID == runtime)
-        #expect(projection.attachments.map(\.scope) == [.network])
-        #expect(projection.project == .local("/srv/golden"))
-        #expect(projection.latestSession?.sessionID == "session-golden")
-        #expect(projection.latestSession?.state == .live)
-        #expect(projection.latestSession?.isUnused == false, "A record without the marker counts as used.")
+        #expect(onDisk.prefix(golden.count) == golden, "The append rewrote committed frames.")
+        #expect(try verifyFrames(onDisk) == Self.goldenRecordCount + 2)
     }
 
     @Test("a permission decision keeps its tool call and chosen option in the committed bytes")
@@ -248,9 +250,8 @@ struct TimelineJournalGoldenTests {
         let journal = try TimelineJournal(fileURL: try install(changed), timelineID: Self.timelineID)
 
         try #require(await journal.status() == .writable)
-        // The last record is the epoch marker that each open appends.
-        let payloads = try await journal.replay().dropLast().map(\.payload)
-        let expectedPayloads = try await expected.replay().dropLast().map(\.payload)
+        let payloads = try await journal.replay().map(\.payload)
+        let expectedPayloads = try await expected.replay().map(\.payload)
         #expect(payloads == expectedPayloads)
         let history = try await journal.historyReader().page(from: .newest, limit: 10).entries
         let expectedHistory = try await expected.historyReader().page(from: .newest, limit: 10).entries
@@ -339,7 +340,7 @@ struct TimelineJournalGoldenTests {
         #expect(fileMode?.intValue == 0o600)
     }
 
-    @Test("an incomplete final frame is truncated to the last committed byte and nothing else changes")
+    @Test("the first append truncates an incomplete final frame to the last committed byte and changes nothing else")
     func tornTailTruncatesExactly() async throws {
         let golden = try golden()
         let lines = frames(golden)
@@ -351,8 +352,9 @@ struct TimelineJournalGoldenTests {
         let journal = try TimelineJournal(fileURL: url, timelineID: Self.timelineID)
 
         try #require(await journal.status() == .writable, "Recovery of a torn tail quarantined the journal.")
+        try await journal.append(.timelineRenamed(title: "Appended"))
         let records = try await journal.replay()
-        try #require(records.map(\.sequence) == Array(1...UInt64(Self.goldenRecordCount)), "Recovery lost committed records.")
+        try #require(records.map(\.sequence) == Array(1...UInt64(Self.goldenRecordCount + 1)), "Recovery lost committed records.")
         // The torn epoch marker is gone; the epoch that replaced it follows record 12.
         #expect(records[12].payload == .replayEpochStarted(previousEpoch: Self.firstEpoch, afterSequence: 12))
         #expect(records[12].replayEpoch != Self.secondEpoch)
@@ -360,7 +362,7 @@ struct TimelineJournalGoldenTests {
         #expect(onDisk.prefix(committed.count) == committed, "Recovery changed bytes before the torn tail.")
         // Every remaining byte belongs to a checksummed frame: truncation removed
         // the torn bytes instead of leaving them in front of the new epoch frame.
-        #expect(try verifyFrames(onDisk) == Self.goldenRecordCount)
+        #expect(try verifyFrames(onDisk) == Self.goldenRecordCount + 1)
         #expect(!onDisk.dropFirst(committed.count).starts(with: torn))
     }
 

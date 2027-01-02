@@ -88,7 +88,7 @@ public actor TurnCoordinator {
     internal var inFlightCount: Int { inFlight.count }
 
     /// An actor hop can outlive the Turn we asked about. Never transfer its
-    /// permission state to a successor or report idle during admission.
+    /// permission state to a successor or report idle or blocked during admission.
     func activity(
         for timelineID: UUID, permissions: PermissionCoordinator, journals: TimelineJournalStore?
     ) async -> (activity: TimelineActivity, activeClientTurnID: String?)? {
@@ -105,9 +105,9 @@ public actor TurnCoordinator {
             return (waiting && !active.task.isCancelled ? .waiting : .running, id)
         }
         guard !admittingTimelines.contains(timelineID),
-              await journals?.confirmsIdle(for: timelineID) == true,
+              let resting = await journals?.restingActivity(for: timelineID),
               activeTurns[timelineID] == nil, !admittingTimelines.contains(timelineID) else { return nil }
-        return (.idle, nil)
+        return (resting, nil)
     }
 
     internal var observationPendingCount: Int { observationPending }

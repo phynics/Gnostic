@@ -51,7 +51,7 @@ public final class NodeTransport {
         runtimeInstanceObjects: @escaping @MainActor () -> [GnosticRuntimeInstanceObject] = { [] },
         workspaceReferences: @escaping @MainActor () async -> [GnosticWorkspaceReference] = { [] },
         workspaceAuthorization: @escaping @MainActor @Sendable (String?, UUID?, UUID) async -> Bool = { _, _, _ in false },
-        workspaceAdmission: @escaping @MainActor @Sendable (String?, UUID?, UUID) async -> Bool = { _, _, _ in false },
+        workspaceAdmission: @escaping @MainActor @Sendable (String?, UUID?, UUID) async -> WorkspaceCallAdmission = { _, _, _ in .notAttached },
         localWorkspaces: [UUID: any LocalWorkspace] = [:],
         isAvailable: @escaping @MainActor () -> Bool,
         operations: any NodeOperations,
