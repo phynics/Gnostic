@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Atakan DULKER. Licensed under the MIT License.
 
 import Foundation
+import GnosticACPWire
+import GnosticProtocol
 import Testing
 
 @testable import GnosticCore
@@ -162,6 +164,127 @@ struct TurnUpdateStoreTests {
             TurnToolState(toolCallID: "call-1", title: "Read file", status: "completed")
         ])
         #expect(replay.updates.last?.text == "done")
+    }
+
+    @Test("a compacted replay shows the folded state of a patched tool call")
+    func patchedToolStateSurvivesCompaction() async throws {
+        let store = TurnUpdateStore(maxEvents: 2, maxBytes: 10_000)
+        let timelineID = UUID()
+        try await store.start(timelineID: timelineID, clientTurnID: "turn-patches")
+        var fold = ACPToolCallFold()
+        for patch in [
+            ACPToolCallUpdate(toolCallId: "call-1", title: "Read file", status: "pending"),
+            ACPToolCallUpdate(
+                toolCallId: "call-1", kind: "read", status: "completed",
+                locations: [ACPToolCallLocation(path: "/notes.txt", line: 3)]
+            ),
+            ACPToolCallUpdate(toolCallId: "call-1", title: "Read the notes"),
+        ] {
+            _ = try await store.append(
+                timelineID: timelineID, clientTurnID: "turn-patches", kind: "tool_state",
+                toolState: TurnUpdateStore.toolState(for: fold.apply(patch))
+            )
+        }
+        _ = try await store.append(timelineID: timelineID, clientTurnID: "turn-patches", kind: "assistant_text", text: "done")
+
+        let replay = try await store.replay(timelineID: timelineID, clientTurnID: "turn-patches")
+        #expect(replay.compacted)
+        #expect(replay.updates.first?.toolStates == [TurnToolState(
+            toolCallID: "call-1", title: "Read the notes", status: "completed",
+            kind: "read", locations: [TurnToolLocation(path: "/notes.txt", line: 3)]
+        )])
+    }
+
+    @Test("a Runtime's own status stays whole while the tool state fits")
+    func longStatusStaysWhole() async throws {
+        let status = String(repeating: "s", count: 129)
+        let store = TurnUpdateStore(maxEvents: 2, maxBytes: 10_000)
+        let timelineID = UUID()
+        var fold = ACPToolCallFold()
+        var live: [TurnToolState] = []
+        for patch in [
+            ACPToolCallUpdate(toolCallId: "call", status: status),
+            ACPToolCallUpdate(toolCallId: "call", title: "Run"),
+        ] {
+            let update = try await store.append(
+                timelineID: timelineID, clientTurnID: "turn", kind: "tool_state",
+                toolState: TurnUpdateStore.toolState(for: fold.apply(patch))
+            )
+            live.append(try #require(update.toolState))
+        }
+        _ = try await store.append(timelineID: timelineID, clientTurnID: "turn", kind: "assistant_text", text: "done")
+
+        #expect(live.map(\.status) == [status, status])
+        #expect(live.map(\.truncated) == [nil, nil])
+        let replay = try await store.replay(timelineID: timelineID, clientTurnID: "turn")
+        #expect(replay.compacted)
+        #expect(replay.updates.first?.toolStates.map(\.status) == [status])
+        #expect(replay.updates.first?.toolStates.map(\.truncated) == [nil])
+    }
+
+    @Test("a status that cannot fit one update is cut, and the tool state says so")
+    func oversizedStatusIsMarked() async throws {
+        let status = String(repeating: "s", count: 2_000)
+        let state = try await Self.storedToolState(ACPToolCallUpdate(toolCallId: "call", status: status))
+
+        #expect(state.status == String(status.prefix(128)))
+        #expect(state.truncated == true)
+    }
+
+    @Test("a tool state loses whole locations first, and says that it was cut")
+    func toolStateLosesLocationsFirst() async throws {
+        let paths = (1...200).map { "/workspace/sources/file-\($0).swift" }
+        let state = try await Self.storedToolState(ACPToolCallUpdate(
+            toolCallId: "call", title: "Edit files", status: "completed",
+            locations: paths.map { ACPToolCallLocation(path: $0) }, rawOutput: ["ok": true]
+        ))
+
+        let kept = try #require(state.locations).map(\.path)
+        #expect(!kept.isEmpty)
+        #expect(kept == Array(paths.prefix(kept.count)))
+        #expect(state.title == "Edit files")
+        #expect(state.content == #"{"ok":true}"#)
+        #expect(state.truncated == true)
+    }
+
+    @Test("a tool state with a long escaped title and many paths fits one update")
+    func escapedToolStateFitsOneUpdate() async throws {
+        let control = String(repeating: "\u{1}", count: 400)
+        let state = try await Self.storedToolState(ACPToolCallUpdate(
+            toolCallId: String(repeating: "\"", count: 400), title: control, kind: control, status: control,
+            locations: (1...50).map { ACPToolCallLocation(path: "/\($0)/\(control)") },
+            rawOutput: .string(control)
+        ))
+
+        #expect(state.locations == [])
+        #expect(state.content == nil)
+        #expect(state.status.utf8.count == 128)
+        #expect((state.title?.utf8.count ?? 0) < 256)
+        #expect(state.truncated == true)
+    }
+
+    @Test("a tool state that was not cut carries no mark")
+    func shortToolStateIsNotMarked() async throws {
+        let state = try await Self.storedToolState(ACPToolCallUpdate(toolCallId: "call", name: "fs.read"))
+
+        #expect(state == TurnToolState(
+            toolCallID: "call", title: "fs.read", status: "pending", kind: nil, locations: []
+        ))
+    }
+
+    /// Stores the state of one patch and reads it back. The stored update must fit
+    /// the bound of an update without a permission detail.
+    private static func storedToolState(_ patch: ACPToolCallUpdate) async throws -> TurnToolState {
+        let store = TurnUpdateStore()
+        let timelineID = UUID()
+        var fold = ACPToolCallFold()
+        let state = TurnUpdateStore.toolState(for: fold.apply(patch))
+        let update = try await store.append(
+            timelineID: timelineID, clientTurnID: "turn", kind: "tool_state", toolState: state
+        )
+        #expect(try JSONEncoder().encode(update).count <= 1_200)
+        #expect(update.toolState == state)
+        return try #require(update.toolState)
     }
 
     @Test("retained updates obey the byte bound")
