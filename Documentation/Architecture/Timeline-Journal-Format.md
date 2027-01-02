@@ -217,9 +217,11 @@ completion, recovery retains `insertionUnknown` and never dispatches that
 admission again. The exception is a Turn with `recordsDispatch` and no dispatch
 record: its prompt was not sent, so recovery ends it as `failed` with the reason
 `promptNotSent`. It is not dispatched again either. An ACP update of the Turn
-counts as a dispatch record, and a quarantined journal ends each such Turn as
-`insertionUnknown`, because records can be missing. A completion with the outcome `insertionUnknown` is the same
-state, recorded when the Runtime's response to the prompt was lost.
+counts as a dispatch record. The Turn that a quarantine interrupted ends as
+`insertionUnknown`, because records can be missing. A Turn that an intact epoch
+start or admission ended before the damage keeps `promptNotSent`. A completion
+with the outcome `insertionUnknown` is the same state, recorded when the
+Runtime's response to the prompt was lost.
 
 A Turn that was admitted but could not start, because the Turn event log rejected
 its first record, has a completion with the outcome `failed`. Its prompt was not
@@ -249,8 +251,9 @@ next update gets a new sequence number.
 Opening a journal checks its records and builds the index. A Turn without an
 outcome ends in memory as the next epoch start ends it: as `failed` with
 `promptNotSent` when it has `recordsDispatch` and no dispatch record, and
-otherwise as `insertionUnknown`. In a quarantined journal it is always
-`insertionUnknown`.
+otherwise as `insertionUnknown`. The Turn that a quarantine interrupted is the
+exception: it is always `insertionUnknown`. This does not change a Turn that an
+intact epoch start or admission ended before the damage.
 
 The newline commits a record. If the final frame has no newline, it is not
 committed. A reader leaves it out, and the file keeps it until the first append
