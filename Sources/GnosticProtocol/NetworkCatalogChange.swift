@@ -16,4 +16,12 @@ public enum NetworkCatalogChange: Sendable {
     /// lost its own connection. Every record owned by that provider was removed
     /// from the catalog, without a ``deadvertised(objectID:providerID:)`` for each.
     case providerEvicted(String)
+
+    /// This reader fell behind, and the stream dropped changes.
+    ///
+    /// Read the whole catalogue. Changes that were already waiting can be older
+    /// than what you read, so one that you apply can bring back an older state
+    /// until the later changes follow. When you need the newest state, read the
+    /// catalogue again.
+    case changesLost
 }

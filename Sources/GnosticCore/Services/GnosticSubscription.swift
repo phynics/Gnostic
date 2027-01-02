@@ -18,6 +18,12 @@ public final class GnosticSubscription {
     private let observe: @MainActor @Sendable (String) async throws -> AsyncStream<AdvertiseEventSnapshot>
     private let observeDeadvertise: @MainActor @Sendable () async -> AsyncStream<DeadvertiseEventSnapshot>
     private var communicationManager: CommunicationManager?
+    /// Set before ``start()``: the transport states to follow in place of a new
+    /// observation, and the call after each was handled. A loss is then handled,
+    /// so the catalog is cleared, before `handled` hears of it.
+    package var transportFollower: (
+        states: AsyncStream<CommunicationState>, handled: @MainActor @Sendable (CommunicationState) -> Void
+    )?
     private var scope: RuntimeEffectScope
 
     private enum LifecycleState {
@@ -125,6 +131,7 @@ public final class GnosticSubscription {
         let objectTypes = Self.objectTypes
         let communicationManager = self.communicationManager
         let usesZenoh = communicationManager?.usesZenoh == true
+        let follower = transportFollower
         return try await scope.withAcquisition { [self] owner in
             var acquired: [RuntimeEffectHandle] = []
             if let communicationManager {
@@ -174,7 +181,9 @@ public final class GnosticSubscription {
                 })
             }
             if let communicationManager {
-                let states = await communicationManager.observeCommunicationStateStream()
+                let states: AsyncStream<CommunicationState>
+                if let follower { states = follower.states }
+                else { states = await communicationManager.observeCommunicationStateStream() }
                 acquired.append(try await owner.task(label: "observe-transport-state") { [weak self] in
                     var refresh = usesZenoh ? self?.repeatDiscovery(using: communicationManager) : nil
                     for await state in states {
@@ -185,18 +194,30 @@ public final class GnosticSubscription {
                             refresh = nil
                             await catalog.invalidateRemotePresence()
                         case .online:
+                            // Never in this loop: the next loss must not wait
+                            // for the discovery, and then clear what came after it.
                             if usesZenoh {
                                 if refresh == nil { refresh = self?.repeatDiscovery(using: communicationManager) }
                             } else {
-                                await self?.discover(using: communicationManager, timeout: .seconds(3))
+                                refresh?.cancel()
+                                await refresh?.value
+                                refresh = self?.discoverOnce(using: communicationManager)
                             }
                         }
+                        await follower?.handled(state)
                     }
                     refresh?.cancel()
                     await refresh?.value
                 })
             }
             return acquired
+        }
+    }
+
+    /// The one discovery after an MQTT reconnect, which the next loss cancels.
+    private nonisolated func discoverOnce(using manager: CommunicationManager) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            await self?.discover(using: manager, timeout: .seconds(3))
         }
     }
 
